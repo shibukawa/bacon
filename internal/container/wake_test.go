@@ -1,0 +1,65 @@
+//go:build windows
+
+package container
+
+import (
+	"archive/tar"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/shibukawa/tct/internal/image"
+)
+
+// TestStaleWake runs testdata/wake: a wake-up left over from a signal must
+// not end a later sleep or futex wait. `sh -c '/bin/true; exec sleep 3'`
+// ended at once because of the SIGCHLD of /bin/true.
+func TestStaleWake(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "wake")
+	cmd := exec.Command("go", "build", "-o", exe, ".")
+	cmd.Dir = filepath.Join("..", "..", "testdata", "wake")
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cannot build test binary: %v\n%s", err, out)
+	}
+	bin, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := image.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := &image.Image{}
+	diff, _, err := store.AddLayer(func(w io.Writer) error {
+		tw := tar.NewWriter(w)
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "wake", Mode: 0o755, Size: int64(len(bin))}); err != nil {
+			return err
+		}
+		if _, err := tw.Write(bin); err != nil {
+			return err
+		}
+		return tw.Close()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	im.Config.RootFS.DiffIDs = []string{diff}
+
+	var out syncBuf
+	c, err := Create(store, testID(), Spec{Image: im, Cmd: []string{"/wake"}, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Remove()
+	defer c.Close()
+	if err := c.Start(); err != nil {
+		t.Skip("cannot start a container here:", err)
+	}
+	if code := c.Wait(); code != 0 || out.String() != "ok\n" {
+		t.Fatalf("exit code %d, output %q", code, out.String())
+	}
+}

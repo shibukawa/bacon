@@ -655,9 +655,13 @@ func (t *Thread) sysClockGettime(clock int, ts uint64) uint64 {
 	return errno(t.P.MM.CopyOut(ts, b[:]))
 }
 
-func (t *Thread) sleep(d time.Duration, rem uint64, absEnd time.Time) uint64 {
+func (t *Thread) sleep(d time.Duration, rem uint64) uint64 {
 	start := time.Now()
+	dl := deadlineFrom(d)
 	err := t.Block(nil, d)
+	for err == nil { // spurious wake
+		err = t.Block(nil, dl.remaining())
+	}
 	if err == EINTR {
 		if rem != 0 {
 			left := d - time.Since(start)
@@ -679,7 +683,7 @@ func (t *Thread) sysNanosleep(req, rem uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
-	return t.sleep(d, rem, time.Time{})
+	return t.sleep(d, rem)
 }
 
 func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
@@ -695,7 +699,7 @@ func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
 		}
 		rem = 0
 	}
-	return t.sleep(d, rem, time.Time{})
+	return t.sleep(d, rem)
 }
 
 func (t *Thread) sysSetitimer(which int, newv, oldv uint64) uint64 {

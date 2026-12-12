@@ -113,8 +113,14 @@ func (t *Thread) futexWait(addr uint64, val uint32, bitset uint32, timeout time.
 	ft.waiters = append(ft.waiters, w)
 	ft.mu.Unlock()
 
+	dl := deadlineFrom(timeout)
 	err = t.Block(w.ch, timeout)
 	ft.mu.Lock()
+	for err == nil && !w.woken { // spurious wake
+		ft.mu.Unlock()
+		err = t.Block(w.ch, dl.remaining())
+		ft.mu.Lock()
+	}
 	woken := w.woken
 	if !woken {
 		for i, o := range ft.waiters {
@@ -131,10 +137,7 @@ func (t *Thread) futexWait(addr uint64, val uint32, bitset uint32, timeout time.
 	if err == ETIMEDOUT {
 		return errno(ETIMEDOUT)
 	}
-	if err == EINTR {
-		return errno(ERESTARTSYS)
-	}
-	return 0
+	return errno(ERESTARTSYS)
 }
 
 func (t *Thread) sysFutex(uaddr uint64, op int, val uint32, utime, uaddr2 uint64, val3 uint32) uint64 {
