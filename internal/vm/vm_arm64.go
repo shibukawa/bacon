@@ -3,9 +3,9 @@
 package vm
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/shibukawa/tct/internal/arm64"
 	"github.com/shibukawa/tct/internal/whp"
@@ -17,7 +17,14 @@ const (
 	VectorsVA   = KernelVA
 	FlushVA     = KernelVA + 0x800 // tlbi + eret
 	El1StackTop = KernelVA + 0x2000
+
+	// Per-vCPU pages: one 4 KiB page each, scratch at the bottom (read by the
+	// host after a trap) and the EL1 stack growing down from the top.
+	perVCPUBase = 0xFFFF_FFFF_FFE0_0000
+	perVCPUSize = 0x1000
 )
+
+func perVCPUVA(i uint32) uint64 { return perVCPUBase + uint64(i)*perVCPUSize }
 
 // Machine is one partition: RAM, kernel stub, and a pool of vCPUs.
 type Machine struct {
@@ -26,9 +33,8 @@ type Machine struct {
 	ktabs *arm64.Tables
 	tcr   uint64
 
-	mu     sync.Mutex
-	freeVP []uint32
-	cond   *sync.Cond
+	vpPool
+	scratchPA []uint64 // per-vCPU scratch page physical address
 }
 
 func NewMachine(cfg Config) (*Machine, error) {
@@ -58,14 +64,12 @@ func NewMachine(cfg Config) (*Machine, error) {
 	mem.SetCommitHook(func(off, size uint64) error {
 		return part.MapGpa(host+uintptr(off), RAMBase+off, size, whp.MapRead|whp.MapWrite|whp.MapExecute)
 	})
+	mem.setWindowHooks(part.MapGpa, part.UnmapGpa, 1<<uint(whp.IPABits()))
 	m := &Machine{Part: part, Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(ipa))}
-	m.cond = sync.NewCond(&m.mu)
-	if err := m.buildKernel(); err != nil {
+	m.vpPool.init(cfg.VCPU)
+	if err := m.buildKernel(cfg.VCPU); err != nil {
 		m.Close()
 		return nil, err
-	}
-	for i := int(cfg.VCPU) - 1; i >= 0; i-- {
-		m.freeVP = append(m.freeVP, uint32(i))
 	}
 	return m, nil
 }
@@ -77,7 +81,7 @@ func (m *Machine) Close() {
 
 // buildKernel creates the TTBR1 tables with the vector/flush page and an
 // EL1 stack page.
-func (m *Machine) buildKernel() error {
+func (m *Machine) buildKernel(nvp uint32) error {
 	t, err := arm64.New(m.Mem, true)
 	if err != nil {
 		return err
@@ -108,58 +112,53 @@ func (m *Machine) buildKernel() error {
 	if err != nil {
 		return err
 	}
-	return t.Map(KernelVA+0x1000, stack, arm64.ProtKernel|arm64.ProtRead|arm64.ProtWrite, 0)
+	if err := t.Map(KernelVA+0x1000, stack, arm64.ProtKernel|arm64.ProtRead|arm64.ProtWrite, 0); err != nil {
+		return err
+	}
+	// Per-vCPU scratch + EL1 stack pages.
+	m.scratchPA = make([]uint64, nvp)
+	for i := uint32(0); i < nvp; i++ {
+		pa, err := m.Mem.AllocPage()
+		if err != nil {
+			return err
+		}
+		if err := t.Map(perVCPUVA(i), pa, arm64.ProtKernel|arm64.ProtRead|arm64.ProtWrite, 0); err != nil {
+			return err
+		}
+		m.scratchPA[i] = pa
+	}
+	return nil
 }
 
 // VCPU is one virtual processor bound to a guest thread.
 type VCPU struct {
-	m     *Machine
-	Index uint32
-	root  uint64
-	ctx   whp.ExitContext
+	m       *Machine
+	Index   uint32
+	root    uint64
+	ctx     whp.ExitContext
+	scratch []byte // host view of this vCPU's scratch page
 	// FlushGen is the address space TLB generation this vCPU has seen.
 	FlushGen uint64
+	parked   bool // holds no VP; the context is in saved
+	saved    Regs
 }
 
-// AcquireVCPU takes a VP from the pool (blocking) and initializes its
-// system registers for EL0 execution.
-func (m *Machine) AcquireVCPU() (*VCPU, error) {
-	m.mu.Lock()
-	for len(m.freeVP) == 0 {
-		m.cond.Wait()
-	}
-	idx := m.freeVP[len(m.freeVP)-1]
-	m.freeVP = m.freeVP[:len(m.freeVP)-1]
-	m.mu.Unlock()
-	v := &VCPU{m: m, Index: idx}
+// initMode loads the system registers for EL0 execution. It also (re)binds
+// the per-vCPU scratch page, because Unpark may move the vCPU to a new VP
+// index with its own scratch page.
+func (v *VCPU) initMode() error {
+	m := v.m
+	v.scratch = m.Mem.Page(m.scratchPA[v.Index])
 	// Secondary VPs start parked (waiting for PSCI CPU_ON); wake it.
 	var act [1]uint64
-	if err := m.Part.GetRegs(idx, []whp.Reg{whp.InternalActivityState}, act[:]); err == nil && act[0] != 0 {
-		if err := m.Part.SetRegs(idx, []whp.Reg{whp.InternalActivityState}, []uint64{0}); err != nil {
-			v.Release()
-			return nil, err
+	if err := m.Part.GetRegs(v.Index, []whp.Reg{whp.InternalActivityState}, act[:]); err == nil && act[0] != 0 {
+		if err := m.Part.SetRegs(v.Index, []whp.Reg{whp.InternalActivityState}, []uint64{0}); err != nil {
+			return err
 		}
 	}
-	err := m.Part.SetRegs(idx,
-		[]whp.Reg{whp.SctlrEl1, whp.TcrEl1, whp.MairEl1, whp.CpacrEl1, whp.Ttbr1El1, whp.VbarEl1, whp.SpEl1, whp.CntkctlEl1},
-		[]uint64{arm64.SCTLR, m.tcr, arm64.MAIR, arm64.CPACR, m.ktabs.Root, VectorsVA, El1StackTop, 0x3})
-	if err != nil {
-		v.Release()
-		return nil, err
-	}
-	return v, nil
-}
-
-func (m *Machine) ReleaseIndex(idx uint32) {
-	m.mu.Lock()
-	m.freeVP = append(m.freeVP, idx)
-	m.mu.Unlock()
-	m.cond.Signal()
-}
-
-// Release returns the VP to the pool.
-func (v *VCPU) Release() {
-	v.m.ReleaseIndex(v.Index)
+	return m.Part.SetRegs(v.Index,
+		[]whp.Reg{whp.SctlrEl1, whp.TcrEl1, whp.MairEl1, whp.CpacrEl1, whp.Ttbr1El1, whp.VbarEl1, whp.SpEl1, whp.TpidrEl1, whp.CntkctlEl1},
+		[]uint64{arm64.SCTLR, m.tcr, arm64.MAIR, arm64.CPACR, m.ktabs.Root, VectorsVA, perVCPUVA(v.Index) + perVCPUSize, perVCPUVA(v.Index), 0x3})
 }
 
 // SetRoot switches the address space (TTBR0_EL1 value from mm).
@@ -269,13 +268,22 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 		}
 		switch v.ctx.Reason() {
 		case whp.ExitHypercall:
-			var vals [4]uint64
-			if err := v.m.Part.GetRegs(v.Index, excNames, vals[:]); err != nil {
-				return err
+			vector := v.ctx.HvcImm()
+			if vector != arm64.VecLowerA64Sync {
+				// An exception from inside the EL1 stub itself: unexpected.
+				var vals [4]uint64
+				v.m.Part.GetRegs(v.Index, excNames, vals[:])
+				return fmt.Errorf("vcpu %d: exception in EL1 stub (vector %d, esr=%#x elr=%#x far=%#x)", v.Index, vector, vals[0], vals[2], vals[1])
 			}
-			a := archTrap{esr: vals[0], far: vals[1], elr: vals[2], spsr: vals[3], x0: v.ctx.HvcX(0), vector: v.ctx.HvcImm()}
-			if a.vector != arm64.VecLowerA64Sync {
-				return fmt.Errorf("vcpu %d: exception in EL1 stub (vector %d, esr=%#x elr=%#x far=%#x)", v.Index, a.vector, a.esr, a.elr, a.far)
+			// The fast sync stub wrote the trap cause to the scratch page.
+			le := binary.LittleEndian
+			a := archTrap{
+				esr:    le.Uint64(v.scratch[arm64.ScratchESR:]),
+				elr:    le.Uint64(v.scratch[arm64.ScratchELR:]),
+				spsr:   le.Uint64(v.scratch[arm64.ScratchSPSR:]),
+				far:    le.Uint64(v.scratch[arm64.ScratchFAR:]),
+				x0:     v.ctx.HvcX(0),
+				vector: vector,
 			}
 			if v.emulate(&a) {
 				// Handled transparently: resume after the instruction.
@@ -397,6 +405,10 @@ func (v *VCPU) ResumeAt(pc, pstate uint64) error {
 		[]uint64{pc, pstate, pc, pstate})
 }
 
+// FinishSyscall moves a context read during system call t past the SVC
+// instruction. ELR already points behind it, so there is nothing to do.
+func (r *Regs) FinishSyscall(t *Trap) {}
+
 // ReturnSyscall completes a system call trap with result ret.
 func (v *VCPU) ReturnSyscall(t *Trap, ret uint64) error {
 	a := &t.arch
@@ -429,5 +441,3 @@ func (v *VCPU) DebugState() string {
 	v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Pc, whp.Pstate, whp.ElrEl1, whp.EsrEl1, whp.SpEl0}, vals)
 	return fmt.Sprintf("pc=%#x pstate=%#x elr=%#x esr=%#x sp0=%#x", vals[0], vals[1], vals[2], vals[3], vals[4])
 }
-
-func (v *VCPU) Cancel() error { return v.m.Part.Cancel(v.Index) }

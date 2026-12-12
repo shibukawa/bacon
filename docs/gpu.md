@@ -1,0 +1,87 @@
+# GPU support (prototype)
+
+`tct run --gpus all IMAGE ...` lets CUDA programs use the host GPU. Nothing has to be installed in
+the image: as with WSL2, the Linux user-mode libraries come from the Windows driver.
+
+## How it works
+
+```
+CUDA program -> libcuda.so (WSL build) -> ioctl(/dev/dxg) -> tct -> D3DKMT* (gdi32.dll) -> GPU driver
+```
+
+- `/dev/dxg` (`internal/kernel/dxg.go`) is the interface WSL2 exposes. Its ioctls mirror the D3DKMT
+  functions and use the same structure layouts. tct copies the structures, translates the pointers
+  and calls the function. The private driver data inside is passed on untouched, so nothing here is
+  specific to one GPU vendor.
+- Memory shared with the driver is mapped into the guest as a *window*: host pages given guest
+  physical addresses above RAM (`internal/vm/window.go`). This covers fences, which CUDA polls.
+- When an allocation uses the program's own memory, the driver needs it contiguous in the host
+  process. tct moves that mapping into a contiguous host buffer and maps the buffer in its place.
+- Mounted read-only: the files of `System32\lxss\lib` and `Program Files\WSL\lib` (libdxcore) together
+  at `/usr/lib/wsl/lib`, and the driver store at `/usr/lib/wsl/drivers`, as in WSL2. The paths matter:
+  Intel's runtime opens `/usr/lib/wsl/lib/libdxcore.so` by that name.
+- Only hardware adapters are listed, from any vendor.
+
+## Results
+
+RTX 2060 Max-Q, driver 512.78 (CUDA 11.6), Windows 11 build 26300, x86-64. Results of every copy and
+kernel were verified.
+
+| `cuda_bench.py` | WSL2 | tct |
+|---|---|---|
+| create context | 206 ms | 156 ms |
+| pageable copy, up / down | 3.2 / 3.6 GB/s | 2.5 / 2.5 GB/s |
+| pinned copy, up / down | 6.6 / 6.5 GB/s | 6.2 / 6.8 GB/s |
+| compute kernel | 117 ms | 116 ms |
+| launch + sync | 32 us | 45 us |
+
+One run each. Also passed: `nvidia-smi`, 20 runs in a row, three processes in one container, three
+containers at once. PyTorch 1.13.1+cu116 from pip, in `python:3.10-slim`, trains a small network
+(300 steps in 7.4 s, loss 2.29 to 0.008) and its matrix product matches the CPU. GPU memory returned to 0 MiB after tct was killed.
+
+## Limits
+
+- The guest CPU has no AVX (SSE4.2 at most). PyTorch runs, but its CPU side is slower, and other
+  libraries may require AVX.
+- All processes of a container share one GPU address space, because the driver sees a single Windows
+  process (tct). Isolation between them, and forking after CUDA is initialised, need a helper process
+  per guest process.
+- A write by another thread while its memory is being moved to a contiguous buffer can be lost.
+- The end of an allocation that uses program memory is unknown to tct, so the whole rest of the
+  mapping is moved.
+- `--gpus all` is the only form, and the Docker API does not support it yet.
+- Not implemented: sync files, native fences, sharing with the host, process enumeration and the
+  feature query. They are reported as unsupported.
+- Opening shared resources (not fences) and most of the rarely used calls are untested.
+- CUDA itself only runs on NVIDIA GPUs. ROCm and Intel's runtimes are untested; see below.
+- `--gpus` gives the container direct access to the GPU driver. Use it for trusted images only.
+
+## AMD
+
+On the integrated GPU of a Ryzen 9 4900HS (1002:1636, Renoir, gfx90c) `dxg_generic.py` passes in tct
+and WSL2: device, queue, fences, blocking wait, and program memory mapped for the GPU. It uses no
+vendor library, so it shows that tct reaches AMD's driver, not that programs can compute on it.
+
+ROCm was not tried there, because AMD does not support that GPU under WSL: `librocdxg` only knows
+gfx11 and newer, the GPU is not in AMD's WSL support matrix, and the installed 2021 driver has no
+Linux libraries. Testing ROCm needs an RDNA3 or newer GPU (RX 7000/9000, recent Ryzen).
+
+## Intel
+
+No Intel GPU was available. What was checked instead:
+
+- Intel's runtime (`intel-opencl-icd` in `ubuntu:24.04`) starts in tct, loads libdxcore and queries
+  the adapters through `/dev/dxg`. It then stops, as neither GPU is Intel's.
+- The D3DKMT functions in its source were compared with tct's ioctls. Native fences are the known
+  gap: the libdxcore installed here does not export them, but newer GPUs and drivers may want them.
+- The driver store path, which it needs to find `libwsl_compute_helper.so` in the Windows driver, is
+  the same in tct and WSL2 for both GPUs here.
+
+To test on an Intel GPU with a current driver: run `dxg_generic.py`, then
+`tct run --rm --gpus all ubuntu:24.04 sh -c "apt-get update; apt-get install -y intel-opencl-icd clinfo; clinfo -l"`.
+Recent GPUs need a newer runtime than Ubuntu 24.04 ships.
+
+## Tests
+
+`testdata/gpu`: `dxg_generic.py` (any vendor), `cuda_basic.py`, `cuda_bench.py`, `torch_train.py`. `dxgtrace.c` is an `LD_PRELOAD`
+logger that records the ioctls under WSL2 for comparison; `TCT_TRACE_DXG=1` prints tct's.

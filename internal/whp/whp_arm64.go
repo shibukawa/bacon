@@ -52,6 +52,7 @@ const (
 	MairEl1               Reg = 0x0004000B
 	VbarEl1               Reg = 0x0004000C
 	TpidrroEl0            Reg = 0x00040010
+	TpidrEl1              Reg = 0x0004000E
 	TpidrEl0              Reg = 0x00040011
 	Fpcr                  Reg = 0x00040012
 	Fpsr                  Reg = 0x00040013

@@ -17,7 +17,12 @@ import (
 	"github.com/shibukawa/tct/internal/vm"
 )
 
-type inodeReader struct{ d vfs.Data }
+type inodeReader struct {
+	d  vfs.Data
+	id uint64
+}
+
+func (r inodeReader) CacheID() uint64 { return r.id }
 
 func (r inodeReader) ReadAt(p []byte, off int64) (int, error) {
 	n, err := r.d.ReadAt(p, off)
@@ -123,9 +128,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		if err != nil {
 			return nil, err
 		}
-		return inodeReader{n.Data}, nil
+		return inodeReader{d: n.Data, id: n.Ino}, nil
 	}
-	img, err := loader.Load(as, inodeReader{ino.Data}, open)
+	img, err := loader.Load(as, inodeReader{d: ino.Data, id: ino.Ino}, open)
 	if err != nil {
 		if err == loader.ErrNotELF {
 			return fail(ENOEXEC)
@@ -351,6 +356,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	if err := t.vcpu.GetRegs(&regs); err != nil {
 		return errno(EIO)
 	}
+	regs.FinishSyscall(&t.exc)
 	regs.SetRet(0)
 	if a.stack != 0 {
 		regs.SetSp(a.stack)
@@ -454,7 +460,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	k.running.Add(1)
 	go nt.run()
 	if vforkDone != nil {
-		<-vforkDone
+		t.blockOn(vforkDone)
 	}
 	return uint64(tid)
 }

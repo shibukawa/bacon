@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -88,12 +89,14 @@ func cmdRun(args []string) int {
 	tty := fs.Bool("t", false, "allocate a pseudo-TTY")
 	it := fs.Bool("it", false, "-i -t")
 	rm := fs.Bool("rm", false, "remove the container when it exits")
+	memfs := fs.Bool("memfs", false, "keep the writable layer in memory; discard all changes on exit")
 	strace := fs.Bool("strace", false, "trace system calls")
 	workdir := fs.String("w", "", "working directory")
 	user := fs.String("u", "", "user[:group]")
 	hostname := fs.String("h", "", "hostname")
 	entry := fs.String("entrypoint", "\x00", "override the entrypoint")
 	mem := fs.Int("m", 2048, "memory in MB")
+	gpus := fs.String("gpus", "", "expose the host GPUs: all (experimental)")
 	var envs, vols, hosts, ports multiFlag
 	fs.Var(&ports, "p", "publish HOSTPORT:CONTAINERPORT (binds 127.0.0.1)")
 	fs.Var(&envs, "e", "set environment variable")
@@ -120,6 +123,7 @@ func cmdRun(args []string) int {
 	spec := container.Spec{
 		Image: im, Cmd: fs.Args()[1:], Env: envs, WorkingDir: *workdir, User: *user,
 		Hostname: *hostname, TTY: *tty, ExtraHosts: hosts, RAM: uint64(*mem) << 20,
+		MemFS:  *memfs,
 		Stdout: os.Stdout, Stderr: os.Stderr,
 	}
 	if *entry != "\x00" {
@@ -152,6 +156,13 @@ func cmdRun(args []string) int {
 			return 125
 		}
 		spec.Binds = append(spec.Binds, b)
+	}
+	if *gpus != "" {
+		if *gpus != "all" {
+			fmt.Fprintln(os.Stderr, "tct: --gpus supports only \"all\"")
+			return 125
+		}
+		addGPU(&spec)
 	}
 	if *strace {
 		spec.Trace = os.Stderr
@@ -218,6 +229,11 @@ func cmdRun(args []string) int {
 	if restore != nil {
 		restore()
 	}
+	if os.Getenv("TCT_DEBUG") != "" && c.M != nil {
+		uniq, saved := c.M.Mem.ImageStats()
+		fmt.Fprintf(os.Stderr, "tct: image page cache: %d unique pages, %d copies avoided (%.1f MiB saved)\n",
+			uniq, saved, float64(saved)*4096/(1<<20))
+	}
 	return code
 }
 
@@ -236,4 +252,25 @@ func parseVolume(v string) (container.Bind, error) {
 	}
 	b.Host, b.Guest = v[:i], v[i+1:]
 	return b, nil
+}
+
+// addGPU exposes /dev/dxg and mounts the Linux GPU libraries that come with
+// the Windows drivers at the paths WSL2 uses, where they expect each other.
+func addGPU(spec *container.Spec) {
+	spec.GPU = true
+	const lib = "/usr/lib/wsl/lib"
+	sys := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	// Two Windows directories make up WSL2's library directory: drivers fill
+	// the first, WSL itself provides libdxcore. The path is fixed, Intel's
+	// runtime opens libdxcore there by its full name.
+	for _, dir := range []string{filepath.Join(sys, `lxss\lib`), filepath.Join(os.Getenv("ProgramFiles"), `WSL\lib`)} {
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			if !e.IsDir() {
+				spec.Binds = append(spec.Binds, container.Bind{Host: filepath.Join(dir, e.Name()), Guest: lib + "/" + e.Name(), ReadOnly: true})
+			}
+		}
+	}
+	spec.Binds = append(spec.Binds, container.Bind{Host: filepath.Join(sys, `DriverStore\FileRepository`), Guest: "/usr/lib/wsl/drivers", ReadOnly: true})
+	spec.Env = append([]string{"LD_LIBRARY_PATH=" + lib}, spec.Env...)
 }

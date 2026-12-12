@@ -41,7 +41,9 @@ type Spec struct {
 	ExtraHosts    []string
 	Trace         io.Writer
 	RAM           uint64
+	GPU           bool              // expose the host GPUs through /dev/dxg
 	Publish       map[uint16]string // container TCP port -> host listen address
+	MemFS         bool              // keep the writable layer in memory; discard on stop
 
 	Stdin      io.Reader
 	Stdout     io.Writer
@@ -64,9 +66,15 @@ type Container struct {
 // Create builds the root file system from the image layers.
 func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 	dir := filepath.Join(store.Root, "containers", id)
-	upper := filepath.Join(dir, "upper")
-	if err := os.MkdirAll(upper, 0o755); err != nil {
-		return nil, err
+	// MemFS keeps the writable layer in host memory (vfs.MemData) instead of a
+	// host directory, so file and copy-up writes never touch disk and vanish
+	// when the container stops. Good for throwaway test runs (databases, etc.).
+	upper := ""
+	if !spec.MemFS {
+		upper = filepath.Join(dir, "upper")
+		if err := os.MkdirAll(upper, 0o755); err != nil {
+			return nil, err
+		}
 	}
 	c := &Container{ID: id, Spec: spec, Dir: dir}
 	root := vfs.NewDir(vfs.NewFS(upper), 0o755)
@@ -89,7 +97,11 @@ func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 // boot creates the VM and kernel on the container's root.
 func (c *Container) boot() error {
 	spec := &c.Spec
-	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: defaultVCPUs()})
+	vcpus := defaultVCPUs()
+	if n, err := strconv.Atoi(os.Getenv("TCT_VCPUS")); err == nil && n > 0 {
+		vcpus = uint32(n) // for testing: few VPs force threads to share them
+	}
+	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus})
 	if err != nil {
 		return err
 	}
@@ -101,11 +113,13 @@ func (c *Container) boot() error {
 	}
 	c.K = k
 	k.Trace = spec.Trace
+	k.TraceFaults = os.Getenv("TCT_TRACE_FAULTS") != ""
 	if spec.Hostname != "" {
 		k.Hostname = spec.Hostname
 	} else {
 		k.Hostname = c.ID[:12]
 	}
+	k.GPU = spec.GPU
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
 		k.NetConfig().Publish[port] = addr
@@ -165,6 +179,7 @@ func (c *Container) bind(b Bind) error {
 		}
 		return c.bindFile(b)
 	}
+	src.FS.ReadOnly = b.ReadOnly
 	mp, err := c.mkdirAll(b.Guest)
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
@@ -183,6 +198,7 @@ func (c *Container) bindFile(b Bind) error {
 	if err != nil {
 		return err
 	}
+	parent.FS.ReadOnly = b.ReadOnly
 	n := parent.Child(filepath.Base(b.Host))
 	if n == nil {
 		return fmt.Errorf("bind %s: not found", b.Host)

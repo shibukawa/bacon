@@ -11,8 +11,8 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 - **ARM64**: guest code runs at EL0; EL1 only holds an exception vector table whose entries
   execute `hvc`.
 - **x86-64**: guest code runs at CPL 3 with no ring-0 code at all. EFER.SCE is cleared so
-  `syscall` raises `#UD`, and all exception vectors exit to the host. *Not yet tested on real
-  hardware; see [docs/x64-testing.md](docs/x64-testing.md).*
+  `syscall` raises `#UD`, and all exception vectors exit to the host. Tested on one AMD Zen 2
+  machine so far; see [docs/x64-testing.md](docs/x64-testing.md).
 
 ## Requirements
 

@@ -98,6 +98,16 @@ func TestX64Syscalls(t *testing.T) {
 					t.Fatal(err)
 				}
 				out += string(b)
+				// A clone child starts from this context: it must continue
+				// behind the SYSCALL, not execute it again.
+				var child vm.Regs
+				if err := v.GetRegs(&child); err != nil {
+					t.Fatal(err)
+				}
+				child.FinishSyscall(&tr)
+				if child.RIP != tr.PC+2 || child.GPR[vm.RCX] != child.RIP {
+					t.Fatalf("child rip=%#x rcx=%#x, want %#x", child.RIP, child.GPR[vm.RCX], tr.PC+2)
+				}
 				if err := v.ReturnSyscall(&tr, uint64(len(b))); err != nil {
 					t.Fatal(err)
 				}

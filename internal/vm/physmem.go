@@ -45,10 +45,17 @@ type PhysMem struct {
 	ref       []uint32
 	committed uint64 // bytes of the region committed so far (chunk-aligned)
 
+	imgMu    sync.Mutex
+	imgCache map[imgKey]uint64 // (file id, offset) -> shared read-only page
+	imgHits  uint64            // reuses of a cached page (pages saved)
+
 	// onCommit maps a freshly committed [off, off+size) host range into the
 	// partition's guest physical address space. Guest RAM must be mapped
 	// chunk by chunk because WHvMapGpaRange locks the host pages.
 	onCommit func(off, size uint64) error
+
+	// Windows expose host memory that is not guest RAM; see window.go.
+	windows winTable
 }
 
 func NewPhysMem(base, size uint64) (*PhysMem, error) {
@@ -103,6 +110,9 @@ func (m *PhysMem) Close() {
 
 // Bytes returns a host slice for guest physical [pa, pa+n).
 func (m *PhysMem) Bytes(pa uint64, n int) []byte {
+	if w := m.window(pa); w != nil {
+		return w.bytes(pa, n)
+	}
 	off := pa - m.Base
 	if pa < m.Base || off+uint64(n) > m.Size {
 		panic(fmt.Sprintf("vm: PA %#x+%d out of range", pa, n))
@@ -141,6 +151,10 @@ func (m *PhysMem) AllocPage() (uint64, error) {
 
 // Ref increments the page reference count (for COW sharing).
 func (m *PhysMem) Ref(pa uint64) {
+	if w := m.window(pa); w != nil {
+		w.live.Add(1)
+		return
+	}
 	m.mu.Lock()
 	m.ref[(pa-m.Base)>>arm64.PageShift]++
 	m.mu.Unlock()
@@ -148,6 +162,9 @@ func (m *PhysMem) Ref(pa uint64) {
 
 // RefCount returns the current reference count.
 func (m *PhysMem) RefCount(pa uint64) uint32 {
+	if w := m.window(pa); w != nil {
+		return uint32(w.live.Load())
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.ref[(pa-m.Base)>>arm64.PageShift]
@@ -155,6 +172,10 @@ func (m *PhysMem) RefCount(pa uint64) uint32 {
 
 // FreePage drops one reference and frees the page when it reaches zero.
 func (m *PhysMem) FreePage(pa uint64) {
+	if w := m.window(pa); w != nil {
+		m.PutWindow(w)
+		return
+	}
 	pfn := uint32((pa - m.Base) >> arm64.PageShift)
 	m.mu.Lock()
 	if m.ref[pfn] == 0 {
@@ -173,4 +194,51 @@ func (m *PhysMem) Used() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return int(m.next) - len(m.free)
+}
+
+type imgKey struct{ id, off uint64 }
+
+// ImageGet returns a read-only physical page holding the content for
+// (id, off), loading it with load on first use. All mappings of the same
+// read-only file page across processes in this container share it (copy on
+// write via the normal refcount path). The cache keeps one reference so the
+// page survives after every mapping unmaps; the returned page carries an
+// additional reference for the caller's mapping.
+func (m *PhysMem) ImageGet(id, off uint64, load func([]byte)) (uint64, error) {
+	k := imgKey{id, off}
+	m.imgMu.Lock()
+	if m.imgCache == nil {
+		m.imgCache = map[imgKey]uint64{}
+	}
+	if pa, ok := m.imgCache[k]; ok {
+		m.imgHits++
+		m.imgMu.Unlock()
+		m.Ref(pa)
+		return pa, nil
+	}
+	m.imgMu.Unlock()
+	pa, err := m.AllocPage() // ref = 1: held by the cache
+	if err != nil {
+		return 0, err
+	}
+	load(m.Page(pa))
+	m.imgMu.Lock()
+	if existing, ok := m.imgCache[k]; ok { // lost a race; reuse the winner
+		m.imgMu.Unlock()
+		m.FreePage(pa)
+		m.Ref(existing)
+		return existing, nil
+	}
+	m.imgCache[k] = pa
+	m.imgMu.Unlock()
+	m.Ref(pa) // ref = 2: the caller's mapping
+	return pa, nil
+}
+
+// ImageStats returns the number of unique shared image pages and how many
+// page copies were avoided by reuse.
+func (m *PhysMem) ImageStats() (unique, saved int) {
+	m.imgMu.Lock()
+	defer m.imgMu.Unlock()
+	return len(m.imgCache), int(m.imgHits)
 }

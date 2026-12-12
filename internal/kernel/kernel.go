@@ -28,6 +28,7 @@ type Kernel struct {
 	Hostname    string
 	Trace       io.Writer // strace-like output when non-nil
 	TraceFaults bool
+	GPU         bool // provide /dev/dxg; set before SetupMounts
 	Boot        time.Time
 
 	mu      sync.Mutex
@@ -200,6 +201,7 @@ type Thread struct {
 	// wake is signalled when a signal arrives so blocking syscalls return.
 	wake    chan struct{}
 	inGuest atomic.Bool
+	exits   atomic.Uint64 // times the thread left the guest (see kickOthers)
 	exited  atomic.Bool
 
 	start   vm.Regs
@@ -368,6 +370,17 @@ func (t *Thread) run() {
 			t.exitThread(0)
 			return
 		}
+		if t.P.k.M.Starving() {
+			// More runnable threads than VPs: let another one run.
+			if err := v.Park(); err != nil {
+				t.fatal(err)
+				return
+			}
+			if err := v.Unpark(); err != nil {
+				t.fatal(err)
+				return
+			}
+		}
 		as := t.P.MM
 		if err := v.SetRoot(as.TTBR0()); err != nil {
 			t.fatal(err)
@@ -392,6 +405,7 @@ func (t *Thread) run() {
 		before := time.Now()
 		err := v.Run(flush, &t.exc)
 		t.P.cpuNs.Add(int64(time.Since(before)))
+		t.exits.Add(1)
 		t.inGuest.Store(false)
 		flush = false
 		if errors.Is(err, vm.ErrCanceled) {
@@ -463,26 +477,34 @@ func (t *Thread) handleException() bool {
 		switch r {
 		case mm.FaultHandled:
 		case mm.FaultAccess:
-			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 2, Addr: e.Addr})
+			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 2, Addr: e.Addr, Sync: true})
 		case mm.FaultOOM:
 			t.forceSignal(SigInfo{Signo: SIGKILL})
 		default:
-			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 1, Addr: e.Addr})
+			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: trapCode(e, 1), Addr: e.Addr, Sync: true})
 		}
 		return t.resume()
 	case vm.TrapAlignment:
-		t.forceSignal(SigInfo{Signo: SIGBUS, Code: 1, Addr: e.Addr})
+		t.forceSignal(SigInfo{Signo: SIGBUS, Code: 1, Addr: e.Addr, Sync: true})
 	case vm.TrapBreakpoint:
-		t.forceSignal(SigInfo{Signo: SIGTRAP, Code: 1, Addr: e.Addr})
+		t.forceSignal(SigInfo{Signo: SIGTRAP, Code: trapCode(e, 1), Addr: e.Addr, Sync: true})
 	case vm.TrapFPE:
-		t.forceSignal(SigInfo{Signo: SIGFPE, Addr: e.Addr})
+		t.forceSignal(SigInfo{Signo: SIGFPE, Code: trapCode(e, 0), Addr: e.Addr, Sync: true})
 	default:
 		if t.P.k.Trace != nil {
 			fmt.Fprintf(t.P.k.Trace, "[%d] exception kind=%d pc=%#x %s\n", t.TID, e.Kind, e.PC, e.Info)
 		}
-		t.forceSignal(SigInfo{Signo: SIGILL, Code: 1, Addr: e.Addr})
+		t.forceSignal(SigInfo{Signo: SIGILL, Code: 1, Addr: e.Addr, Sync: true})
 	}
 	return t.resume()
+}
+
+// trapCode is the trap's si_code, or def if the architecture set none.
+func trapCode(e *vm.Trap, def int32) int32 {
+	if e.Code != 0 {
+		return e.Code
+	}
+	return def
 }
 
 // resume returns to user mode at the trapping instruction (signal
@@ -680,16 +702,50 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 		defer tm.Stop()
 		tc = tm.C
 	}
+	want := t.P.k.M.VPWanted()
+	for {
+		select {
+		case <-ch:
+			return t.unpark(nil)
+		case <-t.wake:
+			if t.Interrupted() {
+				return t.unpark(EINTR)
+			}
+			return t.unpark(nil)
+		case <-tc:
+			return t.unpark(ETIMEDOUT)
+		case <-want:
+			// Another thread needs a VP; ours is idle.
+			want = nil
+			if err := t.vcpu.Park(); err != nil {
+				t.fatal(err)
+				return EINTR
+			}
+		}
+	}
+}
+
+// unpark gets the thread a VP again after Block gave it up, and returns err.
+func (t *Thread) unpark(err error) error {
+	if e := t.vcpu.Unpark(); e != nil {
+		t.fatal(e)
+		return EINTR
+	}
+	return err
+}
+
+// blockOn waits for ch without being interruptible (vfork), lending the VP
+// to other threads meanwhile: the awaited child may need it.
+func (t *Thread) blockOn(ch <-chan struct{}) {
 	select {
 	case <-ch:
-		return nil
-	case <-t.wake:
-		if t.Interrupted() {
-			return EINTR
+	case <-t.P.k.M.VPWanted():
+		if err := t.vcpu.Park(); err != nil {
+			t.fatal(err)
+			return
 		}
-		return nil
-	case <-tc:
-		return ETIMEDOUT
+		<-ch
+		t.unpark(nil)
 	}
 }
 
@@ -717,17 +773,29 @@ const NL = "\n"
 func (p *Process) kickOthers(self *Thread, as *mm.AddressSpace) {
 	k := p.k
 	k.mu.Lock()
-	var ts []*Thread
+	type target struct {
+		t     *Thread
+		exits uint64
+	}
+	var ts []target
 	for _, t := range k.threads {
-		if t != self && t.P.MM == as && t.inGuest.Load() {
-			ts = append(ts, t)
+		if t == self || t.P.MM != as {
+			continue
+		}
+		// Sample exits first: if it is stale, the thread has left since.
+		if n := t.exits.Load(); t.inGuest.Load() {
+			ts = append(ts, target{t, n})
 		}
 	}
 	k.mu.Unlock()
-	// Wait until each one has really left the guest; cancel is retried
+	// Wait until each one has really left the guest once; cancel is retried
 	// because a cancel issued just before WHvRunVirtualProcessor may be lost.
-	for _, t := range ts {
-		for i := 0; t.inGuest.Load(); i++ {
+	// Having left once is enough: the caller bumped TLBGen already, so the
+	// thread flushes before it re-enters. Waiting for inGuest alone would
+	// starve, since a spinning thread re-enters faster than we can sample.
+	for _, w := range ts {
+		t := w.t
+		for i := 0; t.inGuest.Load() && t.exits.Load() == w.exits; i++ {
 			if t.vcpu != nil {
 				t.vcpu.Cancel()
 			}

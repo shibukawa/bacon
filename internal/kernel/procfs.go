@@ -363,6 +363,9 @@ func (k *Kernel) SetupMounts() {
 	chr("urandom", 1, 9, 0o666)
 	chr("tty", 5, 0, 0o666)
 	chr("console", 5, 1, 0o620)
+	if k.GPU {
+		chr("dxg", 10, dxgMinor, 0o666)
+	}
 	link := func(name, target string) {
 		n := vfs.NewInode(dev.FS, S_IFLNK|0o777)
 		n.Target = target
@@ -443,7 +446,7 @@ func (k *Kernel) sharedObjectFor(f *File) *mm.SharedObject {
 	}
 	o, ok := k.sharedObjs[f.Inode]
 	if !ok {
-		o = mm.NewSharedObject(k.M.Mem, inodeReader{f.Inode.Data})
+		o = mm.NewSharedObject(k.M.Mem, inodeReader{d: f.Inode.Data, id: f.Inode.Ino})
 		k.sharedObjs[f.Inode] = o
 	}
 	if f.Writable() && !o.HasWriter() {

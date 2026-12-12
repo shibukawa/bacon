@@ -258,6 +258,17 @@ type epollItem struct {
 	disabled bool
 	lastRev  uint32 // for edge-triggered emulation
 	ch       chan struct{}
+	done     chan struct{} // closed when the item is removed
+}
+
+// remove detaches an item that was deleted from its epoll. Called with the
+// epoll's mu held.
+func (it *epollItem) remove() {
+	it.disabled = true
+	if q := it.f.Ops.Queue(); q != nil {
+		q.Unsubscribe(it.ch)
+	}
+	close(it.done)
 }
 
 type epollFile struct {
@@ -282,13 +293,21 @@ func (e *epollFile) Release() {
 	defer e.mu.Unlock()
 	for f, m := range e.items {
 		for _, it := range m {
-			if q := f.Ops.Queue(); q != nil {
-				q.Unsubscribe(it.ch)
-			}
+			it.remove()
 		}
-		f.DecRef()
+		f.removeWatcher(e)
 	}
 	e.items = nil
+}
+
+// forget drops a file whose last reference is gone.
+func (e *epollFile) forget(f *File) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, it := range e.items[f] {
+		it.remove()
+	}
+	delete(e.items, f)
 }
 
 // collect returns up to max ready events.
@@ -375,12 +394,12 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
+	// Dropped after e.mu is released: the last reference calls e.forget.
+	defer f.DecRef()
 	if f == ef {
-		f.DecRef()
 		return errno(EINVAL)
 	}
 	if _, ok := f.Ops.(*regFile); ok {
-		f.DecRef()
 		return errno(EPERM)
 	}
 	var events uint32
@@ -388,7 +407,6 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 	if op != EPOLL_CTL_DEL {
 		var b [epollEventSize]byte
 		if err := t.P.MM.CopyIn(evAddr, b[:]); err != nil {
-			f.DecRef()
 			return errno(EFAULT)
 		}
 		events = binary.LittleEndian.Uint32(b[0:])
@@ -401,16 +419,15 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 	switch op {
 	case EPOLL_CTL_ADD:
 		if it != nil {
-			f.DecRef()
 			return errno(EEXIST)
 		}
 		if m == nil {
 			m = map[int]*epollItem{}
 			e.items[f] = m
-		} else {
-			f.DecRef() // already holding a ref for this file
+			f.addWatcher(e)
 		}
-		it = &epollItem{f: f, fd: fd, events: events, data: data, ch: make(chan struct{}, 1)}
+		it = &epollItem{f: f, fd: fd, events: events, data: data,
+			ch: make(chan struct{}, 1), done: make(chan struct{})}
 		m[fd] = it
 		if q := f.Ops.Queue(); q != nil {
 			q.Subscribe(it.ch)
@@ -419,25 +436,20 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 		go e.forward(it)
 		e.q.Notify()
 	case EPOLL_CTL_MOD:
-		f.DecRef()
 		if it == nil {
 			return errno(ENOENT)
 		}
 		it.events, it.data, it.disabled, it.lastRev = events, data, false, 0
 		e.q.Notify()
 	case EPOLL_CTL_DEL:
-		f.DecRef()
 		if it == nil {
 			return errno(ENOENT)
 		}
 		delete(m, fd)
-		if q := f.Ops.Queue(); q != nil {
-			q.Unsubscribe(it.ch)
-		}
-		it.disabled = true
+		it.remove()
 		if len(m) == 0 {
 			delete(e.items, f)
-			f.DecRef()
+			f.removeWatcher(e)
 		}
 	default:
 		return errno(EINVAL)
@@ -455,12 +467,11 @@ func (e *epollFile) forward(it *epollItem) {
 	}
 	q.Subscribe(relay)
 	defer q.Unsubscribe(relay)
-	for range relay {
-		e.mu.Lock()
-		alive := e.items != nil && e.items[it.f] != nil && e.items[it.f][it.fd] == it
-		e.mu.Unlock()
-		if !alive {
+	for {
+		select {
+		case <-it.done:
 			return
+		case <-relay:
 		}
 		select {
 		case it.ch <- struct{}{}:
