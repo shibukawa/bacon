@@ -230,8 +230,12 @@ func imageSummary(im *image.Image) map[string]any {
 	}
 	digests := []string{}
 	for _, n := range im.Names {
+		if im.Digest == "" {
+			break
+		}
 		ref := image.ParseRef(n)
-		digests = append(digests, image.ShortName(ref.Registry+"/"+ref.Repo)+"@"+im.Digest)
+		ref.Tag, ref.Digest = "", im.Digest
+		digests = append(digests, image.ShortName(ref.String()))
 		break
 	}
 	created := im.Created.Unix()
@@ -251,8 +255,20 @@ func (s *Server) imagesList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	var filters map[string]any
+	if f := r.URL.Query().Get("filters"); f != "" {
+		json.Unmarshal([]byte(f), &filters)
+	}
+	refs := filterValues(filters["reference"])
+	dangling := filterValues(filters["dangling"])
 	out := []map[string]any{}
 	for _, im := range ims {
+		if len(dangling) > 0 && (dangling[0] == "true" || dangling[0] == "1") != (len(im.Names) == 0) {
+			continue
+		}
+		if len(refs) > 0 && !matchesReference(im, refs) {
+			continue
+		}
 		out = append(out, imageSummary(im))
 	}
 	writeJSON(w, 200, out)
@@ -287,13 +303,13 @@ func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	r0 := image.ParseRef(ref)
 	send(map[string]string{"status": "Pulling from " + r0.Repo, "id": r0.Tag})
-	im, err := s.D.Store.Pull(ref, func(id, status string, cur, total int64) {
+	im, err := s.D.Store.PullWith(r.Context(), ref, image.PullOptions{Creds: registryAuth(r), Progress: func(id, status string, cur, total int64) {
 		m := map[string]any{"status": status, "id": id}
 		if status == "Downloading" {
 			m["progressDetail"] = map[string]int64{"current": cur, "total": total}
 		}
 		send(m)
-	})
+	}})
 	if err != nil {
 		send(map[string]any{"errorDetail": map[string]string{"message": err.Error()}, "error": err.Error()})
 		return
@@ -327,7 +343,15 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasSuffix(name, "/history") {
-		writeJSON(w, 200, []any{})
+		s.imageHistory(w, strings.TrimSuffix(name, "/history"))
+		return
+	}
+	if name == "get" {
+		s.imagesSave(w, r.URL.Query()["names"])
+		return
+	}
+	if strings.HasSuffix(name, "/get") {
+		s.imagesSave(w, []string{strings.TrimSuffix(name, "/get")})
 		return
 	}
 	writeErr(w, notFound("unknown image endpoint"))
@@ -358,7 +382,7 @@ func (s *Server) imageDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(out) > 0 && len(keep) > 0 {
 		im.Names = keep
-		s.D.Store.Save(im)
+		s.D.Store.SetNames(im)
 	} else {
 		s.D.Store.Remove(im.ID)
 		out = append(out, map[string]string{"Deleted": im.ID})
@@ -368,23 +392,18 @@ func (s *Server) imageDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) imagePost(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if strings.HasSuffix(name, "/tag") {
-		name = strings.TrimSuffix(name, "/tag")
-		im, err := s.D.Store.Lookup(name)
-		if err != nil {
-			writeErr(w, notFound("No such image: "+name))
-			return
-		}
-		ref := r.URL.Query().Get("repo")
-		if t := r.URL.Query().Get("tag"); t != "" {
-			ref += ":" + t
-		}
-		im.Names = append(im.Names, image.NormalizeName(ref))
-		s.D.Store.Save(im)
-		w.WriteHeader(201)
-		return
+	switch {
+	case name == "load":
+		s.imagesLoad(w, r)
+	case name == "prune":
+		s.imagesPrune(w, r)
+	case strings.HasSuffix(name, "/tag"):
+		s.imageTag(w, r, strings.TrimSuffix(name, "/tag"))
+	case strings.HasSuffix(name, "/push"):
+		s.imagePush(w, r, strings.TrimSuffix(name, "/push"))
+	default:
+		writeErr(w, &apiError{501, "not implemented: POST /images/" + name})
 	}
-	writeErr(w, &apiError{501, "not implemented: POST /images/" + name})
 }
 
 // ---- containers ----
