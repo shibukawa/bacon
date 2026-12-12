@@ -42,7 +42,7 @@ type Kernel struct {
 
 	futex       futexTable
 	running     sync.WaitGroup // thread goroutines (each owns a vCPU)
-	sigtramp    uint64 // guest PA of the shared sigreturn trampoline page
+	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page
 	unsupported sync.Map
 	Net         *NetConfig
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject

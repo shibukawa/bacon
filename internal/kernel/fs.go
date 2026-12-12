@@ -171,7 +171,7 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		return devFile{devFull{}, n}, nil
 	case major == 1 && (minor == 8 || minor == 9):
 		return devFile{devRandom{}, n}, nil
-	case major == 5 && (minor == 0 || minor == 1):
+	case major == 5 && (minor == 0 || minor == 1), major == 136:
 		if tty := t.P.ctty; tty != nil {
 			return devFile{&ttyFile{tty: tty}, n}, nil
 		}

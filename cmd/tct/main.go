@@ -15,6 +15,9 @@ import (
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
+  tct run [-it] [--rm] [-e K=V] [-v HOST:/path] [-w DIR] [-u USER] IMAGE [CMD...]
+  tct pull IMAGE
+  tct images
   tct rootfs [-strace] HOSTDIR CMD [ARGS...]   run CMD with a host directory as /
 `)
 	os.Exit(2)
@@ -27,6 +30,12 @@ func main() {
 	switch os.Args[1] {
 	case "rootfs":
 		os.Exit(cmdRootfs(os.Args[2:]))
+	case "run":
+		os.Exit(cmdRun(os.Args[2:]))
+	case "pull":
+		os.Exit(cmdPull(os.Args[2:]))
+	case "images":
+		os.Exit(cmdImages(os.Args[2:]))
 	default:
 		usage()
 	}

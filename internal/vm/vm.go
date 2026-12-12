@@ -199,6 +199,8 @@ var gpNames = func() []whp.Reg {
 	return append(n, whp.SpEl0, whp.ElrEl1, whp.SpsrEl1, whp.TpidrEl0, whp.Fpcr, whp.Fpsr)
 }()
 
+var setNames = append(append([]whp.Reg{}, gpNames...), whp.Pc, whp.Pstate)
+
 var fpNames = func() []whp.Reg {
 	n := make([]whp.Reg, 32)
 	for i := range n {
@@ -221,10 +223,13 @@ func (v *VCPU) GetRegs(r *Regs) error {
 
 // SetRegs loads a full EL0 context; the next Resume enters EL0 at r.PC.
 func (v *VCPU) SetRegs(r *Regs) error {
-	vals := make([]uint64, 0, len(gpNames))
+	vals := make([]uint64, 0, len(gpNames)+2)
 	vals = append(vals, r.X[:]...)
 	vals = append(vals, r.SP, r.PC, r.PSTATE, r.TPIDR, r.FPCR, r.FPSR)
-	if err := v.m.Part.SetRegs(v.Index, gpNames, vals); err != nil {
+	// Also point the live PC/PSTATE at EL0, otherwise the guest would
+	// re-execute the vector's hvc and report the old exception again.
+	vals = append(vals, r.PC, r.PSTATE)
+	if err := v.m.Part.SetRegs(v.Index, setNames, vals); err != nil {
 		return err
 	}
 	return v.m.Part.SetRegs128(v.Index, fpNames, r.V[:])

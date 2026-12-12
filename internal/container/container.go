@@ -1,0 +1,411 @@
+//go:build windows && arm64
+
+// Package container assembles a container (root file system, mounts,
+// configuration) from an image and runs it on a kernel instance.
+package container
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/yoshi/tct/internal/image"
+	"github.com/yoshi/tct/internal/kernel"
+	"github.com/yoshi/tct/internal/linux"
+	"github.com/yoshi/tct/internal/vfs"
+	"github.com/yoshi/tct/internal/vm"
+)
+
+type Bind struct {
+	Host     string
+	Guest    string
+	ReadOnly bool
+}
+
+type Spec struct {
+	Image      *image.Image
+	Cmd        []string
+	Entrypoint []string // nil = image default; empty slice = none
+	EntrypointSet bool
+	Env        []string
+	WorkingDir string
+	User       string
+	Hostname   string
+	TTY        bool
+	Binds      []Bind
+	ExtraHosts []string
+	Trace      io.Writer
+	RAM        uint64
+
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	Rows, Cols uint16
+}
+
+type Container struct {
+	ID     string
+	Spec   Spec
+	Dir    string
+	K      *kernel.Kernel
+	M      *vm.Machine
+	TTY    *kernel.TTY
+	layers []*os.File
+}
+
+// Create builds the root file system.
+func Create(store *image.Store, id string, spec Spec) (*Container, error) {
+	dir := filepath.Join(store.Root, "containers", id)
+	upper := filepath.Join(dir, "upper")
+	if err := os.MkdirAll(upper, 0o755); err != nil {
+		return nil, err
+	}
+	c := &Container{ID: id, Spec: spec, Dir: dir}
+	root := vfs.NewDir(vfs.NewFS(upper), 0o755)
+	for _, diff := range spec.Image.Config.RootFS.DiffIDs {
+		f, err := os.Open(store.LayerPath(diff))
+		if err != nil {
+			c.closeLayers()
+			return nil, fmt.Errorf("layer %s: %w", diff, err)
+		}
+		c.layers = append(c.layers, f)
+		if err := vfs.ApplyLayer(root, f); err != nil {
+			c.closeLayers()
+			return nil, fmt.Errorf("apply layer %s: %w", diff, err)
+		}
+	}
+	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: defaultVCPUs()})
+	if err != nil {
+		c.closeLayers()
+		return nil, err
+	}
+	c.M = m
+	k, err := kernel.NewKernel(m, root)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	c.K = k
+	k.Trace = spec.Trace
+	if spec.Hostname != "" {
+		k.Hostname = spec.Hostname
+	} else {
+		k.Hostname = id[:12]
+	}
+	k.SetupMounts()
+	for _, b := range spec.Binds {
+		if err := c.bind(b); err != nil {
+			c.Close()
+			return nil, err
+		}
+	}
+	c.writeEtc()
+	return c, nil
+}
+
+func (c *Container) closeLayers() {
+	for _, f := range c.layers {
+		f.Close()
+	}
+	c.layers = nil
+}
+
+func (c *Container) Close() {
+	if c.M != nil {
+		c.M.Close()
+	}
+	c.closeLayers()
+}
+
+// Remove deletes the container's writable layer.
+func (c *Container) Remove() { os.RemoveAll(c.Dir) }
+
+func (c *Container) bind(b Bind) error {
+	src, err := vfs.NewHostDir(b.Host)
+	if err != nil {
+		// Single-file binds: mount the parent directory's file node.
+		fi, serr := os.Stat(b.Host)
+		if serr != nil {
+			return fmt.Errorf("bind %s: %w", b.Host, serr)
+		}
+		if fi.IsDir() {
+			return fmt.Errorf("bind %s: %v", b.Host, err)
+		}
+		return c.bindFile(b)
+	}
+	mp, err := c.mkdirAll(b.Guest)
+	if err != nil {
+		return fmt.Errorf("bind target %s: %w", b.Guest, err)
+	}
+	vfs.Mount(mp, src)
+	return nil
+}
+
+func (c *Container) bindFile(b Bind) error {
+	dirPath, name := path.Split(path.Clean(b.Guest))
+	dir, err := c.mkdirAll(dirPath)
+	if err != nil {
+		return err
+	}
+	parent, err := vfs.NewHostDir(filepath.Dir(b.Host))
+	if err != nil {
+		return err
+	}
+	n := parent.Child(filepath.Base(b.Host))
+	if n == nil {
+		return fmt.Errorf("bind %s: not found", b.Host)
+	}
+	dir.SetChild(name, n)
+	return nil
+}
+
+func (c *Container) mkdirAll(p string) (*vfs.Inode, error) {
+	w := vfs.Walker{Root: c.K.Root}
+	cur := c.K.Root
+	for _, part := range strings.Split(path.Clean("/"+p), "/") {
+		if part == "" {
+			continue
+		}
+		next, err := w.Lookup(cur, part, true)
+		if err != nil {
+			next, err = cur.Create(part, linux.S_IFDIR|0o755, 0, 0)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !next.IsDir() {
+			return nil, linux.ENOTDIR
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func (c *Container) writeEtc() {
+	k := c.K
+	c.mkdirAll("/etc")
+	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n127.0.1.1\t" + k.Hostname + "\n"
+	for _, h := range c.Spec.ExtraHosts {
+		if i := strings.LastIndex(h, ":"); i > 0 {
+			hosts += h[i+1:] + "\t" + h[:i] + "\n"
+		}
+	}
+	k.WriteFile("/etc/hosts", []byte(hosts), 0o644)
+	k.WriteFile("/etc/hostname", []byte(k.Hostname+"\n"), 0o644)
+	k.WriteFile("/etc/resolv.conf", []byte(hostResolvConf()), 0o644)
+}
+
+func hostResolvConf() string {
+	return "nameserver 8.8.8.8\nnameserver 1.1.1.1\n"
+}
+
+// Argv computes the command line from the spec and image.
+func (c *Container) Argv() []string {
+	cfg := c.Spec.Image.Config.Config
+	ep := cfg.Entrypoint
+	if c.Spec.EntrypointSet {
+		ep = c.Spec.Entrypoint
+	}
+	cmd := cfg.Cmd
+	if len(c.Spec.Cmd) > 0 || c.Spec.EntrypointSet {
+		cmd = c.Spec.Cmd
+	}
+	return append(append([]string{}, ep...), cmd...)
+}
+
+func (c *Container) env() []string {
+	env := map[string]string{}
+	var order []string
+	set := func(kv string) {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			if hv, ok := os.LookupEnv(k); ok {
+				v = hv
+			} else {
+				return
+			}
+		}
+		if _, exists := env[k]; !exists {
+			order = append(order, k)
+		}
+		env[k] = v
+	}
+	set("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	for _, kv := range c.Spec.Image.Config.Config.Env {
+		set(kv)
+	}
+	set("HOSTNAME=" + c.K.Hostname)
+	if c.Spec.TTY {
+		set("TERM=xterm")
+	}
+	for _, kv := range c.Spec.Env {
+		set(kv)
+	}
+	if _, ok := env["HOME"]; !ok {
+		set("HOME=/root")
+	}
+	out := make([]string, 0, len(order))
+	for _, k := range order {
+		out = append(out, k+"="+env[k])
+	}
+	return out
+}
+
+// resolveUser maps "name", "uid", "uid:gid", "name:group" using the
+// container's /etc/passwd and /etc/group.
+func (c *Container) resolveUser(u string) (uint32, uint32, string, error) {
+	if u == "" {
+		return 0, 0, "/root", nil
+	}
+	user, group, _ := strings.Cut(u, ":")
+	uid, gid := uint32(0), uint32(0)
+	home := "/"
+	found := false
+	if n, err := strconv.Atoi(user); err == nil {
+		uid = uint32(n)
+		found = true
+	}
+	c.readEtc("/etc/passwd", func(f []string) {
+		if len(f) < 7 {
+			return
+		}
+		id, _ := strconv.Atoi(f[2])
+		g, _ := strconv.Atoi(f[3])
+		if f[0] == user || (found && uint32(id) == uid) {
+			uid, gid, home = uint32(id), uint32(g), f[5]
+			found = true
+		}
+	})
+	if !found {
+		return 0, 0, "", fmt.Errorf("unable to find user %s", user)
+	}
+	if group != "" {
+		if n, err := strconv.Atoi(group); err == nil {
+			gid = uint32(n)
+		} else {
+			ok := false
+			c.readEtc("/etc/group", func(f []string) {
+				if len(f) >= 3 && f[0] == group {
+					g, _ := strconv.Atoi(f[2])
+					gid, ok = uint32(g), true
+				}
+			})
+			if !ok {
+				return 0, 0, "", fmt.Errorf("unable to find group %s", group)
+			}
+		}
+	}
+	return uid, gid, home, nil
+}
+
+func (c *Container) readEtc(p string, fn func([]string)) {
+	w := vfs.Walker{Root: c.K.Root}
+	n, err := w.Lookup(c.K.Root, p, true)
+	if err != nil || n.Data == nil {
+		return
+	}
+	b := make([]byte, n.Size())
+	n.Data.ReadAt(b, 0)
+	sc := bufio.NewScanner(strings.NewReader(string(b)))
+	for sc.Scan() {
+		fn(strings.Split(sc.Text(), ":"))
+	}
+}
+
+// Start launches the container's init process.
+func (c *Container) Start() error {
+	argv := c.Argv()
+	if len(argv) == 0 {
+		return fmt.Errorf("no command specified")
+	}
+	uid, gid, home, err := c.resolveUser(c.Spec.User)
+	if err != nil {
+		return err
+	}
+	env := c.env()
+	hasHome := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "HOME=") {
+			hasHome = true
+		}
+	}
+	if !hasHome || (uid != 0 && containsKV(env, "HOME=/root")) {
+		env = replaceKV(env, "HOME", home)
+	}
+	wd := c.Spec.WorkingDir
+	if wd == "" {
+		wd = c.Spec.Image.Config.Config.WorkingDir
+	}
+	if wd == "" {
+		wd = "/"
+	} else {
+		c.mkdirAll(wd)
+	}
+	exe := argv[0]
+	if !strings.Contains(exe, "/") {
+		exe = c.lookPath(exe, env)
+	}
+	o := kernel.SpawnOptions{Path: exe, Argv: argv, Envp: env, Cwd: wd, UID: uid, GID: gid}
+	if c.Spec.TTY {
+		c.TTY = kernel.NewTTY(c.Spec.Stdin, c.Spec.Stdout, c.Spec.Rows, c.Spec.Cols)
+		f := c.K.NewTTYFile(c.TTY)
+		o.Stdin, o.Stdout, o.Stderr = f, f.IncRef(), f.IncRef()
+		o.TTY = c.TTY
+	} else {
+		if c.Spec.Stdin != nil {
+			o.Stdin = kernel.NewHostInput(c.Spec.Stdin)
+		} else {
+			o.Stdin = kernel.NewHostInput(strings.NewReader(""))
+		}
+		o.Stdout = kernel.NewHostOutput(c.Spec.Stdout)
+		o.Stderr = kernel.NewHostOutput(c.Spec.Stderr)
+	}
+	if _, err := c.K.Spawn(o); err != nil {
+		return fmt.Errorf("exec %s: %w", argv[0], err)
+	}
+	return nil
+}
+
+func containsKV(env []string, kv string) bool {
+	for _, e := range env {
+		if e == kv {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceKV(env []string, k, v string) []string {
+	out := env[:0:0]
+	for _, e := range env {
+		if !strings.HasPrefix(e, k+"=") {
+			out = append(out, e)
+		}
+	}
+	return append(out, k+"="+v)
+}
+
+func (c *Container) lookPath(name string, env []string) string {
+	p := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	for _, e := range env {
+		if strings.HasPrefix(e, "PATH=") {
+			p = e[5:]
+		}
+	}
+	w := vfs.Walker{Root: c.K.Root}
+	for _, dir := range strings.Split(p, ":") {
+		cand := path.Join(dir, name)
+		if n, err := w.Lookup(c.K.Root, cand, true); err == nil && n.IsReg() && n.Mode&0o111 != 0 {
+			return cand
+		}
+	}
+	return name
+}
+
+// Wait blocks until init exits.
+func (c *Container) Wait() int { return c.K.Wait() }
