@@ -184,6 +184,7 @@ type Process struct {
 	timers        *timerTable
 	mmShared      bool // vfork child borrowing the parent's address space
 	exitSignal    int
+	personality   uint32 // only ADDR_NO_RANDOMIZE has an effect, at exec
 }
 
 type Thread struct {

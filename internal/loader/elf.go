@@ -27,6 +27,11 @@ type AddressSpace interface {
 	MapAnon(addr, length uint64, prot int, fixed bool, name string) (uint64, error)
 	// Poke writes to guest memory ignoring protections.
 	Poke(va uint64, b []byte) error
+	// PIEBase is where position independent executables go.
+	PIEBase() uint64
+	// FindFree returns the start of a free range in the mmap area without
+	// mapping it.
+	FindFree(length uint64) (uint64, error)
 	// SetBrk sets the initial program break.
 	SetBrk(start uint64)
 }
@@ -54,7 +59,9 @@ type loaded struct {
 	interp                 string
 }
 
-func loadOne(as AddressSpace, r io.ReaderAt, bias uint64) (*loaded, error) {
+// loadOne maps one ELF file. place picks the load address of a position
+// independent file from its size and alignment.
+func loadOne(as AddressSpace, r io.ReaderAt, place func(size, align uint64) (uint64, error)) (*loaded, error) {
 	f, err := elf.NewFile(r)
 	if err != nil {
 		return nil, ErrNotELF
@@ -65,8 +72,14 @@ func loadOne(as AddressSpace, r io.ReaderAt, bias uint64) (*loaded, error) {
 	if f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN {
 		return nil, ErrNotELF
 	}
-	if f.Type == elf.ET_EXEC {
-		bias = 0
+	var bias uint64
+	if f.Type == elf.ET_DYN {
+		lo, size, align := loadSpan(f)
+		addr, err := place(size, align)
+		if err != nil {
+			return nil, err
+		}
+		bias = addr - lo
 	}
 	l := &loaded{phent: 56, phnum: uint64(len(f.Progs))}
 	var phoff uint64
@@ -132,9 +145,35 @@ func loadOne(as AddressSpace, r io.ReaderAt, bias uint64) (*loaded, error) {
 	return l, nil
 }
 
+// loadSpan returns the lowest page, the total size and the alignment of the
+// loadable segments.
+func loadSpan(f *elf.File) (lo, size, align uint64) {
+	lo, align = ^uint64(0), pageSize
+	var hi uint64
+	for _, p := range f.Progs {
+		if p.Type != elf.PT_LOAD || p.Memsz == 0 {
+			continue
+		}
+		lo = min(lo, p.Vaddr&^(pageSize-1))
+		hi = max(hi, (p.Vaddr+p.Memsz+pageSize-1)&^(pageSize-1))
+		if p.Align > align && p.Align&(p.Align-1) == 0 {
+			align = p.Align
+		}
+	}
+	if hi <= lo {
+		return 0, pageSize, align
+	}
+	// Segment addresses are only congruent modulo align, so move the start
+	// down to a multiple of it.
+	lo &^= align - 1
+	return lo, hi - lo, align
+}
+
 // Load loads exe (and its interpreter, via open) into as.
 func Load(as AddressSpace, exe io.ReaderAt, open Opener) (*Image, error) {
-	main, err := loadOne(as, exe, pieBase)
+	main, err := loadOne(as, exe, func(_, align uint64) (uint64, error) {
+		return (as.PIEBase() + align - 1) &^ (align - 1), nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +187,10 @@ func Load(as AddressSpace, exe io.ReaderAt, open Opener) (*Image, error) {
 		if err != nil {
 			return nil, fmt.Errorf("interpreter %s: %w", main.interp, err)
 		}
-		in, err := loadOne(as, r, interpBase)
+		in, err := loadOne(as, r, func(size, align uint64) (uint64, error) {
+			addr, err := as.FindFree(size + align - pageSize)
+			return (addr + align - pageSize) &^ (align - 1), err
+		})
 		if err != nil {
 			return nil, fmt.Errorf("interpreter %s: %w", main.interp, err)
 		}

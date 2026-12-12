@@ -139,6 +139,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		p.k.freeASID(asid)
 		return ENOMEM
 	}
+	if p.personality&ADDR_NO_RANDOMIZE == 0 {
+		as.Randomize()
+	}
 	fail := func(e error) error {
 		as.Release()
 		p.k.freeASID(asid)
@@ -165,7 +168,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return fail(ENOMEM)
 	}
-	if err := as.MapFixedPage(SigtrampVA, p.k.sigtramp, mm.PROT_READ|mm.PROT_EXEC, "[vdso]"); err != nil {
+	if err := as.MapFixedPage(as.TrampolineVA(), p.k.sigtramp, mm.PROT_READ|mm.PROT_EXEC, "[vdso]"); err != nil {
 		return fail(ENOMEM)
 	}
 	sp, err := loader.BuildStack(as, top, img, argv, envp, loader.StackOptions{
@@ -411,6 +414,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
 			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
 			rlimits: map[int][2]uint64{}, start: time.Now(), ctty: p.ctty,
+			personality: p.personality,
 		}
 		for k, v := range p.rlimits {
 			np.rlimits[k] = v

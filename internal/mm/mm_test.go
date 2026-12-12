@@ -135,3 +135,19 @@ func TestSharedWriteBack(t *testing.T) {
 		t.Errorf("new mapping reads %q, %v", b, err)
 	}
 }
+
+// Addresses must not change under a process when it forks.
+func TestForkKeepsLayout(t *testing.T) {
+	_, as := newAS(t)
+	as.Randomize()
+	child, err := as.Fork(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Release()
+	a, _ := as.FindFree(4096)
+	b, _ := child.FindFree(4096)
+	if a != b || as.TrampolineVA() != child.TrampolineVA() {
+		t.Fatalf("layout changed: mmap %#x/%#x", a, b)
+	}
+}

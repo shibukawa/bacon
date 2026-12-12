@@ -101,15 +101,16 @@ func (k *Kernel) procSys() *vfs.Inode {
 		return map[string]*vfs.Inode{
 			"kernel": dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{
-					"hostname":     genText(func() string { return k.Hostname + "\n" }),
-					"osrelease":    val("6.12.0-tct"),
-					"ostype":       val("Linux"),
-					"pid_max":      val("4194304"),
-					"threads-max":  val("63508"),
-					"ngroups_max":  val("65536"),
-					"cap_last_cap": val("40"),
-					"overflowuid":  val("65534"),
-					"overflowgid":  val("65534"),
+					"hostname":           genText(func() string { return k.Hostname + "\n" }),
+					"osrelease":          val("6.12.0-tct"),
+					"ostype":             val("Linux"),
+					"pid_max":            val("4194304"),
+					"threads-max":        val("63508"),
+					"ngroups_max":        val("65536"),
+					"cap_last_cap":       val("40"),
+					"randomize_va_space": val("2"),
+					"overflowuid":        val("65534"),
+					"overflowgid":        val("65534"),
 					"random": dirNode(func() map[string]*vfs.Inode {
 						return map[string]*vfs.Inode{
 							"uuid":    genText(func() string { return randomUUID() + "\n" }),

@@ -9,10 +9,6 @@ import (
 	"github.com/shibukawa/tct/internal/vm"
 )
 
-// SigtrampVA is where the shared rt_sigreturn trampoline is mapped
-// (used when a handler is installed without SA_RESTORER).
-const SigtrampVA = 0x0000_7FFF_FFFF_8000
-
 // sigtrampCode is "mov eax, __NR_rt_sigreturn; syscall".
 func sigtrampCode() []byte {
 	return []byte{0xB8, byte(SYS_RT_SIGRETURN), 0, 0, 0, 0x0F, 0x05}
@@ -109,7 +105,7 @@ func (t *Thread) setupFrame(si SigInfo, act SigAction) error {
 	fp := make([]byte, fpSize)
 	putFxsave(fp, &r)
 	frame := make([]byte, frameSize)
-	restorer := uint64(SigtrampVA)
+	restorer := t.P.MM.TrampolineVA()
 	if act.Flags&SA_RESTORER != 0 && act.Restorer != 0 {
 		restorer = act.Restorer
 	}
