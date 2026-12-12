@@ -45,6 +45,8 @@ type Spec struct {
 	GPU           bool              // expose the host GPUs through /dev/dxg
 	Publish       map[uint16]string // container TCP port -> host listen address
 	MemFS         bool              // keep the writable layer in memory; discard on stop
+	Audio         kernel.AudioMode  // set by AddDevice
+	Video         bool              // set by AddDevice
 	NoNetwork     bool              // only loopback
 	// Prepare runs after the file systems are mounted and before the first
 	// process starts (image builds add their mounts here). It is not
@@ -141,6 +143,8 @@ func (c *Container) boot() error {
 		k.Hostname = c.ID[:12]
 	}
 	k.GPU = spec.GPU
+	k.Audio = spec.Audio
+	k.Video = spec.Video
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
 		k.NetConfig().Publish[port] = addr
@@ -150,6 +154,10 @@ func (c *Container) boot() error {
 			c.shutdownVM()
 			return err
 		}
+	}
+	if err := c.setupAudio(); err != nil {
+		c.shutdownVM()
+		return fmt.Errorf("audio: %w", err)
 	}
 	c.writeEtc()
 	k.NetConfig().Isolated = spec.NoNetwork
@@ -171,6 +179,10 @@ func (c *Container) closeLayers() {
 
 func (c *Container) shutdownVM() {
 	if c.M != nil {
+		if c.K != nil {
+			c.K.CloseAudio()
+			c.K.CloseVideo()
+		}
 		c.M.Close()
 		c.M = nil
 	}
@@ -178,7 +190,7 @@ func (c *Container) shutdownVM() {
 
 // Stop kills all processes and tears down the VM (the file system stays).
 func (c *Container) Stop() {
-	if c.K != nil && c.K.Running() {
+	if c.M != nil && c.K != nil && c.K.Running() { // no VM: it failed to boot
 		c.K.Kill()
 		c.K.Wait()
 	}
@@ -442,6 +454,9 @@ func (c *Container) env(extra []string, tty bool) []string {
 	set("HOSTNAME=" + c.K.Hostname)
 	if tty {
 		set("TERM=xterm")
+	}
+	if c.Spec.Audio != kernel.AudioNone {
+		set("PULSE_SERVER=unix:" + kernel.PulseSocket)
 	}
 	for _, kv := range c.Spec.Env {
 		set(kv)

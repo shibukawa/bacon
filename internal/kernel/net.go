@@ -261,9 +261,10 @@ type socket struct {
 	soErr          Errno
 
 	// listening
-	backlog []*socket
-	hostLn  net.Listener
-	bound   *vfs.Inode
+	backlog   []*socket
+	hostLn    net.Listener
+	hostServe func(net.Conn) // answered by the host (ServeUnix)
+	bound     *vfs.Inode
 
 	// datagram
 	dgrams []datagram
@@ -937,6 +938,9 @@ func (t *Thread) connectUnix(s *socket, sa sockAddr) uint64 {
 	}
 	if target.typ != s.typ {
 		return errno(EPROTOTYPE)
+	}
+	if target.hostServe != nil {
+		return s.connectHost(target, sa)
 	}
 	return t.connectInKernel(s, target, sa)
 }

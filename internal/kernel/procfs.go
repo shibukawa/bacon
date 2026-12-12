@@ -90,6 +90,11 @@ func (k *Kernel) procDir() *vfs.Inode {
 		})
 		m["mounts"] = symNode(func() string { return "self/mounts" })
 		m["sys"] = k.procSys()
+		if k.snd != nil {
+			m["asound"] = dirNode(func() map[string]*vfs.Inode {
+				return map[string]*vfs.Inode{"cards": genText(func() string { return sndCards })}
+			})
+		}
 		m["cgroups"] = genText(func() string { return "#subsys_name\thierarchy\tnum_cgroups\tenabled\n" })
 		return m
 	})
@@ -376,6 +381,9 @@ func (k *Kernel) SetupMounts() {
 	if k.GPU {
 		chr("dxg", 10, dxgMinor, 0o666)
 	}
+	if k.Audio != AudioNone {
+		k.setupAudio(dev)
+	}
 	link := func(name, target string) {
 		n := vfs.NewInode(dev.FS, S_IFLNK|0o777)
 		n.Target = target
@@ -408,6 +416,9 @@ func (k *Kernel) SetupMounts() {
 	}
 	cg := vfs.NewInode(sys.FS, S_IFDIR|0o555)
 	sys.Child("fs").SetChild("cgroup", cg)
+	if k.Video {
+		k.setupVideo(dev, sys)
+	}
 	vfs.Mount(sysMount, sys)
 
 	// /tmp must exist and be sticky.

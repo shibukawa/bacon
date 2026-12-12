@@ -182,6 +182,18 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		return devFile{devRandom{}, n}, nil
 	case major == 10 && minor == dxgMinor && t.P.k.GPU:
 		return devFile{newDxgFile(), n}, nil
+	case major == videoMajor && t.P.k.video != nil:
+		ops, err := t.P.k.openVideo(minor)
+		if err != nil {
+			return nil, err
+		}
+		return devFile{ops, n}, nil
+	case major == sndMajor && t.P.k.snd != nil:
+		ops, err := t.P.k.snd.openDevice(minor)
+		if err != nil {
+			return nil, err
+		}
+		return devFile{ops, n}, nil
 	case major == 5 && (minor == 0 || minor == 1), major == 136:
 		if tty := t.P.ctty; tty != nil {
 			return devFile{&ttyFile{tty: tty}, n}, nil

@@ -28,7 +28,9 @@ type Kernel struct {
 	Hostname    string
 	Trace       io.Writer // strace-like output when non-nil
 	TraceFaults bool
-	GPU         bool // provide /dev/dxg; set before SetupMounts
+	GPU         bool      // provide /dev/dxg; set before SetupMounts
+	Audio       AudioMode // provide /dev/snd; set before SetupMounts
+	Video       bool      // provide the codec devices; set before SetupMounts
 	Boot        time.Time
 	bootID      string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
@@ -53,6 +55,8 @@ type Kernel struct {
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
 	procRoot    *vfs.Inode // mounted at /proc
 	fz          freezer
+	snd         *sndCard              // nil without audio
+	video       map[*vidFile]struct{} // open codec devices; nil without video
 }
 
 // NewKernel creates a kernel for a container whose root is root.

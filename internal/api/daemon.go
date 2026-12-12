@@ -327,6 +327,11 @@ func (c *Ctr) spec() (container.Spec, error) {
 			// The container's upper layer already behaves like tmpfs here.
 		}
 	}
+	for _, dev := range host.Devices {
+		if err := spec.AddDevice(dev.PathOnHost + ":" + dev.PathInContainer); err != nil {
+			return spec, badRequest(err.Error())
+		}
+	}
 	for port, binds := range host.PortBindings {
 		p, proto, _ := strings.Cut(port, "/")
 		if proto != "" && proto != "tcp" {
