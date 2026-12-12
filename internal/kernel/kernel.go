@@ -41,6 +41,7 @@ type Kernel struct {
 	exit    int
 
 	futex       futexTable
+	ptsInode    *vfs.Inode
 	running     sync.WaitGroup // thread goroutines (each owns a vCPU)
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page
 	unsupported sync.Map

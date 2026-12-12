@@ -67,13 +67,13 @@ type Config struct {
 
 // Image is a pulled image record.
 type Image struct {
-	ID       string   `json:"id"` // config digest
-	Names    []string `json:"names"`
-	Config   Config   `json:"config"`
+	ID        string          `json:"id"` // config digest
+	Names     []string        `json:"names"`
+	Config    Config          `json:"config"`
 	RawConfig json.RawMessage `json:"raw_config"`
-	Size     int64    `json:"size"`
-	Created  time.Time `json:"pulled"`
-	Digest   string   `json:"digest"` // manifest digest
+	Size      int64           `json:"size"`
+	Created   time.Time       `json:"pulled"`
+	Digest    string          `json:"digest"` // manifest digest
 }
 
 // LayerPath returns the uncompressed tar for a diff ID.
@@ -508,8 +508,8 @@ func shortID(d string) string {
 }
 
 type countWriter struct {
-	n  int64
-	cb func(int64)
+	n    int64
+	cb   func(int64)
 	last time.Time
 }
 

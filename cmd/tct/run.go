@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,7 +94,8 @@ func cmdRun(args []string) int {
 	hostname := fs.String("h", "", "hostname")
 	entry := fs.String("entrypoint", "\x00", "override the entrypoint")
 	mem := fs.Int("m", 2048, "memory in MB")
-	var envs, vols, hosts multiFlag
+	var envs, vols, hosts, ports multiFlag
+	fs.Var(&ports, "p", "publish HOSTPORT:CONTAINERPORT (binds 127.0.0.1)")
 	fs.Var(&envs, "e", "set environment variable")
 	fs.Var(&vols, "v", "bind mount HOST:CONTAINER[:ro]")
 	fs.Var(&hosts, "add-host", "add host:ip to /etc/hosts")
@@ -125,6 +127,23 @@ func cmdRun(args []string) int {
 		if *entry != "" {
 			spec.Entrypoint = []string{*entry}
 		}
+	}
+	spec.Publish = map[uint16]string{}
+	for _, p := range ports {
+		hp, cp, ok := strings.Cut(p, ":")
+		if !ok {
+			hp, cp = p, p
+		}
+		host := "127.0.0.1:" + hp
+		if i := strings.LastIndex(p, ":"); strings.Count(p, ":") == 2 {
+			host, cp = p[:i], p[i+1:]
+		}
+		n, err := strconv.Atoi(strings.TrimSuffix(cp, "/tcp"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tct: bad -p", p)
+			return 125
+		}
+		spec.Publish[uint16(n)] = host
 	}
 	for _, v := range vols {
 		b, err := parseVolume(v)

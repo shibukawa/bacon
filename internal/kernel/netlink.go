@@ -1,0 +1,356 @@
+//go:build windows && arm64
+
+package kernel
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"sync"
+
+	. "github.com/yoshi/tct/internal/linux"
+)
+
+type iface struct {
+	name   string
+	index  uint32
+	flags  uint32
+	mtu    uint32
+	mac    [6]byte
+	addr   netip.Addr
+	prefix uint8
+}
+
+func (k *Kernel) interfaces() []iface {
+	n := k.net()
+	ip := n.IP.As4()
+	return []iface{
+		{name: "lo", index: 1, flags: 0x1 | 0x8 | 0x40 | 0x10000, mtu: 65536, addr: netip.MustParseAddr("127.0.0.1"), prefix: 8},
+		{name: "eth0", index: 2, flags: 0x1 | 0x2 | 0x40 | 0x1000 | 0x10000, mtu: 1500,
+			mac: [6]byte{0x02, 0x42, ip[0], ip[1], ip[2], ip[3]}, addr: n.IP, prefix: 16},
+	}
+}
+
+type netlinkSock struct {
+	fileBase
+	mu    sync.Mutex
+	proto int
+	resp  [][]byte
+	q     WaitQueue
+	pid   uint32
+}
+
+func (nl *netlinkSock) Queue() *WaitQueue { return &nl.q }
+
+func (nl *netlinkSock) Readiness(mask uint32) uint32 {
+	nl.mu.Lock()
+	defer nl.mu.Unlock()
+	r := uint32(POLLOUT)
+	if len(nl.resp) > 0 {
+		r |= POLLIN
+	}
+	return r & mask
+}
+
+func (nl *netlinkSock) Stat(*File) (Stat, error) {
+	return Stat{Mode: S_IFSOCK | 0o777, Nlink: 1, Blksize: 4096}, nil
+}
+
+func (t *Thread) newNetlink(typ, proto, flags int) uint64 {
+	if proto != 0 { // NETLINK_ROUTE only
+		t.P.k.Unsupported("netlink protocol " + itoa(proto))
+		return errno(EPROTONOSUPPORT)
+	}
+	nl := &netlinkSock{proto: proto, pid: uint32(t.P.PID)}
+	f := NewFile(nl, nil, O_RDWR|flags&O_NONBLOCK, "socket:[netlink]")
+	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
+	if err != nil {
+		return errno(err)
+	}
+	return uint64(fd)
+}
+
+func (t *Thread) netlinkFile(fd int) (*netlinkSock, bool) {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return nil, false
+	}
+	defer f.DecRef()
+	nl, ok := f.Ops.(*netlinkSock)
+	return nl, ok
+}
+
+func (nl *netlinkSock) bind(t *Thread, addr, alen uint64) uint64 { return 0 }
+
+func (nl *netlinkSock) getsockname(t *Thread, addr, lenp uint64) uint64 {
+	b := make([]byte, 12)
+	binary.LittleEndian.PutUint16(b, AF_NETLINK)
+	binary.LittleEndian.PutUint32(b[4:], nl.pid)
+	return errno(t.writeSockaddr(addr, lenp, b))
+}
+
+func nlmsg(typ, flags uint16, seq, pid uint32, payload []byte) []byte {
+	b := make([]byte, 16, 16+len(payload)+4)
+	binary.LittleEndian.PutUint32(b[0:], uint32(16+len(payload)))
+	binary.LittleEndian.PutUint16(b[4:], typ)
+	binary.LittleEndian.PutUint16(b[6:], flags)
+	binary.LittleEndian.PutUint32(b[8:], seq)
+	binary.LittleEndian.PutUint32(b[12:], pid)
+	b = append(b, payload...)
+	for len(b)%4 != 0 {
+		b = append(b, 0)
+	}
+	return b
+}
+
+func rtattr(typ uint16, data []byte) []byte {
+	b := make([]byte, 4, 4+len(data)+3)
+	binary.LittleEndian.PutUint16(b[0:], uint16(4+len(data)))
+	binary.LittleEndian.PutUint16(b[2:], typ)
+	b = append(b, data...)
+	for len(b)%4 != 0 {
+		b = append(b, 0)
+	}
+	return b
+}
+
+func (nl *netlinkSock) handle(t *Thread, req []byte) {
+	for len(req) >= 16 {
+		l := int(binary.LittleEndian.Uint32(req[0:]))
+		if l < 16 || l > len(req) {
+			break
+		}
+		typ := binary.LittleEndian.Uint16(req[4:])
+		seq := binary.LittleEndian.Uint32(req[8:])
+		var out []byte
+		const multi = 0x2
+		switch typ {
+		case 18: // RTM_GETLINK
+			for _, ifc := range t.P.k.interfaces() {
+				p := make([]byte, 16)
+				binary.LittleEndian.PutUint16(p[2:], 1) // ARPHRD_ETHER
+				if ifc.name == "lo" {
+					binary.LittleEndian.PutUint16(p[2:], 772)
+				}
+				binary.LittleEndian.PutUint32(p[4:], ifc.index)
+				binary.LittleEndian.PutUint32(p[8:], ifc.flags)
+				p = append(p, rtattr(3, append([]byte(ifc.name), 0))...)
+				var mtu [4]byte
+				binary.LittleEndian.PutUint32(mtu[:], ifc.mtu)
+				p = append(p, rtattr(4, mtu[:])...)
+				p = append(p, rtattr(1, ifc.mac[:])...)
+				out = append(out, nlmsg(16, multi, seq, nl.pid, p)...)
+			}
+		case 22: // RTM_GETADDR
+			for _, ifc := range t.P.k.interfaces() {
+				p := make([]byte, 8)
+				p[0] = AF_INET
+				p[1] = ifc.prefix
+				if ifc.name == "lo" {
+					p[3] = 254 // RT_SCOPE_HOST
+				}
+				binary.LittleEndian.PutUint32(p[4:], ifc.index)
+				a := ifc.addr.As4()
+				p = append(p, rtattr(1, a[:])...)
+				p = append(p, rtattr(2, a[:])...)
+				p = append(p, rtattr(3, append([]byte(ifc.name), 0))...)
+				out = append(out, nlmsg(20, multi, seq, nl.pid, p)...)
+			}
+		default:
+			// Acknowledge with an error EOPNOTSUPP.
+			p := make([]byte, 4, 20)
+			binary.LittleEndian.PutUint32(p, uint32(0x100000000-int64(EOPNOTSUPP)))
+			p = append(p, req[:16]...)
+			out = nlmsg(2, 0, seq, nl.pid, p)
+			nl.mu.Lock()
+			nl.resp = append(nl.resp, out)
+			nl.mu.Unlock()
+			req = req[(l+3)&^3:]
+			continue
+		}
+		var done [4]byte
+		out = append(out, nlmsg(3, multi, seq, nl.pid, done[:])...)
+		nl.mu.Lock()
+		nl.resp = append(nl.resp, out)
+		nl.mu.Unlock()
+		if (l+3)&^3 > len(req) {
+			break
+		}
+		req = req[(l+3)&^3:]
+	}
+	nl.q.Notify()
+}
+
+func (nl *netlinkSock) sendto(t *Thread, buf, length uint64) uint64 {
+	b := make([]byte, min(length, 1<<16))
+	if err := t.P.MM.CopyIn(buf, b); err != nil {
+		return errno(EFAULT)
+	}
+	nl.handle(t, b)
+	return length
+}
+
+func (nl *netlinkSock) sendmsg(t *Thread, msg uint64) uint64 {
+	var h [56]byte
+	if err := t.P.MM.CopyIn(msg, h[:]); err != nil {
+		return errno(EFAULT)
+	}
+	vec, err := t.readIovec(binary.LittleEndian.Uint64(h[16:]), int(binary.LittleEndian.Uint64(h[24:])))
+	if err != nil {
+		return errno(err)
+	}
+	var data []byte
+	for _, v := range vec {
+		b := make([]byte, v[1])
+		t.P.MM.CopyIn(v[0], b)
+		data = append(data, b...)
+	}
+	nl.handle(t, data)
+	return uint64(len(data))
+}
+
+func (nl *netlinkSock) next(t *Thread, peek bool) ([]byte, error) {
+	nl.mu.Lock()
+	defer nl.mu.Unlock()
+	if len(nl.resp) == 0 {
+		return nil, EAGAIN
+	}
+	r := nl.resp[0]
+	if !peek {
+		nl.resp = nl.resp[1:]
+	}
+	return r, nil
+}
+
+func (nl *netlinkSock) recvfrom(t *Thread, buf, length, addr, lenp uint64) uint64 {
+	r, err := nl.next(t, false)
+	if err != nil {
+		return errno(err)
+	}
+	n := min(uint64(len(r)), length)
+	if err := t.P.MM.CopyOut(buf, r[:n]); err != nil {
+		return errno(EFAULT)
+	}
+	if addr != 0 {
+		sa := make([]byte, 12)
+		binary.LittleEndian.PutUint16(sa, AF_NETLINK)
+		t.writeSockaddr(addr, lenp, sa)
+	}
+	return n
+}
+
+func (nl *netlinkSock) recvmsg(t *Thread, msg uint64) uint64 {
+	var h [56]byte
+	if err := t.P.MM.CopyIn(msg, h[:]); err != nil {
+		return errno(EFAULT)
+	}
+	vec, err := t.readIovec(binary.LittleEndian.Uint64(h[16:]), int(binary.LittleEndian.Uint64(h[24:])))
+	if err != nil || len(vec) == 0 {
+		return errno(EINVAL)
+	}
+	peek := false
+	// MSG_PEEK|MSG_TRUNC probing (glibc): report full length.
+	r, err := nl.next(t, peek)
+	if err != nil {
+		return errno(err)
+	}
+	n := min(uint64(len(r)), vec[0][1])
+	t.P.MM.CopyOut(vec[0][0], r[:n])
+	if name := binary.LittleEndian.Uint64(h[0:]); name != 0 {
+		sa := make([]byte, 12)
+		binary.LittleEndian.PutUint16(sa, AF_NETLINK)
+		t.P.MM.CopyOut(name, sa)
+		binary.LittleEndian.PutUint32(h[8:], 12)
+	}
+	binary.LittleEndian.PutUint64(h[40:], 0)
+	binary.LittleEndian.PutUint32(h[48:], 0)
+	t.P.MM.CopyOut(msg, h[:])
+	return n
+}
+
+func (nl *netlinkSock) Read(t *Thread, f *File, p []byte) (int, error) {
+	r, err := nl.next(t, false)
+	if err != nil {
+		return 0, err
+	}
+	return copy(p, r), nil
+}
+
+func (nl *netlinkSock) Write(t *Thread, f *File, p []byte) (int, error) {
+	nl.handle(t, p)
+	return len(p), nil
+}
+
+// ifIoctl implements the classic interface ioctls on any socket.
+func (t *Thread) ifIoctl(cmd, arg uint64) (uint64, error) {
+	ifs := t.P.k.interfaces()
+	mm := t.P.MM
+	le := binary.LittleEndian
+	if cmd == 0x8912 { // SIOCGIFCONF
+		var ifc [16]byte
+		if err := mm.CopyIn(arg, ifc[:]); err != nil {
+			return 0, EFAULT
+		}
+		length := int(int32(le.Uint32(ifc[0:])))
+		ptr := le.Uint64(ifc[8:])
+		var out []byte
+		for _, i := range ifs {
+			r := make([]byte, 40)
+			copy(r, i.name)
+			le.PutUint16(r[16:], AF_INET)
+			a := i.addr.As4()
+			copy(r[20:], a[:])
+			out = append(out, r...)
+		}
+		if ptr != 0 {
+			if len(out) > length {
+				out = out[:length/40*40]
+			}
+			mm.CopyOut(ptr, out)
+		}
+		le.PutUint32(ifc[0:], uint32(len(out)))
+		return 0, mm.CopyOut(arg, ifc[:4])
+	}
+	req := make([]byte, 40)
+	if err := mm.CopyIn(arg, req); err != nil {
+		return 0, EFAULT
+	}
+	name := cstring(req[:16])
+	var ifc *iface
+	for i := range ifs {
+		if ifs[i].name == name {
+			ifc = &ifs[i]
+		}
+	}
+	if ifc == nil {
+		return 0, ENODEV
+	}
+	clear(req[16:])
+	switch cmd {
+	case 0x8913: // SIOCGIFFLAGS
+		le.PutUint16(req[16:], uint16(ifc.flags))
+	case 0x8915: // SIOCGIFADDR
+		le.PutUint16(req[16:], AF_INET)
+		a := ifc.addr.As4()
+		copy(req[20:], a[:])
+	case 0x8927: // SIOCGIFHWADDR
+		le.PutUint16(req[16:], 1)
+		copy(req[18:], ifc.mac[:])
+	case 0x8921: // SIOCGIFMTU
+		le.PutUint32(req[16:], ifc.mtu)
+	case 0x8933: // SIOCGIFINDEX
+		le.PutUint32(req[16:], ifc.index)
+	case 0x8942: // SIOCGIFTXQLEN
+		le.PutUint32(req[16:], 1000)
+	case 0x891b, 0x8919: // SIOCGIFNETMASK, SIOCGIFBRDADDR
+		le.PutUint16(req[16:], AF_INET)
+		m := netip.PrefixFrom(ifc.addr, int(ifc.prefix)).Masked().Addr().As4()
+		if cmd == 0x891b {
+			bits := ^uint32(0) << (32 - ifc.prefix)
+			binary.BigEndian.PutUint32(req[20:], bits)
+		} else {
+			bits := binary.BigEndian.Uint32(m[:]) | ^(^uint32(0) << (32 - ifc.prefix))
+			binary.BigEndian.PutUint32(req[20:], bits)
+		}
+	}
+	return 0, mm.CopyOut(arg, req)
+}

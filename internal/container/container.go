@@ -28,23 +28,24 @@ type Bind struct {
 }
 
 type Spec struct {
-	Image      *image.Image
-	Cmd        []string
-	Entrypoint []string // nil = image default; empty slice = none
+	Image         *image.Image
+	Cmd           []string
+	Entrypoint    []string // nil = image default; empty slice = none
 	EntrypointSet bool
-	Env        []string
-	WorkingDir string
-	User       string
-	Hostname   string
-	TTY        bool
-	Binds      []Bind
-	ExtraHosts []string
-	Trace      io.Writer
-	RAM        uint64
+	Env           []string
+	WorkingDir    string
+	User          string
+	Hostname      string
+	TTY           bool
+	Binds         []Bind
+	ExtraHosts    []string
+	Trace         io.Writer
+	RAM           uint64
+	Publish       map[uint16]string // container TCP port -> host listen address
 
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
+	Stdin      io.Reader
+	Stdout     io.Writer
+	Stderr     io.Writer
 	Rows, Cols uint16
 }
 
@@ -98,6 +99,9 @@ func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 		k.Hostname = id[:12]
 	}
 	k.SetupMounts()
+	for port, addr := range spec.Publish {
+		k.NetConfig().Publish[port] = addr
+	}
 	for _, b := range spec.Binds {
 		if err := c.bind(b); err != nil {
 			c.Close()
@@ -189,7 +193,9 @@ func (c *Container) mkdirAll(p string) (*vfs.Inode, error) {
 func (c *Container) writeEtc() {
 	k := c.K
 	c.mkdirAll("/etc")
-	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n127.0.1.1\t" + k.Hostname + "\n"
+	n := k.NetConfig()
+	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" +
+		n.IP.String() + "\t" + k.Hostname + "\n" + n.Gateway.String() + "\thost.docker.internal\n"
 	for _, h := range c.Spec.ExtraHosts {
 		if i := strings.LastIndex(h, ":"); i > 0 {
 			hosts += h[i+1:] + "\t" + h[:i] + "\n"

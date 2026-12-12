@@ -355,6 +355,9 @@ func (f *ttyFile) Write(th *Thread, file *File, p []byte) (int, error) {
 }
 
 func (f *ttyFile) Stat(*File) (Stat, error) {
+	if k := f.tty.k; k != nil && k.ptsInode != nil {
+		return inodeStat(k.ptsInode), nil
+	}
 	return Stat{Dev: 0x16, Ino: 3, Mode: S_IFCHR | 0o620, Nlink: 1, Rdev: mkdev(136, 0), Blksize: 1024}, nil
 }
 
