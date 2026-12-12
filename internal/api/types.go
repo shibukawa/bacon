@@ -37,6 +37,12 @@ type Mount struct {
 	ReadOnly bool   `json:"ReadOnly"`
 }
 
+type Device struct {
+	PathOnHost        string `json:"PathOnHost"`
+	PathInContainer   string `json:"PathInContainer"`
+	CgroupPermissions string `json:"CgroupPermissions"`
+}
+
 type HostConfig struct {
 	Binds         []string                 `json:"Binds"`
 	NetworkMode   string                   `json:"NetworkMode"`
@@ -47,6 +53,7 @@ type HostConfig struct {
 	} `json:"RestartPolicy"`
 	AutoRemove  bool     `json:"AutoRemove"`
 	ExtraHosts  []string `json:"ExtraHosts"`
+	Devices     []Device `json:"Devices"`
 	Memory      int64    `json:"Memory"`
 	Init        *bool    `json:"Init,omitempty"`
 	Privileged  bool     `json:"Privileged"`

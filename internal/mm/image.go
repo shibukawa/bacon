@@ -72,6 +72,7 @@ func Import(phys Phys, img *ASImage, moved map[uint64]uint64, file func(int) Bac
 		}
 		if r.Shared != 0 {
 			v.Shared = shared(r.Shared)
+			v.Shared.hold(1)
 		}
 		as.vmas = append(as.vmas, v)
 	}
@@ -111,9 +112,10 @@ func (o *SharedObject) Export() (*SOImage, Backing, FileWriter) {
 	return img, o.file, o.wfile
 }
 
-// ImportShared builds a shared object saved by Export on phys.
+// ImportShared builds a shared object saved by Export on phys. Like a new one
+// it is held by the caller, who must Release it.
 func ImportShared(phys Phys, img *SOImage, file Backing, wfile FileWriter) *SharedObject {
-	o := &SharedObject{pages: img.Pages, clean: img.Clean, file: file, wfile: wfile, phys: phys}
+	o := &SharedObject{users: 1, pages: img.Pages, clean: img.Clean, file: file, wfile: wfile, phys: phys}
 	if o.pages == nil {
 		o.pages = map[uint64]uint64{}
 	}

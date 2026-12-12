@@ -17,7 +17,7 @@ package kernel
 // network) belong to the source; in the copy they appear reset. Published
 // ports are listened on again at the addresses given for the copy. Standard
 // input reads nothing; output goes to the streams the restore names. The
-// GPU cannot be checkpointed.
+// GPU, sound and video devices cannot be checkpointed.
 //
 // File layout:
 //
@@ -393,6 +393,9 @@ type CheckpointOptions struct {
 func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 	if k.GPU {
 		return errors.New("kernel: a container using the GPU cannot be checkpointed")
+	}
+	if k.Audio != AudioNone || k.Video {
+		return errors.New("kernel: a container using sound or video devices cannot be checkpointed")
 	}
 	if !k.Running() {
 		return errors.New("kernel: the container is not running")
