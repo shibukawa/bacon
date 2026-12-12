@@ -759,6 +759,11 @@ func (t *Thread) Interrupted() bool {
 
 // Block waits on any of chans or a wake. It returns EINTR if a signal
 // arrived, nil if a channel fired, ETIMEDOUT on timeout (<0 = forever).
+//
+// nil may also be a spurious wake: t.wake can hold a token from a signal that
+// was handled, or is blocked, by now (a SIGCHLD that came while wait4 was
+// returning; the token even survives execve). Callers must check what they
+// wait for again and call Block again.
 func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 	if t.Interrupted() {
 		return EINTR

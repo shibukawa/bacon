@@ -939,10 +939,9 @@ func (inotifyFD) Read(t *Thread, f *File, p []byte) (int, error) {
 	if f.NonBlock() {
 		return 0, EAGAIN
 	}
-	if err := t.Block(nil, -1); err == EINTR {
-		return 0, ERESTARTSYS
+	for t.Block(nil, -1) == nil { // spurious wake
 	}
-	return 0, EAGAIN
+	return 0, ERESTARTSYS
 }
 
 func (t *Thread) sysInotifyInit(flags int) uint64 {

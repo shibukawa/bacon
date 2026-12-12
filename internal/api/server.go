@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -121,9 +120,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /networks", s.networksList)
 	m.HandleFunc("GET /networks/{id}", s.networkInspect)
 	m.HandleFunc("POST /networks/create", s.networkCreate)
-	m.HandleFunc("DELETE /networks/{id}", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
-	m.HandleFunc("POST /networks/{id}/connect", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
-	m.HandleFunc("POST /networks/{id}/disconnect", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	m.HandleFunc("DELETE /networks/{id}", s.networkDelete)
+	m.HandleFunc("POST /networks/{id}/connect", s.networkConnect)
+	m.HandleFunc("POST /networks/{id}/disconnect", s.networkDisconnect)
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"message": "page not found: " + r.Method + " " + r.URL.Path})
 	})
@@ -421,7 +420,7 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("tct only supports linux/"+image.Arch))
 		return
 	}
-	c, err := s.D.Create(r.URL.Query().Get("name"), req.ContainerConfig, req.HostConfig)
+	c, err := s.D.Create(r.URL.Query().Get("name"), req.ContainerConfig, req.HostConfig, req.NetworkingConfig)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -522,9 +521,9 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 			"Id": c.ID, "Names": []string{"/" + c.Name}, "Image": c.Config.Image, "ImageID": c.Image.ID,
 			"Command": cmdString(c), "Created": c.Created.Unix(), "Ports": c.ports(), "Labels": labels,
 			"State": state, "Status": c.statusString(),
-			"HostConfig":      map[string]string{"NetworkMode": "bridge"},
-			"NetworkSettings": map[string]any{"Networks": map[string]any{"bridge": map[string]string{"IPAddress": "10.89.0.2"}}},
-			"Mounts":          []any{},
+			"HostConfig":      map[string]string{"NetworkMode": c.networkMode()},
+			"NetworkSettings": map[string]any{"Networks": c.networksInfo()},
+			"Mounts":          c.mountsInfo(),
 		})
 	}
 	writeJSON(w, 200, out)
@@ -562,7 +561,7 @@ func parseFilters(s string) (map[string][]string, error) {
 
 func matchFilters(c *Ctr, state string, f map[string][]string) bool {
 	for k, vals := range f {
-		ok := false
+		ok := k == "label" // all labels must match, but one of other values
 		for _, v := range vals {
 			switch k {
 			case "status":
@@ -572,9 +571,7 @@ func matchFilters(c *Ctr, state string, f map[string][]string) bool {
 			case "id":
 				ok = ok || strings.HasPrefix(c.ID, v)
 			case "label":
-				lk, lv, hasV := strings.Cut(v, "=")
-				cv, exists := c.Config.Labels[lk]
-				ok = ok || exists && (!hasV || cv == lv)
+				ok = ok && hasLabel(c.Config.Labels, v)
 			default:
 				ok = true
 			}
@@ -645,10 +642,10 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 		"Id": c.ID, "Created": c.Created.Format(time.RFC3339Nano), "Path": path, "Args": args,
 		"State": state, "Image": c.Image.ID, "Name": "/" + c.Name, "RestartCount": c.restarts,
 		"Driver": "tct-layers", "Platform": "linux", "HostConfig": c.Host, "Config": cfgOut,
-		"Mounts": []any{}, "LogPath": "",
+		"Mounts": c.mountsInfo(), "LogPath": "",
 		"NetworkSettings": map[string]any{
 			"IPAddress": "10.89.0.2", "Gateway": "10.89.255.254", "Ports": portsOut,
-			"Networks": map[string]any{"bridge": map[string]string{"IPAddress": "10.89.0.2", "Gateway": "10.89.255.254"}},
+			"Networks": c.networksInfo(),
 		},
 	})
 }
@@ -1156,98 +1153,4 @@ func (s *Server) execInspect(w http.ResponseWriter, r *http.Request) {
 		"OpenStdin": e.Config.AttachStdin, "OpenStdout": e.Config.AttachStdout, "OpenStderr": e.Config.AttachStderr,
 		"Pid": e.pid, "ProcessConfig": map[string]any{"tty": e.Config.Tty, "entrypoint": e.Config.Cmd[0], "arguments": e.Config.Cmd[1:], "user": e.Config.User},
 	})
-}
-
-// ---- volumes & networks (minimal) ----
-
-func (d *Daemon) volumePath(name string) (string, error) {
-	if name == "" {
-		name = newID()
-	}
-	p := filepath.Join(d.Store.Root, "volumes", name, "_data")
-	if err := os.MkdirAll(p, 0o755); err != nil {
-		return "", err
-	}
-	return p, nil
-}
-
-func (s *Server) volumeInfo(name string) map[string]any {
-	return map[string]any{
-		"Name": name, "Driver": "local", "Mountpoint": filepath.Join(s.D.Store.Root, "volumes", name, "_data"),
-		"Labels": map[string]string{}, "Scope": "local", "Options": map[string]string{},
-		"CreatedAt": time.Now().Format(time.RFC3339),
-	}
-}
-
-func (s *Server) volumesList(w http.ResponseWriter, r *http.Request) {
-	ents, _ := os.ReadDir(filepath.Join(s.D.Store.Root, "volumes"))
-	vols := []map[string]any{}
-	for _, e := range ents {
-		if e.IsDir() {
-			vols = append(vols, s.volumeInfo(e.Name()))
-		}
-	}
-	writeJSON(w, 200, map[string]any{"Volumes": vols, "Warnings": []string{}})
-}
-
-func (s *Server) volumeCreate(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Name string }
-	json.NewDecoder(r.Body).Decode(&req)
-	if req.Name == "" {
-		req.Name = newID()
-	}
-	if _, err := s.D.volumePath(req.Name); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 201, s.volumeInfo(req.Name))
-}
-
-func (s *Server) volumeInspect(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	if _, err := os.Stat(filepath.Join(s.D.Store.Root, "volumes", name)); err != nil {
-		writeErr(w, notFound("get "+name+": no such volume"))
-		return
-	}
-	writeJSON(w, 200, s.volumeInfo(name))
-}
-
-func (s *Server) volumeDelete(w http.ResponseWriter, r *http.Request) {
-	os.RemoveAll(filepath.Join(s.D.Store.Root, "volumes", r.PathValue("name")))
-	w.WriteHeader(204)
-}
-
-func networkInfo(name string) map[string]any {
-	return map[string]any{
-		"Name": name, "Id": strings.Repeat("0", 64-len(name)) + hexName(name), "Created": time.Now().Format(time.RFC3339),
-		"Scope": "local", "Driver": "bridge", "EnableIPv6": false, "Internal": false, "Attachable": true,
-		"IPAM":       map[string]any{"Driver": "default", "Config": []map[string]string{{"Subnet": "10.89.0.0/16", "Gateway": "10.89.255.254"}}},
-		"Containers": map[string]any{}, "Options": map[string]string{}, "Labels": map[string]string{},
-	}
-}
-
-func hexName(s string) string {
-	out := ""
-	for _, c := range []byte(s) {
-		out += fmt.Sprintf("%02x", c)
-	}
-	if len(out) > 64 {
-		out = out[:64]
-	}
-	return out
-}
-
-func (s *Server) networksList(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, []any{networkInfo("bridge"), networkInfo("host"), networkInfo("none")})
-}
-
-func (s *Server) networkInspect(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, networkInfo(r.PathValue("id")))
-}
-
-func (s *Server) networkCreate(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Name string }
-	json.NewDecoder(r.Body).Decode(&req)
-	info := networkInfo(req.Name)
-	writeJSON(w, 201, map[string]any{"Id": info["Id"], "Warning": ""})
 }
