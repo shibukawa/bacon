@@ -1,0 +1,626 @@
+// Package mm implements a Linux process address space on top of AArch64
+// stage-1 tables in guest physical memory: VMAs, demand paging, COW fork,
+// mmap/munmap/mprotect/brk.
+package mm
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"sync"
+
+	"github.com/yoshi/tct/internal/arm64"
+)
+
+const (
+	PageSize = arm64.PageSize
+	pageMask = arm64.PageMask
+
+	UserTop   = 0x0001_0000_0000_0000 // 48-bit
+	StackTop  = 0x0000_FFFF_FFFF_0000
+	StackSize = 8 << 20
+	MmapTop   = 0x0000_FFFF_F000_0000
+	MmapMin   = 0x0000_0000_1000_0000
+)
+
+// Linux mmap prot/flags.
+const (
+	PROT_READ  = 1
+	PROT_WRITE = 2
+	PROT_EXEC  = 4
+
+	MAP_SHARED          = 0x01
+	MAP_PRIVATE         = 0x02
+	MAP_SHARED_VALIDATE = 0x03
+	MAP_FIXED           = 0x10
+	MAP_ANONYMOUS       = 0x20
+	MAP_GROWSDOWN       = 0x100
+	MAP_NORESERVE       = 0x4000
+	MAP_POPULATE        = 0x8000
+	MAP_STACK           = 0x20000
+	MAP_FIXED_NOREPLACE = 0x100000
+)
+
+var (
+	ErrFault = errors.New("EFAULT")
+	ErrNoMem = errors.New("ENOMEM")
+	ErrInval = errors.New("EINVAL")
+	ErrExist = errors.New("EEXIST")
+)
+
+// Phys is guest physical memory.
+type Phys interface {
+	arm64.Memory
+	Page(pa uint64) []byte
+	Ref(pa uint64)
+	RefCount(pa uint64) uint32
+}
+
+// Backing is a file that can back a mapping.
+type Backing interface {
+	io.ReaderAt
+}
+
+// SharedObject backs MAP_SHARED mappings: a set of physical pages indexed by
+// page offset, shared by every mapping of the object.
+type SharedObject struct {
+	mu    sync.Mutex
+	pages map[uint64]uint64 // page index -> PA (holding one ref)
+	file  Backing
+	phys  Phys
+}
+
+func NewSharedObject(phys Phys, file Backing) *SharedObject {
+	return &SharedObject{pages: map[uint64]uint64{}, file: file, phys: phys}
+}
+
+func (o *SharedObject) page(idx uint64) (uint64, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if pa, ok := o.pages[idx]; ok {
+		return pa, nil
+	}
+	pa, err := o.phys.AllocPage()
+	if err != nil {
+		return 0, err
+	}
+	if o.file != nil {
+		o.file.ReadAt(o.phys.Page(pa), int64(idx*PageSize))
+	}
+	o.pages[idx] = pa
+	return pa, nil
+}
+
+// Release drops the object's references.
+func (o *SharedObject) Release() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, pa := range o.pages {
+		o.phys.FreePage(pa)
+	}
+	o.pages = nil
+}
+
+type VMA struct {
+	Start, End uint64
+	Prot       int
+	Flags      int
+	Name       string
+	File       Backing       // private file mapping source
+	Off        uint64        // file offset of Start
+	Shared     *SharedObject // MAP_SHARED backing
+}
+
+func (v *VMA) private() bool { return v.Shared == nil }
+
+type AddressSpace struct {
+	mu     sync.Mutex
+	phys   Phys
+	tables *arm64.Tables
+	vmas   []*VMA // sorted, non overlapping
+	ASID   uint16
+
+	brkStart, brk uint64
+
+	// TLBGen is bumped whenever a mapping is removed or restricted; vCPUs
+	// running this address space must invalidate their TLB when it changes.
+	TLBGen uint64
+}
+
+func New(phys Phys, asid uint16) (*AddressSpace, error) {
+	t, err := arm64.New(phys, false)
+	if err != nil {
+		return nil, err
+	}
+	return &AddressSpace{phys: phys, tables: t, ASID: asid}, nil
+}
+
+// TTBR0 returns the TTBR0_EL1 value for this address space.
+func (as *AddressSpace) TTBR0() uint64 {
+	return as.tables.Root | uint64(as.ASID)<<48
+}
+
+func pageDown(v uint64) uint64 { return v &^ pageMask }
+func pageUp(v uint64) uint64   { return (v + pageMask) &^ pageMask }
+
+func toArmProt(prot int) arm64.Prot {
+	var p arm64.Prot
+	if prot&PROT_READ != 0 {
+		p |= arm64.ProtRead
+	}
+	if prot&PROT_WRITE != 0 {
+		p |= arm64.ProtWrite | arm64.ProtRead
+	}
+	if prot&PROT_EXEC != 0 {
+		p |= arm64.ProtExec | arm64.ProtRead
+	}
+	return p
+}
+
+func (as *AddressSpace) find(va uint64) *VMA {
+	i := sort.Search(len(as.vmas), func(i int) bool { return as.vmas[i].End > va })
+	if i < len(as.vmas) && as.vmas[i].Start <= va {
+		return as.vmas[i]
+	}
+	return nil
+}
+
+// FindVMA returns a copy of the VMA containing va.
+func (as *AddressSpace) FindVMA(va uint64) (VMA, bool) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	v := as.find(va)
+	if v == nil {
+		return VMA{}, false
+	}
+	return *v, true
+}
+
+// VMAs returns a snapshot (for /proc/self/maps).
+func (as *AddressSpace) VMAs() []VMA {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	out := make([]VMA, len(as.vmas))
+	for i, v := range as.vmas {
+		out[i] = *v
+	}
+	return out
+}
+
+func (as *AddressSpace) insert(v *VMA) {
+	i := sort.Search(len(as.vmas), func(i int) bool { return as.vmas[i].Start >= v.Start })
+	as.vmas = append(as.vmas, nil)
+	copy(as.vmas[i+1:], as.vmas[i:])
+	as.vmas[i] = v
+}
+
+func (as *AddressSpace) free(start, end uint64) bool {
+	for _, v := range as.vmas {
+		if v.Start < end && v.End > start {
+			return false
+		}
+	}
+	return true
+}
+
+// findGap searches top-down for a free range of length below top.
+func (as *AddressSpace) findGap(length, top uint64) (uint64, bool) {
+	end := top
+	for i := len(as.vmas) - 1; i >= -1; i-- {
+		var lo uint64 = MmapMin
+		if i >= 0 {
+			v := as.vmas[i]
+			if v.Start >= end {
+				continue
+			}
+			lo = v.End
+		}
+		if lo < end && end-lo >= length {
+			return end - length, true
+		}
+		if i >= 0 && as.vmas[i].Start < end {
+			end = as.vmas[i].Start
+		}
+	}
+	return 0, false
+}
+
+// unmapLocked removes [start,end) splitting VMAs and releasing pages.
+func (as *AddressSpace) unmapLocked(start, end uint64) {
+	var out []*VMA
+	for _, v := range as.vmas {
+		if v.End <= start || v.Start >= end {
+			out = append(out, v)
+			continue
+		}
+		if v.Start < start {
+			l := *v
+			l.End = start
+			out = append(out, &l)
+		}
+		if v.End > end {
+			r := *v
+			if r.File != nil {
+				r.Off += end - r.Start
+			} else if r.Shared != nil {
+				r.Off += end - r.Start
+			}
+			r.Start = end
+			out = append(out, &r)
+		}
+	}
+	as.vmas = out
+	removed := false
+	as.tables.Range(start, end, func(va, d uint64) {
+		as.tables.Unmap(va)
+		as.phys.FreePage(arm64.OA(d))
+		removed = true
+	})
+	if removed {
+		as.TLBGen++
+	}
+}
+
+// MapAnon implements loader.AddressSpace.
+func (as *AddressSpace) MapAnon(addr, length uint64, prot int, fixed bool, name string) (uint64, error) {
+	flags := MAP_PRIVATE | MAP_ANONYMOUS
+	if fixed {
+		flags |= MAP_FIXED
+	}
+	return as.Mmap(addr, length, prot, flags, nil, 0, nil, name)
+}
+
+// Mmap creates a mapping. file is used for private file mappings, shared for
+// MAP_SHARED ones (anonymous or file).
+func (as *AddressSpace) Mmap(addr, length uint64, prot, flags int, file Backing, off uint64, shared *SharedObject, name string) (uint64, error) {
+	if length == 0 || off&pageMask != 0 {
+		return 0, ErrInval
+	}
+	length = pageUp(length)
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if flags&(MAP_FIXED|MAP_FIXED_NOREPLACE) != 0 {
+		if addr&pageMask != 0 || addr+length > UserTop || addr+length < addr {
+			return 0, ErrInval
+		}
+		if flags&MAP_FIXED_NOREPLACE != 0 && !as.free(addr, addr+length) {
+			return 0, ErrExist
+		}
+		as.unmapLocked(addr, addr+length)
+	} else {
+		addr = pageDown(addr)
+		if addr == 0 || addr < MmapMin || addr+length > MmapTop || !as.free(addr, addr+length) {
+			var ok bool
+			addr, ok = as.findGap(length, MmapTop)
+			if !ok {
+				return 0, ErrNoMem
+			}
+		}
+	}
+	v := &VMA{Start: addr, End: addr + length, Prot: prot, Flags: flags, Name: name, Off: off, Shared: shared}
+	if shared == nil {
+		v.File = file
+	}
+	as.insert(v)
+	if flags&MAP_POPULATE != 0 {
+		for va := v.Start; va < v.End; va += PageSize {
+			as.faultLocked(va, false)
+		}
+	}
+	return addr, nil
+}
+
+func (as *AddressSpace) Munmap(addr, length uint64) error {
+	if addr&pageMask != 0 || length == 0 {
+		return ErrInval
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.unmapLocked(addr, addr+pageUp(length))
+	return nil
+}
+
+func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
+	if addr&pageMask != 0 {
+		return ErrInval
+	}
+	end := addr + pageUp(length)
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	// Verify the whole range is mapped.
+	for va := addr; va < end; {
+		v := as.find(va)
+		if v == nil {
+			return ErrNoMem
+		}
+		va = v.End
+	}
+	var out []*VMA
+	for _, v := range as.vmas {
+		if v.End <= addr || v.Start >= end {
+			out = append(out, v)
+			continue
+		}
+		if v.Start < addr {
+			l := *v
+			l.End = addr
+			out = append(out, &l)
+		}
+		m := *v
+		m.Off += max(addr, v.Start) - v.Start
+		m.Start = max(addr, v.Start)
+		m.End = min(end, v.End)
+		m.Prot = prot
+		out = append(out, &m)
+		if v.End > end {
+			r := *v
+			r.Off += end - v.Start
+			r.Start = end
+			out = append(out, &r)
+		}
+	}
+	as.vmas = out
+	ap := toArmProt(prot)
+	as.tables.Range(addr, end, func(va, d uint64) {
+		v := as.find(va)
+		p := ap
+		if v.private() && as.phys.RefCount(arm64.OA(d)) > 1 {
+			p &^= arm64.ProtWrite // keep COW
+		}
+		sw := d & (arm64.SwCOW | arm64.SwShared)
+		as.tables.Set(va, arm64.PTE(arm64.OA(d), p)|sw)
+	})
+	as.TLBGen++
+	return nil
+}
+
+// SetBrk sets the initial break (loader).
+func (as *AddressSpace) SetBrk(start uint64) {
+	as.mu.Lock()
+	as.brkStart = pageUp(start)
+	as.brk = as.brkStart
+	as.mu.Unlock()
+}
+
+// Brk implements brk(2).
+func (as *AddressSpace) Brk(newBrk uint64) uint64 {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if newBrk < as.brkStart {
+		return as.brk
+	}
+	oldEnd, newEnd := pageUp(as.brk), pageUp(newBrk)
+	switch {
+	case newEnd > oldEnd:
+		if !as.free(oldEnd, newEnd) {
+			return as.brk
+		}
+		if v := as.find(oldEnd - 1); v != nil && v.Name == "[heap]" && v.End == oldEnd {
+			v.End = newEnd
+		} else {
+			as.insert(&VMA{Start: oldEnd, End: newEnd, Prot: PROT_READ | PROT_WRITE, Flags: MAP_PRIVATE | MAP_ANONYMOUS, Name: "[heap]"})
+		}
+	case newEnd < oldEnd:
+		as.unmapLocked(newEnd, oldEnd)
+	}
+	as.brk = newBrk
+	return as.brk
+}
+
+// SetupStack maps the main thread stack and returns its top.
+func (as *AddressSpace) SetupStack() (uint64, error) {
+	_, err := as.Mmap(StackTop-StackSize, StackSize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED|MAP_GROWSDOWN, nil, 0, nil, "[stack]")
+	return StackTop, err
+}
+
+// FaultResult tells the vCPU loop what happened.
+type FaultResult int
+
+const (
+	FaultHandled FaultResult = iota
+	FaultSegv                // no mapping (SEGV_MAPERR)
+	FaultAccess              // permission (SEGV_ACCERR)
+	FaultOOM
+)
+
+// HandleFault resolves an EL0 abort at va.
+func (as *AddressSpace) HandleFault(va uint64, write, exec bool) FaultResult {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	v := as.find(va)
+	if v == nil {
+		return FaultSegv
+	}
+	if write && v.Prot&PROT_WRITE == 0 || exec && v.Prot&PROT_EXEC == 0 ||
+		!write && !exec && v.Prot&(PROT_READ|PROT_WRITE|PROT_EXEC) == 0 {
+		return FaultAccess
+	}
+	return as.faultLocked(va, write)
+}
+
+func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
+	page := pageDown(va)
+	v := as.find(page)
+	if v == nil {
+		return FaultSegv
+	}
+	d := as.tables.Lookup(page)
+	prot := toArmProt(v.Prot)
+	if !arm64.Present(d) {
+		var pa uint64
+		var err error
+		var sw uint64
+		if v.Shared != nil {
+			pa, err = v.Shared.page((v.Off + page - v.Start) / PageSize)
+			if err != nil {
+				return FaultOOM
+			}
+			as.phys.Ref(pa)
+			sw = arm64.SwShared
+		} else {
+			pa, err = as.phys.AllocPage()
+			if err != nil {
+				return FaultOOM
+			}
+			if v.File != nil {
+				v.File.ReadAt(as.phys.Page(pa), int64(v.Off+page-v.Start))
+			}
+		}
+		as.tables.Map(page, pa, prot, sw)
+		return FaultHandled
+	}
+	if write && !arm64.Writable(d) && v.Prot&PROT_WRITE != 0 {
+		old := arm64.OA(d)
+		if d&arm64.SwShared == 0 && as.phys.RefCount(old) > 1 {
+			pa, err := as.phys.AllocPage()
+			if err != nil {
+				return FaultOOM
+			}
+			copy(as.phys.Page(pa), as.phys.Page(old))
+			as.phys.FreePage(old)
+			as.tables.Map(page, pa, prot, 0)
+		} else {
+			as.tables.Set(page, arm64.PTE(old, prot)|d&arm64.SwShared)
+		}
+		as.TLBGen++
+		return FaultHandled
+	}
+	// Spurious (stale TLB): ask for invalidation.
+	as.TLBGen++
+	return FaultHandled
+}
+
+// resolve returns the host bytes backing [va, va+n) within one page,
+// faulting pages in. If check is set, EL0 permissions are enforced.
+func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
+	page := pageDown(va)
+	for tries := 0; tries < 3; tries++ {
+		d := as.tables.Lookup(page)
+		if arm64.Present(d) && d&1 != 0 && (!write || arm64.Writable(d)) {
+			return as.phys.Page(arm64.OA(d))[va-page:], nil
+		}
+		v := as.find(page)
+		if v == nil {
+			return nil, ErrFault
+		}
+		if check && (write && v.Prot&PROT_WRITE == 0 || !write && v.Prot&(PROT_READ|PROT_WRITE|PROT_EXEC) == 0) {
+			return nil, ErrFault
+		}
+		if !check && write && v.Prot&PROT_WRITE == 0 {
+			// Poke into a read-only page (loader): break COW, write in place.
+			if r := as.faultLocked(page, false); r != FaultHandled {
+				return nil, ErrFault
+			}
+			d = as.tables.Lookup(page)
+			old := arm64.OA(d)
+			if as.phys.RefCount(old) > 1 {
+				pa, err := as.phys.AllocPage()
+				if err != nil {
+					return nil, ErrNoMem
+				}
+				copy(as.phys.Page(pa), as.phys.Page(old))
+				as.phys.FreePage(old)
+				as.tables.Set(page, arm64.PTE(pa, toArmProt(v.Prot)))
+				as.TLBGen++
+				return as.phys.Page(pa)[va-page:], nil
+			}
+			return as.phys.Page(old)[va-page:], nil
+		}
+		if r := as.faultLocked(page, write); r != FaultHandled {
+			return nil, ErrFault
+		}
+	}
+	return nil, ErrFault
+}
+
+func (as *AddressSpace) copy(va uint64, b []byte, write, check bool) error {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	for len(b) > 0 {
+		if va >= UserTop {
+			return ErrFault
+		}
+		h, err := as.resolve(va, write, check)
+		if err != nil {
+			return err
+		}
+		var n int
+		if write {
+			n = copy(h, b)
+		} else {
+			n = copy(b, h)
+		}
+		b = b[n:]
+		va += uint64(n)
+	}
+	return nil
+}
+
+// Poke writes ignoring protections (loader, signal frames).
+func (as *AddressSpace) Poke(va uint64, b []byte) error { return as.copy(va, b, true, false) }
+
+// CopyIn reads user memory (EFAULT on bad access).
+func (as *AddressSpace) CopyIn(va uint64, b []byte) error { return as.copy(va, b, false, true) }
+
+// CopyOut writes user memory (EFAULT on bad access).
+func (as *AddressSpace) CopyOut(va uint64, b []byte) error { return as.copy(va, b, true, true) }
+
+// CopyInString reads a NUL terminated string of at most max bytes.
+func (as *AddressSpace) CopyInString(va uint64, max int) (string, error) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	var out []byte
+	for len(out) < max {
+		h, err := as.resolve(va, false, true)
+		if err != nil {
+			return "", err
+		}
+		for i, c := range h {
+			if c == 0 {
+				return string(append(out, h[:i]...)), nil
+			}
+		}
+		out = append(out, h...)
+		va += uint64(len(h))
+	}
+	return "", fmt.Errorf("ENAMETOOLONG")
+}
+
+// Fork returns a copy-on-write duplicate.
+func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	child, err := New(as.phys, asid)
+	if err != nil {
+		return nil, err
+	}
+	child.brkStart, child.brk = as.brkStart, as.brk
+	for _, v := range as.vmas {
+		c := *v
+		child.vmas = append(child.vmas, &c)
+	}
+	var ferr error
+	as.tables.Range(0, UserTop, func(va, d uint64) {
+		if ferr != nil {
+			return
+		}
+		pa := arm64.OA(d)
+		as.phys.Ref(pa)
+		if d&arm64.SwShared == 0 && arm64.Writable(d) {
+			d = arm64.MakeReadOnly(d) | arm64.SwCOW
+			as.tables.Set(va, d)
+		}
+		ferr = child.tables.Set(va, d)
+	})
+	as.TLBGen++
+	return child, ferr
+}
+
+// Release frees all pages and tables.
+func (as *AddressSpace) Release() {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.unmapLocked(0, UserTop)
+	as.tables.Free()
+}
