@@ -7,12 +7,13 @@
 // (WHvMapGpaRange fails with ERROR_VID_PARTITION_ALREADY_EXISTS for the
 // second one), so one process cannot run several containers. The server
 // starts "tct shim" for each container and talks to it over the child's stdin
-// and stdout. Closing its stdin removes the
-// container, which also happens when the server dies.
+// and stdout. Closing its stdin ends the container, which also
+// happens when the server dies.
 //
-// The child lives from the first start of the container until it is removed:
-// the directory tree of the writable layer exists only in its memory, and
-// changes must survive a stop and start.
+// The child lives from the first start of the container until it is removed or
+// the server ends. The directory tree of the writable layer is in its memory.
+// For a container that outlives the server (see Launch) it saves the tree
+// after each run, and the child of a later server goes on from that.
 package shim
 
 import (
@@ -63,6 +64,7 @@ const (
 	opStats      = "stats"
 	opCheckpoint = "checkpoint" // write the state for a copy
 	opPorts      = "ports"
+	opRemove     = "remove" // delete the files at the end; has no reply
 	opReply      = "reply"
 
 	opSignal = "signal" // to the main process
@@ -84,6 +86,7 @@ type startRequest struct {
 	Spec    container.Spec
 	Trace   bool
 	Restore bool // continue from the checkpoint written for ID
+	Keep    bool // the files outlive this process, unless opRemove comes
 }
 
 // Stats is the memory use of a container in bytes.

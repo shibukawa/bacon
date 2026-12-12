@@ -425,9 +425,6 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if cs := req.HostConfig.ConsoleSize; cs[0] > 0 {
-		c.rows, c.cols = uint16(cs[0]), uint16(cs[1])
-	}
 	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
 }
 
@@ -930,6 +927,7 @@ func (s *Server) containerRename(w http.ResponseWriter, r *http.Request) {
 	}
 	c.Name = name
 	s.D.mu.Unlock()
+	c.update()
 	w.WriteHeader(204)
 }
 

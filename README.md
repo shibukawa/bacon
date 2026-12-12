@@ -60,6 +60,13 @@ has it open; `tct serve` keeps it open.
 example with `docker compose up`. Containers reach each other through published ports at
 `host.docker.internal`; service names are not resolved.
 
+Containers stay until `docker rm`, also when `tct serve` ends: the next one lists them as
+stopped, and `docker start` continues with their files. Containers that were running are killed
+when it ends. Their output (`docker logs`) is not kept, nor are containers with `--rm` and the
+files of those with an in-memory writable layer (`-l tct.memfs`, `--tmpfs /`). If Windows ends
+or the container's process crashes while the container runs, files it created since it was last
+stopped are lost.
+
 ### Health checks
 
 `tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run

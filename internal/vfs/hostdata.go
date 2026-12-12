@@ -228,8 +228,8 @@ func (h *HostData) Size() int64 {
 }
 
 // Sync writes the file to disk. The container's writable layer is skipped:
-// its directory tree exists only in this process, so the layer cannot outlive
-// a crash anyway.
+// while the container runs, its directory tree exists only in this process, so
+// changes cannot outlive a crash anyway.
 func (h *HostData) Sync() error {
 	if h.private || !h.dirty.Swap(false) {
 		return nil

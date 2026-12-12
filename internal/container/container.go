@@ -6,6 +6,7 @@ package container
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -120,6 +121,64 @@ func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 		}
 	}
 	c.Root = root
+	return c, nil
+}
+
+// treePath is where Save puts the tree of the root file system.
+func treePath(dir string) string { return filepath.Join(dir, "tree") }
+
+// Save writes the tree of the stopped container's root file system, for Open.
+func (c *Container) Save() error {
+	layers := make([]io.ReaderAt, len(c.layers))
+	for i, f := range c.layers {
+		layers[i] = f
+	}
+	var b bytes.Buffer
+	if err := vfs.SaveRoot(&b, c.Root, layers); err != nil {
+		return err
+	}
+	return image.WriteFile(treePath(c.Dir), b.Bytes())
+}
+
+// Open is Create for a container that may have run before: it continues with
+// the files as of the last Save.
+func Open(store *image.Store, id string, spec Spec) (_ *Container, err error) {
+	dir := filepath.Join(store.Root, "containers", id)
+	upper := filepath.Join(dir, "upper")
+	f, err := os.Open(treePath(dir))
+	if os.IsNotExist(err) || err == nil && spec.MemFS {
+		f.Close()
+		// Without a tree nothing refers to these files.
+		if err := os.RemoveAll(upper); err != nil {
+			return nil, err
+		}
+		return Create(store, id, spec)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	c := &Container{ID: id, Spec: spec, Dir: dir, store: store.Root}
+	defer func() {
+		if err != nil {
+			c.closeLayers()
+		}
+	}()
+	var layers []io.ReaderAt
+	for _, diff := range spec.Image.Config.RootFS.DiffIDs {
+		lf, err := os.Open(store.LayerPath(diff))
+		if err != nil {
+			return nil, fmt.Errorf("layer %s: %w", diff, err)
+		}
+		c.layers = append(c.layers, lf)
+		layers = append(layers, lf)
+	}
+	if err := os.MkdirAll(upper, 0o755); err != nil {
+		return nil, err
+	}
+	if c.Root, err = vfs.LoadRoot(bufio.NewReaderSize(f, 1<<20), upper, layers); err != nil {
+		return nil, fmt.Errorf("files of the container: %w", err)
+	}
 	return c, nil
 }
 
