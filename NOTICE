@@ -1,0 +1,9 @@
+tct
+Copyright 2026 Yoshiki Shibukawa
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product depends on the following third-party Go modules, which are
+distributed under their own licenses:
+  - github.com/klauspost/compress (BSD-3-Clause / Apache-2.0 / MIT for parts)
+  - golang.org/x/term, golang.org/x/sys (BSD-3-Clause)
