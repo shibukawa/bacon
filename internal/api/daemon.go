@@ -6,13 +6,11 @@ package api
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
-	"net"
-	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,11 +33,12 @@ type Daemon struct {
 	mu         sync.Mutex
 	containers map[string]*Ctr
 	execs      map[string]*Exec
+	ports      map[string]string // published host address -> container ID
 	events     *broadcaster
 }
 
 func NewDaemon(store *image.Store) (*Daemon, error) {
-	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, events: newBroadcaster()}
+	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, events: newBroadcaster()}
 	return d, d.newBuilder()
 }
 
@@ -54,84 +53,21 @@ type Ctr struct {
 	Image   *image.Image
 
 	mu         sync.Mutex
-	rt         *shim.Container // the running container's shim process
-	state      string          // created, running, exited, removing
+	shim       *shim.Shim    // from the first start until removal
+	proc       *shim.Process // the main process, once started
+	state      string        // created, running, exited, removing
 	pid        int
 	exitCode   int
 	startedAt  time.Time
 	finishedAt time.Time
 	errMsg     string
-	exitCh     chan struct{} // closed on each exit, replaced on start
+	exitCh     chan struct{} // closed on exit; see nextExit
 	removed    chan struct{}
 	restarts   int
 
-	stdinW     *io.PipeWriter
-	stdinR     *io.PipeReader
+	stdinW     *io.PipeWriter // while running
 	out        *logBuffer
 	rows, cols uint16
-}
-
-// ---- output plumbing ----
-
-type logEntry struct {
-	stream int // 1 stdout, 2 stderr
-	data   []byte
-	t      time.Time
-}
-
-// logBuffer records container output and fans it out to followers.
-type logBuffer struct {
-	mu      sync.Mutex
-	entries []logEntry
-	size    int
-	subs    map[chan logEntry]struct{}
-	closed  bool
-}
-
-func newLogBuffer() *logBuffer { return &logBuffer{subs: map[chan logEntry]struct{}{}} }
-
-func (l *logBuffer) write(stream int, p []byte) {
-	e := logEntry{stream: stream, data: append([]byte(nil), p...), t: time.Now()}
-	l.mu.Lock()
-	l.entries = append(l.entries, e)
-	l.size += len(p)
-	for l.size > 32<<20 && len(l.entries) > 1 {
-		l.size -= len(l.entries[0].data)
-		l.entries = l.entries[1:]
-	}
-	for ch := range l.subs {
-		select {
-		case ch <- e:
-		default: // slow follower: drop
-		}
-	}
-	l.mu.Unlock()
-}
-
-// follow returns past entries and a channel for new ones.
-func (l *logBuffer) follow() ([]logEntry, chan logEntry) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	past := append([]logEntry(nil), l.entries...)
-	ch := make(chan logEntry, 4096)
-	l.subs[ch] = struct{}{}
-	return past, ch
-}
-
-func (l *logBuffer) unfollow(ch chan logEntry) {
-	l.mu.Lock()
-	delete(l.subs, ch)
-	l.mu.Unlock()
-}
-
-type streamWriter struct {
-	l      *logBuffer
-	stream int
-}
-
-func (w streamWriter) Write(p []byte) (int, error) {
-	w.l.write(w.stream, p)
-	return len(p), nil
 }
 
 // ---- events ----
@@ -262,15 +198,19 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig) (*Ctr
 	} else {
 		name = d.uniqueName()
 	}
-	c := &Ctr{
-		d: d, ID: newID(), Name: strings.TrimPrefix(name, "/"), Created: time.Now(),
-		Config: cfg, Host: host, Image: im, state: "created",
-		exitCh: make(chan struct{}), removed: make(chan struct{}), out: newLogBuffer(),
-	}
+	c := d.newCtr(name, cfg, host, im)
 	d.containers[c.ID] = c
 	d.mu.Unlock()
 	d.event("container", "create", c.ID, map[string]string{"name": c.Name, "image": cfg.Image})
 	return c, nil
+}
+
+func (d *Daemon) newCtr(name string, cfg ContainerConfig, host HostConfig, im *image.Image) *Ctr {
+	return &Ctr{
+		d: d, ID: newID(), Name: strings.TrimPrefix(name, "/"), Created: time.Now(),
+		Config: cfg, Host: host, Image: im, state: "created",
+		exitCh: make(chan struct{}), removed: make(chan struct{}), out: newLogBuffer(),
+	}
 }
 
 func (c *Ctr) spec() (container.Spec, error) {
@@ -384,79 +324,159 @@ func (c *Ctr) Start() error {
 		c.mu.Unlock()
 		return conflict("container is being removed")
 	}
-	spec, err := c.spec()
-	if err != nil {
+	err := c.startLocked(false)
+	if err == nil {
 		c.mu.Unlock()
-		return err
+		c.d.event("container", "start", c.ID, map[string]string{"name": c.Name})
+		return nil
 	}
-	exitCh, err := c.launch(spec, false)
+	err, c.exitCode = startError(err)
+	c.errMsg = err.Error()
+	c.d.releasePorts(c)
+	c.out.endRun()
+	close(c.nextExitLocked()) // clients attach and wait before they start it
 	c.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	c.d.event("container", "start", c.ID, map[string]string{"name": c.Name})
-	go c.monitor(exitCh)
-	return nil
-}
-
-// launch runs the container in a new shim process, from scratch or (restore)
-// from the checkpoint written for it. Called with c.mu held.
-func (c *Ctr) launch(spec container.Spec, restore bool) (chan struct{}, error) {
-	var stdin io.Reader
-	if c.Config.OpenStdin && !restore {
-		c.stdinR, c.stdinW = io.Pipe()
-		stdin = c.stdinR
-	}
-	var stdout, stderr io.Writer = streamWriter{c.out, 1}, streamWriter{c.out, 2}
-	if c.Config.Tty {
-		stderr = stdout
-	}
-	// Each container runs in its own process (see package shim).
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	rt, err := shim.Start(exe, shim.StartArgs{
-		StoreRoot: c.d.Store.Root, ID: c.ID, Spec: spec, Trace: c.d.Trace != nil,
-		OpenStdin: stdin != nil, Restore: restore,
-	}, stdin, stdout, stderr)
-	if err != nil {
-		c.errMsg = err.Error()
-		return nil, &apiError{400, err.Error()}
-	}
-	c.rt = rt
-	c.state = "running"
-	c.pid = rt.PID
-	c.startedAt = time.Now()
-	c.exitCode = 0
-	c.errMsg = ""
-	exitCh := make(chan struct{})
-	c.exitCh = exitCh
-	return exitCh, nil
-}
-
-// monitor waits for the container's shim to finish and records the exit.
-func (c *Ctr) monitor(exitCh chan struct{}) {
-	c.mu.Lock()
-	rt := c.rt
-	c.mu.Unlock()
-	code := rt.Wait()
-	rt.Close()
-	c.mu.Lock()
-	c.state = "exited"
-	c.exitCode = code
-	c.finishedAt = time.Now()
-	if c.stdinW != nil {
-		c.stdinW.Close()
-		c.stdinR.Close()
-	}
-	c.mu.Unlock()
-	close(exitCh)
-	c.d.event("container", "die", c.ID, map[string]string{"name": c.Name, "exitCode": strconv.Itoa(code)})
 	if c.Host.AutoRemove {
 		c.d.Remove(c, true)
 	}
+	return err
 }
+
+// startError words errors like Docker, whose CLI derives the exit code of
+// docker run from the text.
+func startError(err error) (error, int) {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return err, 128
+	}
+	msg := err.Error()
+	switch {
+	case strings.HasSuffix(msg, ": ENOENT"):
+		return &apiError{400, strings.TrimSuffix(msg, "ENOENT") + "executable file not found"}, 127
+	case strings.HasSuffix(msg, ": EACCES"):
+		return &apiError{400, strings.TrimSuffix(msg, "EACCES") + "permission denied"}, 126
+	}
+	return &apiError{400, msg}, 128
+}
+
+// startLocked runs the container. With restore it continues from the
+// checkpoint that was written for it.
+func (c *Ctr) startLocked(restore bool) error {
+	spec, err := c.spec()
+	if err != nil {
+		return err
+	}
+	var stdinR *io.PipeReader
+	var stdinW *io.PipeWriter
+	if c.Config.OpenStdin && !restore {
+		stdinR, stdinW = io.Pipe()
+		spec.Stdin = stdinR
+	}
+	spec.Stdout, spec.Stderr = streamWriter{c.out, 1}, streamWriter{c.out, 2}
+	if c.Config.Tty {
+		spec.Stderr = spec.Stdout
+	}
+	if err := c.d.claimPorts(c, spec.Publish); err != nil {
+		return err
+	}
+	fresh := c.shim == nil || c.shim.Dead()
+	if fresh {
+		c.shim, err = shim.Launch(c.d.Store.Root, c.ID)
+		if err != nil {
+			c.shim = nil
+			return err
+		}
+	}
+	c.out.begin()
+	proc, err := c.shim.Start(spec, restore)
+	if err != nil {
+		if fresh {
+			c.shim.Close()
+			c.shim = nil
+		}
+		return err
+	}
+	c.state = "running"
+	c.proc = proc
+	c.pid = c.shim.PID()
+	c.startedAt = time.Now()
+	c.exitCode = 0
+	c.errMsg = ""
+	c.stdinW = stdinW
+	exitCh := c.nextExitLocked()
+	go func() {
+		<-proc.Ended()
+		c.out.release() // a stalled client must not keep the container running
+		<-proc.Done()
+		code, err := proc.Result()
+		c.mu.Lock()
+		if c.state != "removing" {
+			c.state = "exited"
+		}
+		c.exitCode = code
+		if err != nil {
+			c.errMsg = err.Error()
+		}
+		c.finishedAt = time.Now()
+		if stdinR != nil {
+			stdinW.Close()
+			stdinR.Close()
+			c.stdinW = nil
+		}
+		c.d.releasePorts(c)
+		c.out.endRun()
+		close(exitCh) // before anyone can start it again
+		c.mu.Unlock()
+		c.d.event("container", "die", c.ID, map[string]string{"name": c.Name, "exitCode": strconv.Itoa(code)})
+		if c.Host.AutoRemove {
+			c.d.Remove(c, true)
+		}
+	}()
+	return nil
+}
+
+// nextExitLocked returns the channel that is closed when the current run
+// ends, or the next one if the container is not running. The caller holds
+// c.mu.
+func (c *Ctr) nextExitLocked() chan struct{} {
+	select {
+	case <-c.exitCh:
+		c.exitCh = make(chan struct{})
+	default:
+	}
+	return c.exitCh
+}
+
+// claimPorts reserves the published ports. A container opens them only when
+// its program listens, which is too late to report a conflict.
+func (d *Daemon) claimPorts(c *Ctr, publish map[uint16]string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, addr := range publish {
+		if _, used := d.ports[addr]; used {
+			return &apiError{500, fmt.Sprintf("Bind for %s failed: port is already allocated", addr)}
+		}
+	}
+	for _, addr := range publish {
+		if !strings.HasSuffix(addr, ":0") {
+			d.ports[addr] = c.ID
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) releasePorts(c *Ctr) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for addr, id := range d.ports {
+		if id == c.ID {
+			delete(d.ports, addr)
+		}
+	}
+}
+
+// killTimeout is how long a killed container may take to end.
+const killTimeout = 30 * time.Second
 
 // Stop sends the stop signal, then kills after timeout.
 func (c *Ctr) Stop(timeout time.Duration, sig int) {
@@ -465,7 +485,7 @@ func (c *Ctr) Stop(timeout time.Duration, sig int) {
 		c.mu.Unlock()
 		return
 	}
-	rt := c.rt
+	sh := c.shim
 	exitCh := c.exitCh
 	c.mu.Unlock()
 	if sig == 0 {
@@ -474,11 +494,22 @@ func (c *Ctr) Stop(timeout time.Duration, sig int) {
 			sig = 15
 		}
 	}
-	rt.Signal(1, sig)
+	sh.Signal(sig)
 	select {
 	case <-exitCh:
+		return
 	case <-time.After(timeout):
-		rt.Kill()
+	}
+	c.mu.Lock()
+	if c.exitCh == exitCh {
+		c.out.release()
+	}
+	c.mu.Unlock()
+	sh.Kill()
+	select {
+	case <-exitCh:
+	case <-time.After(killTimeout):
+		sh.Terminate()
 		<-exitCh
 	}
 }
@@ -489,12 +520,15 @@ func (c *Ctr) Kill(sig int) error {
 		c.mu.Unlock()
 		return conflict(fmt.Sprintf("Container %s is not running", c.ID[:12]))
 	}
-	rt := c.rt
+	sh := c.shim
+	if sig == 9 {
+		c.out.release()
+	}
 	c.mu.Unlock()
 	if sig == 9 {
-		rt.Kill()
+		sh.Kill()
 	} else {
-		rt.Signal(1, sig)
+		sh.Signal(sig)
 	}
 	return nil
 }
@@ -506,10 +540,6 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 		c.mu.Unlock()
 		return conflict(fmt.Sprintf("You cannot remove a running container %s. Stop the container before attempting removal or force remove", c.ID[:12]))
 	}
-	if c.state == "removing" {
-		c.mu.Unlock()
-		return nil
-	}
 	running := c.state == "running"
 	c.mu.Unlock()
 	if running {
@@ -517,20 +547,26 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 	}
 	c.mu.Lock()
 	if c.state == "removing" {
-		// Removed meanwhile by AutoRemove (docker rm -f of a --rm container).
+		// Also by the end of a container with AutoRemove.
 		c.mu.Unlock()
+		<-c.removed
 		return nil
 	}
 	c.state = "removing"
-	rt := c.rt
+	sh := c.shim
 	c.mu.Unlock()
-	if rt != nil {
-		rt.Close()
+	if sh != nil {
+		sh.Close()
 	}
-	os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
 	d.mu.Lock()
 	delete(d.containers, c.ID)
+	for id, e := range d.execs {
+		if e.Ctr == c {
+			delete(d.execs, id)
+		}
+	}
 	d.mu.Unlock()
+	c.out.endRun()
 	close(c.removed)
 	d.event("container", "destroy", c.ID, map[string]string{"name": c.Name})
 	return nil
@@ -539,11 +575,10 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 func (c *Ctr) Resize(h, w uint16) {
 	c.mu.Lock()
 	c.rows, c.cols = h, w
-	rt := c.rt
-	running := c.state == "running" && c.Config.Tty
+	proc, running := c.proc, c.state == "running"
 	c.mu.Unlock()
 	if running {
-		rt.Resize(0, h, w)
+		proc.Resize(h, w)
 	}
 }
 
@@ -594,7 +629,7 @@ type Exec struct {
 	exitCode int
 	done     chan struct{}
 	pid      int
-	proc     *shim.Exec
+	proc     *shim.Process
 	started  bool
 }
 
@@ -632,25 +667,27 @@ func (e *Exec) Start(stdin io.Reader, stdout, stderr io.Writer, rows, cols uint1
 	e.mu.Unlock()
 	c := e.Ctr
 	c.mu.Lock()
-	rt := c.rt
-	running := c.state == "running"
+	sh, running := c.shim, c.state == "running"
 	c.mu.Unlock()
 	if !running {
+		close(e.done)
 		return conflict("container is not running")
 	}
 	if !e.Config.AttachStdin {
 		stdin = nil
 	}
-	p, err := rt.Exec(container.ExecSpec{
+	p, err := sh.Exec(container.ExecSpec{
 		Argv: e.Config.Cmd, Env: e.Config.Env, WorkingDir: e.Config.WorkingDir, User: e.Config.User,
-		TTY: e.Config.Tty, Rows: rows, Cols: cols,
-	}, stdin, stdout, stderr)
+		TTY: e.Config.Tty, Stdin: stdin, Stdout: stdout, Stderr: stderr, Rows: rows, Cols: cols,
+	})
 	if err != nil {
-		close(e.done)
+		e.mu.Lock()
 		e.exitCode = 126
 		if strings.Contains(err.Error(), "ENOENT") {
 			e.exitCode = 127
 		}
+		e.mu.Unlock()
+		close(e.done)
 		return err
 	}
 	e.mu.Lock()
@@ -659,7 +696,8 @@ func (e *Exec) Start(stdin io.Reader, stdout, stderr io.Writer, rows, cols uint1
 	e.proc = p
 	e.mu.Unlock()
 	go func() {
-		code := p.Wait()
+		<-p.Done()
+		code, _ := p.Result()
 		e.mu.Lock()
 		e.running = false
 		e.exitCode = code
@@ -667,120 +705,4 @@ func (e *Exec) Start(stdin io.Reader, stdout, stderr io.Writer, rows, cols uint1
 		close(e.done)
 	}()
 	return nil
-}
-
-// ForkRequest is the body of POST /containers/{id}/fork.
-type ForkRequest struct {
-	Labels     map[string]string `json:"Labels"`
-	HostConfig struct {
-		PortBindings map[string][]PortBinding `json:"PortBindings"`
-		AutoRemove   bool                     `json:"AutoRemove"`
-	} `json:"HostConfig"`
-}
-
-// Fork copies the running container src into a new running container (a tct
-// extension: POST /containers/{id}/fork). The copy continues from src's
-// current state (processes, memory, open files, writable layer) and gets its
-// own port bindings; everything else is taken over from src. src's shim
-// writes a checkpoint, and a new shim runs the copy from it: WHP maps guest
-// memory for only one partition per process.
-func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
-	cfg := src.Config
-	cfg.Labels = map[string]string{}
-	for k, v := range src.Config.Labels {
-		cfg.Labels[k] = v
-	}
-	for k, v := range req.Labels {
-		cfg.Labels[k] = v
-	}
-	host := src.Host
-	host.PortBindings = req.HostConfig.PortBindings
-	host.AutoRemove = req.HostConfig.AutoRemove
-	d.mu.Lock()
-	if name != "" && d.byNameLocked(name) != nil {
-		d.mu.Unlock()
-		return nil, conflict(fmt.Sprintf("Conflict. The container name \"/%s\" is already in use.", strings.TrimPrefix(name, "/")))
-	} else if name == "" {
-		name = d.uniqueName()
-	}
-	d.mu.Unlock()
-	c := &Ctr{
-		d: d, ID: newID(), Name: strings.TrimPrefix(name, "/"), Created: time.Now(),
-		Config: cfg, Host: host, Image: src.Image, state: "created",
-		exitCh: make(chan struct{}), removed: make(chan struct{}), out: newLogBuffer(),
-	}
-	src.mu.Lock()
-	rt := src.rt
-	running := src.state == "running" && rt != nil
-	c.rows, c.cols = src.rows, src.cols
-	src.mu.Unlock()
-	if !running {
-		return nil, conflict(fmt.Sprintf("Container %s is not running", src.ID[:12]))
-	}
-	spec, err := c.spec()
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(d.Store.Root, "containers", c.ID)
-	if err := rt.Checkpoint(c.ID); err != nil {
-		os.RemoveAll(dir)
-		return nil, &apiError{500, "fork: " + err.Error()}
-	}
-	c.mu.Lock()
-	exitCh, err := c.launch(spec, true)
-	c.mu.Unlock()
-	if err != nil {
-		os.RemoveAll(dir)
-		return nil, err
-	}
-	d.mu.Lock()
-	if d.byNameLocked(c.Name) != nil { // taken meanwhile
-		d.mu.Unlock()
-		c.mu.Lock()
-		c.rt.Kill()
-		c.rt.Close()
-		c.mu.Unlock()
-		os.RemoveAll(dir)
-		return nil, conflict(fmt.Sprintf("Conflict. The container name \"/%s\" is already in use.", c.Name))
-	}
-	d.containers[c.ID] = c
-	d.mu.Unlock()
-	d.event("container", "create", c.ID, map[string]string{"name": c.Name, "image": cfg.Image, "forkedFrom": src.ID})
-	d.event("container", "start", c.ID, map[string]string{"name": c.Name})
-	go c.monitor(exitCh)
-	return c, nil
-}
-
-// publishedAddrs returns the host addresses a running container listens on
-// for its published ports, by container port.
-func (c *Ctr) publishedAddrs() map[uint16]string {
-	c.mu.Lock()
-	rt := c.rt
-	running := c.state == "running"
-	c.mu.Unlock()
-	if !running || rt == nil {
-		return nil
-	}
-	m, _ := rt.Ports()
-	return m
-}
-
-// hostPort resolves a port binding to the host address in use: the one
-// listened on if the container listens on the port (a binding to port 0
-// gets one from the system), else the configured one.
-func hostPort(addrs map[uint16]string, port int, b PortBinding) (string, int) {
-	ip, hp := b.HostIP, b.HostPort
-	if a, ok := addrs[uint16(port)]; ok {
-		if h, p, err := net.SplitHostPort(a); err == nil {
-			ip, hp = h, p
-		}
-	}
-	if ip == "" || ip == "0.0.0.0" || ip == "::" {
-		ip = "127.0.0.1"
-	}
-	n, _ := strconv.Atoi(hp)
-	if hp == "" {
-		n = port
-	}
-	return ip, n
 }

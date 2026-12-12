@@ -1,0 +1,191 @@
+//go:build windows
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+)
+
+// slowWriter takes a while for each write until it is opened.
+type slowWriter struct {
+	bytes.Buffer
+	open chan struct{}
+	wait time.Duration
+}
+
+func (w *slowWriter) Write(p []byte) (int, error) {
+	select {
+	case <-w.open:
+	case <-time.After(w.wait):
+	}
+	return w.Buffer.Write(p)
+}
+
+// fill writes n lines from a goroutine, as a container does.
+func fill(l *logBuffer, n int) (want []byte, done chan struct{}) {
+	done = make(chan struct{})
+	var lines [][]byte
+	for i := range n {
+		lines = append(lines, fmt.Appendf(nil, "%d %s\n", i, strings.Repeat("x", 1000)))
+	}
+	go func() {
+		defer close(done)
+		for _, p := range lines {
+			l.write(1, p)
+		}
+		l.endRun()
+	}()
+	return bytes.Join(lines, nil), done
+}
+
+func waiting(done chan struct{}) bool {
+	select {
+	case <-done:
+		return false
+	case <-time.After(100 * time.Millisecond):
+		return true
+	}
+}
+
+func finished(t *testing.T, what string, done chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal(what + " did not end")
+	}
+}
+
+func TestLogSlowFollower(t *testing.T) {
+	for _, attached := range []bool{true, false} {
+		l := newLogBuffer()
+		l.limit = 100 << 10 // for logs -f; attach waits for attachWindow
+		f := l.follow(0, attached)
+		w := &slowWriter{open: make(chan struct{}), wait: time.Millisecond}
+		time.AfterFunc(200*time.Millisecond, func() { close(w.open) })
+		if attached {
+			l.limit = 4 << 20
+		}
+		want, done := fill(l, 10000)
+		if err := f.copy(context.Background(), w, nil); err != nil {
+			t.Fatal(err)
+		}
+		finished(t, "writer", done)
+		if !bytes.Equal(w.Bytes(), want) {
+			t.Errorf("attached=%v: got %d bytes, want %d", attached, w.Len(), len(want))
+		}
+		if l.end-l.start > l.limit {
+			t.Errorf("attached=%v: %d bytes kept", attached, l.end-l.start)
+		}
+	}
+}
+
+// A paused docker logs -f holds up the container once, and learns about what
+// it missed.
+func TestLogStalledFollower(t *testing.T) {
+	l := newLogBuffer()
+	l.limit, l.stall = 100<<10, 200*time.Millisecond
+	f := l.follow(0, false)
+	start := time.Now()
+	want, done := fill(l, 1000)
+	finished(t, "writer", done)
+	if d := time.Since(start); d < l.stall || d > 5*time.Second {
+		t.Errorf("the writer took %v", d)
+	}
+	var out, errs bytes.Buffer
+	if err := f.copy(context.Background(), &out, &errs); err != nil {
+		t.Fatal(err)
+	}
+	if errs.String() != skipNotice {
+		t.Errorf("notice %q", errs.String())
+	}
+	if out.Len() == 0 || !bytes.HasSuffix(want, out.Bytes()) {
+		t.Errorf("got %d bytes that are not the end of the output", out.Len())
+	}
+}
+
+func TestLogStalledAttach(t *testing.T) {
+	for name, free := range map[string]func(*logBuffer, *follower){
+		"release": func(l *logBuffer, _ *follower) { l.release() },
+		"close":   func(_ *logBuffer, f *follower) { f.close() },
+	} {
+		l := newLogBuffer()
+		f := l.attach(false)
+		want, done := fill(l, 3000)
+		if !waiting(done) {
+			t.Errorf("%s: the writer did not wait", name)
+		}
+		free(l, f)
+		finished(t, name+": writer", done)
+		if name == "release" { // what fits into the buffer is still delivered
+			var out bytes.Buffer
+			f.copy(context.Background(), &out, nil)
+			if !bytes.Equal(out.Bytes(), want) {
+				t.Errorf("got %d bytes, want %d", out.Len(), len(want))
+			}
+		}
+	}
+}
+
+// A follower does not see the next run, and streams can be left out.
+func TestLogEndRun(t *testing.T) {
+	l := newLogBuffer()
+	l.write(1, []byte("before\n"))
+	f, all := l.attach(false), l.attach(true)
+	l.write(1, []byte("one\n"))
+	l.write(2, []byte("err\n"))
+	l.endRun()
+	l.write(1, []byte("two\n"))
+	var out, errs bytes.Buffer
+	f.copy(context.Background(), &out, &errs)
+	if out.String() != "one\n" || errs.String() != "err\n" {
+		t.Errorf("got %q, %q", out.String(), errs.String())
+	}
+	out.Reset()
+	all.copy(context.Background(), &out, nil)
+	if out.String() != "before\none\n" {
+		t.Errorf("all: got %q", out.String())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := l.attach(false).copy(ctx, io.Discard, nil); err != context.Canceled {
+		t.Errorf("canceled: %v", err)
+	}
+}
+
+func TestTailLines(t *testing.T) {
+	for _, c := range []struct {
+		in   string // entries separated by |
+		n    int
+		want string
+	}{
+		{"", 3, ""},
+		{"a\nb\nc\n", 0, ""},
+		{"a\nb\nc\n", 2, "b\nc\n"},
+		{"a\nb\nc\n", 3, "a\nb\nc\n"},
+		{"a\nb\nc\n", 9, "a\nb\nc\n"},
+		{"a\nb\nc", 2, "b\nc"},
+		{"a\nb|b\nc\n|d\n", 3, "bb\nc\nd\n"},
+		{"a\n|b\n", 1, "b\n"},
+		{"a\n\n\n", 2, "\n\n"},
+	} {
+		var es []logEntry
+		for _, p := range strings.Split(c.in, "|") {
+			es = append(es, logEntry{1, []byte(p)})
+		}
+		var got []byte
+		for _, e := range tailLines(es, c.n) {
+			got = append(got, e.data...)
+		}
+		if string(got) != c.want {
+			t.Errorf("%q, %d: got %q, want %q", c.in, c.n, got, c.want)
+		}
+	}
+}

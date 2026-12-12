@@ -175,13 +175,14 @@ func (s *Server) imagePush(w http.ResponseWriter, r *http.Request, name string) 
 // unused ones with dangling=false) and then layers no image needs.
 func (s *Server) imagesPrune(w http.ResponseWriter, r *http.Request) {
 	all := false
-	if f := r.URL.Query().Get("filters"); f != "" {
-		var filters map[string]any
-		json.Unmarshal([]byte(f), &filters)
-		for _, v := range filterValues(filters["dangling"]) {
-			if v == "false" || v == "0" {
-				all = true
-			}
+	filters, err := parseFilters(r.URL.Query().Get("filters"))
+	if err != nil {
+		writeErr(w, badRequest("invalid filters: "+err.Error()))
+		return
+	}
+	for _, v := range filters["dangling"] {
+		if v == "false" || v == "0" {
+			all = true
 		}
 	}
 	inUse := map[string]bool{}
@@ -213,26 +214,6 @@ func (s *Server) imagesPrune(w http.ResponseWriter, r *http.Request) {
 	}
 	freed := s.D.Store.RemoveUnusedLayers(keep)
 	writeJSON(w, 200, map[string]any{"ImagesDeleted": deleted, "SpaceReclaimed": freed})
-}
-
-// filterValues accepts both filter encodings: {"k":["v"]} and {"k":{"v":true}}.
-func filterValues(v any) []string {
-	var out []string
-	switch x := v.(type) {
-	case []any:
-		for _, e := range x {
-			if s, ok := e.(string); ok {
-				out = append(out, s)
-			}
-		}
-	case map[string]any:
-		for k, b := range x {
-			if b == true {
-				out = append(out, k)
-			}
-		}
-	}
-	return out
 }
 
 // imageHistory implements GET /images/{name}/history from the config's

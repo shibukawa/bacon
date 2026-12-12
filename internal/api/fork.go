@@ -1,0 +1,122 @@
+//go:build windows
+
+package api
+
+import (
+	"fmt"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// ForkRequest is the body of POST /containers/{id}/fork.
+type ForkRequest struct {
+	Labels     map[string]string `json:"Labels"`
+	HostConfig struct {
+		PortBindings map[string][]PortBinding `json:"PortBindings"`
+		AutoRemove   bool                     `json:"AutoRemove"`
+	} `json:"HostConfig"`
+}
+
+// Fork copies the running container src into a new running container (a tct
+// extension: POST /containers/{id}/fork). The copy continues from src's
+// current state (processes, memory, open files, writable layer) and gets its
+// own port bindings; everything else is taken over from src. src's shim
+// writes a checkpoint, and a new shim runs the copy from it: WHP maps guest
+// memory for only one partition per process.
+func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
+	cfg := src.Config
+	cfg.Labels = map[string]string{}
+	maps.Copy(cfg.Labels, src.Config.Labels)
+	maps.Copy(cfg.Labels, req.Labels)
+	host := src.Host
+	host.PortBindings = req.HostConfig.PortBindings
+	host.AutoRemove = req.HostConfig.AutoRemove
+	taken := func() error {
+		return conflict(fmt.Sprintf("Conflict. The container name \"/%s\" is already in use.", strings.TrimPrefix(name, "/")))
+	}
+	d.mu.Lock()
+	if name == "" {
+		name = d.uniqueName()
+	} else if d.byNameLocked(name) != nil {
+		d.mu.Unlock()
+		return nil, taken()
+	}
+	d.mu.Unlock()
+	c := d.newCtr(name, cfg, host, src.Image)
+	src.mu.Lock()
+	sh, running := src.shim, src.state == "running"
+	c.rows, c.cols = src.rows, src.cols
+	src.mu.Unlock()
+	if !running {
+		return nil, conflict(fmt.Sprintf("Container %s is not running", src.ID[:12]))
+	}
+	if err := sh.Checkpoint(c.ID); err != nil {
+		os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
+		return nil, &apiError{500, "fork: " + err.Error()}
+	}
+	// Locked until the copy is known, so that its end is handled after that.
+	c.mu.Lock()
+	err := c.startLocked(true)
+	if err == nil {
+		d.mu.Lock()
+		if d.byNameLocked(name) != nil { // taken meanwhile
+			err = taken()
+		} else {
+			d.containers[c.ID] = c
+		}
+		d.mu.Unlock()
+	} else {
+		d.releasePorts(c)
+		err, _ = startError(err)
+	}
+	started := c.state == "running"
+	c.mu.Unlock()
+	if err != nil {
+		if started {
+			d.Remove(c, true)
+		} else {
+			os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
+		}
+		return nil, err
+	}
+	d.event("container", "create", c.ID, map[string]string{"name": c.Name, "image": cfg.Image, "forkedFrom": src.ID})
+	d.event("container", "start", c.ID, map[string]string{"name": c.Name})
+	return c, nil
+}
+
+// publishedAddrs returns the host addresses a running container listens on
+// for its published ports, by container port.
+func (c *Ctr) publishedAddrs() map[uint16]string {
+	c.mu.Lock()
+	sh, running := c.shim, c.state == "running"
+	c.mu.Unlock()
+	if !running || len(c.Host.PortBindings) == 0 {
+		return nil
+	}
+	m, _ := sh.Ports()
+	return m
+}
+
+// hostPort resolves a port binding to the host address in use: the one
+// listened on if the container listens on the port (a binding to port 0
+// gets one from the system), else the configured one.
+func hostPort(addrs map[uint16]string, port int, b PortBinding) (string, int) {
+	ip, hp := b.HostIP, b.HostPort
+	if a, ok := addrs[uint16(port)]; ok {
+		if h, p, err := net.SplitHostPort(a); err == nil {
+			ip, hp = h, p
+		}
+	}
+	if ip == "" || ip == "0.0.0.0" || ip == "::" {
+		ip = "127.0.0.1"
+	}
+	n, _ := strconv.Atoi(hp)
+	if hp == "" {
+		n = port
+	}
+	return ip, n
+}

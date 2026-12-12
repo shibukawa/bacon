@@ -1,0 +1,361 @@
+//go:build windows
+
+package shim
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/kernel"
+)
+
+// Command starts a process that calls Serve. Empty means this program with
+// the argument "shim"; tests set it.
+var Command []string
+
+// closeTimeout is how long the child may take to remove its container.
+const closeTimeout = 30 * time.Second
+
+// crashCode is the exit code of processes whose shim died.
+const crashCode = 255
+
+// Shim is the process of one container.
+type Shim struct {
+	root, id string
+	conn     *conn
+	cmd      *exec.Cmd
+	stdin    io.Closer
+	stderr   *tailWriter
+	dead     chan struct{} // closed when the process is gone
+
+	mu     sync.Mutex
+	lastID uint64
+	calls  map[uint64]chan message
+	procs  map[uint64]*Process
+	err    error // why no more requests are possible
+}
+
+// Process is a process in the container that was started from the server.
+type Process struct {
+	s     *Shim
+	id    uint64
+	in    *sender
+	out   *receiver
+	ended chan struct{} // closed on exit, before all output is written
+	done  chan struct{}
+
+	PID  int
+	code int
+	err  error
+}
+
+// Launch starts the process for container id, whose files are in the image
+// store at root.
+func Launch(root, id string) (*Shim, error) {
+	argv := Command
+	if len(argv) == 0 {
+		self, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		argv = []string{self, "shim"}
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	// Ctrl+C in a console must reach only the server.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
+	s := &Shim{
+		root: root, id: id, cmd: cmd, stderr: &tailWriter{w: os.Stderr}, dead: make(chan struct{}),
+		calls: map[uint64]chan message{}, procs: map[uint64]*Process{},
+	}
+	cmd.Stderr = s.stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start container process: %w", err)
+	}
+	s.stdin, s.conn = stdin, &conn{w: stdin}
+	go s.read(stdout)
+	return s, nil
+}
+
+// PID is the Windows process ID.
+func (s *Shim) PID() int { return s.cmd.Process.Pid }
+
+// Dead reports whether the process is gone, and the container with it.
+func (s *Shim) Dead() bool {
+	select {
+	case <-s.dead:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Shim) read(stdout io.Reader) {
+	r := bufio.NewReaderSize(stdout, maxChunk)
+	var err error
+	for {
+		var m message
+		if m, err = receive(r); err != nil {
+			break
+		}
+		s.handle(m)
+	}
+	if !errors.Is(err, io.EOF) {
+		s.cmd.Process.Kill() // it would block writing to us
+	}
+	werr := s.cmd.Wait()
+	s.stdin.Close()
+	// Normally the child has deleted it. Nothing can use it any more.
+	os.RemoveAll(filepath.Join(s.root, "containers", s.id))
+
+	s.mu.Lock()
+	s.err = fmt.Errorf("the process of the container ended: %v: %s", werr, s.stderr)
+	calls, procs := s.calls, s.procs
+	s.calls, s.procs = nil, nil
+	s.mu.Unlock()
+	close(s.dead)
+	for _, ch := range calls {
+		close(ch)
+	}
+	for _, p := range procs {
+		p.finish(crashCode, s.err)
+	}
+}
+
+func (s *Shim) handle(m message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m.Op == opReply {
+		if ch := s.calls[m.ID]; ch != nil {
+			delete(s.calls, m.ID)
+			ch <- m
+		}
+		return
+	}
+	p := s.procs[m.ID]
+	if p == nil {
+		return
+	}
+	switch m.Op {
+	case opData:
+		p.out.push(chunk{m.Stream, m.Data})
+	case opAck:
+		p.in.ack(m.Size)
+	case opClose:
+		p.in.stop()
+	case opExit:
+		delete(s.procs, m.ID)
+		p.finish(m.Code, nil)
+	}
+}
+
+// call sends a request and waits for its reply. p is the process that the
+// request starts, if any.
+func (s *Shim) call(m message, p *Process) (message, error) {
+	ch := make(chan message, 1)
+	s.mu.Lock()
+	if s.err != nil {
+		s.mu.Unlock()
+		return message{}, s.err
+	}
+	s.lastID++
+	m.ID = s.lastID
+	s.calls[m.ID] = ch
+	if p != nil {
+		p.s, p.id = s, m.ID
+		p.in, p.out = newSender(s.conn, m.ID), newReceiver(s.conn, m.ID)
+		s.procs[m.ID] = p
+	}
+	s.mu.Unlock()
+	s.conn.send(m) // on errors the child is gone, which closes ch
+	r, ok := <-ch
+	var err error
+	if !ok {
+		err = s.err
+	} else if r.Error != "" {
+		err = errors.New(r.Error)
+	}
+	if err != nil && p != nil {
+		s.mu.Lock()
+		delete(s.procs, m.ID)
+		s.mu.Unlock()
+	}
+	return r, err
+}
+
+// Start runs the container. After it ended, Start can run it again with the
+// same file system.
+//
+// With restore the container continues from the checkpoint written for it.
+func (s *Shim) Start(spec container.Spec, restore bool) (*Process, error) {
+	return s.start(message{
+		Op: opStart, Start: &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore},
+	}, spec.Stdin, spec.Stdout, spec.Stderr)
+}
+
+// Exec starts an additional process in the running container.
+func (s *Shim) Exec(e container.ExecSpec) (*Process, error) {
+	return s.start(message{Op: opExec, Exec: &e}, e.Stdin, e.Stdout, e.Stderr)
+}
+
+func (s *Shim) start(m message, stdin io.Reader, stdout, stderr io.Writer) (*Process, error) {
+	p := &Process{ended: make(chan struct{}), done: make(chan struct{})}
+	m.Stdin = stdin != nil
+	r, err := s.call(m, p)
+	if err != nil {
+		return nil, err
+	}
+	p.PID = r.PID
+	if stdin != nil {
+		go p.sendInput(stdin)
+	}
+	go func() {
+		defer close(p.done)
+		for {
+			c, ok := p.out.next()
+			if !ok {
+				break
+			}
+			w := stdout
+			if c.stream == 2 {
+				w = stderr
+			}
+			if _, err := w.Write(c.data); err != nil {
+				p.out.discard()
+				break
+			}
+			p.out.ack(len(c.data))
+		}
+		<-p.ended
+	}()
+	return p, nil
+}
+
+func (p *Process) sendInput(r io.Reader) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(buf)
+		if _, werr := p.in.write(0, buf[:n]); werr != nil {
+			return
+		}
+		if err != nil {
+			p.s.conn.send(message{Op: opEOF, ID: p.id})
+			return
+		}
+	}
+}
+
+func (p *Process) finish(code int, err error) {
+	p.code, p.err = code, err
+	p.in.stop()
+	p.out.finish()
+	close(p.ended)
+}
+
+// Ended is closed when the process ended. Some of its output may still have to
+// be written.
+func (p *Process) Ended() <-chan struct{} { return p.ended }
+
+// Done is closed when the process ended and its output is written.
+func (p *Process) Done() <-chan struct{} { return p.done }
+
+// Result returns the exit code of an ended process, and an error if it ended
+// because the shim died.
+func (p *Process) Result() (int, error) {
+	<-p.ended
+	return p.code, p.err
+}
+
+// Resize changes the size of the process's terminal.
+func (p *Process) Resize(rows, cols uint16) {
+	p.s.conn.send(message{Op: opResize, ID: p.id, Rows: rows, Cols: cols})
+}
+
+// Signal sends a signal to the main process.
+func (s *Shim) Signal(sig int) { s.conn.send(message{Op: opSignal, Signal: sig}) }
+
+// Kill ends all processes of the container.
+func (s *Shim) Kill() { s.conn.send(message{Op: opKill}) }
+
+// Processes lists the processes in the container.
+func (s *Shim) Processes() ([]kernel.ProcInfo, error) {
+	r, err := s.call(message{Op: opTop}, nil)
+	return r.Procs, err
+}
+
+// Checkpoint writes the state of the running container for a copy, container
+// newID. The container pauses meanwhile.
+func (s *Shim) Checkpoint(newID string) error {
+	_, err := s.call(message{Op: opCheckpoint, NewID: newID}, nil)
+	return err
+}
+
+// Ports returns the host addresses that the container listens on for its
+// published ports, by container port.
+func (s *Shim) Ports() (map[uint16]string, error) {
+	r, err := s.call(message{Op: opPorts}, nil)
+	return r.Ports, err
+}
+
+// Stats returns the resource use of the container.
+func (s *Shim) Stats() (Stats, error) {
+	r, err := s.call(message{Op: opStats}, nil)
+	if err != nil || r.Stats == nil {
+		return Stats{}, err
+	}
+	return *r.Stats, nil
+}
+
+// Terminate ends the process without its cooperation. The file system of the
+// container is lost.
+func (s *Shim) Terminate() {
+	s.cmd.Process.Kill()
+	<-s.dead
+}
+
+// Close removes the container and ends the process.
+func (s *Shim) Close() {
+	s.stdin.Close()
+	select {
+	case <-s.dead:
+	case <-time.After(closeTimeout):
+		s.Terminate()
+	}
+}
+
+// tailWriter forwards to w and keeps the end of the output.
+type tailWriter struct {
+	w   io.Writer
+	buf []byte
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	t.w.Write(p)
+	t.buf = append(t.buf, p...)
+	if n := len(t.buf) - 4096; n > 0 {
+		t.buf = append([]byte(nil), t.buf[n:]...)
+	}
+	return len(p), nil
+}
+
+// String may be called after the process ended.
+func (t *tailWriter) String() string { return string(bytes.TrimSpace(t.buf)) }

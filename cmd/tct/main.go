@@ -43,11 +43,10 @@ func main() {
 		os.Exit(cmdBuild(os.Args[2:]))
 	case "build-step": // started by builds, not by users
 		os.Exit(build.ServeStep())
+	case "shim": // started by the API server for each container
+		os.Exit(shim.Serve())
 	case "pull":
 		os.Exit(cmdPull(os.Args[2:]))
-	case "shim":
-		// Internal: one container of "tct serve" (see internal/shim).
-		os.Exit(shim.Serve(os.Stdin, os.Stdout))
 	case "serve":
 		os.Exit(cmdServe(os.Args[2:]))
 	case "fork":
