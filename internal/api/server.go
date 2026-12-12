@@ -766,7 +766,7 @@ func (s *Server) containerWait(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default: // not-running
-		if state == "running" || state == "created" {
+		if state == "running" {
 			select {
 			case <-exitCh:
 			case <-c.removed:
