@@ -13,12 +13,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
+
+// Arch is the image architecture this build runs (GOARCH naming: arm64, amd64).
+const Arch = runtime.GOARCH
 
 // Store is the on-disk image store (TCT_HOME, default ~/.tct).
 type Store struct {
@@ -415,7 +419,7 @@ func (c *client) blob(digest string) (io.ReadCloser, error) {
 // Progress receives pull progress messages.
 type Progress func(id, status string, current, total int64)
 
-// Pull downloads an image for linux/arm64 and stores it.
+// Pull downloads the linux image for the host architecture (Arch) and stores it.
 func (s *Store) Pull(refStr string, progress Progress) (*Image, error) {
 	if progress == nil {
 		progress = func(string, string, int64, int64) {}
@@ -433,14 +437,14 @@ func (s *Store) Pull(refStr string, progress Progress) (*Image, error) {
 	if len(m.Manifests) > 0 {
 		var pick string
 		for _, d := range m.Manifests {
-			if d.Platform != nil && d.Platform.OS == "linux" && d.Platform.Architecture == "arm64" {
+			if d.Platform != nil && d.Platform.OS == "linux" && d.Platform.Architecture == Arch {
 				if pick == "" || d.Platform.Variant == "v8" {
 					pick = d.Digest
 				}
 			}
 		}
 		if pick == "" {
-			return nil, fmt.Errorf("%s: no linux/arm64 image in manifest list", refStr)
+			return nil, fmt.Errorf("%s: no linux/%s image in manifest list", refStr, Arch)
 		}
 		m, _, _, err = c.getManifest(pick)
 		if err != nil {
@@ -463,8 +467,8 @@ func (s *Store) Pull(refStr string, progress Progress) (*Image, error) {
 	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
 		return nil, err
 	}
-	if cfg.Architecture != "" && cfg.Architecture != "arm64" {
-		return nil, fmt.Errorf("%s: image architecture %s is not supported (arm64 only)", refStr, cfg.Architecture)
+	if cfg.Architecture != "" && cfg.Architecture != Arch {
+		return nil, fmt.Errorf("%s: image architecture %s is not supported (%s only)", refStr, cfg.Architecture, Arch)
 	}
 	if len(cfg.RootFS.DiffIDs) != len(m.Layers) {
 		return nil, errors.New("layer count mismatch between manifest and config")

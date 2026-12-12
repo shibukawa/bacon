@@ -1,4 +1,4 @@
-//go:build windows && arm64
+//go:build windows
 
 package kernel
 
@@ -693,6 +693,12 @@ func direntType(mode uint32) byte {
 }
 
 func (t *Thread) sysGetdents64(fd int, buf uint64, count uint64) uint64 {
+	return t.getdents(fd, buf, count, false)
+}
+
+// getdents fills linux_dirent64 records, or the legacy linux_dirent layout
+// (d_type stored in the last byte of the record) when legacy is set.
+func (t *Thread) getdents(fd int, buf uint64, count uint64, legacy bool) uint64 {
 	f, err := t.getFile(fd)
 	if err != nil {
 		return errno(err)
@@ -730,6 +736,9 @@ func (t *Thread) sysGetdents64(fd int, buf uint64, count uint64) uint64 {
 			ino, typ = c.Ino, direntType(c.Mode)
 		}
 		reclen := (19 + len(name) + 1 + 7) &^ 7
+		if legacy {
+			reclen = (18 + len(name) + 2 + 7) &^ 7
+		}
 		if len(out)+reclen > int(count) {
 			if len(out) == 0 {
 				return errno(EINVAL)
@@ -740,8 +749,13 @@ func (t *Thread) sysGetdents64(fd int, buf uint64, count uint64) uint64 {
 		binary.LittleEndian.PutUint64(rec[0:], ino)
 		binary.LittleEndian.PutUint64(rec[8:], uint64(f.Off+1))
 		binary.LittleEndian.PutUint16(rec[16:], uint16(reclen))
-		rec[18] = typ
-		copy(rec[19:], name)
+		if legacy {
+			copy(rec[18:], name)
+			rec[reclen-1] = typ
+		} else {
+			rec[18] = typ
+			copy(rec[19:], name)
+		}
 		out = append(out, rec...)
 		f.Off++
 	}

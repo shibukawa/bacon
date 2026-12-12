@@ -7,13 +7,8 @@ import (
 	"unsafe"
 )
 
-// Capability codes.
-const (
-	CapHypervisorPresent    = 0
-	CapFeatures             = 1
-	CapExtendedVmExits      = 2
-	CapPhysicalAddressWidth = 0x100A
-)
+// Capability codes (arm64).
+const CapPhysicalAddressWidth = 0x100A
 
 // Partition property codes (arm64).
 const (

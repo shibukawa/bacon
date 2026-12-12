@@ -167,6 +167,8 @@ X86_64 = """
 169 reboot
 170 sethostname
 171 setdomainname
+172 iopl
+173 ioperm
 186 gettid
 187 readahead
 188 setxattr

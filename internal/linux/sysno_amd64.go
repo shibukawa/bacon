@@ -169,6 +169,8 @@ const (
 	SYS_REBOOT                 = 169
 	SYS_SETHOSTNAME            = 170
 	SYS_SETDOMAINNAME          = 171
+	SYS_IOPL                   = 172
+	SYS_IOPERM                 = 173
 	SYS_GETTID                 = 186
 	SYS_READAHEAD              = 187
 	SYS_SETXATTR               = 188

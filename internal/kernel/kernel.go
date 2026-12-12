@@ -1,4 +1,4 @@
-//go:build windows && arm64
+//go:build windows
 
 // Package kernel implements the Linux system call interface for guest
 // programs running at EL0 in a WHP partition.
@@ -344,6 +344,7 @@ func (t *Thread) run() {
 		return
 	}
 	t.vcpu = v
+	t.attachFetch()
 	defer v.Release()
 	dbg := os.Getenv("TCT_DEBUG") != ""
 	if dbg {

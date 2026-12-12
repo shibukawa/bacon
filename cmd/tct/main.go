@@ -1,6 +1,7 @@
-//go:build windows && arm64
+//go:build windows
 
-// Command tct runs Linux arm64 containers on Windows without a Linux kernel.
+// Command tct runs Linux containers (arm64 or x86-64, matching the host) on
+// Windows without a Linux kernel.
 package main
 
 import (

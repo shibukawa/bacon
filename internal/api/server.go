@@ -1,4 +1,4 @@
-//go:build windows && arm64
+//go:build windows
 
 package api
 
@@ -146,12 +146,12 @@ func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 		"GitCommit":     "tct",
 		"GoVersion":     runtime.Version(),
 		"Os":            "linux",
-		"Arch":          "arm64",
+		"Arch":          image.Arch,
 		"KernelVersion": "6.12.0-tct",
 		"BuildTime":     time.Now().Format(time.RFC3339),
 		"Components": []map[string]any{{
 			"Name": "Engine", "Version": Version,
-			"Details": map[string]string{"ApiVersion": APIVersion, "MinAPIVersion": MinAPIVersion, "Os": "linux", "Arch": "arm64"},
+			"Details": map[string]string{"ApiVersion": APIVersion, "MinAPIVersion": MinAPIVersion, "Os": "linux", "Arch": image.Arch},
 		}},
 	})
 }
@@ -179,7 +179,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		"SystemTime": time.Now().Format(time.RFC3339Nano), "LoggingDriver": "json-file",
 		"CgroupDriver": "none", "CgroupVersion": "2", "NEventsListener": 0,
 		"KernelVersion": "6.12.0-tct", "OperatingSystem": "tct (Linux syscall emulation on Windows Hypervisor Platform)",
-		"OSVersion": "", "OSType": "linux", "Architecture": "aarch64",
+		"OSVersion": "", "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
 		"IndexServerAddress": "https://index.docker.io/v1/", "NCPU": runtime.NumCPU(),
 		"MemTotal": 8 << 30, "DockerRootDir": s.D.Store.Root, "Name": host,
 		"ServerVersion": Version, "Labels": []string{}, "ExperimentalBuild": false,
@@ -267,8 +267,8 @@ func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 			ref += ":" + tag
 		}
 	}
-	if p := q.Get("platform"); p != "" && !strings.Contains(p, "arm64") {
-		writeErr(w, badRequest("tct only supports linux/arm64 images"))
+	if p := q.Get("platform"); p != "" && !strings.Contains(p, image.Arch) {
+		writeErr(w, badRequest("tct only supports linux/"+image.Arch+" images"))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -316,7 +316,7 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 		out := map[string]any{
 			"Id": im.ID, "RepoTags": sum["RepoTags"], "RepoDigests": sum["RepoDigests"],
 			"Parent": "", "Comment": "", "Created": im.Config.Created, "DockerVersion": "",
-			"Author": "", "Config": cfg["config"], "Architecture": "arm64", "Os": "linux",
+			"Author": "", "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
 			"Size": im.Size, "VirtualSize": im.Size,
 			"GraphDriver": map[string]any{"Name": "tct-layers", "Data": map[string]string{}},
 			"RootFS":      map[string]any{"Type": "layers", "Layers": im.Config.RootFS.DiffIDs},
@@ -394,8 +394,8 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest(err.Error()))
 		return
 	}
-	if p := r.URL.Query().Get("platform"); p != "" && !strings.Contains(p, "arm64") {
-		writeErr(w, badRequest("tct only supports linux/arm64"))
+	if p := r.URL.Query().Get("platform"); p != "" && !strings.Contains(p, image.Arch) {
+		writeErr(w, badRequest("tct only supports linux/"+image.Arch))
 		return
 	}
 	c, err := s.D.Create(r.URL.Query().Get("name"), req.ContainerConfig, req.HostConfig)

@@ -1,4 +1,4 @@
-//go:build windows && arm64
+//go:build windows
 
 // Package container assembles a container (root file system, mounts,
 // configuration) from an image and runs it on a kernel instance.

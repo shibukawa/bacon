@@ -1,4 +1,4 @@
-//go:build windows && arm64
+//go:build windows
 
 package kernel
 
@@ -55,13 +55,19 @@ func (t *Thread) withSigmask(maskAddr uint64) error {
 }
 
 func (t *Thread) sysPpoll(fdsAddr, nfds, tsp, sigmask uint64) uint64 {
-	if nfds > 1<<20 {
-		return errno(EINVAL)
-	}
 	timeout, err := t.readTimeout(tsp)
 	if err != nil {
 		return errno(err)
 	}
+	return t.ppoll(fdsAddr, nfds, timeout, sigmask)
+}
+
+// ppoll waits on a pollfd array; timeout < 0 means forever.
+func (t *Thread) ppoll(fdsAddr, nfds uint64, timeout time.Duration, sigmask uint64) uint64 {
+	if nfds > 1<<20 {
+		return errno(EINVAL)
+	}
+	var err error
 	buf := make([]byte, 8*nfds)
 	if err := t.P.MM.CopyIn(fdsAddr, buf); err != nil {
 		return errno(EFAULT)
@@ -123,12 +129,17 @@ func (t *Thread) sysPpoll(fdsAddr, nfds, tsp, sigmask uint64) uint64 {
 }
 
 func (t *Thread) sysPselect(nfds int, rfds, wfds, efds, tsp, sigdata uint64) uint64 {
-	if nfds < 0 || nfds > 1<<16 {
-		return errno(EINVAL)
-	}
 	timeout, err := t.readTimeout(tsp)
 	if err != nil {
 		return errno(err)
+	}
+	return t.pselect(nfds, rfds, wfds, efds, timeout, sigdata)
+}
+
+// pselect implements select over fd_sets; timeout < 0 means forever.
+func (t *Thread) pselect(nfds int, rfds, wfds, efds uint64, timeout time.Duration, sigdata uint64) uint64 {
+	if nfds < 0 || nfds > 1<<16 {
+		return errno(EINVAL)
 	}
 	if sigdata != 0 {
 		var b [16]byte

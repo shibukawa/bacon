@@ -43,6 +43,13 @@ func check(op string, r uintptr) error {
 	return nil
 }
 
+// Capability codes shared by both architectures.
+const (
+	CapHypervisorPresent = 0
+	CapFeatures          = 1
+	CapExtendedVmExits   = 2
+)
+
 // Reg is a WHV_REGISTER_NAME.
 type Reg uint32
 
