@@ -27,6 +27,35 @@ func cross(n *Inode) *Inode {
 type Walker struct {
 	Root *Inode
 	Self int // pid of the caller, for /proc/self
+	// Caller is asked for the permissions of a lookup; nil skips the checks.
+	Caller Caller
+}
+
+// Caller is who looks up a path.
+type Caller interface {
+	// Search reports whether dir may be searched (its x bit). It is not
+	// asked about directories that everyone may search.
+	Search(dir *Inode) error
+}
+
+func (w Walker) search(dir *Inode) error {
+	if w.Caller == nil || dir.Mode&0o111 == 0o111 {
+		return nil
+	}
+	return w.Caller.Search(dir)
+}
+
+// FollowMagic returns what the magic link n stands for.
+func (w Walker) FollowMagic(n *Inode) (*Inode, error) {
+	if n.Guard != nil && w.Caller != nil {
+		if err := n.Guard(w.Caller); err != nil {
+			return nil, err
+		}
+	}
+	if m := n.Magic(); m != nil {
+		return m, nil
+	}
+	return nil, ENOENT
 }
 
 // Readlink returns a symlink's target as seen by the walker's caller.
@@ -99,6 +128,9 @@ func (w Walker) LookupParent(cwd *Inode, path string) (dir *Inode, name string, 
 	if !dir.IsDir() {
 		return nil, "", nil, ENOTDIR
 	}
+	if err := w.search(dir); err != nil {
+		return nil, "", nil, err
+	}
 	switch name {
 	case ".":
 		return dir, name, dir, nil
@@ -140,13 +172,21 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 	trailingSlash := strings.HasSuffix(path, "/")
 	for i, p := range parts {
 		if p == "" || p == "." {
-			if p == "." && !cur.IsDir() {
-				return nil, nil, "", ENOTDIR
+			if p == "." {
+				if !cur.IsDir() {
+					return nil, nil, "", ENOTDIR
+				}
+				if err := w.search(cur); err != nil {
+					return nil, nil, "", err
+				}
 			}
 			continue
 		}
 		if !cur.IsDir() {
 			return nil, nil, "", ENOTDIR
+		}
+		if err := w.search(cur); err != nil {
+			return nil, nil, "", err
 		}
 		if p == ".." {
 			cur, dir = w.parent(cur), nil
@@ -173,11 +213,12 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 				return nil, nil, "", ELOOP
 			}
 			if next.Magic != nil {
-				if m := next.Magic(); m != nil {
-					cur, dir = m, nil
-					continue
+				m, err := w.FollowMagic(next)
+				if err != nil {
+					return nil, nil, "", err
 				}
-				return nil, nil, "", ENOENT
+				cur, dir = m, nil
+				continue
 			}
 			t, d, dn, err := w.walk(cur, w.Readlink(next), true, depth+1)
 			if err != nil {

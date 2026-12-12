@@ -69,4 +69,39 @@ check "bounding set" "0 0 0 secure=0 read=* real=*" setpriv --bounding-set=-all 
 check "chroot by a user" "*not permitted*" bob /usr/sbin/chroot / true
 check "mknod by a user" "*not permitted*" bob mknod /tmp/n c 1 3
 check "capsh" "*Current:*cap_chown*" capsh --print
+
+# Files and directories.
+mkdir -m 700 /shut; echo secret >/shut/f; chmod 644 /shut/f; cp /usr/bin/id /shut/id
+mkdir /d; echo x >/d/x; echo y >/tmp/theirs
+check "read below a closed directory" "*Permission denied*" bob cat /shut/f
+check "stat below a closed directory" "*Permission denied*" bob stat /shut/f
+check "execute below a closed directory" "*Permission denied*" bob bash -c /shut/id
+check "relative to a closed directory" "*Permission denied*" bash -c 'cd /shut; setpriv --reuid=bob --regid=bob --init-groups cat f'
+check "root reads it" "secret" cat /shut/f
+check "rename" "*Permission denied*" bob mv -f /d/x /d/y
+check "rename into" "*Permission denied*" bob bash -c 'touch /tmp/m; mv -f /tmp/m /d/m'
+check "replace in /tmp" "*not permitted*" bob bash -c 'mv -f /tmp/m /tmp/theirs'
+check "delete from /tmp" "*not permitted*" bob rm -f /tmp/theirs
+check "symlink" "*Permission denied*" bob ln -s a /d/l
+check "link" "*Permission denied*" bob ln /d/x /d/l
+check "fifo" "*Permission denied*" bob mkfifo /d/p
+check "truncate" "*Permission denied*" bob perl -e 'truncate("/etc/passwd", 0) or print $!'
+check "set times" "*not permitted*" bob touch -c -d 2001-01-01 /etc/passwd
+check "touch" "*Permission denied*" bob touch -c /etc/passwd
+check "own files" "b" bob bash -c 'cd ~bob; mkdir a; echo b >a/f; mv a/f g; ln g h; ln -s h i; touch -d 2001-01-01 g; mv a c; rmdir c; cat i'
+check "environment of root" "*Permission denied*" bob cat /proc/1/environ
+check "files of root" "*Permission denied*" bob ls /proc/1/fd
+check "program of root" "*Permission denied*" bob readlink -v /proc/1/exe
+check "own /proc" "ok" bob bash -c 'cat /proc/self/environ >/dev/null && ls /proc/self/fd >/dev/null && readlink /proc/self/exe >/dev/null && echo ok >/proc/self/fd/1'
+cat >/tmp/sock.pl <<'P'
+use Socket; my ($op, $path) = @ARGV;
+socket(my $s, PF_UNIX, SOCK_STREAM, 0); my $a = sockaddr_un($path);
+($op eq "bind" ? bind($s, $a) && listen($s, 5) : connect($s, $a)) or print "$!";
+sleep 5 if $op eq "bind";
+P
+check "bind a socket" "Permission denied" bob perl /tmp/sock.pl bind /d/s
+perl /tmp/sock.pl bind /tmp/s & sleep 1
+check "connect to a socket" "Permission denied" bob perl /tmp/sock.pl connect /tmp/s
+chmod 777 /tmp/s
+check "connect to an open socket" "" bob perl /tmp/sock.pl connect /tmp/s
 exit $failed

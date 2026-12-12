@@ -121,8 +121,11 @@ with external caches, attestations, git submodules, custom frontends, and prune 
 Processes get Docker's default capabilities, and user changes, set-user-ID programs (`su`,
 `sudo`), file capabilities, `chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`,
 `--privileged` (capabilities only) and `--security-opt no-new-privileges` work through the Docker
-API. Set-user-ID bits and file capabilities on bind mounts have no effect. Not checked yet:
-directory permissions when a path is resolved, renamed, linked or truncated.
+API. Set-user-ID bits and file capabilities on bind mounts have no effect.
+
+Files follow their owner, group and mode, and so do directories on the way to them. Files and
+directories of a bind mount belong to root with mode 755 until the container changes that, so a
+process of another user can read but not write there.
 
 ## Layout
 

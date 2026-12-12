@@ -31,6 +31,8 @@ const (
 	capSetUID        = 7
 	capSetPCap       = 8
 	capSysChroot     = 18
+	capSysPtrace     = 19
+	capSysAdmin      = 21
 	capMknod         = 27
 	capSetFCap       = 31
 	capLast          = 40
@@ -445,6 +447,14 @@ func (c *Creds) mayChown(n *vfs.Inode, uid, gid uint32) bool {
 // mayKill reports whether c may send signals to a process with o.
 func (c *Creds) mayKill(o *Creds) bool {
 	return c.EUID == o.SUID || c.EUID == o.UID || c.UID == o.SUID || c.UID == o.UID || c.effective.has(capKill)
+}
+
+// mayInspect reports whether c may look into a process with o: its
+// environment, memory map and files.
+func (c *Creds) mayInspect(o *Creds) bool {
+	return c.FSUID == o.EUID && c.FSUID == o.SUID && c.FSUID == o.UID &&
+		c.FSGID == o.EGID && c.FSGID == o.SGID && c.FSGID == o.GID &&
+		o.permitted&^c.permitted == 0 || c.effective.has(capSysPtrace)
 }
 
 // dropPrivs removes what would let the next program that executes n gain

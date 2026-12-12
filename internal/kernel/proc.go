@@ -84,8 +84,8 @@ func (p *Process) cwd() *vfs.Inode {
 }
 
 // openExec resolves an executable.
-func (p *Process) openExec(name string) (*vfs.Inode, error) {
-	n, err := p.walker().Lookup(p.cwd(), name, true)
+func (t *Thread) openExec(name string) (*vfs.Inode, error) {
+	n, err := t.walker().Lookup(t.P.cwd(), name, true)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +95,7 @@ func (p *Process) openExec(name string) (*vfs.Inode, error) {
 	if !n.IsReg() || n.Data == nil {
 		return nil, EACCES
 	}
-	if err := p.Creds.access(n, 1); err != nil {
+	if err := t.access(n, 1); err != nil {
 		return nil, err
 	}
 	n.SetMapped()
@@ -110,7 +110,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	var err error
 	execPath := name
 	for depth := 0; ; depth++ {
-		ino, err = p.openExec(name)
+		ino, err = t.openExec(name)
 		if err != nil {
 			return err
 		}
@@ -169,7 +169,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		return e
 	}
 	open := func(path string) (io.ReaderAt, error) {
-		n, err := p.openExec(path)
+		n, err := t.openExec(path)
 		if err != nil {
 			return nil, err
 		}

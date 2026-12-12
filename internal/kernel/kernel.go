@@ -214,6 +214,9 @@ type Thread struct {
 
 	at dirEntry // where lookupAt or fileInode last found its result
 
+	// as, if set, replaces the credentials in checks of files (access(2)).
+	as *Creds
+
 	sigmask        atomic.Uint64
 	savedMask      uint64 // restored after sigsuspend/ppoll
 	hasSaved       bool

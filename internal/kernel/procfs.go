@@ -181,6 +181,25 @@ func (k *Kernel) procStat() string {
 }
 
 func (k *Kernel) pidDir(p *Process) *vfs.Inode {
+	// guard keeps other users away from what a process has open and in memory.
+	guard := func(c vfs.Caller) error {
+		t, ok := c.(*Thread)
+		if !ok || t.P == p {
+			return nil
+		}
+		o := p.creds()
+		if !t.fsCreds().mayInspect(&o) {
+			return EACCES
+		}
+		return nil
+	}
+	// own gives the nodes of a directory to the user of the process.
+	own := func(m map[string]*vfs.Inode) map[string]*vfs.Inode {
+		for _, n := range m {
+			n.UID, n.GID = p.Creds.EUID, p.Creds.EGID
+		}
+		return m
+	}
 	d := dirNode(func() map[string]*vfs.Inode {
 		m := map[string]*vfs.Inode{
 			"stat":    genText(func() string { return p.statLine(p.PID) }),
@@ -226,10 +245,10 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 				f := f
 				l := symNode(func() string { return f.Path })
 				l.Mode = S_IFLNK | 0o700
-				l.Magic = func() *vfs.Inode { return magicFor(f) }
+				l.Magic, l.Guard = func() *vfs.Inode { return magicFor(f) }, guard
 				fm[itoa(fd)] = l
 			}
-			return fm
+			return own(fm)
 		})
 		m["fdinfo"] = dirNode(func() map[string]*vfs.Inode {
 			fm := map[string]*vfs.Inode{}
@@ -239,7 +258,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 					return fmt.Sprintf("pos:\t%d\nflags:\t0%o\nmnt_id:\t1\n", f.Off, f.Flags())
 				})
 			}
-			return fm
+			return own(fm)
 		})
 		m["task"] = dirNode(func() map[string]*vfs.Inode {
 			tm := map[string]*vfs.Inode{}
@@ -247,17 +266,24 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			for tid := range p.threads {
 				tid := tid
 				tm[itoa(tid)] = dirNode(func() map[string]*vfs.Inode {
-					return map[string]*vfs.Inode{
+					return own(map[string]*vfs.Inode{
 						"stat":   genText(func() string { return p.statLine(tid) }),
 						"comm":   genText(func() string { return p.Comm + "\n" }),
 						"status": genText(p.statusText),
-					}
+					})
 				})
 			}
 			p.mu.Unlock()
-			return tm
+			return own(tm)
 		})
-		return m
+		for _, name := range []string{"environ", "maps", "smaps", "smaps_rollup", "io", "exe", "cwd", "root"} {
+			m[name].Guard = guard
+		}
+		m["environ"].Mode = S_IFREG | 0o400
+		m["io"].Mode = S_IFREG | 0o400
+		m["fd"].Mode = S_IFDIR | 0o500
+		m["fdinfo"].Guard = guard
+		return own(m)
 	})
 	d.UID, d.GID = p.Creds.EUID, p.Creds.EGID
 	return d

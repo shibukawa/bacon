@@ -78,6 +78,9 @@ type Inode struct {
 	// Magic resolves a "magic" symlink (/proc/pid/fd/N, exe, cwd) to the
 	// object itself rather than its textual target.
 	Magic func() *Inode
+	// Guard, if set, must allow the caller to follow or read a magic link,
+	// or to open a generated file.
+	Guard func(Caller) error
 	// FileRef is an open file this inode stands for (magic fd links).
 	FileRef any
 }

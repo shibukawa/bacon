@@ -274,3 +274,67 @@ func TestFilePermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectoryPermissions(t *testing.T) {
+	fs := vfs.NewFS("")
+	node := func(mode, uid uint32) *vfs.Inode {
+		n := vfs.NewInode(fs, mode)
+		n.UID, n.GID = uid, uid
+		return n
+	}
+	etc, home, tmp := node(S_IFDIR|0o755, 0), node(S_IFDIR|0o755, 1000), node(S_IFDIR|0o1777, 0)
+	mine, theirs := node(S_IFREG|0o644, 1000), node(S_IFREG|0o644, 0)
+	myDir, theirDir := node(S_IFDIR|0o755, 1000), node(S_IFDIR|0o755, 0)
+	shared := node(S_IFREG|0o666, 0)
+	user := &Thread{P: &Process{Creds: userCreds()}}
+	root := &Thread{P: &Process{Creds: rootCreds()}}
+	for _, tt := range []struct {
+		name      string
+		err, want error
+	}{
+		{"create in /etc", user.mayCreate(etc), EACCES},
+		{"create in /tmp", user.mayCreate(tmp), nil},
+		{"root creates in home", root.mayCreate(home), nil},
+		{"delete from /etc", user.mayDelete(etc, mine), EACCES},
+		{"delete own from /tmp", user.mayDelete(tmp, mine), nil},
+		{"delete another's from /tmp", user.mayDelete(tmp, theirs), EPERM},
+		{"delete another's from home", user.mayDelete(home, theirs), nil},
+		{"root deletes from /tmp", root.mayDelete(tmp, mine), nil},
+		{"rename out of /etc", user.mayRename(etc, theirs, home, nil, false), EACCES},
+		{"rename into /etc", user.mayRename(home, mine, etc, nil, false), EACCES},
+		{"replace another's in /tmp", user.mayRename(home, mine, tmp, theirs, false), EPERM},
+		{"rename in home", user.mayRename(home, theirDir, home, nil, false), nil},
+		{"move own directory", user.mayRename(home, myDir, tmp, nil, false), nil},
+		{"move another's directory", user.mayRename(home, theirDir, tmp, nil, false), EACCES},
+		{"exchange with another's directory", user.mayRename(tmp, myDir, home, theirDir, true), EACCES},
+		{"touch own", user.mayTouch(mine, false), nil},
+		{"touch another's", user.mayTouch(theirs, true), EACCES},
+		{"touch a writable file now", user.mayTouch(shared, true), nil},
+		{"set the time of a writable file", user.mayTouch(shared, false), EPERM},
+		{"user attribute", user.mayXattr(mine, "user.x", true), nil},
+		{"user attribute of another's", user.mayXattr(theirs, "user.x", true), EACCES},
+		{"read user attribute", user.mayXattr(theirs, "user.x", false), nil},
+		{"capability attribute", user.mayXattr(mine, xattrCapability, true), EPERM},
+		{"root capability attribute", root.mayXattr(mine, xattrCapability, true), nil},
+		{"trusted attribute", root.mayXattr(mine, "trusted.x", false), ENODATA},
+		{"acl of another's", user.mayXattr(theirs, "system.posix_acl_access", true), EPERM},
+	} {
+		if tt.err != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, tt.err, tt.want)
+		}
+	}
+	fs.ReadOnly = true
+	if err := root.mayCreate(home); err != EROFS {
+		t.Errorf("read-only: %v", err)
+	}
+
+	u, r, suid := userCreds(), rootCreds(), userCreds()
+	suid.EUID, suid.SUID, suid.FSUID = 0, 0, 0
+	if !u.mayInspect(&u) || u.mayInspect(&r) || u.mayInspect(&suid) || r.mayInspect(&u) {
+		t.Error("mayInspect")
+	}
+	r.effective |= caps(capSysPtrace)
+	if !r.mayInspect(&u) {
+		t.Error("mayInspect with CAP_SYS_PTRACE")
+	}
+}

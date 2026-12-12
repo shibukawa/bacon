@@ -262,6 +262,9 @@ func (t *Thread) sysUtimesLegacy(nr, a0, a1, a2 uint64) uint64 {
 			mt = time.Unix(int64(le.Uint64(b[16:])), int64(le.Uint64(b[24:]))*1000)
 		}
 	}
+	if err := t.mayTouch(n, times == 0); err != nil {
+		return errno(err)
+	}
 	n.Atime, n.Mtime, n.Ctime = at, mt, now
 	return 0
 }

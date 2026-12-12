@@ -688,6 +688,9 @@ func (t *Thread) sysBind(fd int, addr, alen uint64) uint64 {
 			if child != nil {
 				return errno(EADDRINUSE)
 			}
+			if err := t.mayCreate(dir); err != nil {
+				return errno(err)
+			}
 			uid, gid := t.creds()
 			ino, err := dir.Create(name, S_IFSOCK|0o777&^t.P.FS.Umask, uid, gid)
 			if err != nil {
@@ -919,6 +922,9 @@ func (t *Thread) connectUnix(s *socket, sa sockAddr) uint64 {
 	} else {
 		ino, err := t.lookupAt(AT_FDCWD, sa.path, true, 0)
 		if err != nil {
+			return errno(err)
+		}
+		if err := t.access(ino, 2); err != nil {
 			return errno(err)
 		}
 		if ino.Mode&S_IFMT != S_IFSOCK {
@@ -1246,7 +1252,14 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 				n.mu.Lock()
 				peer = n.unixAbs[dst.path]
 				n.mu.Unlock()
-			} else if ino, err := t.lookupAt(AT_FDCWD, dst.path, true, 0); err == nil {
+			} else {
+				ino, err := t.lookupAt(AT_FDCWD, dst.path, true, 0)
+				if err != nil {
+					return 0, err
+				}
+				if err := t.access(ino, 2); err != nil {
+					return 0, err
+				}
 				peer, _ = ino.Socket.(*socket)
 			}
 		}
