@@ -17,6 +17,7 @@ import (
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/pcache"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
 )
@@ -39,19 +40,20 @@ type Spec struct {
 	TTY           bool
 	Binds         []Bind
 	ExtraHosts    []string
-	Trace         io.Writer
+	Trace         io.Writer `json:"-"`
 	RAM           uint64
 	GPU           bool              // expose the host GPUs through /dev/dxg
 	Publish       map[uint16]string // container TCP port -> host listen address
 	MemFS         bool              // keep the writable layer in memory; discard on stop
 	NoNetwork     bool              // only loopback
 	// Prepare runs after the file systems are mounted and before the first
-	// process starts (image builds add their mounts here).
-	Prepare func(c *Container) error
+	// process starts (image builds add their mounts here). It is not
+	// passed to a shim process (see package shim).
+	Prepare func(c *Container) error `json:"-"`
 
-	Stdin      io.Reader
-	Stdout     io.Writer
-	Stderr     io.Writer
+	Stdin      io.Reader `json:"-"`
+	Stdout     io.Writer `json:"-"`
+	Stderr     io.Writer `json:"-"`
 	Rows, Cols uint16
 }
 
@@ -65,6 +67,21 @@ type Container struct {
 	TTY    *kernel.TTY
 	Init   *kernel.Process
 	layers []*os.File
+	store  string // image store root (selects the shared page cache)
+}
+
+// layerID is the store-wide id of a layer for the shared page cache: the
+// first 64 bits of its diff ID.
+func layerID(diffID string) uint64 {
+	h := strings.TrimPrefix(diffID, "sha256:")
+	if len(h) < 16 {
+		return 0
+	}
+	v, err := strconv.ParseUint(h[:16], 16, 64)
+	if err != nil {
+		return 0
+	}
+	return v
 }
 
 // Create builds the root file system from the image layers.
@@ -80,7 +97,7 @@ func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 			return nil, err
 		}
 	}
-	c := &Container{ID: id, Spec: spec, Dir: dir}
+	c := &Container{ID: id, Spec: spec, Dir: dir, store: store.Root}
 	root := vfs.NewDir(vfs.NewFS(upper), 0o755)
 	for _, diff := range spec.Image.Config.RootFS.DiffIDs {
 		f, err := os.Open(store.LayerPath(diff))
@@ -89,7 +106,7 @@ func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 			return nil, fmt.Errorf("layer %s: %w", diff, err)
 		}
 		c.layers = append(c.layers, f)
-		if err := vfs.ApplyLayer(root, f); err != nil {
+		if err := vfs.ApplyLayerID(root, f, layerID(diff)); err != nil {
 			c.closeLayers()
 			return nil, fmt.Errorf("apply layer %s: %w", diff, err)
 		}
@@ -105,7 +122,7 @@ func (c *Container) boot() error {
 	if n, err := strconv.Atoi(os.Getenv("TCT_VCPUS")); err == nil && n > 0 {
 		vcpus = uint32(n) // for testing: few VPs force threads to share them
 	}
-	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus})
+	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store)})
 	if err != nil {
 		return err
 	}

@@ -5,15 +5,9 @@ package kernel
 import (
 	"encoding/binary"
 
-	"github.com/shibukawa/tct/internal/arm64"
 	. "github.com/shibukawa/tct/internal/linux"
 	"github.com/shibukawa/tct/internal/vm"
 )
-
-// sigtrampCode is "mov x8, #__NR_rt_sigreturn; svc #0".
-func sigtrampCode() []byte {
-	return arm64.Words(arm64.MOVZ(8, SYS_RT_SIGRETURN, 0), arm64.SVC(0))
-}
 
 // Signal frame layout (arm64 struct rt_sigframe).
 const (
@@ -91,7 +85,7 @@ func (t *Thread) setupFrame(si SigInfo, act SigAction) error {
 	if err := as.CopyOut(record, rec[:]); err != nil {
 		return err
 	}
-	restorer := t.P.MM.TrampolineVA()
+	restorer := t.P.k.sigreturnVA(t.P.MM)
 	if act.Flags&SA_RESTORER != 0 && act.Restorer != 0 {
 		restorer = act.Restorer
 	}

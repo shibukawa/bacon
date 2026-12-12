@@ -4,6 +4,7 @@ package image
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -20,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -32,6 +34,8 @@ const Arch = runtime.GOARCH
 type Store struct {
 	Root string
 	mu   sync.Mutex
+
+	importing atomic.Int32 // pulls and loads writing layers right now
 }
 
 func DefaultRoot() string {
@@ -85,6 +89,61 @@ type Image struct {
 	// Hidden images were only fetched as a base for a build and are left out
 	// of listings until they are pulled by name.
 	Hidden bool `json:"hidden,omitempty"`
+
+	// The platform manifest it was pulled with and where from, so that a
+	// push can reuse the compressed layer blobs (see Push). The exact bytes
+	// of the manifest and the config are kept as blobs (Blob): the JSON
+	// fields here are reformatted when the record is saved.
+	Manifest       json.RawMessage `json:"manifest,omitempty"`
+	ManifestType   string          `json:"manifest_type,omitempty"`
+	ManifestDigest string          `json:"manifest_digest,omitempty"`
+	Source         string          `json:"source,omitempty"` // registry/repo
+}
+
+func (s *Store) blobPath(digest string) string {
+	return filepath.Join(s.Root, "blobs", strings.ReplaceAll(digest, ":", "_"))
+}
+
+// putBlob keeps an exact copy of a small blob (config, manifest).
+func (s *Store) putBlob(b []byte) (string, error) {
+	d := digestOf(b)
+	return d, WriteFile(s.blobPath(d), b)
+}
+
+// Blob returns the exact bytes of digest. JSON reformatted by the image
+// record (raw) is accepted if it, or its compact form, still matches.
+func (s *Store) Blob(digest string, raw []byte) ([]byte, bool) {
+	if b, err := os.ReadFile(s.blobPath(digest)); err == nil && digestOf(b) == digest {
+		return b, true
+	}
+	if digestOf(raw) == digest {
+		return raw, true
+	}
+	var buf bytes.Buffer
+	if json.Compact(&buf, raw) == nil && digestOf(buf.Bytes()) == digest {
+		return buf.Bytes(), true
+	}
+	return nil, false
+}
+
+func digestOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// ConfigBytes returns the image config as stored in registries, and its
+// digest: the image ID, unless the original bytes are lost (images pulled
+// by older versions), in which case it is the digest of a compact form.
+func (s *Store) ConfigBytes(im *Image) ([]byte, string) {
+	if b, ok := s.Blob(im.ID, im.RawConfig); ok {
+		return b, im.ID
+	}
+	var buf bytes.Buffer
+	if json.Compact(&buf, im.RawConfig) != nil {
+		buf.Reset()
+		buf.Write(im.RawConfig)
+	}
+	return buf.Bytes(), digestOf(buf.Bytes())
 }
 
 // LayerPath returns the uncompressed tar for a diff ID.
@@ -163,7 +222,15 @@ func (s *Store) Visible() ([]*Image, error) {
 	return out, err
 }
 
-func (s *Store) Save(im *Image) error {
+// Save stores im, keeping the names an existing record of the same image
+// has (pulling an image again must not drop its other tags). A name
+// belongs to one image, so it is removed from other images.
+func (s *Store) Save(im *Image) error { return s.save(im, true) }
+
+// SetNames stores im with exactly its names (tag, untag).
+func (s *Store) SetNames(im *Image) error { return s.save(im, false) }
+
+func (s *Store) save(im *Image, merge bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// A name belongs to one image: drop it from others.
@@ -194,7 +261,7 @@ func (s *Store) Save(im *Image) error {
 				im.Hidden = false
 			}
 			for _, n := range o.Names {
-				if !contains(im.Names, n) {
+				if merge && !contains(im.Names, n) {
 					im.Names = append(im.Names, n)
 				}
 			}
@@ -281,11 +348,14 @@ func ShortName(n string) string {
 // ---- registry client ----
 
 type client struct {
-	ctx   context.Context
-	http  *http.Client
-	ref   Ref
-	auth  string // Authorization header
-	creds Credentials
+	ctx    context.Context
+	http   *http.Client
+	ref    Ref
+	auth   string // Authorization header
+	creds  Credentials
+	scopes []string // token scopes besides the challenge's (cross-repository mounts)
+
+	rawManifest []byte // the platform manifest resolve found
 }
 
 // Credentials returns the login for a registry host, or empty strings. An
@@ -324,13 +394,20 @@ func (c *client) do(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized && c.auth == "" {
+	// Authenticate and retry once, also with a token already (pushing needs
+	// more scope than pulling). A body can only be sent again with GetBody.
+	if resp.StatusCode == http.StatusUnauthorized && (req.Body == nil || req.GetBody != nil) {
 		auth := resp.Header.Get("Www-Authenticate")
 		resp.Body.Close()
 		if err := c.authenticate(auth); err != nil {
 			return nil, err
 		}
 		r2 := req.Clone(req.Context())
+		if req.GetBody != nil {
+			if r2.Body, err = req.GetBody(); err != nil {
+				return nil, err
+			}
+		}
 		r2.Header.Set("Authorization", c.auth)
 		return c.http.Do(r2)
 	}
@@ -359,14 +436,17 @@ func (c *client) authenticate(hdr string) error {
 			params[kv[:i]] = strings.Trim(kv[i+1:], `"`)
 		}
 	}
-	scope := params["scope"]
-	if scope == "" {
-		scope = "repository:" + c.ref.Repo + ":pull"
+	scopes := append([]string{}, c.scopes...)
+	if sc := params["scope"]; sc != "" {
+		scopes = append(scopes, strings.Fields(sc)...)
+	} else {
+		scopes = append(scopes, "repository:"+c.ref.Repo+":pull")
 	}
-	q := url.Values{"service": {params["service"]}, "scope": {scope}}
+	q := url.Values{"service": {params["service"]}, "scope": scopes}
 	var req *http.Request
 	var err error
 	if user == "" && secret != "" {
+		q.Set("scope", strings.Join(scopes, " ")) // one form value, space separated
 		q.Set("grant_type", "refresh_token")
 		q.Set("client_id", "tct")
 		q.Set("refresh_token", secret)
@@ -392,6 +472,9 @@ func (c *client) authenticate(hdr string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("unauthorized: authentication required (%s)", resp.Status)
+	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("token request: %s", resp.Status)
 	}
@@ -515,7 +598,7 @@ func (c *client) resolve() (m *manifest, digest string, rawCfg []byte, cfg Confi
 	if c.ref.Digest != "" {
 		tag = c.ref.Digest
 	}
-	m, digest, _, err = c.getManifest(tag)
+	m, digest, c.rawManifest, err = c.getManifest(tag)
 	if err != nil {
 		return
 	}
@@ -532,7 +615,7 @@ func (c *client) resolve() (m *manifest, digest string, rawCfg []byte, cfg Confi
 			err = fmt.Errorf("%s: no linux/%s image in manifest list", c.ref, Arch)
 			return
 		}
-		if m, _, _, err = c.getManifest(pick); err != nil {
+		if m, _, c.rawManifest, err = c.getManifest(pick); err != nil {
 			return
 		}
 	}
@@ -572,6 +655,8 @@ func (s *Store) PullWith(ctx context.Context, refStr string, opt PullOptions) (*
 	}
 	ref := ParseRef(refStr)
 	c := newClient(ctx, ref, opt.Creds)
+	s.importing.Add(1)
+	defer s.importing.Add(-1)
 	m, digest, rawCfg, cfg, err := c.resolve()
 	if err != nil {
 		return nil, err
@@ -603,7 +688,12 @@ func (s *Store) PullWith(ctx context.Context, refStr string, opt PullOptions) (*
 	im := &Image{
 		ID: m.Config.Digest, Names: []string{ref.String()}, Config: cfg,
 		RawConfig: rawCfg, Size: total, Created: time.Now(), Digest: digest, Hidden: opt.Hidden,
+		Manifest: c.rawManifest, ManifestType: m.MediaType, Source: ref.Registry + "/" + ref.Repo,
 	}
+	if d, err := s.putBlob(c.rawManifest); err == nil {
+		im.ManifestDigest = d
+	}
+	s.putBlob(rawCfg)
 	if ref.Digest != "" || opt.Hidden {
 		im.Names = nil
 	}

@@ -73,7 +73,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 		m["cpuinfo"] = genText(cpuinfo)
 		m["stat"] = genText(k.procStat)
 		m["uptime"] = genText(func() string {
-			u := monotonicNow().Seconds() - 1000
+			u := k.monoNow().Seconds() - 1000
 			return fmt.Sprintf("%.2f %.2f\n", u, u)
 		})
 		m["loadavg"] = genText(func() string {
@@ -266,8 +266,13 @@ func (p *Process) state() byte {
 	if p.zombie {
 		return 'Z'
 	}
+	if p.stoppedFlag.Load() {
+		return 'T'
+	}
 	return 'S'
 }
+
+var stateNames = map[byte]string{'S': "sleeping", 'Z': "zombie", 'T': "stopped"}
 
 func (p *Process) statLine(tid int) string {
 	ppid := 0
@@ -292,8 +297,9 @@ func (p *Process) statusText() string {
 	nthreads := len(p.threads)
 	p.mu.Unlock()
 	c := p.Creds
-	return fmt.Sprintf("Name:\t%s\nUmask:\t%04o\nState:\t%c (sleeping)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nFDSize:\t64\nGroups:\t\nVmRSS:\t   0 kB\nThreads:\t%d\nSigQ:\t0/63508\nSigPnd:\t0000000000000000\nShdPnd:\t%016x\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nCpus_allowed_list:\t0-%d\n",
-		p.Comm, p.FS.Umask, p.state(), p.PID, p.PID, ppid, c.UID, c.EUID, c.SUID, c.FSUID, c.GID, c.EGID, c.SGID, c.FSGID, nthreads, p.sharedPending.pending(), runtime.NumCPU()-1)
+	st := p.state()
+	return fmt.Sprintf("Name:\t%s\nUmask:\t%04o\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nFDSize:\t64\nGroups:\t\nVmRSS:\t   0 kB\nThreads:\t%d\nSigQ:\t0/63508\nSigPnd:\t0000000000000000\nShdPnd:\t%016x\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nCpus_allowed_list:\t0-%d\n",
+		p.Comm, p.FS.Umask, st, stateNames[st], p.PID, p.PID, ppid, c.UID, c.EUID, c.SUID, c.FSUID, c.GID, c.EGID, c.SGID, c.FSGID, nthreads, p.sharedPending.pending(), runtime.NumCPU()-1)
 }
 
 func (p *Process) mapsText() string {

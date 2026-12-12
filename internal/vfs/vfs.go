@@ -671,6 +671,9 @@ type BlobData struct {
 	R   io.ReaderAt
 	Off int64
 	N   int64
+	// Layer identifies the immutable layer R is (0: unknown), so that its
+	// pages can be shared by containers (see pcache).
+	Layer uint64
 }
 
 func (b *BlobData) ReadAt(p []byte, off int64) (int, error) {

@@ -25,6 +25,10 @@ type AddressSpace interface {
 	// MapAnon maps zeroed anonymous memory. If fixed is false, addr is a hint
 	// and the chosen address is returned.
 	MapAnon(addr, length uint64, prot int, fixed bool, name string) (uint64, error)
+	// MapFile maps file (from page aligned offset off) privately at the
+	// fixed, page aligned addr. Pages are read on demand, so read-only
+	// pages can be shared with other mappings of the same file.
+	MapFile(addr, length uint64, prot int, file io.ReaderAt, off uint64, name string) error
 	// Poke writes to guest memory ignoring protections.
 	Poke(va uint64, b []byte) error
 	// PIEBase is where position independent executables go.
@@ -61,7 +65,7 @@ type loaded struct {
 
 // loadOne maps one ELF file. place picks the load address of a position
 // independent file from its size and alignment.
-func loadOne(as AddressSpace, r io.ReaderAt, place func(size, align uint64) (uint64, error)) (*loaded, error) {
+func loadOne(as AddressSpace, r io.ReaderAt, name string, place func(size, align uint64) (uint64, error)) (*loaded, error) {
 	f, err := elf.NewFile(r)
 	if err != nil {
 		return nil, ErrNotELF
@@ -120,17 +124,8 @@ func loadOne(as AddressSpace, r io.ReaderAt, place func(size, align uint64) (uin
 			if p.Flags&elf.PF_X != 0 {
 				prot |= ProtExec
 			}
-			if _, err := as.MapAnon(start, end-start, prot, true, "elf"); err != nil {
-				return nil, fmt.Errorf("map segment %#x: %w", start, err)
-			}
-			if p.Filesz > 0 {
-				b := make([]byte, p.Filesz)
-				if _, err := p.ReadAt(b, 0); err != nil && err != io.EOF {
-					return nil, err
-				}
-				if err := as.Poke(p.Vaddr+bias, b); err != nil {
-					return nil, err
-				}
+			if err := mapSegment(as, r, p, bias, start, end, prot, name); err != nil {
+				return nil, err
 			}
 			if p.Off <= phoff && phoff < p.Off+p.Filesz && l.phdr == 0 {
 				l.phdr = p.Vaddr + bias + (phoff - p.Off)
@@ -143,6 +138,49 @@ func loadOne(as AddressSpace, r io.ReaderAt, place func(size, align uint64) (uin
 	l.entry = f.Entry + bias
 	l.base = bias
 	return l, nil
+}
+
+// mapSegment maps one PT_LOAD segment covering the pages [start, end).
+// The file part is mapped from the file, so that its pages come from the
+// page cache; the rest of the last file page and anything beyond (.bss) is
+// zero.
+func mapSegment(as AddressSpace, r io.ReaderAt, p *elf.Prog, bias, start, end uint64, prot int, name string) error {
+	va := p.Vaddr + bias
+	if p.Filesz == 0 || (va-p.Off)&(pageSize-1) != 0 {
+		// Nothing to map, or the file is not page congruent: copy it.
+		if _, err := as.MapAnon(start, end-start, prot, true, name); err != nil {
+			return fmt.Errorf("map segment %#x: %w", start, err)
+		}
+		if p.Filesz == 0 {
+			return nil
+		}
+		b := make([]byte, p.Filesz)
+		if _, err := p.ReadAt(b, 0); err != nil && err != io.EOF {
+			return err
+		}
+		return as.Poke(va, b)
+	}
+	fileEnd := va + p.Filesz
+	fileTop := min((fileEnd+pageSize-1)&^(pageSize-1), end)
+	off := p.Off &^ (pageSize - 1)
+	if err := as.MapFile(start, fileTop-start, prot, r, off, name); err != nil {
+		return fmt.Errorf("map segment %#x: %w", start, err)
+	}
+	if p.Memsz > p.Filesz {
+		if fileEnd < fileTop {
+			// The last file page continues with whatever follows in the
+			// file; the segment wants zeros there.
+			if err := as.Poke(fileEnd, make([]byte, fileTop-fileEnd)); err != nil {
+				return err
+			}
+		}
+		if fileTop < end {
+			if _, err := as.MapAnon(fileTop, end-fileTop, prot, true, name); err != nil {
+				return fmt.Errorf("map segment %#x: %w", fileTop, err)
+			}
+		}
+	}
+	return nil
 }
 
 // loadSpan returns the lowest page, the total size and the alignment of the
@@ -171,7 +209,7 @@ func loadSpan(f *elf.File) (lo, size, align uint64) {
 
 // Load loads exe (and its interpreter, via open) into as.
 func Load(as AddressSpace, exe io.ReaderAt, open Opener) (*Image, error) {
-	main, err := loadOne(as, exe, func(_, align uint64) (uint64, error) {
+	main, err := loadOne(as, exe, "elf", func(_, align uint64) (uint64, error) {
 		return (as.PIEBase() + align - 1) &^ (align - 1), nil
 	})
 	if err != nil {
@@ -187,7 +225,7 @@ func Load(as AddressSpace, exe io.ReaderAt, open Opener) (*Image, error) {
 		if err != nil {
 			return nil, fmt.Errorf("interpreter %s: %w", main.interp, err)
 		}
-		in, err := loadOne(as, r, func(size, align uint64) (uint64, error) {
+		in, err := loadOne(as, r, main.interp, func(size, align uint64) (uint64, error) {
 			addr, err := as.FindFree(size + align - pageSize)
 			return (addr + align - pageSize) &^ (align - 1), err
 		})

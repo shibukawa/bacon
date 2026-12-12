@@ -1421,6 +1421,7 @@ func (t *Thread) sysSendfile(outfd, infd int, offp, count uint64) uint64 {
 		off = int64(binary.LittleEndian.Uint64(b[:]))
 	}
 	buf := make([]byte, min(count, 1<<20))
+	regular := in.Inode != nil && in.Inode.IsReg()
 	var total uint64
 	for total < count {
 		chunk := buf[:min(uint64(len(buf)), count-total)]
@@ -1440,6 +1441,11 @@ func (t *Thread) sysSendfile(outfd, infd int, offp, count uint64) uint64 {
 			if total == 0 {
 				return errno(werr)
 			}
+			break
+		}
+		if !regular {
+			// A pipe, socket or terminal: return what arrived instead of
+			// blocking for more (which would also swallow an EOF).
 			break
 		}
 	}

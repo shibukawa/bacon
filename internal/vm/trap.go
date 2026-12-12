@@ -1,6 +1,10 @@
 package vm
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/shibukawa/tct/internal/pcache"
+)
 
 // TrapKind classifies why a guest thread stopped.
 type TrapKind int
@@ -37,6 +41,8 @@ var ErrCanceled = errors.New("vcpu canceled")
 type Config struct {
 	RAM  uint64 // bytes
 	VCPU uint32
+	// Shared is the cross-container page cache to map (nil: none).
+	Shared *pcache.Cache
 }
 
 const RAMBase = 0x4000_0000

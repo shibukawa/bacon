@@ -161,12 +161,7 @@ func (t *Thread) sysTimerSettime(id, flags int, newv, oldv uint64) uint64 {
 	pt.interval = interval
 	if value > 0 {
 		if flags&1 != 0 { // TIMER_ABSTIME
-			var now time.Duration
-			if pt.clock == 0 {
-				now = time.Duration(time.Now().UnixNano())
-			} else {
-				now = monotonicNow()
-			}
+			now := t.P.k.clockNow(pt.clock)
 			value -= now
 			if value < 0 {
 				value = 0

@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/shibukawa/tct/internal/arm64"
+	"github.com/shibukawa/tct/internal/pcache"
 )
 
 var (
@@ -57,6 +58,7 @@ type PhysMem struct {
 
 	// Windows expose host memory that is not guest RAM; see window.go.
 	windows winTable
+	shared  *sharedPages // pages of the cross-container cache; see shared.go
 }
 
 func NewPhysMem(base, size uint64) (*PhysMem, error) {
@@ -111,6 +113,9 @@ func (m *PhysMem) Close() {
 
 // Bytes returns a host slice for guest physical [pa, pa+n).
 func (m *PhysMem) Bytes(pa uint64, n int) []byte {
+	if i, ok := m.sharedIndex(pa); ok {
+		return m.shared.c.Page(i)[pa%pcache.PageSize:][:n]
+	}
 	if w := m.window(pa); w != nil {
 		return w.bytes(pa, n)
 	}
@@ -163,6 +168,10 @@ func (m *PhysMem) allocPage() (uint64, error) {
 
 // Ref increments the page reference count (for COW sharing).
 func (m *PhysMem) Ref(pa uint64) {
+	if i, ok := m.sharedIndex(pa); ok {
+		m.shared.c.Ref(i)
+		return
+	}
 	if w := m.window(pa); w != nil {
 		w.live.Add(1)
 		return
@@ -174,6 +183,9 @@ func (m *PhysMem) Ref(pa uint64) {
 
 // RefCount returns the current reference count.
 func (m *PhysMem) RefCount(pa uint64) uint32 {
+	if i, ok := m.sharedIndex(pa); ok {
+		return uint32(m.shared.c.Refs(i)) + 1 // the cache's: never written in place
+	}
 	if w := m.window(pa); w != nil {
 		return uint32(w.live.Load())
 	}
@@ -184,6 +196,10 @@ func (m *PhysMem) RefCount(pa uint64) uint32 {
 
 // FreePage drops one reference and frees the page when it reaches zero.
 func (m *PhysMem) FreePage(pa uint64) {
+	if i, ok := m.sharedIndex(pa); ok {
+		m.shared.c.Unref(i)
+		return
+	}
 	if w := m.window(pa); w != nil {
 		m.PutWindow(w)
 		return

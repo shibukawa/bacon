@@ -10,6 +10,8 @@ import (
 	"io"
 	"math/big"
 	"os"
+	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/shim"
 )
 
 // Daemon owns all containers.
@@ -50,8 +53,8 @@ type Ctr struct {
 	Image   *image.Image
 
 	mu         sync.Mutex
-	c          *container.Container
-	state      string // created, running, exited, removing
+	rt         *shim.Container // the running container's shim process
+	state      string          // created, running, exited, removing
 	pid        int
 	exitCode   int
 	startedAt  time.Time
@@ -64,7 +67,6 @@ type Ctr struct {
 	stdinW     *io.PipeWriter
 	stdinR     *io.PipeReader
 	out        *logBuffer
-	tty        *kernel.TTY
 	rows, cols uint16
 }
 
@@ -284,11 +286,20 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.RAM = 256 << 20
 		}
 	}
-	// "tct.memfs" label (-l tct.memfs) keeps the writable layer in memory and
-	// discards it on stop; no native Docker HostConfig field maps to this.
-	// The label's presence enables it unless set to an explicit false value.
+	// A tmpfs on / (docker run --tmpfs / or --mount type=tmpfs,target=/)
+	// or the "tct.memfs" label (-l tct.memfs) keeps the writable layer in
+	// memory and discards it on stop. The label's presence enables it
+	// unless set to an explicit false value.
 	if v, ok := cfg.Labels["tct.memfs"]; ok && v != "0" && v != "false" {
 		spec.MemFS = true
+	}
+	if _, ok := host.Tmpfs["/"]; ok {
+		spec.MemFS = true
+	}
+	for _, m := range host.Mounts {
+		if m.Type == "tmpfs" && path.Clean(m.Target) == "/" {
+			spec.MemFS = true
+		}
 	}
 	if cfg.Entrypoint != nil {
 		spec.EntrypointSet = true
@@ -377,47 +388,43 @@ func (c *Ctr) Start() error {
 		c.mu.Unlock()
 		return err
 	}
+	var stdin io.Reader
 	if c.Config.OpenStdin {
 		c.stdinR, c.stdinW = io.Pipe()
-		spec.Stdin = c.stdinR
+		stdin = c.stdinR
 	}
+	var stdout, stderr io.Writer = streamWriter{c.out, 1}, streamWriter{c.out, 2}
 	if c.Config.Tty {
-		spec.Stdout = streamWriter{c.out, 1}
-		spec.Stderr = spec.Stdout
-	} else {
-		spec.Stdout = streamWriter{c.out, 1}
-		spec.Stderr = streamWriter{c.out, 2}
+		stderr = stdout
 	}
-	if c.c == nil {
-		cc, err := container.Create(c.d.Store, c.ID, spec)
-		if err != nil {
-			c.mu.Unlock()
-			return err
-		}
-		c.c = cc
-	} else {
-		c.c.Spec = spec
+	// Each container runs in its own process (see package shim).
+	exe, err := os.Executable()
+	if err != nil {
+		c.mu.Unlock()
+		return err
 	}
-	if err := c.c.Start(); err != nil {
+	rt, err := shim.Start(exe, shim.StartArgs{
+		StoreRoot: c.d.Store.Root, ID: c.ID, Spec: spec, Trace: c.d.Trace != nil, OpenStdin: c.Config.OpenStdin,
+	}, stdin, stdout, stderr)
+	if err != nil {
 		c.errMsg = err.Error()
 		c.mu.Unlock()
 		return &apiError{400, err.Error()}
 	}
+	c.rt = rt
 	c.state = "running"
-	c.pid = os.Getpid()
+	c.pid = rt.PID
 	c.startedAt = time.Now()
 	c.exitCode = 0
 	c.errMsg = ""
-	c.tty = c.c.TTY
 	exitCh := make(chan struct{})
 	c.exitCh = exitCh
-	k := c.c.K
 	c.mu.Unlock()
 	c.d.event("container", "start", c.ID, map[string]string{"name": c.Name})
 	go func() {
-		code := k.Wait()
+		code := rt.Wait()
+		rt.Close()
 		c.mu.Lock()
-		c.c.Stop()
 		c.state = "exited"
 		c.exitCode = code
 		c.finishedAt = time.Now()
@@ -442,7 +449,7 @@ func (c *Ctr) Stop(timeout time.Duration, sig int) {
 		c.mu.Unlock()
 		return
 	}
-	k := c.c.K
+	rt := c.rt
 	exitCh := c.exitCh
 	c.mu.Unlock()
 	if sig == 0 {
@@ -451,11 +458,11 @@ func (c *Ctr) Stop(timeout time.Duration, sig int) {
 			sig = 15
 		}
 	}
-	k.Signal(1, sig)
+	rt.Signal(1, sig)
 	select {
 	case <-exitCh:
 	case <-time.After(timeout):
-		k.Kill()
+		rt.Kill()
 		<-exitCh
 	}
 }
@@ -466,12 +473,12 @@ func (c *Ctr) Kill(sig int) error {
 		c.mu.Unlock()
 		return conflict(fmt.Sprintf("Container %s is not running", c.ID[:12]))
 	}
-	k := c.c.K
+	rt := c.rt
 	c.mu.Unlock()
 	if sig == 9 {
-		k.Kill()
+		rt.Kill()
 	} else {
-		k.Signal(1, sig)
+		rt.Signal(1, sig)
 	}
 	return nil
 }
@@ -493,12 +500,18 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 		c.Stop(0, 9)
 	}
 	c.mu.Lock()
-	c.state = "removing"
-	if c.c != nil {
-		c.c.Close()
-		c.c.Remove()
+	if c.state == "removing" {
+		// Removed meanwhile by AutoRemove (docker rm -f of a --rm container).
+		c.mu.Unlock()
+		return nil
 	}
+	c.state = "removing"
+	rt := c.rt
 	c.mu.Unlock()
+	if rt != nil {
+		rt.Close()
+	}
+	os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
 	d.mu.Lock()
 	delete(d.containers, c.ID)
 	d.mu.Unlock()
@@ -510,10 +523,11 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 func (c *Ctr) Resize(h, w uint16) {
 	c.mu.Lock()
 	c.rows, c.cols = h, w
-	tty := c.tty
+	rt := c.rt
+	running := c.state == "running" && c.Config.Tty
 	c.mu.Unlock()
-	if tty != nil {
-		tty.Resize(h, w)
+	if running {
+		rt.Resize(0, h, w)
 	}
 }
 
@@ -564,7 +578,7 @@ type Exec struct {
 	exitCode int
 	done     chan struct{}
 	pid      int
-	tty      *kernel.TTY
+	proc     *shim.Exec
 	started  bool
 }
 
@@ -602,18 +616,19 @@ func (e *Exec) Start(stdin io.Reader, stdout, stderr io.Writer, rows, cols uint1
 	e.mu.Unlock()
 	c := e.Ctr
 	c.mu.Lock()
-	cc := c.c
+	rt := c.rt
+	running := c.state == "running"
 	c.mu.Unlock()
-	if cc == nil {
+	if !running {
 		return conflict("container is not running")
 	}
 	if !e.Config.AttachStdin {
 		stdin = nil
 	}
-	p, tty, err := cc.Exec(container.ExecSpec{
+	p, err := rt.Exec(container.ExecSpec{
 		Argv: e.Config.Cmd, Env: e.Config.Env, WorkingDir: e.Config.WorkingDir, User: e.Config.User,
-		TTY: e.Config.Tty, Stdin: stdin, Stdout: stdout, Stderr: stderr, Rows: rows, Cols: cols,
-	})
+		TTY: e.Config.Tty, Rows: rows, Cols: cols,
+	}, stdin, stdout, stderr)
 	if err != nil {
 		close(e.done)
 		e.exitCode = 126
@@ -625,13 +640,13 @@ func (e *Exec) Start(stdin io.Reader, stdout, stderr io.Writer, rows, cols uint1
 	e.mu.Lock()
 	e.running = true
 	e.pid = p.PID
-	e.tty = tty
+	e.proc = p
 	e.mu.Unlock()
 	go func() {
-		<-p.Done
+		code := p.Wait()
 		e.mu.Lock()
 		e.running = false
-		e.exitCode = p.ExitCode()
+		e.exitCode = code
 		e.mu.Unlock()
 		close(e.done)
 	}()
