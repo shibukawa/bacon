@@ -70,6 +70,8 @@ const (
 	opResize = "resize" // terminal of process ID
 	opExit   = "exit"   // process ID ended
 
+	opKillGroup = "killgroup" // process ID, started by opExec, and its children
+
 	opData  = "data"
 	opEOF   = "eof"   // the sender has no more data
 	opAck   = "ack"   // the receiver consumed Size bytes

@@ -71,6 +71,7 @@ type Ctr struct {
 	exitCh     chan struct{} // closed on exit; see nextExit
 	removed    chan struct{}
 	restarts   int
+	health     *Health // nil without a health check
 
 	stdinW     *io.PipeWriter // while running
 	out        *logBuffer
@@ -199,6 +200,10 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	if _, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop); err != nil {
 		return nil, badRequest(err.Error())
 	}
+	if err := validateHealthcheck(cfg.Healthcheck); err != nil {
+		return nil, badRequest(err.Error())
+	}
+	cfg.Healthcheck = mergeHealthcheck(cfg.Healthcheck, im.Config.Config.Healthcheck)
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
 	mounts, err := d.resolveMountsLocked(host)
@@ -427,6 +432,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	c.errMsg = ""
 	c.stdinW = stdinW
 	exitCh := c.nextExitLocked()
+	c.startHealthLocked()
 	go func() {
 		<-proc.Ended()
 		c.out.release() // a stalled client must not keep the container running
@@ -441,6 +447,9 @@ func (c *Ctr) startLocked(restore bool) error {
 			c.errMsg = err.Error()
 		}
 		c.finishedAt = time.Now()
+		if c.health != nil {
+			c.health.Status = healthUnhealthy // like docker
+		}
 		if stdinR != nil {
 			stdinW.Close()
 			stdinR.Close()
@@ -612,7 +621,15 @@ func (c *Ctr) statusString() string {
 	defer c.mu.Unlock()
 	switch c.state {
 	case "running":
-		return "Up " + humanDuration(time.Since(c.startedAt))
+		s := "Up " + humanDuration(time.Since(c.startedAt))
+		switch st := c.healthStatusLocked(); st {
+		case healthNone:
+		case healthStarting:
+			s += " (health: starting)"
+		default:
+			s += " (" + st + ")"
+		}
+		return s
 	case "exited":
 		return fmt.Sprintf("Exited (%d) %s ago", c.exitCode, humanDuration(time.Since(c.finishedAt)))
 	case "created":

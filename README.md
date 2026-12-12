@@ -60,6 +60,14 @@ has it open; `tct serve` keeps it open.
 example with `docker compose up`. Containers reach each other through published ports at
 `host.docker.internal`; service names are not resolved.
 
+### Health checks
+
+`tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run
+--health-cmd` and the compose file, including the start period and start interval. The state
+appears in `docker ps` and `docker inspect`, and `depends_on: condition: service_healthy` and
+`docker compose up --wait` work. A check that times out is killed with its process group.
+`tct run` does not run health checks.
+
 ### Forking running containers
 
 `tct fork` copies a running container of `tct serve` into a new running container that

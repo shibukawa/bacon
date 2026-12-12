@@ -33,6 +33,7 @@ type guest interface {
 type process interface {
 	pid() int
 	resize(rows, cols uint16)
+	killGroup()
 	// done is closed when the process ended.
 	done() <-chan struct{}
 	// wait returns the exit code of the ended process; for the main process
@@ -119,6 +120,10 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		case opResize:
 			if proc != nil {
 				f = func() { proc.resize(m.Rows, m.Cols) }
+			}
+		case opKillGroup:
+			if proc != nil {
+				go proc.killGroup()
 			}
 		case opData:
 			if p != nil {
@@ -252,7 +257,7 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 			if g.c, err = container.Restore(store, r.ID, r.Spec); err != nil {
 				return nil, err
 			}
-			return &mainProcess{execProcess{g.c.Init, g.c.TTY}, g, g.c.K}, nil
+			return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
 		}
 		if g.c, err = container.Create(store, r.ID, r.Spec); err != nil {
 			return nil, err
@@ -263,7 +268,7 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 	if err := g.c.Start(); err != nil {
 		return nil, err
 	}
-	return &mainProcess{execProcess{g.c.Init, g.c.TTY}, g, g.c.K}, nil
+	return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
 }
 
 // running returns the kernel if the container runs. The caller holds g.mu.
@@ -284,7 +289,7 @@ func (g *realGuest) exec(e container.ExecSpec) (process, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &execProcess{p, tty}, nil
+	return &execProcess{p, tty, g.c.K}, nil
 }
 
 func (g *realGuest) signal(sig int) {
@@ -361,6 +366,7 @@ func (g *realGuest) remove() {
 type execProcess struct {
 	p   *kernel.Process
 	tty *kernel.TTY
+	k   *kernel.Kernel
 }
 
 func (p *execProcess) pid() int { return p.p.PID }
@@ -371,18 +377,24 @@ func (p *execProcess) resize(rows, cols uint16) {
 	}
 }
 
+func (p *execProcess) killGroup() { p.k.KillGroup(p.p) }
+
 func (p *execProcess) done() <-chan struct{} { return p.p.Done }
 func (p *execProcess) wait() int             { return p.p.ExitCode() }
 
 type mainProcess struct {
 	execProcess
 	g *realGuest
-	k *kernel.Kernel
 }
 
 func (p *mainProcess) done() <-chan struct{} { return p.k.Done() }
 
 func (p *mainProcess) wait() int {
+	// An exec may have started its process after the end of the container
+	// killed the others. No more can start once it is out of the way.
+	p.g.mu.Lock()
+	p.k.Kill()
+	p.g.mu.Unlock()
 	code := p.k.Wait()
 	p.g.mu.Lock()
 	p.g.c.Stop()

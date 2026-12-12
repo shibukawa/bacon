@@ -77,6 +77,7 @@ type fakeProcess struct {
 func (p *fakeProcess) pid() int                 { return p.id }
 func (p *fakeProcess) done() <-chan struct{}    { return p.ended }
 func (p *fakeProcess) wait() int                { return p.code }
+func (p *fakeProcess) killGroup()               { p.signals <- 9 }
 func (p *fakeProcess) resize(rows, cols uint16) { p.sizes <- [2]uint16{rows, cols} }
 
 func (g *fakeGuest) start(r *startRequest) (process, error) {
@@ -302,6 +303,25 @@ type stalledWriter struct{ release chan struct{} }
 func (w stalledWriter) Write(p []byte) (int, error) {
 	<-w.release
 	return 0, errors.New("gone")
+}
+
+func TestKillGroup(t *testing.T) {
+	s := launch(t)
+	main := start(t, s, spec("wait"))
+	e, err := s.Exec(container.ExecSpec{Argv: []string{"wait"}, Stdout: io.Discard, Stderr: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.KillGroup()
+	if code := result(t, e); code != 128+9 {
+		t.Errorf("exec ended with %d", code)
+	}
+	e.KillGroup() // too late, ignored
+	select {
+	case <-main.Ended():
+		t.Error("the main process ended too")
+	default:
+	}
 }
 
 // A client that does not read must not stop others, nor the container.

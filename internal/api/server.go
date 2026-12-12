@@ -566,6 +566,10 @@ func matchFilters(c *Ctr, state string, f map[string][]string) bool {
 			switch k {
 			case "status":
 				ok = ok || v == state
+			case "health":
+				c.mu.Lock()
+				ok = ok || v == c.healthStatusLocked()
+				c.mu.Unlock()
 			case "name":
 				ok = ok || strings.Contains(c.Name, strings.TrimPrefix(v, "/"))
 			case "id":
@@ -611,6 +615,9 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	if c.state == "running" {
 		state["Pid"] = c.pid
 	}
+	if c.health != nil {
+		state["Health"] = c.health.snapshot()
+	}
 	c.mu.Unlock()
 	argv := c.argv()
 	path, args := "", []string{}
@@ -626,6 +633,9 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg.Hostname != "" {
 		cfgOut["Hostname"] = cfg.Hostname
+	}
+	if cfg.Healthcheck != nil {
+		cfgOut["Healthcheck"] = cfg.Healthcheck
 	}
 	portsOut := map[string]any{}
 	addrs := c.publishedAddrs()
