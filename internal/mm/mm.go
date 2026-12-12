@@ -428,6 +428,12 @@ func (as *AddressSpace) MapAnon(addr, length uint64, prot int, fixed bool, name 
 	return as.Mmap(addr, length, prot, flags, nil, 0, nil, name)
 }
 
+// MapFile implements loader.AddressSpace: a fixed private file mapping.
+func (as *AddressSpace) MapFile(addr, length uint64, prot int, file io.ReaderAt, off uint64, name string) error {
+	_, err := as.Mmap(addr, length, prot, MAP_PRIVATE|MAP_FIXED, file, off, nil, name)
+	return err
+}
+
 // Mmap creates a mapping. file is used for private file mappings, shared for
 // MAP_SHARED ones (anonymous or file).
 func (as *AddressSpace) Mmap(addr, length uint64, prot, flags int, file Backing, off uint64, shared *SharedObject, name string) (uint64, error) {
@@ -614,9 +620,10 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 				return FaultOOM
 			}
 			sw = pt.SwShared
-		} else if id, ok := shareableID(v); ok {
-			// Read-only file page: share one copy across all mappings in this
-			// container. Writes copy it out through the normal refcount path.
+		} else if id, ok := shareableID(v); ok && !(write && v.Prot&PROT_WRITE != 0) {
+			// Reading a private file page: share one copy across all mappings
+			// in this container. It is mapped read-only, so a store copies it
+			// out through the normal refcount path.
 			fileOff := int64(v.Off + page - v.Start)
 			pa, err = as.phys.ImageGet(id, uint64(fileOff), func(b []byte) {
 				v.File.ReadAt(b, fileOff)
@@ -624,6 +631,7 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 			if err != nil {
 				return FaultOOM
 			}
+			prot &^= pt.ProtWrite
 		} else {
 			pa, err = as.phys.AllocPage()
 			if err != nil {
@@ -983,10 +991,11 @@ func (as *AddressSpace) ReplaceWithShared(va, length uint64, obj *SharedObject) 
 	return err
 }
 
-// shareableID returns the cache id for a read-only file-backed mapping that
-// can share pages, or false for private/writable/anonymous mappings.
+// shareableID returns the cache id for a private file mapping whose pages
+// can come from the shared page cache, or false for anonymous mappings and
+// files that cannot be cached. Writable mappings share pages until written.
 func shareableID(v *VMA) (uint64, bool) {
-	if v.File == nil || v.Prot&PROT_WRITE != 0 {
+	if v.File == nil {
 		return 0, false
 	}
 	if idf, ok := v.File.(Identified); ok {
