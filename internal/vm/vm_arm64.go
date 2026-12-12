@@ -54,11 +54,10 @@ func NewMachine(cfg Config) (*Machine, error) {
 		part.Close()
 		return nil, err
 	}
-	if err := part.MapGpa(mem.HostAddr(), RAMBase, cfg.RAM, whp.MapRead|whp.MapWrite|whp.MapExecute); err != nil {
-		part.Close()
-		mem.Close()
-		return nil, err
-	}
+	host := mem.HostAddr()
+	mem.SetCommitHook(func(off, size uint64) error {
+		return part.MapGpa(host+uintptr(off), RAMBase+off, size, whp.MapRead|whp.MapWrite|whp.MapExecute)
+	})
 	m := &Machine{Part: part, Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(ipa))}
 	m.cond = sync.NewCond(&m.mu)
 	if err := m.buildKernel(); err != nil {
