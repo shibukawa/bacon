@@ -40,19 +40,20 @@ type Spec struct {
 	TTY           bool
 	Binds         []Bind
 	ExtraHosts    []string
-	Trace         io.Writer
+	Trace         io.Writer `json:"-"`
 	RAM           uint64
 	GPU           bool              // expose the host GPUs through /dev/dxg
 	Publish       map[uint16]string // container TCP port -> host listen address
 	MemFS         bool              // keep the writable layer in memory; discard on stop
 	NoNetwork     bool              // only loopback
 	// Prepare runs after the file systems are mounted and before the first
-	// process starts (image builds add their mounts here).
-	Prepare func(c *Container) error
+	// process starts (image builds add their mounts here). It is not
+	// passed to a shim process (see package shim).
+	Prepare func(c *Container) error `json:"-"`
 
-	Stdin      io.Reader
-	Stdout     io.Writer
-	Stderr     io.Writer
+	Stdin      io.Reader `json:"-"`
+	Stdout     io.Writer `json:"-"`
+	Stderr     io.Writer `json:"-"`
 	Rows, Cols uint16
 }
 

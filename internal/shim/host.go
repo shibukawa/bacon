@@ -37,6 +37,9 @@ type Container struct {
 // Start runs a shim (exe shim) and starts the container in it. stdin, if
 // not nil, feeds the main process; output goes to stdout and stderr.
 func Start(exe string, a StartArgs, stdin io.Reader, stdout, stderr io.Writer) (*Container, error) {
+	if a.Spec.Prepare != nil {
+		return nil, errors.New("shim: Spec.Prepare cannot run in another process")
+	}
 	cmd := exec.Command(exe, "shim")
 	cmd.Stderr = os.Stderr
 	cmd.Env = os.Environ()
