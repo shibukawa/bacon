@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/shibukawa/tct/internal/pcache"
 	"github.com/shibukawa/tct/internal/pt"
 )
 
@@ -57,6 +58,16 @@ type Phys interface {
 	Ref(pa uint64)
 	RefCount(pa uint64) uint32
 	ImageGet(id, off uint64, load func([]byte)) (uint64, error)
+	// SharedGet returns a read-only page of the cross-container page
+	// cache (false: not available), with a reference for the mapping.
+	SharedGet(k pcache.Key, load func([]byte)) (uint64, bool)
+}
+
+// PageKeyed is implemented by a mapping source whose page at off is
+// immutable image content that all containers can share. load fills the
+// key's bytes from that content (not from whatever the file holds later).
+type PageKeyed interface {
+	PageKey(off int64) (k pcache.Key, load func([]byte), ok bool)
 }
 
 // Identified is implemented by a file-backed mapping source whose read-only
@@ -620,6 +631,10 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 				return FaultOOM
 			}
 			sw = pt.SwShared
+		} else if spa, ok := as.sharedFilePage(v, page, write); ok {
+			// Image file page: one copy for all containers, read-only.
+			pa = spa
+			prot &^= pt.ProtWrite
 		} else if id, ok := shareableID(v); ok && !(write && v.Prot&PROT_WRITE != 0) {
 			// Reading a private file page: share one copy across all mappings
 			// in this container. It is mapped read-only, so a store copies it
@@ -989,6 +1004,24 @@ func (as *AddressSpace) ReplaceWithShared(va, length uint64, obj *SharedObject) 
 	as.mu.Unlock()
 	_, err := as.Mmap(va, length, prot, MAP_SHARED|MAP_FIXED, nil, 0, obj, name)
 	return err
+}
+
+// sharedFilePage gets the page of a private file mapping from the
+// cross-container cache, unless the fault is a store to a writable mapping
+// (which needs its own copy anyway).
+func (as *AddressSpace) sharedFilePage(v *VMA, page uint64, write bool) (uint64, bool) {
+	if v.File == nil || write && v.Prot&PROT_WRITE != 0 {
+		return 0, false
+	}
+	pk, ok := v.File.(PageKeyed)
+	if !ok {
+		return 0, false
+	}
+	k, load, ok := pk.PageKey(int64(v.Off + page - v.Start))
+	if !ok {
+		return 0, false
+	}
+	return as.phys.SharedGet(k, load)
 }
 
 // shareableID returns the cache id for a private file mapping whose pages

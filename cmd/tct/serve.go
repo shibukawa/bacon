@@ -5,6 +5,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/shibukawa/tct/internal/pcache"
 	"net"
 	"net/http"
 	"os"
@@ -23,6 +24,9 @@ func cmdServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "tct:", err)
 		return 1
 	}
+	// Keep the shared page cache alive between container runs: its section
+	// lasts while some process has it open.
+	pcache.Default(d.Store.Root)
 	if *trace {
 		d.Trace = os.Stderr
 	}

@@ -233,6 +233,8 @@ func cmdRun(args []string) int {
 		uniq, saved := c.M.Mem.ImageStats()
 		fmt.Fprintf(os.Stderr, "tct: image page cache: %d unique pages, %d copies avoided (%.1f MiB saved)\n",
 			uniq, saved, float64(saved)*4096/(1<<20))
+		hits, loads := c.M.Mem.SharedStats()
+		fmt.Fprintf(os.Stderr, "tct: shared page cache: %d pages loaded, %d reused from it\n", loads, hits)
 	}
 	return code
 }

@@ -70,7 +70,11 @@ func NewMachine(cfg Config) (*Machine, error) {
 	mem.SetCommitHook(func(off, size uint64) error {
 		return part.MapGpa(host+uintptr(off), RAMBase+off, size, whp.MapRead|whp.MapWrite|whp.MapExecute)
 	})
-	mem.setWindowHooks(part.MapGpa, part.UnmapGpa, 1<<uint(whp.IPABits()))
+	top := uint64(1) << uint(whp.IPABits())
+	if cfg.Shared != nil {
+		top = mem.attachShared(cfg.Shared, top, part.MapGpa)
+	}
+	mem.setWindowHooks(part.MapGpa, part.UnmapGpa, top)
 	m := &Machine{Part: part, Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(ipa))}
 	m.vpPool.init(cfg.VCPU)
 	if err := m.buildKernel(cfg.VCPU); err != nil {

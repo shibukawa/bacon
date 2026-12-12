@@ -40,6 +40,11 @@ tct serve -H tcp://127.0.0.1:2375      # Docker Engine API for the docker CLI
 Images are stored under `%USERPROFILE%\.tct` (override with `TCT_HOME`).
 `tct run --strace ...` traces guest system calls.
 
+Containers share the memory of unmodified image file pages (executables, libraries) through
+a page cache in a shared memory section that every container's VM maps read-only. It holds
+up to 1 GiB by default (`TCT_PAGECACHE_MB`, 0 disables it) and lasts while some tct process
+has it open; `tct serve` keeps it open. `tct serve` runs each container in its own process.
+
 ### Building images
 
 `tct build` builds a Dockerfile, and with `tct serve` so do `docker build` (BuildKit and the

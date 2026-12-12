@@ -39,15 +39,21 @@ type LayerBlob interface {
 
 // ApplyLayer merges an uncompressed OCI layer tar into root, honoring
 // whiteouts (.wh.name) and opaque directories (.wh..wh..opq).
-func ApplyLayer(root *Inode, blob LayerBlob) error { return applyTar(root, blob, true, nil) }
+func ApplyLayer(root *Inode, blob LayerBlob) error { return applyTar(root, blob, true, nil, 0) }
+
+// ApplyLayerID is ApplyLayer for a layer with a store-wide id (BlobData.Layer),
+// whose file pages containers can share.
+func ApplyLayerID(root *Inode, blob LayerBlob, id uint64) error {
+	return applyTar(root, blob, true, nil, id)
+}
 
 // Extract unpacks an uncompressed tar into dir, which also serves as the
 // root for links in the archive. The file data keeps referring to blob.
 func Extract(dir *Inode, blob LayerBlob, chown func(*Inode)) error {
-	return applyTar(dir, blob, false, chown)
+	return applyTar(dir, blob, false, chown, 0)
 }
 
-func applyTar(root *Inode, blob LayerBlob, whiteouts bool, chown func(*Inode)) error {
+func applyTar(root *Inode, blob LayerBlob, whiteouts bool, chown func(*Inode), id uint64) error {
 	if _, err := blob.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -103,7 +109,7 @@ func applyTar(root *Inode, blob LayerBlob, whiteouts bool, chown func(*Inode)) e
 			n = NewInode(root.FS, S_IFDIR|perm)
 		case tar.TypeReg, tar.TypeRegA:
 			n = NewInode(root.FS, S_IFREG|perm)
-			n.Data = &BlobData{R: blob, Off: cr.off, N: h.Size}
+			n.Data = &BlobData{R: blob, Off: cr.off, N: h.Size, Layer: id}
 		case tar.TypeSymlink:
 			n = NewInode(root.FS, S_IFLNK|0o777)
 			n.Target = h.Linkname

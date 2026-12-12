@@ -13,6 +13,7 @@ import (
 	. "github.com/shibukawa/tct/internal/linux"
 	"github.com/shibukawa/tct/internal/loader"
 	"github.com/shibukawa/tct/internal/mm"
+	"github.com/shibukawa/tct/internal/pcache"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
 )
@@ -31,6 +32,21 @@ func (r inodeReader) CacheID() uint64 {
 		return 0
 	}
 	return r.ino.Ino
+}
+
+// PageKey offers pages of unmodified image files to the cross-container
+// page cache. Their data is a range of the immutable layer tar.
+func (r inodeReader) PageKey(off int64) (pcache.Key, func([]byte), bool) {
+	if r.ino.Host != "" {
+		return pcache.Key{}, nil, false
+	}
+	b, ok := r.ino.Contents().(*vfs.BlobData)
+	if !ok || b.Layer == 0 || off < 0 || off >= b.N {
+		return pcache.Key{}, nil, false
+	}
+	n := min(b.N-off, pcache.PageSize)
+	k := pcache.Key{Layer: b.Layer, Off: uint64(b.Off + off), N: uint32(n)}
+	return k, func(p []byte) { b.R.ReadAt(p[:n], b.Off+off) }, true
 }
 
 func (r inodeReader) ReadAt(p []byte, off int64) (int, error) {
