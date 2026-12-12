@@ -4,6 +4,7 @@ package kernel
 
 import (
 	"encoding/binary"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -251,6 +252,9 @@ func (t *Thread) deliverSignals() bool {
 				t.vcpu.Set([]whp.Reg{whp.X0}, []uint64{errno(EINTR)})
 			}
 			restart = 0
+		}
+		if tr := p.k.Trace; tr != nil {
+			fmt.Fprintf(tr, "[%d] --- signal %d code=%d addr=%#x handler=%#x pc=%#x\n", t.TID, si.Signo, si.Code, si.Addr, act.Handler, t.exc.ELR)
 		}
 		if err := t.setupFrame(si, act); err != nil {
 			p.exitGroup(SIGSEGV, true)

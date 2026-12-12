@@ -281,6 +281,18 @@ func (v *VCPU) Run(flush bool, e *Exception) error {
 			e.ESR, e.FAR, e.ELR, e.SPSR = vals[0], vals[1], vals[2], vals[3]
 			return nil
 		case whp.ExitCanceled:
+			// Stopped asynchronously. If it was running user code, make
+			// ELR/SPSR describe the interrupted EL0 state so that GetRegs,
+			// signal delivery and the flush routine (which erets) resume there.
+			var st [2]uint64
+			if err := v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Pc, whp.Pstate}, st[:]); err != nil {
+				return err
+			}
+			if st[1]&0xF == 0 { // EL0t
+				if err := v.m.Part.SetRegs(v.Index, []whp.Reg{whp.ElrEl1, whp.SpsrEl1}, st[:]); err != nil {
+					return err
+				}
+			}
 			return ErrCanceled
 		default:
 			return fmt.Errorf("vcpu %d: unexpected exit %#x at pc=%#x cpsr=%#x (gpa=%#x syndrome=%#x)",

@@ -127,7 +127,8 @@ type AddressSpace struct {
 
 	// TLBGen is bumped whenever a mapping is removed or restricted; vCPUs
 	// running this address space must invalidate their TLB when it changes.
-	TLBGen atomic.Uint64
+	TLBGen  atomic.Uint64
+	pending []uint64 // pages awaiting TLB shootdown
 }
 
 func New(phys Phys, asid uint16) (*AddressSpace, error) {
@@ -256,7 +257,7 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 	removed := false
 	as.tables.Range(start, end, func(va, d uint64) {
 		as.tables.Unmap(va)
-		as.phys.FreePage(arm64.OA(d))
+		as.deferFree(arm64.OA(d))
 		removed = true
 	})
 	if removed {
@@ -480,7 +481,7 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 				return FaultOOM
 			}
 			copy(as.phys.Page(pa), as.phys.Page(old))
-			as.phys.FreePage(old)
+			as.deferFree(old)
 			as.tables.Map(page, pa, prot, 0)
 		} else {
 			as.tables.Set(page, arm64.PTE(old, prot)|d&arm64.SwShared)
@@ -522,7 +523,7 @@ func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
 					return nil, ErrNoMem
 				}
 				copy(as.phys.Page(pa), as.phys.Page(old))
-				as.phys.FreePage(old)
+				as.deferFree(old)
 				as.tables.Set(page, arm64.PTE(pa, toArmProt(v.Prot)))
 				as.TLBGen.Add(1)
 				return as.phys.Page(pa)[va-page:], nil
@@ -622,9 +623,28 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 // Release frees all pages and tables.
 func (as *AddressSpace) Release() {
 	as.mu.Lock()
-	defer as.mu.Unlock()
 	as.unmapLocked(0, UserTop)
 	as.tables.Free()
+	as.mu.Unlock()
+	as.ReleasePending()
+}
+
+// deferFree queues a page whose mapping was removed. It must not be reused
+// until every vCPU running this address space has invalidated its TLB, so
+// the kernel calls ReleasePending after the shootdown. Called with as.mu held.
+func (as *AddressSpace) deferFree(pa uint64) {
+	as.pending = append(as.pending, pa)
+}
+
+// ReleasePending frees pages queued by deferFree.
+func (as *AddressSpace) ReleasePending() {
+	as.mu.Lock()
+	p := as.pending
+	as.pending = nil
+	as.mu.Unlock()
+	for _, pa := range p {
+		as.phys.FreePage(pa)
+	}
 }
 
 // MapFixedPage maps one existing physical page (shared, e.g. the signal
@@ -674,7 +694,7 @@ func (as *AddressSpace) DiscardPages(addr, length uint64) {
 	removed := false
 	as.tables.Range(pageDown(addr), end, func(va, d uint64) {
 		as.tables.Unmap(va)
-		as.phys.FreePage(arm64.OA(d))
+		as.deferFree(arm64.OA(d))
 		removed = true
 	})
 	if removed {

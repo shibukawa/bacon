@@ -374,12 +374,15 @@ func (t *Thread) run() {
 		if t.deliverSignals() {
 			continue
 		}
+		// Publish inGuest before sampling the TLB generation: a thread that
+		// changes mappings bumps the generation and then checks inGuest, so
+		// either it sees us (and kicks us) or we see its new generation.
+		t.inGuest.Store(true)
 		gen := as.TLBGen.Load()
-		if gen != v.FlushGen {
+		if gen != v.FlushGen || alwaysFlush {
 			flush = true
 			v.FlushGen = gen
 		}
-		t.inGuest.Store(true)
 		if t.kill.Load() || t.signalPending() {
 			t.inGuest.Store(false)
 			continue
@@ -409,6 +412,7 @@ func (t *Thread) run() {
 		if as.TLBGen.Load() != gen {
 			t.P.kickOthers(t, as)
 		}
+		as.ReleasePending()
 	}
 }
 
@@ -772,9 +776,16 @@ func (p *Process) kickOthers(self *Thread, as *mm.AddressSpace) {
 		}
 	}
 	k.mu.Unlock()
+	// Wait until each one has really left the guest; cancel is retried
+	// because a cancel issued just before WHvRunVirtualProcessor may be lost.
 	for _, t := range ts {
-		if t.vcpu != nil {
-			t.vcpu.Cancel()
+		for i := 0; t.inGuest.Load(); i++ {
+			if t.vcpu != nil {
+				t.vcpu.Cancel()
+			}
+			if i > 0 {
+				time.Sleep(20 * time.Microsecond)
+			}
 		}
 	}
 }
@@ -835,3 +846,5 @@ type ProcInfo struct {
 	UID       uint32
 	Cmd       string
 }
+
+var alwaysFlush = os.Getenv("TCT_ALWAYS_FLUSH") != ""
