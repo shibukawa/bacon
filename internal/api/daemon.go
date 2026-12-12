@@ -10,6 +10,7 @@ import (
 	"io"
 	"math/big"
 	"os"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -284,11 +285,20 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.RAM = 256 << 20
 		}
 	}
-	// "tct.memfs" label (-l tct.memfs) keeps the writable layer in memory and
-	// discards it on stop; no native Docker HostConfig field maps to this.
-	// The label's presence enables it unless set to an explicit false value.
+	// A tmpfs on / (docker run --tmpfs / or --mount type=tmpfs,target=/)
+	// or the "tct.memfs" label (-l tct.memfs) keeps the writable layer in
+	// memory and discards it on stop. The label's presence enables it
+	// unless set to an explicit false value.
 	if v, ok := cfg.Labels["tct.memfs"]; ok && v != "0" && v != "false" {
 		spec.MemFS = true
+	}
+	if _, ok := host.Tmpfs["/"]; ok {
+		spec.MemFS = true
+	}
+	for _, m := range host.Mounts {
+		if m.Type == "tmpfs" && path.Clean(m.Target) == "/" {
+			spec.MemFS = true
+		}
 	}
 	if cfg.Entrypoint != nil {
 		spec.EntrypointSet = true
@@ -493,6 +503,11 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 		c.Stop(0, 9)
 	}
 	c.mu.Lock()
+	if c.state == "removing" {
+		// Removed meanwhile by AutoRemove (docker rm -f of a --rm container).
+		c.mu.Unlock()
+		return nil
+	}
 	c.state = "removing"
 	if c.c != nil {
 		c.c.Close()

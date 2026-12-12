@@ -52,6 +52,8 @@ type HostConfig struct {
 	Privileged  bool     `json:"Privileged"`
 	Mounts      []Mount  `json:"Mounts"`
 	ConsoleSize [2]uint  `json:"ConsoleSize"`
+	// Tmpfs maps mount points to options (docker run --tmpfs).
+	Tmpfs map[string]string `json:"Tmpfs,omitempty"`
 }
 
 type CreateRequest struct {
