@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,7 +22,7 @@ func TestHostFileOpenHandle(t *testing.T) {
 	}
 	// Release the handles of removed files before TempDir is cleaned up.
 	closeData := func(n *Inode) {
-		t.Cleanup(func() { n.Data.(*HostData).f.Close() })
+		t.Cleanup(n.Data.(*HostData).Close)
 	}
 	read := func(n *Inode, want string) {
 		t.Helper()
@@ -89,11 +90,109 @@ func TestRemoveUpperOpenHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.(*HostData).f.Close()
+	defer d.(*HostData).Close()
 	if _, err := d.WriteAt([]byte("x"), 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(upper); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Changing only the case of a name refers to the same host file.
+func TestRenameCaseOnly(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmp, "readme"), []byte("text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := NewHostDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Rename(dir, "readme", dir, "README"); err != nil {
+		t.Errorf("rename: %v", err)
+	}
+	ents, err := os.ReadDir(tmp)
+	if err != nil || len(ents) != 1 || ents[0].Name() != "README" {
+		t.Fatalf("host directory after rename: %v, %v", ents, err)
+	}
+}
+
+// Windows refuses to rename a directory while a file below it is open.
+func TestRenameDirOpenHandle(t *testing.T) {
+	tmp := t.TempDir()
+	root, err := NewHostDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkdir := func(parent *Inode, name string) *Inode {
+		t.Helper()
+		d, err := parent.Create(name, S_IFDIR|0o755, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	old := mkdir(root, "old")
+	sub := mkdir(old, "sub")
+	f, err := sub.Create("f", S_IFREG|0o644, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := f.Data.(*HostData)
+	defer data.Close()
+	if _, err := data.WriteAt([]byte("one"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Guest threads keep reading while the directory moves.
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		b := make([]byte, 3)
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if _, err := data.ReadAt(b, 0); err != nil || string(b) != "one" || data.Size() != 3 {
+				done <- fmt.Errorf("read %q, %v", b, err)
+				return
+			}
+		}
+	}()
+	names := []string{"old", "new"}
+	for i := range 50 {
+		if err := Rename(root, names[i%2], root, names[(i+1)%2]); err != nil {
+			t.Fatalf("rename %d: %v", i, err)
+		}
+	}
+	if err := Rename(root, "old", root, "new"); err != nil {
+		t.Fatal(err)
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	// The open file, new files and removal all use the new location.
+	if _, err := data.WriteAt([]byte("two"), 3); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(tmp, "new", "sub", "f")); err != nil || string(b) != "onetwo" {
+		t.Fatalf("host file: %q, %v", b, err)
+	}
+	g, err := sub.Create("g", S_IFREG|0o644, 0, 0)
+	if err != nil {
+		t.Fatalf("create below the renamed directory: %v", err)
+	}
+	g.Data.(*HostData).Close()
+	if err := sub.Unlink("f"); err != nil {
+		t.Fatalf("unlink below the renamed directory: %v", err)
+	}
+	b := make([]byte, 6)
+	if _, err := data.ReadAt(b, 0); err != nil || string(b) != "onetwo" {
+		t.Fatalf("read after unlink: %q, %v", b, err)
 	}
 }
