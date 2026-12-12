@@ -494,6 +494,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 const (
 	WNOHANG    = 0x1
 	WUNTRACED  = 0x2
+	WSTOPPED   = WUNTRACED
 	WEXITED    = 0x4
 	WCONTINUED = 0x8
 	WNOWAIT    = 0x01000000
@@ -506,44 +507,50 @@ const (
 	P_PIDFD = 3
 )
 
-// findZombie looks for a matching exited child.
-func (p *Process) findZombie(match func(*Process) bool) (*Process, bool) {
+// findWaitable looks for a matching child with a state change that options
+// ask for: an exit (if exited), or a stop or continue report (taken unless
+// keep).
+func (p *Process) findWaitable(match func(*Process) bool, options int, exited, keep bool) (*Process, waitEvent, int, bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	any := false
+	kids := make([]*Process, 0, len(p.children))
 	for _, c := range p.children {
-		if !match(c) {
-			continue
+		if match(c) {
+			kids = append(kids, c)
 		}
-		any = true
+	}
+	p.mu.Unlock()
+	for _, c := range kids {
 		c.mu.Lock()
 		z := c.zombie && !c.reaped
 		c.mu.Unlock()
-		if z {
-			return c, true
+		if z && exited {
+			return c, waitExited, 0, true
+		}
+		if ev, sig := c.takeStopEvent(options, keep); ev != 0 {
+			return c, ev, sig, true
 		}
 	}
-	return nil, any
+	return nil, 0, 0, len(kids) > 0
 }
 
-func (t *Thread) waitChild(match func(*Process) bool, options int) (*Process, error) {
+func (t *Thread) waitChild(match func(*Process) bool, options int, exited bool) (*Process, waitEvent, int, error) {
 	p := t.P
 	ch := make(chan struct{}, 1)
 	p.childEv.Subscribe(ch)
 	defer p.childEv.Unsubscribe(ch)
 	for {
-		c, any := p.findZombie(match)
+		c, ev, sig, any := p.findWaitable(match, options, exited, options&WNOWAIT != 0)
 		if c != nil {
-			return c, nil
+			return c, ev, sig, nil
 		}
 		if !any {
-			return nil, ECHILD
+			return nil, 0, 0, ECHILD
 		}
 		if options&WNOHANG != 0 {
-			return nil, nil
+			return nil, 0, 0, nil
 		}
 		if err := t.Block(ch, -1); err == EINTR {
-			return nil, ERESTARTSYS
+			return nil, 0, 0, ERESTARTSYS
 		}
 	}
 }
@@ -561,16 +568,23 @@ func (t *Thread) sysWait4(pid int, wstatus uint64, options int, rusage uint64) u
 		}
 		return true
 	}
-	c, err := t.waitChild(match, options)
+	c, ev, sig, err := t.waitChild(match, options&^WNOWAIT, true)
 	if err != nil {
 		return errno(err)
 	}
 	if c == nil {
 		return 0
 	}
+	status := uint32(c.status)
+	switch ev {
+	case waitStopped:
+		status = uint32(sig)<<8 | 0x7f
+	case waitContinued:
+		status = 0xffff
+	}
 	if wstatus != 0 {
 		var b [4]byte
-		binary.LittleEndian.PutUint32(b[:], uint32(c.status))
+		binary.LittleEndian.PutUint32(b[:], status)
 		if err := p.MM.CopyOut(wstatus, b[:]); err != nil {
 			return errno(EFAULT)
 		}
@@ -578,7 +592,9 @@ func (t *Thread) sysWait4(pid int, wstatus uint64, options int, rusage uint64) u
 	if rusage != 0 {
 		p.MM.CopyOut(rusage, make([]byte, 144))
 	}
-	c.reap()
+	if ev == waitExited {
+		c.reap()
+	}
 	return uint64(c.PID)
 }
 
@@ -593,7 +609,10 @@ func (t *Thread) sysWaitid(idtype, id int, infop uint64, options int, rusage uin
 		}
 		return true
 	}
-	c, err := t.waitChild(match, options)
+	if options&(WEXITED|WSTOPPED|WCONTINUED) == 0 {
+		return errno(EINVAL)
+	}
+	c, ev, sig, err := t.waitChild(match, options, options&WEXITED != 0)
 	if err != nil {
 		return errno(err)
 	}
@@ -604,15 +623,22 @@ func (t *Thread) sysWaitid(idtype, id int, infop uint64, options int, rusage uin
 		return 0
 	}
 	if infop != 0 {
-		code := int32(1)
-		st := int32(c.status >> 8 & 0xff)
-		if c.status&0x7f != 0 {
-			code, st = 2, int32(c.status&0x7f)
+		var code, st int32
+		switch ev {
+		case waitStopped:
+			code, st = CLD_STOPPED, int32(sig)
+		case waitContinued:
+			code, st = CLD_CONTINUED, int32(sig)
+		default:
+			code, st = CLD_EXITED, int32(c.status>>8&0xff)
+			if c.status&0x7f != 0 {
+				code, st = CLD_KILLED, int32(c.status&0x7f)
+			}
 		}
 		si := SigInfo{Signo: SIGCHLD, Code: code, PID: int32(c.PID), UID: c.Creds.UID, Status: st}
 		p.MM.CopyOut(infop, si.bytes())
 	}
-	if options&WNOWAIT == 0 {
+	if ev == waitExited && options&WNOWAIT == 0 {
 		c.reap()
 	}
 	return 0

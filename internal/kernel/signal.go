@@ -129,13 +129,14 @@ func (p *Process) signal(si SigInfo) {
 	if si.Signo == 0 {
 		return
 	}
-	p.Sig.mu.Lock()
-	act := p.Sig.act[si.Signo-1]
-	p.Sig.mu.Unlock()
 	if si.Signo == SIGKILL {
 		p.exitGroup(SIGKILL, true)
 		return
 	}
+	p.jobControlOnSend(si.Signo)
+	p.Sig.mu.Lock()
+	act := p.Sig.act[si.Signo-1]
+	p.Sig.mu.Unlock()
 	// Find a thread that doesn't block it.
 	p.mu.Lock()
 	var target *Thread
@@ -177,6 +178,7 @@ func (t *Thread) signalThread(si SigInfo) {
 		return
 	}
 	p := t.P
+	p.jobControlOnSend(si.Signo)
 	p.Sig.mu.Lock()
 	act := p.Sig.act[si.Signo-1]
 	p.Sig.mu.Unlock()
@@ -208,6 +210,11 @@ func (t *Thread) deliverSignals() bool {
 	restart := t.restartCode
 	t.restartCode = 0
 	for {
+		if t.P.stoppedFlag.Load() {
+			if t.waitWhileStopped() {
+				return true
+			}
+		}
 		blocked := t.sigmask.Load() &^ unblockable
 		si, ok := t.pending.pop(blocked)
 		if !ok {
@@ -234,8 +241,7 @@ func (t *Thread) deliverSignals() bool {
 			case SIGCHLD, SIGURG, SIGWINCH, SIGCONT:
 				continue
 			case SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU:
-				// Job control stop is not implemented yet: ignore.
-				p.k.Unsupported("job control stop")
+				p.groupStop(si.Signo)
 				continue
 			}
 			p.exitGroup(si.Signo, true)

@@ -26,6 +26,7 @@ const (
 	tECHOK   = 0x20
 	tECHONL  = 0x40
 	tECHOCTL = 0x200
+	tTOSTOP  = 0x100
 	tECHOKE  = 0x800
 	tIEXTEN  = 0x8000
 
@@ -297,6 +298,9 @@ func (f *ttyFile) Readiness(mask uint32) uint32 {
 
 func (f *ttyFile) Read(th *Thread, file *File, p []byte) (int, error) {
 	t := f.tty
+	if err := t.backgroundAccess(th, SIGTTIN); err != nil {
+		return 0, err
+	}
 	ch := make(chan struct{}, 1)
 	t.q.Subscribe(ch)
 	defer t.q.Unsubscribe(ch)
@@ -348,6 +352,14 @@ func indexByte(b []byte, c byte) int {
 
 func (f *ttyFile) Write(th *Thread, file *File, p []byte) (int, error) {
 	t := f.tty
+	t.mu.Lock()
+	tostop := t.tio.lflag&tTOSTOP != 0
+	t.mu.Unlock()
+	if tostop {
+		if err := t.backgroundAccess(th, SIGTTOU); err != nil {
+			return 0, err
+		}
+	}
 	t.mu.Lock()
 	out := t.postProcess(p)
 	t.mu.Unlock()

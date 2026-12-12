@@ -185,6 +185,12 @@ type Process struct {
 	mmShared      bool // vfork child borrowing the parent's address space
 	exitSignal    int
 	personality   uint32 // only ADDR_NO_RANDOMIZE has an effect, at exec
+
+	// Job control (see jobctl.go), under mu except stoppedFlag.
+	stoppedFlag atomic.Bool   // group stop in effect
+	stopCh      chan struct{} // closed by SIGCONT
+	stopReport  int           // stop signal not yet reported to wait (WUNTRACED)
+	contReport  bool          // continue not yet reported to wait (WCONTINUED)
 }
 
 type Thread struct {
@@ -264,6 +270,23 @@ func (q *sigQueue) pop(blocked uint64) (SigInfo, bool) {
 	}
 	q.mask &^= 1 << (sig - 1)
 	return SigInfo{Signo: sig}, true
+}
+
+// discard drops pending signals in mask.
+func (q *sigQueue) discard(mask uint64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.mask&mask == 0 {
+		return
+	}
+	out := q.info[:0]
+	for _, si := range q.info {
+		if sigBit(si.Signo)&mask == 0 {
+			out = append(out, si)
+		}
+	}
+	q.info = out
+	q.mask &^= mask
 }
 
 func (q *sigQueue) pending() uint64 {
@@ -401,7 +424,7 @@ func (t *Thread) run() {
 			flush = true
 			v.FlushGen = gen
 		}
-		if t.kill.Load() || t.signalPending() {
+		if t.kill.Load() || t.signalPending() || t.P.stoppedFlag.Load() {
 			t.inGuest.Store(false)
 			continue
 		}
