@@ -4,6 +4,7 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/shim"
 )
 
 const (
@@ -256,12 +258,12 @@ func (s *Server) imagesList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	var filters map[string]any
-	if f := r.URL.Query().Get("filters"); f != "" {
-		json.Unmarshal([]byte(f), &filters)
+	filters, err := parseFilters(r.URL.Query().Get("filters"))
+	if err != nil {
+		writeErr(w, badRequest("invalid filters: "+err.Error()))
+		return
 	}
-	refs := filterValues(filters["reference"])
-	dangling := filterValues(filters["dangling"])
+	refs, dangling := filters["reference"], filters["dangling"]
 	out := []map[string]any{}
 	for _, im := range ims {
 		if len(dangling) > 0 && (dangling[0] == "true" || dangling[0] == "1") != (len(im.Names) == 0) {
@@ -496,9 +498,10 @@ func (c *Ctr) ports() []map[string]any {
 
 func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 	all := qbool(r, "all")
-	var filters map[string][]string
-	if f := r.URL.Query().Get("filters"); f != "" {
-		json.Unmarshal([]byte(f), &filters)
+	filters, err := parseFilters(r.URL.Query().Get("filters"))
+	if err != nil {
+		writeErr(w, badRequest("invalid filters: "+err.Error()))
+		return
 	}
 	out := []map[string]any{}
 	for _, c := range s.D.list() {
@@ -525,6 +528,36 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, 200, out)
+}
+
+// parseFilters reads {"label":["a=b"]} and, from current clients,
+// {"label":{"a=b":true}}.
+func parseFilters(s string) (map[string][]string, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(s), &raw); err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for k, v := range raw {
+		var set map[string]bool
+		if json.Unmarshal(v, &set) == nil {
+			for val, on := range set {
+				if on {
+					out[k] = append(out[k], val)
+				}
+			}
+			continue
+		}
+		var list []string
+		if err := json.Unmarshal(v, &list); err != nil {
+			return nil, err
+		}
+		out[k] = list
+	}
+	return out, nil
 }
 
 func matchFilters(c *Ctr, state string, f map[string][]string) bool {
@@ -640,9 +673,6 @@ func (s *Server) containerStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := c.Start(); err != nil {
-		if c.Host.AutoRemove {
-			c.d.Remove(c, false) // "docker run --rm" waits for this
-		}
 		writeErr(w, err)
 		return
 	}
@@ -713,7 +743,11 @@ func (s *Server) containerWait(w http.ResponseWriter, r *http.Request) {
 	}
 	cond := r.URL.Query().Get("condition")
 	c.mu.Lock()
-	exitCh, state := c.exitCh, c.state
+	state := c.state
+	exitCh := c.exitCh
+	if state != "exited" || cond == "next-exit" {
+		exitCh = c.nextExitLocked()
+	}
 	c.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
@@ -730,6 +764,7 @@ func (s *Server) containerWait(w http.ResponseWriter, r *http.Request) {
 	case "next-exit":
 		select {
 		case <-exitCh:
+		case <-c.removed:
 		case <-r.Context().Done():
 			return
 		}
@@ -737,6 +772,7 @@ func (s *Server) containerWait(w http.ResponseWriter, r *http.Request) {
 		if state == "running" || state == "created" {
 			select {
 			case <-exitCh:
+			case <-c.removed:
 			case <-r.Context().Done():
 				return
 			}
@@ -814,32 +850,31 @@ func (s *Server) containerAttach(w http.ResponseWriter, r *http.Request) {
 	if !r.URL.Query().Has("stdout") && !r.URL.Query().Has("stderr") {
 		wantOut, wantErr = true, true
 	}
-	// Output: replay logs if requested, then follow until exit.
-	past, ch := c.out.follow()
-	defer c.out.unfollow(ch)
-	if qbool(r, "logs") {
-		for _, e := range past {
-			writeEntry(e, stdout, stderr, wantOut, wantErr)
-		}
+	// Output: replay logs if requested, then follow until exit. The client
+	// attaches before it starts a container.
+	c.mu.Lock()
+	exitCh := c.nextExitLocked()
+	f := c.out.attach(qbool(r, "logs"))
+	if c.state == "removing" {
+		f.finish()
 	}
+	c.mu.Unlock()
+	defer f.close()
 	// Stdin.
 	if qbool(r, "stdin") && c.Config.OpenStdin {
 		go func() {
-			for {
+			var sw *io.PipeWriter
+			for sw == nil {
 				c.mu.Lock()
-				sw := c.stdinW
-				st := c.state
+				sw = c.stdinW
 				c.mu.Unlock()
-				if sw != nil || st == "exited" {
-					break
+				select {
+				case <-exitCh:
+					return
+				case <-c.removed:
+					return
+				case <-time.After(10 * time.Millisecond):
 				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			c.mu.Lock()
-			sw := c.stdinW
-			c.mu.Unlock()
-			if sw == nil {
-				return
 			}
 			io.Copy(sw, rw)
 			if c.Config.StdinOnce {
@@ -847,54 +882,20 @@ func (s *Server) containerAttach(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	// Wait for the container to start, then stream until it exits.
-	for {
-		c.mu.Lock()
-		st, exitCh := c.state, c.exitCh
-		c.mu.Unlock()
-		if st == "running" || st == "exited" || st == "removing" {
-			for {
-				select {
-				case e := <-ch:
-					writeEntry(e, stdout, stderr, wantOut, wantErr)
-					continue
-				case <-exitCh:
-				}
-				break
-			}
-			// Drain what's left.
-			for {
-				select {
-				case e := <-ch:
-					writeEntry(e, stdout, stderr, wantOut, wantErr)
-					continue
-				default:
-				}
-				break
-			}
-			if cw, ok := conn.(closeWriter); ok {
-				cw.CloseWrite()
-			}
-			return
-		}
-		select {
-		case e := <-ch:
-			writeEntry(e, stdout, stderr, wantOut, wantErr)
-		case <-time.After(20 * time.Millisecond):
-		case <-r.Context().Done():
-			return
-		}
+	if f.copy(context.Background(), pick(stdout, wantOut), pick(stderr, wantErr)) != nil {
+		return
+	}
+	if cw, ok := conn.(closeWriter); ok {
+		cw.CloseWrite()
 	}
 }
 
-func writeEntry(e logEntry, stdout, stderr io.Writer, wantOut, wantErr bool) {
-	if e.stream == 2 {
-		if wantErr {
-			stderr.Write(e.data)
-		}
-	} else if wantOut {
-		stdout.Write(e.data)
+// pick returns w if the client wants that stream, or nil.
+func pick(w io.Writer, want bool) io.Writer {
+	if want {
+		return w
 	}
+	return nil
 }
 
 func (s *Server) containerResize(w http.ResponseWriter, r *http.Request) {
@@ -953,49 +954,19 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 	})
 	stdout := muxWriter{&mu, flushW, 1, tty}
 	stderr := muxWriter{&mu, flushW, 2, tty}
-	past, ch := c.out.follow()
-	defer c.out.unfollow(ch)
-	if tail >= 0 {
-		past = tailLines(past, tail)
-	}
-	for _, e := range past {
-		writeEntry(e, stdout, stderr, wantOut, wantErr)
-	}
-	if !follow {
-		return
-	}
 	c.mu.Lock()
-	exitCh, st := c.exitCh, c.state
+	f := c.out.follow(tail, false)
+	if !follow || c.state != "running" {
+		f.finish()
+	}
 	c.mu.Unlock()
-	if st != "running" {
-		return
-	}
-	for {
-		select {
-		case e := <-ch:
-			writeEntry(e, stdout, stderr, wantOut, wantErr)
-		case <-exitCh:
-			return
-		case <-r.Context().Done():
-			return
-		}
-	}
+	defer f.close()
+	f.copy(r.Context(), pick(stdout, wantOut), pick(stderr, wantErr))
 }
 
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
-
-func tailLines(es []logEntry, n int) []logEntry {
-	count := 0
-	for i := len(es) - 1; i >= 0; i-- {
-		count += strings.Count(string(es[i].data), "\n")
-		if count > n {
-			return es[i+1:]
-		}
-	}
-	return es
-}
 
 func (s *Server) containerTop(w http.ResponseWriter, r *http.Request) {
 	c := s.ctr(w, r)
@@ -1003,20 +974,19 @@ func (s *Server) containerTop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.mu.Lock()
-	rt := c.rt
-	running := c.state == "running"
+	sh, running := c.shim, c.state == "running"
 	c.mu.Unlock()
-	var ps []kernel.ProcInfo
-	var err error
-	if running {
-		ps, err = rt.Processes()
-	}
-	if !running || err != nil {
+	if !running {
 		writeErr(w, conflict("container is not running"))
 		return
 	}
+	procs, err := sh.Processes()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var rows [][]string
-	for _, p := range ps {
+	for _, p := range procs {
 		rows = append(rows, []string{strconv.Itoa(int(p.UID)), strconv.Itoa(p.PID), strconv.Itoa(p.PPID), "0", "", "?", "00:00:00", p.Cmd})
 	}
 	writeJSON(w, 200, map[string]any{"Titles": []string{"UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"}, "Processes": rows})
@@ -1034,17 +1004,15 @@ func (s *Server) containerStats(w http.ResponseWriter, r *http.Request) {
 	fl, _ := w.(http.Flusher)
 	for {
 		c.mu.Lock()
-		var used, limit uint64
-		rt, running := c.rt, c.state == "running"
+		sh, running := c.shim, c.state == "running"
 		c.mu.Unlock()
+		var st shim.Stats
 		if running {
-			if m, err := rt.Mem(); err == nil {
-				used, limit = m.Used, m.Limit
-			}
+			st, _ = sh.Stats() // zero if the container is ending
 		}
 		enc.Encode(map[string]any{
 			"read": time.Now().Format(time.RFC3339Nano), "name": "/" + c.Name, "id": c.ID,
-			"memory_stats": map[string]any{"usage": used, "limit": limit, "stats": map[string]any{}},
+			"memory_stats": map[string]any{"usage": st.Used, "limit": st.Limit, "stats": map[string]any{}},
 			"cpu_stats":    map[string]any{"cpu_usage": map[string]any{"total_usage": 0}, "system_cpu_usage": 0, "online_cpus": runtime.NumCPU()},
 			"precpu_stats": map[string]any{"cpu_usage": map[string]any{"total_usage": 0}, "system_cpu_usage": 0},
 			"pids_stats":   map[string]any{"current": 1},
@@ -1137,6 +1105,7 @@ func (s *Server) execStart(w http.ResponseWriter, r *http.Request) {
 	var stdin io.Reader
 	if e.Config.AttachStdin {
 		pr, pw := io.Pipe()
+		defer pr.Close() // ends the copy when the process is gone
 		go func() {
 			io.Copy(pw, rw)
 			pw.Close()
@@ -1162,10 +1131,10 @@ func (s *Server) execResize(w http.ResponseWriter, r *http.Request) {
 	h, _ := strconv.Atoi(r.URL.Query().Get("h"))
 	wd, _ := strconv.Atoi(r.URL.Query().Get("w"))
 	e.mu.Lock()
-	p := e.proc
+	proc, running := e.proc, e.running
 	e.mu.Unlock()
-	if p != nil && e.Config.Tty {
-		p.Resize(uint16(h), uint16(wd))
+	if running {
+		proc.Resize(uint16(h), uint16(wd))
 	}
 	w.WriteHeader(200)
 }

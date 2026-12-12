@@ -28,6 +28,8 @@ type Bind struct {
 	ReadOnly bool
 }
 
+// Spec and ExecSpec are also sent to the process that runs the container
+// (package shim), except for the fields that only make sense in one process.
 type Spec struct {
 	Image         *image.Image
 	Cmd           []string
@@ -567,9 +569,9 @@ type ExecSpec struct {
 	WorkingDir string
 	User       string
 	TTY        bool
-	Stdin      io.Reader
-	Stdout     io.Writer
-	Stderr     io.Writer
+	Stdin      io.Reader `json:"-"`
+	Stdout     io.Writer `json:"-"`
+	Stderr     io.Writer `json:"-"`
 	Rows, Cols uint16
 }
 

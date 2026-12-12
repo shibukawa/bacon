@@ -52,7 +52,13 @@ tct run --gpus all ...                 # CUDA, see docs/gpu.md
 Containers share the memory of unmodified image file pages (executables, libraries) through
 a page cache in a shared memory section that every container's VM maps read-only. It holds
 up to 1 GiB by default (`TCT_PAGECACHE_MB`, 0 disables it) and lasts while some tct process
-has it open; `tct serve` keeps it open. `tct serve` runs each container in its own process.
+has it open; `tct serve` keeps it open.
+
+### Several containers
+
+`tct serve` runs each container in a process of its own, so any number can run together, for
+example with `docker compose up`. Containers reach each other through published ports at
+`host.docker.internal`; service names are not resolved.
 
 ### Forking running containers
 
@@ -120,6 +126,7 @@ internal/vfs         container file system over image layer tars
 internal/image       OCI registry client and image store
 internal/container   container assembly (rootfs, mounts, /etc)
 internal/build       image builds: executes BuildKit LLB on tct containers
+internal/shim        child processes that run the API server's containers
 internal/api         Docker Engine API server
 ```
 

@@ -1,0 +1,392 @@
+//go:build windows
+
+package shim
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"runtime/debug"
+	"sync"
+	"time"
+
+	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/kernel"
+)
+
+// guest is the container in the child process. Tests replace it.
+type guest interface {
+	start(r *startRequest) (process, error)
+	exec(e container.ExecSpec) (process, error)
+	signal(sig int)
+	kill()
+	processes() []kernel.ProcInfo
+	stats() Stats
+	checkpoint(newID string) error
+	ports() map[uint16]string
+	remove()
+}
+
+type process interface {
+	pid() int
+	resize(rows, cols uint16)
+	// done is closed when the process ended.
+	done() <-chan struct{}
+	// wait returns the exit code of the ended process; for the main process
+	// it first waits for all others and stops the container.
+	wait() int
+}
+
+// Serve is the child process. It returns the exit code.
+func Serve() int {
+	out := os.Stdout
+	os.Stdout = os.Stderr // keep stray output away from the messages
+	stdin := bufio.NewReader(os.Stdin)
+	if b, err := stdin.Peek(9); err != nil || b[8] != '{' { // see conn
+		fmt.Fprintln(os.Stderr, "tct: this command is used internally by tct serve")
+		return 2
+	}
+	serve(stdin, out, &realGuest{}, func() {
+		// The server may be gone, so nobody else ends a hanging process.
+		time.AfterFunc(closeTimeout, func() { os.Exit(1) })
+	})
+	return 0
+}
+
+type server struct {
+	conn *conn
+	g    guest
+
+	mu    sync.Mutex
+	procs map[uint64]*servedProcess
+}
+
+type servedProcess struct {
+	proc process // nil until started
+	main bool
+	in   *receiver
+	out  *sender
+}
+
+// serve handles messages until in ends, then removes the container. closing
+// is called in between.
+func serve(in io.Reader, out io.Writer, g guest, closing func()) {
+	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}}
+	// Signals and resizes take locks of the kernel. The loop below must go on
+	// in any case to notice the end of the server.
+	control := make(chan func(), 256)
+	defer close(control)
+	go func() {
+		for f := range control {
+			f()
+		}
+	}()
+	r := bufio.NewReader(in)
+	for {
+		m, err := receive(r)
+		if err != nil {
+			break
+		}
+		s.mu.Lock()
+		p := s.procs[m.ID]
+		var proc process
+		if p != nil {
+			proc = p.proc
+		}
+		s.mu.Unlock()
+		var f func()
+		switch m.Op {
+		case opStart, opExec:
+			go s.run(m)
+		case opTop:
+			go func() { s.conn.send(message{Op: opReply, ID: m.ID, Procs: g.processes()}) }()
+		case opStats:
+			go func() {
+				st := g.stats()
+				s.conn.send(message{Op: opReply, ID: m.ID, Stats: &st})
+			}()
+		case opCheckpoint:
+			go s.checkpoint(m)
+		case opPorts:
+			go func() { s.conn.send(message{Op: opReply, ID: m.ID, Ports: g.ports()}) }()
+		case opSignal:
+			f = func() { g.signal(m.Signal) }
+		case opKill:
+			f = g.kill
+		case opResize:
+			if proc != nil {
+				f = func() { proc.resize(m.Rows, m.Cols) }
+			}
+		case opData:
+			if p != nil {
+				p.in.push(chunk{0, m.Data})
+			}
+		case opEOF:
+			if p != nil {
+				p.in.finish()
+			}
+		case opAck:
+			if p != nil {
+				p.out.ack(m.Size)
+			}
+		case opClose:
+			if p != nil {
+				p.out.stop()
+			}
+		}
+		if f != nil {
+			select {
+			case control <- f:
+			default: // the kernel hangs
+			}
+		}
+	}
+	closing()
+	s.stopOutput(false)
+	g.remove()
+}
+
+// checkpoint stops all threads of the container for a moment. That would fail
+// with one that waits for a slow reader of its output.
+func (s *server) checkpoint(m message) {
+	s.freeOutput(true)
+	err := s.g.checkpoint(m.NewID)
+	s.freeOutput(false)
+	r := message{Op: opReply, ID: m.ID}
+	if err != nil {
+		r.Error = err.Error()
+	}
+	s.conn.send(r)
+}
+
+func (s *server) freeOutput(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.procs {
+		p.out.setFree(on)
+	}
+}
+
+// stopOutput makes writes of the container fail. Threads that wait for a slow
+// reader could not be ended otherwise.
+func (s *server) stopOutput(execOnly bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.procs {
+		if !execOnly || !p.main {
+			p.out.stop()
+		}
+	}
+}
+
+// run starts a process and reports its end.
+func (s *server) run(m message) {
+	p := &servedProcess{main: m.Op == opStart, in: newReceiver(s.conn, m.ID), out: newSender(s.conn, m.ID)}
+	s.mu.Lock()
+	s.procs[m.ID] = p
+	s.mu.Unlock()
+	var stdin io.Reader
+	if m.Stdin {
+		stdin = p.in
+	}
+	stdout, stderr := streamWriter{p.out, 1}, streamWriter{p.out, 2}
+	var proc process
+	var err error
+	if p.main {
+		sp := &m.Start.Spec
+		sp.Stdin, sp.Stdout, sp.Stderr = stdin, stdout, stderr
+		if m.Start.Trace {
+			sp.Trace = os.Stderr
+		}
+		proc, err = s.g.start(m.Start)
+	} else {
+		m.Exec.Stdin, m.Exec.Stdout, m.Exec.Stderr = stdin, stdout, stderr
+		proc, err = s.g.exec(*m.Exec)
+	}
+	forget := func() {
+		p.in.finish() // ends its reader
+		p.out.stop()
+		s.mu.Lock()
+		delete(s.procs, m.ID)
+		s.mu.Unlock()
+	}
+	if err != nil {
+		forget()
+		s.conn.send(message{Op: opReply, ID: m.ID, Error: err.Error()})
+		return
+	}
+	s.mu.Lock()
+	p.proc = proc
+	s.mu.Unlock()
+	s.conn.send(message{Op: opReply, ID: m.ID, PID: proc.pid()})
+	<-proc.done()
+	if p.main {
+		s.stopOutput(true) // all others are being killed
+	}
+	code := proc.wait()
+	forget()
+	s.conn.send(message{Op: opExit, ID: m.ID, Code: code})
+}
+
+// realGuest runs a container.Container.
+type realGuest struct {
+	// Read-locked while the kernel is in use, so that it is not torn down.
+	mu    sync.RWMutex
+	store *image.Store
+	c     *container.Container
+}
+
+func (g *realGuest) start(r *startRequest) (process, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.c == nil {
+		store, err := image.Open(r.Root)
+		if err != nil {
+			return nil, err
+		}
+		g.store = store
+		if r.Restore {
+			if g.c, err = container.Restore(store, r.ID, r.Spec); err != nil {
+				return nil, err
+			}
+			return &mainProcess{execProcess{g.c.Init, g.c.TTY}, g, g.c.K}, nil
+		}
+		if g.c, err = container.Create(store, r.ID, r.Spec); err != nil {
+			return nil, err
+		}
+	} else {
+		g.c.Spec = r.Spec
+	}
+	if err := g.c.Start(); err != nil {
+		return nil, err
+	}
+	return &mainProcess{execProcess{g.c.Init, g.c.TTY}, g, g.c.K}, nil
+}
+
+// running returns the kernel if the container runs. The caller holds g.mu.
+func (g *realGuest) running() *kernel.Kernel {
+	if g.c == nil || g.c.M == nil || g.c.K == nil || !g.c.K.Running() {
+		return nil
+	}
+	return g.c.K
+}
+
+func (g *realGuest) exec(e container.ExecSpec) (process, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.running() == nil {
+		return nil, errors.New("container is not running")
+	}
+	p, tty, err := g.c.Exec(e)
+	if err != nil {
+		return nil, err
+	}
+	return &execProcess{p, tty}, nil
+}
+
+func (g *realGuest) signal(sig int) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		k.Signal(1, sig)
+	}
+}
+
+func (g *realGuest) kill() {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		k.Kill()
+	}
+}
+
+func (g *realGuest) processes() []kernel.ProcInfo {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		return k.Processes()
+	}
+	return nil
+}
+
+func (g *realGuest) stats() (s Stats) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.running() != nil {
+		s.Used, s.Limit = uint64(g.c.M.Mem.Used())*4096, g.c.M.Mem.Size
+	}
+	return s
+}
+
+func (g *realGuest) checkpoint(newID string) error {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.running() == nil {
+		return errors.New("container is not running")
+	}
+	return g.c.Checkpoint(g.store, newID)
+}
+
+func (g *realGuest) ports() map[uint16]string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		return k.NetConfig().PublishedAddrs()
+	}
+	return nil
+}
+
+func (g *realGuest) remove() {
+	g.mu.RLock()
+	var k *kernel.Kernel
+	if g.c != nil && g.c.M != nil {
+		k = g.c.K
+	}
+	g.mu.RUnlock()
+	if k != nil {
+		k.Kill()
+		k.Wait()
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.c != nil {
+		g.c.Close()
+		g.c.Remove()
+	}
+}
+
+type execProcess struct {
+	p   *kernel.Process
+	tty *kernel.TTY
+}
+
+func (p *execProcess) pid() int { return p.p.PID }
+
+func (p *execProcess) resize(rows, cols uint16) {
+	if p.tty != nil {
+		p.tty.Resize(rows, cols)
+	}
+}
+
+func (p *execProcess) done() <-chan struct{} { return p.p.Done }
+func (p *execProcess) wait() int             { return p.p.ExitCode() }
+
+type mainProcess struct {
+	execProcess
+	g *realGuest
+	k *kernel.Kernel
+}
+
+func (p *mainProcess) done() <-chan struct{} { return p.k.Done() }
+
+func (p *mainProcess) wait() int {
+	code := p.k.Wait()
+	p.g.mu.Lock()
+	p.g.c.Stop()
+	p.g.mu.Unlock()
+	debug.FreeOSMemory() // the process stays until the container is removed
+	return code
+}

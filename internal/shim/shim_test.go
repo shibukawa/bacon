@@ -1,0 +1,514 @@
+//go:build windows
+
+package shim
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/kernel"
+)
+
+// The tests start this program again as the child. It serves a fakeGuest, so
+// the protocol is tested without the hypervisor.
+
+const roleEnv = "TCT_SHIM_TEST_ROLE"
+
+func TestMain(m *testing.M) {
+	switch os.Getenv(roleEnv) {
+	case "shim":
+		out := os.Stdout
+		os.Stdout = os.Stderr
+		serve(os.Stdin, out, &fakeGuest{}, func() {})
+		return
+	case "real":
+		os.Exit(Serve())
+	case "server": // of TestServerDies
+		os.Setenv(roleEnv, "shim")
+		Command = []string{os.Args[0]}
+		s, err := Launch(os.Args[1], "c1")
+		if err == nil {
+			_, err = s.Start(spec("wait"), false)
+		}
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		fmt.Println(s.PID())
+		select {}
+	}
+	os.Setenv(roleEnv, "shim")
+	Command = []string{os.Args[0]}
+	os.Exit(m.Run())
+}
+
+func spec(argv ...string) container.Spec {
+	return container.Spec{Cmd: argv, Stdout: io.Discard, Stderr: io.Discard}
+}
+
+type fakeGuest struct {
+	mu   sync.Mutex
+	dir  string
+	main *fakeProcess
+	runs int
+}
+
+type fakeProcess struct {
+	id      int
+	ended   chan struct{}
+	signals chan int
+	sizes   chan [2]uint16
+	code    int
+}
+
+func (p *fakeProcess) pid() int                 { return p.id }
+func (p *fakeProcess) done() <-chan struct{}    { return p.ended }
+func (p *fakeProcess) wait() int                { return p.code }
+func (p *fakeProcess) resize(rows, cols uint16) { p.sizes <- [2]uint16{rows, cols} }
+
+func (g *fakeGuest) start(r *startRequest) (process, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dir = filepath.Join(r.Root, "containers", r.ID)
+	if err := os.MkdirAll(g.dir, 0o755); err != nil {
+		return nil, err
+	}
+	g.runs++
+	p, err := g.run(1, r.Spec.Cmd, r.Spec.Stdin, r.Spec.Stdout, r.Spec.Stderr)
+	if err != nil {
+		return nil, err
+	}
+	g.main = p
+	return p, nil
+}
+
+func (g *fakeGuest) exec(e container.ExecSpec) (process, error) {
+	p, err := g.run(2, e.Argv, e.Stdin, e.Stdout, e.Stderr)
+	if err != nil {
+		return nil, err // not p: that would be a non-nil interface
+	}
+	return p, nil
+}
+
+func (g *fakeGuest) run(id int, argv []string, stdin io.Reader, stdout, stderr io.Writer) (*fakeProcess, error) {
+	p := &fakeProcess{id: id, ended: make(chan struct{}), signals: make(chan int, 1), sizes: make(chan [2]uint16, 1)}
+	var f func() int
+	switch argv[0] {
+	case "exit":
+		n, _ := strconv.Atoi(argv[1])
+		f = func() int { return n }
+	case "cat":
+		f = func() int {
+			if stdin == nil {
+				return 3
+			}
+			if _, err := io.Copy(stdout, stdin); err != nil {
+				return 1
+			}
+			return 0
+		}
+	case "order":
+		f = func() int {
+			for i := range 500 {
+				fmt.Fprintf(stdout, "%d\n", 2*i)
+				fmt.Fprintf(stderr, "%d\n", 2*i+1)
+			}
+			return 0
+		}
+	case "flood":
+		f = func() int {
+			b := make([]byte, 100_000)
+			for {
+				if _, err := stdout.Write(b); err != nil {
+					return 141
+				}
+			}
+		}
+	case "wait":
+		f = func() int { return 128 + <-p.signals }
+	case "size":
+		f = func() int {
+			s := <-p.sizes
+			fmt.Fprintf(stdout, "%d %d", s[0], s[1])
+			return 0
+		}
+	case "runs":
+		f = func() int { return g.runs }
+	case "crash":
+		f = func() int {
+			fmt.Fprintln(os.Stderr, "something broke")
+			os.Exit(7)
+			return 0
+		}
+	default:
+		return nil, errors.New("exec " + argv[0] + ": ENOENT")
+	}
+	go func() {
+		p.code = f()
+		close(p.ended)
+	}()
+	return p, nil
+}
+
+func (g *fakeGuest) signal(sig int)               { g.main.signals <- sig }
+func (g *fakeGuest) kill()                        { g.main.signals <- 9 }
+func (g *fakeGuest) processes() []kernel.ProcInfo { return []kernel.ProcInfo{{PID: 1, Cmd: "init"}} }
+func (g *fakeGuest) stats() Stats                 { return Stats{Used: 1, Limit: 2} }
+func (g *fakeGuest) ports() map[uint16]string     { return map[uint16]string{80: "127.0.0.1:1234"} }
+func (g *fakeGuest) checkpoint(newID string) error {
+	if newID == "bad" {
+		return errors.New("cannot copy")
+	}
+	return nil
+}
+func (g *fakeGuest) remove() { os.RemoveAll(g.dir) }
+
+func launch(t *testing.T) *Shim {
+	t.Helper()
+	s, err := Launch(t.TempDir(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+func start(t *testing.T, s *Shim, sp container.Spec) *Process {
+	t.Helper()
+	p, err := s.Start(sp, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func waitFor(t *testing.T, what string, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(20 * time.Second):
+		t.Fatal("timeout waiting for " + what)
+	}
+}
+
+func result(t *testing.T, p *Process) int {
+	t.Helper()
+	waitFor(t, "a process", p.Done())
+	code, err := p.Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+func TestStreams(t *testing.T) {
+	s := launch(t)
+	// More than the window in both directions.
+	in := bytes.Repeat([]byte("0123456789abcdef\n"), 5*window/17)
+	var out bytes.Buffer
+	sp := spec("cat")
+	sp.Stdin, sp.Stdout = bytes.NewReader(in), &out
+	if code := result(t, start(t, s, sp)); code != 0 {
+		t.Error("exit code", code)
+	}
+	if !bytes.Equal(in, out.Bytes()) {
+		t.Errorf("got %d bytes, want %d", out.Len(), len(in))
+	}
+	if code := result(t, start(t, s, spec("cat"))); code != 3 {
+		t.Error("a process without stdin got one")
+	}
+}
+
+func TestOutputOrder(t *testing.T) {
+	s := launch(t)
+	var out bytes.Buffer
+	sp := spec("order")
+	sp.Stdout, sp.Stderr = &out, &out
+	result(t, start(t, s, sp))
+	lines := strings.Fields(out.String())
+	if len(lines) != 1000 {
+		t.Fatal("lines:", len(lines))
+	}
+	for i, l := range lines {
+		if l != strconv.Itoa(i) {
+			t.Fatalf("line %d is %s", i, l)
+		}
+	}
+}
+
+func TestRestart(t *testing.T) {
+	s := launch(t)
+	for i := 1; i <= 3; i++ {
+		if code := result(t, start(t, s, spec("runs"))); code != i {
+			t.Errorf("run %d got %d: the container is not the same", i, code)
+		}
+	}
+}
+
+func TestStartError(t *testing.T) {
+	s := launch(t)
+	if _, err := s.Start(spec("nosuch"), false); err == nil || !strings.Contains(err.Error(), "ENOENT") {
+		t.Error("got", err)
+	}
+	if code := result(t, start(t, s, spec("exit", "42"))); code != 42 {
+		t.Error("exit code", code)
+	}
+}
+
+func TestControl(t *testing.T) {
+	s := launch(t)
+	p := start(t, s, spec("wait"))
+	if ps, err := s.Processes(); err != nil || len(ps) != 1 || ps[0].Cmd != "init" {
+		t.Error("top:", ps, err)
+	}
+	if st, err := s.Stats(); err != nil || st != (Stats{1, 2}) {
+		t.Error("stats:", st, err)
+	}
+	var out bytes.Buffer
+	e, err := s.Exec(container.ExecSpec{Argv: []string{"size"}, Stdout: &out, Stderr: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Resize(30, 100)
+	if code := result(t, e); code != 0 || out.String() != "30 100" {
+		t.Error("exec:", code, out.String())
+	}
+	s.Signal(15)
+	if code := result(t, p); code != 143 {
+		t.Error("exit code", code)
+	}
+	p = start(t, s, spec("wait"))
+	s.Kill()
+	if code := result(t, p); code != 137 {
+		t.Error("exit code", code)
+	}
+}
+
+type stalledWriter struct{ release chan struct{} }
+
+func (w stalledWriter) Write(p []byte) (int, error) {
+	<-w.release
+	return 0, errors.New("gone")
+}
+
+// A client that does not read must not stop others, nor the container.
+func TestStalledReader(t *testing.T) {
+	s := launch(t)
+	p := start(t, s, spec("wait"))
+	stalled := stalledWriter{make(chan struct{})}
+	flood, err := s.Exec(container.ExecSpec{Argv: []string{"flood"}, Stdout: stalled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	flood.out.mu.Lock()
+	queued := 0
+	for _, c := range flood.out.chunks {
+		queued += len(c.data)
+	}
+	flood.out.mu.Unlock()
+	if queued > window {
+		t.Error("queued", queued)
+	}
+	e, err := s.Exec(container.ExecSpec{Argv: []string{"exit", "5"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := result(t, e); code != 5 {
+		t.Error("exit code", code)
+	}
+	s.Signal(15)
+	if code := result(t, p); code != 143 {
+		t.Error("exit code", code)
+	}
+	waitFor(t, "the end of the flood", flood.ended)
+	close(stalled.release)
+	waitFor(t, "its output", flood.Done())
+}
+
+// The program notices that its reader is gone.
+func TestReaderGone(t *testing.T) {
+	s := launch(t)
+	start(t, s, spec("wait"))
+	gone := stalledWriter{make(chan struct{})}
+	close(gone.release)
+	p, err := s.Exec(container.ExecSpec{Argv: []string{"flood"}, Stdout: gone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := result(t, p); code != 141 {
+		t.Error("exit code", code)
+	}
+}
+
+func TestChildCrash(t *testing.T) {
+	s := launch(t)
+	e := start(t, s, spec("wait"))
+	if _, err := s.Exec(container.ExecSpec{Argv: []string{"crash"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the main process", e.Done())
+	if code, err := e.Result(); code != crashCode || err == nil || !strings.Contains(err.Error(), "something broke") {
+		t.Error("got", code, err)
+	}
+	if !s.Dead() {
+		t.Error("not dead")
+	}
+	if _, err := s.Start(spec("exit", "0"), false); err == nil {
+		t.Error("started in a dead process")
+	}
+	if _, err := os.Stat(filepath.Join(s.root, "containers", "c1")); !os.IsNotExist(err) {
+		t.Error("files left:", err)
+	}
+}
+
+func TestClose(t *testing.T) {
+	s := launch(t)
+	p := start(t, s, spec("wait"))
+	dir := filepath.Join(s.root, "containers", "c1")
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	waitFor(t, "the main process", p.Done())
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("files left:", err)
+	}
+}
+
+// Containers run at the same time, each in a process of its own.
+func TestSeveral(t *testing.T) {
+	var ps []*Process
+	pids := map[int]bool{}
+	for range 4 {
+		s := launch(t)
+		ps = append(ps, start(t, s, spec("wait")))
+		pids[s.PID()] = true
+	}
+	if len(pids) != 4 {
+		t.Error("processes:", pids)
+	}
+	for _, p := range ps {
+		select {
+		case <-p.Done():
+			t.Error("ended early")
+		default:
+		}
+	}
+	for i, p := range ps {
+		p.s.Signal(i + 1)
+		if code := result(t, p); code != 129+i {
+			t.Error("exit code", code)
+		}
+	}
+}
+
+func TestServerDies(t *testing.T) {
+	root := t.TempDir()
+	cmd := exec.Command(os.Args[0], root)
+	cmd.Env = append(os.Environ(), roleEnv+"=server")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var pid uint32
+	_, scanErr := fmt.Fscan(stdout, &pid)
+	var child windows.Handle
+	if scanErr == nil {
+		child, err = windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+	}
+	cmd.Process.Kill() // no chance to clean up
+	cmd.Wait()
+	if scanErr != nil || err != nil {
+		t.Fatal("server:", scanErr, err)
+	}
+	defer windows.CloseHandle(child)
+	if ev, err := windows.WaitForSingleObject(child, 20_000); ev != windows.WAIT_OBJECT_0 {
+		t.Fatal("the child outlives the server:", ev, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "containers", "c1")); !os.IsNotExist(err) {
+		t.Error("files left:", err)
+	}
+}
+
+type limitedWriter struct{ left int }
+
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	if w.left -= len(p); w.left < 0 {
+		return 0, errors.New("enough")
+	}
+	return len(p), nil
+}
+
+func TestCheckpointAndPorts(t *testing.T) {
+	s := launch(t)
+	if _, err := s.Start(spec("wait"), false); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.Ports(); err != nil || m[80] != "127.0.0.1:1234" {
+		t.Errorf("ports: %v, %v", m, err)
+	}
+	if err := s.Checkpoint("c2"); err != nil {
+		t.Error(err)
+	}
+	if err := s.Checkpoint("bad"); err == nil || err.Error() != "cannot copy" {
+		t.Errorf("error: %v", err)
+	}
+}
+
+// A thread that waits for a slow reader could not stop for a checkpoint.
+func TestSenderFree(t *testing.T) {
+	s := newSender(&conn{w: io.Discard}, 1)
+	done := make(chan struct{})
+	go func() {
+		s.write(1, make([]byte, 2*window))
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("the write did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.setFree(true)
+	<-done
+	s.setFree(false)
+	s.ack(2 * window) // it was sent, so it is acknowledged
+	if s.credit != window {
+		t.Errorf("credit %d", s.credit)
+	}
+}
+
+func BenchmarkOutput(b *testing.B) {
+	s, err := Launch(b.TempDir(), "c1")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer s.Close()
+	const size = 100 << 20
+	b.SetBytes(size)
+	for b.Loop() {
+		sp := spec("flood")
+		sp.Stdout = &limitedWriter{size}
+		p, err := s.Start(sp, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		<-p.Done()
+	}
+}
