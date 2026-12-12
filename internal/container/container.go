@@ -89,7 +89,11 @@ func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 // boot creates the VM and kernel on the container's root.
 func (c *Container) boot() error {
 	spec := &c.Spec
-	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: defaultVCPUs()})
+	vcpus := defaultVCPUs()
+	if n, err := strconv.Atoi(os.Getenv("TCT_VCPUS")); err == nil && n > 0 {
+		vcpus = uint32(n) // for testing: few VPs force threads to share them
+	}
+	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus})
 	if err != nil {
 		return err
 	}
@@ -101,6 +105,7 @@ func (c *Container) boot() error {
 	}
 	c.K = k
 	k.Trace = spec.Trace
+	k.TraceFaults = os.Getenv("TCT_TRACE_FAULTS") != ""
 	if spec.Hostname != "" {
 		k.Hostname = spec.Hostname
 	} else {

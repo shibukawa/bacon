@@ -11,7 +11,6 @@ package vm
 import (
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/shibukawa/tct/internal/amd64"
 	"github.com/shibukawa/tct/internal/whp"
@@ -37,9 +36,7 @@ type Machine struct {
 	Part *whp.Partition
 	Mem  *PhysMem
 
-	mu     sync.Mutex
-	freeVP []uint32
-	cond   *sync.Cond
+	vpPool
 }
 
 func NewMachine(cfg Config) (*Machine, error) {
@@ -69,10 +66,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return part.MapGpa(host+uintptr(off), RAMBase+off, size, whp.MapRead|whp.MapWrite|whp.MapExecute)
 	})
 	m := &Machine{Part: part, Mem: mem}
-	m.cond = sync.NewCond(&m.mu)
-	for i := int(cfg.VCPU) - 1; i >= 0; i-- {
-		m.freeVP = append(m.freeVP, uint32(i))
-	}
+	m.vpPool.init(cfg.VCPU)
 	return m, nil
 }
 
@@ -89,27 +83,11 @@ type VCPU struct {
 	ctx   whp.ExitContext
 	// FlushGen is the address space TLB generation this vCPU has seen.
 	FlushGen uint64
+	parked   bool // holds no VP; the context is in saved
+	saved    Regs
 	// Fetch reads guest user memory; used to decode the faulting
 	// instruction when the hypervisor does not report its bytes.
 	Fetch func(va uint64, b []byte) error
-}
-
-// AcquireVCPU takes a VP from the pool (blocking) and puts it into 64-bit
-// user mode.
-func (m *Machine) AcquireVCPU() (*VCPU, error) {
-	m.mu.Lock()
-	for len(m.freeVP) == 0 {
-		m.cond.Wait()
-	}
-	idx := m.freeVP[len(m.freeVP)-1]
-	m.freeVP = m.freeVP[:len(m.freeVP)-1]
-	m.mu.Unlock()
-	v := &VCPU{m: m, Index: idx}
-	if err := v.initMode(); err != nil {
-		v.Release()
-		return nil, err
-	}
-	return v, nil
 }
 
 // initMode loads control registers and segments for CPL-3 long mode.
@@ -129,16 +107,6 @@ func (v *VCPU) initMode() error {
 			whp.Segment(0, 0, 0, attrLDT),
 			whp.Table(0, 0), whp.Table(0, 0)})
 }
-
-func (m *Machine) ReleaseIndex(idx uint32) {
-	m.mu.Lock()
-	m.freeVP = append(m.freeVP, idx)
-	m.mu.Unlock()
-	m.cond.Signal()
-}
-
-// Release returns the VP to the pool.
-func (v *VCPU) Release() { v.m.ReleaseIndex(v.Index) }
 
 // SetRoot switches the address space (CR3).
 func (v *VCPU) SetRoot(cr3 uint64) error {
@@ -286,6 +254,18 @@ type archTrap struct {
 	resumeRIP   uint64 // where Resume continues
 }
 
+// Exception returns the x86 vector and error code of a trap.
+func (t *Trap) Exception() (vector uint8, errcode uint32) {
+	return t.arch.vector, t.arch.errcode
+}
+
+// Values of Trap.Code (Linux si_code).
+const (
+	siKernel  = 0x80
+	fpeIntDiv = 1
+	trapTrace = 2
+)
+
 var sysArgNames = []whp.Reg{whp.Rax, whp.Rdi, whp.Rsi, whp.Rdx, whp.GPR(10), whp.GPR(8), whp.GPR(9)}
 
 // Run enters the guest. flush requests a TLB invalidation first (done by
@@ -359,17 +339,23 @@ func (v *VCPU) decode(t *Trap) error {
 			t.Kind = TrapPageFault
 		}
 	case whp.ExcGeneralProtect, whp.ExcStackFault, whp.ExcSegmentNotPres, whp.ExcBoundRange, whp.ExcOverflow, whp.ExcInvalidTSS:
+		// No fault address is known (e.g. a non-canonical pointer).
 		t.Kind = TrapSegv
+		t.Code = siKernel
 	case whp.ExcDivideError, whp.ExcFloatingPoint, whp.ExcSimdFloatingPnt:
 		t.Kind = TrapFPE
 		t.Addr = a.rip
+		if a.vector == whp.ExcDivideError {
+			t.Code = fpeIntDiv
+		}
 	case whp.ExcBreakpoint:
 		// INT3 is a trap: the handler sees RIP after the instruction.
 		t.Kind = TrapBreakpoint
-		t.Addr = a.rip
+		t.Code = siKernel
 		a.resumeRIP = a.rip + 1
 	case whp.ExcDebug:
 		t.Kind = TrapBreakpoint
+		t.Code = trapTrace
 		t.Addr = a.rip
 	case whp.ExcAlignmentCheck:
 		t.Kind = TrapAlignment
@@ -395,6 +381,15 @@ func (v *VCPU) ReturnSyscall(t *Trap, ret uint64) error {
 		[]uint64{ret, next, t.arch.rflags, next})
 }
 
+// FinishSyscall moves a context read during system call t past the SYSCALL
+// instruction, as ReturnSyscall does for the live vCPU. SYSCALL is trapped as
+// #UD (a fault), so until then RIP still points at the instruction.
+func (r *Regs) FinishSyscall(t *Trap) {
+	r.RIP = t.arch.rip + 2
+	r.GPR[RCX] = r.RIP
+	r.GPR[R11] = t.arch.rflags
+}
+
 // Resume continues after a fixed fault (re-executing the instruction).
 func (v *VCPU) Resume(t *Trap) error {
 	return v.m.Part.SetRegs(v.Index, []whp.Reg{whp.Rip}, []uint64{t.arch.resumeRIP})
@@ -416,5 +411,3 @@ func (v *VCPU) DebugState() string {
 	v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Rip, whp.Rsp, whp.Rflags, whp.Cr3}, vals)
 	return fmt.Sprintf("rip=%#x rsp=%#x rflags=%#x cr3=%#x", vals[0], vals[1], vals[2], vals[3])
 }
-
-func (v *VCPU) Cancel() error { return v.m.Part.Cancel(v.Index) }

@@ -110,6 +110,10 @@ type File struct {
 	mu    sync.Mutex
 	Off   int64
 	refs  atomic.Int32
+	// epoll instances watching this file. They hold no reference: like on
+	// Linux, closing the last descriptor removes the file from them.
+	watchMu  sync.Mutex
+	watchers map[*epollFile]struct{}
 	// Directory iteration state.
 	dirNames []string
 	// Locks.
@@ -131,8 +135,30 @@ func (f *File) Writable() bool { a := f.Flags() & O_ACCMODE; return a == O_WRONL
 func (f *File) IncRef() *File  { f.refs.Add(1); return f }
 func (f *File) DecRef() {
 	if f.refs.Add(-1) == 0 {
+		f.watchMu.Lock()
+		ws := f.watchers
+		f.watchers = nil
+		f.watchMu.Unlock()
+		for e := range ws {
+			e.forget(f)
+		}
 		f.Ops.Release()
 	}
+}
+
+func (f *File) addWatcher(e *epollFile) {
+	f.watchMu.Lock()
+	if f.watchers == nil {
+		f.watchers = map[*epollFile]struct{}{}
+	}
+	f.watchers[e] = struct{}{}
+	f.watchMu.Unlock()
+}
+
+func (f *File) removeWatcher(e *epollFile) {
+	f.watchMu.Lock()
+	delete(f.watchers, e)
+	f.watchMu.Unlock()
 }
 
 type fdEntry struct {

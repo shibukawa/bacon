@@ -351,6 +351,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	if err := t.vcpu.GetRegs(&regs); err != nil {
 		return errno(EIO)
 	}
+	regs.FinishSyscall(&t.exc)
 	regs.SetRet(0)
 	if a.stack != 0 {
 		regs.SetSp(a.stack)
@@ -454,7 +455,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	k.running.Add(1)
 	go nt.run()
 	if vforkDone != nil {
-		<-vforkDone
+		t.blockOn(vforkDone)
 	}
 	return uint64(tid)
 }

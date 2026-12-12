@@ -131,6 +131,11 @@ func (t *Thread) setupFrame(si SigInfo, act SigAction) error {
 	le.PutUint64(frame[scEFLAGS:], r.RFLAGS)
 	le.PutUint16(frame[scSegs:], 0x33)   // cs
 	le.PutUint16(frame[scSegs+6:], 0x2B) // ss
+	if si.Sync {
+		vector, errcode := t.exc.Exception()
+		le.PutUint64(frame[scErr:], uint64(errcode))
+		le.PutUint64(frame[scTrapno:], uint64(vector))
+	}
 	le.PutUint64(frame[scCR2:], si.Addr)
 	le.PutUint64(frame[scFpstate:], fpAddr)
 	oldMask := t.sigmask.Load()

@@ -268,8 +268,17 @@ func (t *Thread) openAt(dirfd int, p string, flags int, mode uint32) (*File, err
 			return nil, err
 		}
 		if child != nil && child.IsSymlink() && flags&O_EXCL == 0 && flags&O_NOFOLLOW == 0 {
-			// Follow the link for creation.
-			target, err := t.walker().Lookup(dir, child.Link(), true)
+			// Follow the link for creation. The text of a magic link
+			// (/proc/self/fd/N, e.g. "pipe:[stdout]") is not a path.
+			var target *vfs.Inode
+			var err error
+			if child.Magic != nil {
+				if target = child.Magic(); target == nil {
+					return nil, ENOENT
+				}
+			} else {
+				target, err = t.walker().Lookup(dir, child.Link(), true)
+			}
 			if err == nil {
 				child = target
 			} else if err == ENOENT {
