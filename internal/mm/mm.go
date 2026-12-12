@@ -57,7 +57,13 @@ type Phys interface {
 	Page(pa uint64) []byte
 	Ref(pa uint64)
 	RefCount(pa uint64) uint32
+	ImageGet(id, off uint64, load func([]byte)) (uint64, error)
 }
+
+// Identified is implemented by a file-backed mapping source whose read-only
+// pages can be shared across mappings. CacheID returns a stable non-zero id
+// for identical content (0 = not shareable).
+type Identified interface{ CacheID() uint64 }
 
 // Backing is a file that can back a mapping.
 type Backing interface {
@@ -546,6 +552,16 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 			}
 			as.phys.Ref(pa)
 			sw = pt.SwShared
+		} else if id, ok := shareableID(v); ok {
+			// Read-only file page: share one copy across all mappings in this
+			// container. Writes copy it out through the normal refcount path.
+			fileOff := int64(v.Off + page - v.Start)
+			pa, err = as.phys.ImageGet(id, uint64(fileOff), func(b []byte) {
+				v.File.ReadAt(b, fileOff)
+			})
+			if err != nil {
+				return FaultOOM
+			}
 		} else {
 			pa, err = as.phys.AllocPage()
 			if err != nil {
@@ -858,4 +874,18 @@ func (as *AddressSpace) PageStats(start, end uint64) (rss, shared int) {
 		}
 	})
 	return
+}
+
+// shareableID returns the cache id for a read-only file-backed mapping that
+// can share pages, or false for private/writable/anonymous mappings.
+func shareableID(v *VMA) (uint64, bool) {
+	if v.File == nil || v.Prot&PROT_WRITE != 0 {
+		return 0, false
+	}
+	if idf, ok := v.File.(Identified); ok {
+		if id := idf.CacheID(); id != 0 {
+			return id, true
+		}
+	}
+	return 0, false
 }

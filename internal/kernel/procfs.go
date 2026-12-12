@@ -443,7 +443,7 @@ func (k *Kernel) sharedObjectFor(f *File) *mm.SharedObject {
 	}
 	o, ok := k.sharedObjs[f.Inode]
 	if !ok {
-		o = mm.NewSharedObject(k.M.Mem, inodeReader{f.Inode.Data})
+		o = mm.NewSharedObject(k.M.Mem, inodeReader{d: f.Inode.Data, id: f.Inode.Ino})
 		k.sharedObjs[f.Inode] = o
 	}
 	if f.Writable() && !o.HasWriter() {

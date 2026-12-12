@@ -218,6 +218,11 @@ func cmdRun(args []string) int {
 	if restore != nil {
 		restore()
 	}
+	if os.Getenv("TCT_DEBUG") != "" && c.M != nil {
+		uniq, saved := c.M.Mem.ImageStats()
+		fmt.Fprintf(os.Stderr, "tct: image page cache: %d unique pages, %d copies avoided (%.1f MiB saved)\n",
+			uniq, saved, float64(saved)*4096/(1<<20))
+	}
 	return code
 }
 
