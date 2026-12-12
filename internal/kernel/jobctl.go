@@ -104,8 +104,10 @@ func (p *Process) notifyParent(parent *Process, code, status int) {
 }
 
 // waitWhileStopped parks the thread while its process is stopped. It
-// returns true if the thread was killed meanwhile.
-func (t *Thread) waitWhileStopped() bool {
+// returns true if the thread was killed meanwhile. restart is the
+// interrupted system call's restart code (0: none), for a checkpoint taken
+// meanwhile.
+func (t *Thread) waitWhileStopped(restart uint64) bool {
 	p := t.P
 	for {
 		p.mu.Lock()
@@ -125,6 +127,17 @@ func (t *Thread) waitWhileStopped() bool {
 			case <-ch:
 				break wait
 			case <-t.wake:
+				if t.P.k.fz.requested() && !t.kill.Load() {
+					// The copy runs the interrupted call again, if any,
+					// once its process is continued.
+					kind := freezeUser
+					if restart != 0 {
+						kind = freezeSyscall
+					}
+					t.freezePoint(kind, nil)
+					parked = true
+					continue
+				}
 				break wait
 			case <-want:
 				// Lend the idle VP to a runnable thread.

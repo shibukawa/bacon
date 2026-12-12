@@ -51,6 +51,8 @@ type Kernel struct {
 	Net         *NetConfig
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
+	procRoot    *vfs.Inode // mounted at /proc
+	fz          freezer
 }
 
 // NewKernel creates a kernel for a container whose root is root.
@@ -60,6 +62,7 @@ func NewKernel(m *vm.Machine, root *vfs.Inode) (*Kernel, error) {
 		procs: map[int]*Process{}, threads: map[int]*Thread{},
 		nextID: 1, done: make(chan struct{}),
 	}
+	k.fz.cond.L = &k.fz.mu
 	k.asids[0] = true
 	if err := k.initArchPages(); err != nil {
 		return nil, err
@@ -174,6 +177,9 @@ type Process struct {
 	vforkDone     chan struct{}
 	rlimits       map[int][2]uint64
 	itimer        *time.Timer
+	itimerGen     uint64        // identifies the current itimer
+	itimerNext    time.Time     // when it fires next
+	itimerIval    time.Duration // its interval
 	start         time.Time
 	ctty          *TTY
 	cpuNs         atomic.Int64
@@ -217,6 +223,9 @@ type Thread struct {
 	kill    atomic.Bool
 	// For restart after signal.
 	restartCode uint64
+
+	snap      *threadSnap // context while stopped for a fork (under k.fz.mu)
+	vforkWait *Process    // forked copy of a vfork parent: child to wait for
 }
 
 // Pending signal queue.
@@ -308,6 +317,8 @@ type SpawnOptions struct {
 
 // Spawn creates the init process.
 func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
+	k.enter()
+	defer k.leave()
 	p := &Process{
 		Done:       make(chan struct{}),
 		exitSignal: SIGCHLD,
@@ -353,9 +364,17 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 		return nil, err
 	}
 	t.regsSet = false
-	k.running.Add(1)
-	go t.run()
+	k.startThread(t)
 	return p, nil
+}
+
+// startThread runs t on its own goroutine.
+func (k *Kernel) startThread(t *Thread) {
+	k.running.Add(1)
+	k.fz.mu.Lock()
+	k.fz.active++
+	k.fz.mu.Unlock()
+	go t.run()
 }
 
 // run is the thread's main loop on a locked OS thread with its own vCPU.
@@ -363,6 +382,7 @@ func (t *Thread) run() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer t.P.k.running.Done()
+	defer t.P.k.leave()
 	v, err := t.P.k.M.AcquireVCPU()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tct: thread %d: %v\n", t.TID, err)
@@ -377,6 +397,13 @@ func (t *Thread) run() {
 		fmt.Fprintf(os.Stderr, "thread %d got vcpu %d pc=%#x sp=%#x\n", t.TID, v.Index, t.start.Pc(), t.start.Sp())
 	}
 	t.loadContext(&t.start)
+	if c := t.vforkWait; c != nil {
+		// Forked while waiting for a vfork child: keep waiting for its copy.
+		t.vforkWait = nil
+		if ch := c.vforkDone; ch != nil {
+			t.blockOn(ch, c, freezeVforkDone)
+		}
+	}
 	if dbg {
 		go func() {
 			for !t.exited.Load() {
@@ -413,16 +440,25 @@ func (t *Thread) run() {
 		if t.deliverSignals() {
 			continue
 		}
+		if t.P.k.fz.requested() {
+			t.freezePoint(freezeUser, nil)
+			if err := v.Unpark(); err != nil {
+				t.fatal(err)
+				return
+			}
+			continue
+		}
 		// Publish inGuest before sampling the TLB generation: a thread that
 		// changes mappings bumps the generation and then checks inGuest, so
 		// either it sees us (and kicks us) or we see its new generation.
+		// The same goes for a fork request (Kernel.freeze).
 		t.inGuest.Store(true)
 		gen := as.TLBGen.Load()
 		if gen != v.FlushGen || alwaysFlush {
 			flush = true
 			v.FlushGen = gen
 		}
-		if t.kill.Load() || t.signalPending() || t.P.stoppedFlag.Load() {
+		if t.kill.Load() || t.signalPending() || t.P.stoppedFlag.Load() || t.P.k.fz.requested() {
 			t.inGuest.Store(false)
 			continue
 		}
@@ -735,6 +771,12 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 		case <-ch:
 			return t.unpark(nil)
 		case <-t.wake:
+			if t.P.k.fz.requested() && !t.Interrupted() {
+				// A fork: stop here, then keep waiting. The copy of this
+				// thread runs the system call again.
+				t.freezePoint(freezeSyscall, nil)
+				continue
+			}
 			if t.Interrupted() {
 				return t.unpark(EINTR)
 			}
@@ -761,18 +803,30 @@ func (t *Thread) unpark(err error) error {
 	return err
 }
 
-// blockOn waits for ch without being interruptible (vfork), lending the VP
-// to other threads meanwhile: the awaited child may need it.
-func (t *Thread) blockOn(ch <-chan struct{}) {
-	select {
-	case <-ch:
-	case <-t.P.k.M.VPWanted():
-		if err := t.vcpu.Park(); err != nil {
-			t.fatal(err)
+// blockOn waits for ch, the vfork child's completion, without being
+// interruptible, lending the VP to other threads meanwhile: the awaited child
+// may need it.
+//
+// kind is the freeze point it is: freezeVfork in the vfork system call,
+// freezeVforkDone after it (a forked copy of a vfork parent, see run).
+func (t *Thread) blockOn(ch <-chan struct{}, child *Process, kind int) {
+	want := t.P.k.M.VPWanted()
+	for {
+		select {
+		case <-ch:
+			t.unpark(nil)
 			return
+		case <-want:
+			want = nil
+			if err := t.vcpu.Park(); err != nil {
+				t.fatal(err)
+				return
+			}
+		case <-t.wake:
+			if t.P.k.fz.requested() {
+				t.freezePoint(kind, child)
+			}
 		}
-		<-ch
-		t.unpark(nil)
 	}
 }
 

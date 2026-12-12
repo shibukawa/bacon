@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -544,4 +545,22 @@ func (v *VCPU) DebugState() string {
 	vals := make([]uint64, 5)
 	v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Pc, whp.Pstate, whp.ElrEl1, whp.EsrEl1, whp.SpEl0}, vals)
 	return fmt.Sprintf("pc=%#x pstate=%#x elr=%#x esr=%#x sp0=%#x", vals[0], vals[1], vals[2], vals[3], vals[4])
+}
+
+// RewindSyscall turns a context read while system call t was in progress
+// (before ReturnSyscall) into one that executes the call again.
+func (r *Regs) RewindSyscall(t *Trap) {
+	r.PC = t.arch.elr - 4
+	r.X[0] = t.Args[0]
+}
+
+// Load fills a new machine's RAM from a checkpoint (see PhysMem.Load). m
+// must have the configuration of the saved machine: building the kernel stub
+// allocates the same pages in the same order, so the saved RAM holds an
+// identical stub.
+func (m *Machine) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
+	if uint32(len(m.scratchPA)) != m.n {
+		return nil, errors.New("vm: machine layout does not match the checkpoint")
+	}
+	return m.Mem.Load(r, img)
 }

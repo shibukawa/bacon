@@ -208,6 +208,24 @@ func (c *Container) Processes() ([]kernel.ProcInfo, error) {
 	return ps, json.Unmarshal(b, &ps)
 }
 
+// Checkpoint writes the container's state for a copy, container newID (see
+// StartArgs.Restore). The container pauses meanwhile.
+func (c *Container) Checkpoint(newID string) error {
+	_, err := c.call("checkpoint", CheckpointArgs{NewID: newID})
+	return err
+}
+
+// Ports returns the host addresses the container listens on for its
+// published ports, by container port.
+func (c *Container) Ports() (map[uint16]string, error) {
+	b, err := c.call("ports", nil)
+	if err != nil {
+		return nil, err
+	}
+	var m map[uint16]string
+	return m, json.Unmarshal(b, &m)
+}
+
 // Mem returns guest memory use.
 func (c *Container) Mem() (MemInfo, error) {
 	var m MemInfo

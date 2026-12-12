@@ -21,6 +21,8 @@ func usage() {
   tct run [-it] [--rm] [-e K=V] [-v HOST:/path] [-w DIR] [-u USER] IMAGE [CMD...]
   tct build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] PATH
   tct serve [-H tcp://127.0.0.1:2375]           Docker Engine API server
+  tct fork [--name N] [-p HOST:CONTAINER] [--rm] CONTAINER
+                                                copy a running container of tct serve
   tct pull IMAGE
   tct images
   tct rootfs [-strace] HOSTDIR CMD [ARGS...]   run CMD with a host directory as /
@@ -48,6 +50,8 @@ func main() {
 		os.Exit(shim.Serve(os.Stdin, os.Stdout))
 	case "serve":
 		os.Exit(cmdServe(os.Args[2:]))
+	case "fork":
+		os.Exit(cmdFork(os.Args[2:]))
 	case "images":
 		os.Exit(cmdImages(os.Args[2:]))
 	default:

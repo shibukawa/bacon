@@ -75,6 +75,12 @@ func New(mem Memory, high bool) (*Tables, error) {
 	return &Tables{mem: mem, Root: root}, nil
 }
 
+// Attach returns the hierarchy rooted at root in mem, which already holds
+// it (guest RAM loaded from a checkpoint).
+func Attach(mem Memory, root uint64, high bool) *Tables {
+	return &Tables{mem: mem, Root: root}
+}
+
 func (t *Tables) entry(table uint64, idx uint64) []byte {
 	return t.mem.Bytes(table+idx*8, 8)
 }

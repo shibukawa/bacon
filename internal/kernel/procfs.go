@@ -355,7 +355,8 @@ func (k *Kernel) SetupMounts() {
 	}
 	// /proc
 	procMount := ensureDir(root, "proc")
-	vfs.Mount(procMount, k.procDir())
+	k.procRoot = k.procDir()
+	vfs.Mount(procMount, k.procRoot)
 
 	// /dev (tmpfs)
 	devMount := ensureDir(root, "dev")

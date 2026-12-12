@@ -224,15 +224,7 @@ func (t *Thread) alarm(secs uint64) uint64 {
 	p := t.P
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.itimer != nil {
-		p.itimer.Stop()
-		p.itimer = nil
-	}
-	if secs > 0 {
-		p.itimer = time.AfterFunc(time.Duration(secs)*time.Second, func() {
-			p.signal(SigInfo{Signo: SIGALRM, Code: SI_KERNEL})
-		})
-	}
+	p.armItimerLocked(time.Duration(secs)*time.Second, 0)
 	return 0
 }
 

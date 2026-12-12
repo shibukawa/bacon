@@ -35,6 +35,7 @@ tct run --rm -p 8080:80 -v C:\data:/data nginx:alpine
 tct build -t myapp .
 tct images
 tct serve -H tcp://127.0.0.1:2375      # Docker Engine API for the docker CLI
+tct fork --name copy -p 0:5432 pg      # copy a running container of tct serve
 ```
 
 Images are stored under `%USERPROFILE%\.tct` (override with `TCT_HOME`).
@@ -44,6 +45,33 @@ Containers share the memory of unmodified image file pages (executables, librari
 a page cache in a shared memory section that every container's VM maps read-only. It holds
 up to 1 GiB by default (`TCT_PAGECACHE_MB`, 0 disables it) and lasts while some tct process
 has it open; `tct serve` keeps it open. `tct serve` runs each container in its own process.
+
+### Forking running containers
+
+`tct fork` copies a running container of `tct serve` into a new running container that
+continues from the same state: processes, memory, open files and the writable layer. For
+tests, start and seed a database once, then fork it for each test and run them in parallel:
+
+```
+set DOCKER_HOST=tcp://127.0.0.1:2375
+docker run -d --name pg -l tct.memfs -e POSTGRES_PASSWORD=pw postgres:alpine
+docker exec pg psql -U postgres -f seed.sql
+tct fork --name test1 -p 0:5432 pg      # prints the ID; stderr: 5432/tcp -> 127.0.0.1:56269
+tct fork --name test2 -p 0:5432 --rm pg
+```
+
+`-p HOSTPORT:CONTAINERPORT` publishes the copy's ports (host port 0 picks a free one, which
+`docker port` and `docker ps` show); the source's port bindings are not taken over. The API is
+`POST /containers/{id}/fork?name=NAME` with an optional body
+`{"HostConfig":{"PortBindings":{...},"AutoRemove":true},"Labels":{...}}`; it returns the
+copy's `Id` and `Ports`.
+
+The source pauses only while its state is written (tens of milliseconds for redis or
+PostgreSQL with an in-memory writable layer; a writable layer on disk is copied meanwhile).
+The copy runs in a new shim process from that checkpoint. In the copy, connections to the
+host (clients of published ports, connections out) are reset, standard input reads nothing,
+`docker exec` sessions are not carried over, and bind mounts are shared with the source.
+Containers using the GPU cannot be forked.
 
 ### Building images
 
@@ -67,7 +95,7 @@ with external caches, attestations, git submodules, custom frontends, and prune 
 ## Layout
 
 ```
-cmd/tct              CLI (run, build, pull, images, serve, rootfs)
+cmd/tct              CLI (run, build, pull, images, serve, fork, rootfs)
 internal/whp         WinHvPlatform.dll bindings (common + arm64/amd64 definitions)
 internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go)
 internal/arm64       ARM64 stage-1 page tables, instruction encoders

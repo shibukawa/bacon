@@ -202,10 +202,19 @@ func Open(root string, size uint64) (*Cache, error) {
 	return c, nil
 }
 
+// lock takes the cross-process mutex. A Windows mutex belongs to the thread
+// that took it, and only that thread can release it, so the goroutine stays
+// on its thread until unlock: released from another thread, the mutex would
+// stay taken and block every process using the cache.
 func (c *Cache) lock() {
+	runtime.LockOSThread()
 	syscall.WaitForSingleObject(c.mutex, syscall.INFINITE) // also WAIT_ABANDONED: ours now
 }
-func (c *Cache) unlock() { pReleaseMutex.Call(uintptr(c.mutex)) }
+
+func (c *Cache) unlock() {
+	pReleaseMutex.Call(uintptr(c.mutex))
+	runtime.UnlockOSThread()
+}
 
 func (c *Cache) p32(off uint64) *uint32 { return (*uint32)(unsafe.Add(c.base, off)) }
 func (c *Cache) p64(off uint64) *uint64 { return (*uint64)(unsafe.Add(c.base, off)) }
@@ -493,4 +502,22 @@ func (c *Cache) Usage() (pinned, filled int) {
 		}
 	}
 	return
+}
+
+// Held returns this process's references, by page (container checkpoint).
+func (c *Cache) Held() map[uint32]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[uint32]int, len(c.refs))
+	for i, n := range c.refs {
+		out[i] = n
+	}
+	return out
+}
+
+// KeyOf returns the key page i holds.
+func (c *Cache) KeyOf(i uint32) Key {
+	c.lock()
+	defer c.unlock()
+	return c.keyOf(i)
 }

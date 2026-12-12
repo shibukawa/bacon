@@ -429,11 +429,7 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 		it = &epollItem{f: f, fd: fd, events: events, data: data,
 			ch: make(chan struct{}, 1), done: make(chan struct{})}
 		m[fd] = it
-		if q := f.Ops.Queue(); q != nil {
-			q.Subscribe(it.ch)
-		}
-		// Forward per-item notifications to the epoll's own queue.
-		go e.forward(it)
+		e.watch(it)
 		e.q.Notify()
 	case EPOLL_CTL_MOD:
 		if it == nil {
@@ -455,6 +451,15 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 		return errno(EINVAL)
 	}
 	return 0
+}
+
+// watch starts delivering readiness changes of a new item.
+func (e *epollFile) watch(it *epollItem) {
+	if q := it.f.Ops.Queue(); q != nil {
+		q.Subscribe(it.ch)
+	}
+	// Forward per-item notifications to the epoll's own queue.
+	go e.forward(it)
 }
 
 // forward relays a watched file's readiness changes to the epoll queue.
@@ -876,6 +881,24 @@ func (s *signalFD) Release() {
 	close(s.stop)
 }
 
+// poll watches for pending signals so that epoll/poll users wake up.
+func (s *signalFD) poll() {
+	go func() {
+		tk := time.NewTicker(20 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-s.stop:
+				return
+			case <-tk.C:
+				if s.Readiness(POLLIN) != 0 {
+					s.q.Notify()
+				}
+			}
+		}
+	}()
+}
+
 func (t *Thread) sysSignalfd(fd int, maskAddr, size uint64, flags int) uint64 {
 	var b [8]byte
 	if err := t.P.MM.CopyIn(maskAddr, b[:]); err != nil {
@@ -898,21 +921,7 @@ func (t *Thread) sysSignalfd(fd int, maskAddr, size uint64, flags int) uint64 {
 		return uint64(fd)
 	}
 	s := &signalFD{mask: mask, p: t.P, stop: make(chan struct{})}
-	// Poll for pending signals so epoll/poll users wake up.
-	go func() {
-		tk := time.NewTicker(20 * time.Millisecond)
-		defer tk.Stop()
-		for {
-			select {
-			case <-s.stop:
-				return
-			case <-tk.C:
-				if s.Readiness(POLLIN) != 0 {
-					s.q.Notify()
-				}
-			}
-		}
-	}()
+	s.poll()
 	f := NewFile(s, nil, O_RDONLY|flags&O_NONBLOCK, "anon_inode:[signalfd]")
 	nfd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
 	if err != nil {
