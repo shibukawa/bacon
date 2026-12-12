@@ -44,6 +44,10 @@ type Spec struct {
 	GPU           bool              // expose the host GPUs through /dev/dxg
 	Publish       map[uint16]string // container TCP port -> host listen address
 	MemFS         bool              // keep the writable layer in memory; discard on stop
+	NoNetwork     bool              // only loopback
+	// Prepare runs after the file systems are mounted and before the first
+	// process starts (image builds add their mounts here).
+	Prepare func(c *Container) error
 
 	Stdin      io.Reader
 	Stdout     io.Writer
@@ -131,6 +135,13 @@ func (c *Container) boot() error {
 		}
 	}
 	c.writeEtc()
+	k.NetConfig().Isolated = spec.NoNetwork
+	if spec.Prepare != nil {
+		if err := spec.Prepare(c); err != nil {
+			c.shutdownVM()
+			return err
+		}
+	}
 	return nil
 }
 
@@ -164,7 +175,12 @@ func (c *Container) Close() {
 }
 
 // Remove deletes the container's writable layer.
-func (c *Container) Remove() { os.RemoveAll(c.Dir) }
+func (c *Container) Remove() {
+	if c.Root != nil {
+		c.Root.FS.CloseFiles() // Windows cannot delete open files
+	}
+	os.RemoveAll(c.Dir)
+}
 
 func (c *Container) bind(b Bind) error {
 	src, err := vfs.NewHostDir(b.Host)
@@ -180,7 +196,7 @@ func (c *Container) bind(b Bind) error {
 		return c.bindFile(b)
 	}
 	src.FS.ReadOnly = b.ReadOnly
-	mp, err := c.mkdirAll(b.Guest)
+	mp, err := c.MkdirAll(b.Guest)
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
 	}
@@ -190,7 +206,7 @@ func (c *Container) bind(b Bind) error {
 
 func (c *Container) bindFile(b Bind) error {
 	dirPath, name := path.Split(path.Clean(b.Guest))
-	dir, err := c.mkdirAll(dirPath)
+	dir, err := c.MkdirAll(dirPath)
 	if err != nil {
 		return err
 	}
@@ -207,7 +223,8 @@ func (c *Container) bindFile(b Bind) error {
 	return nil
 }
 
-func (c *Container) mkdirAll(p string) (*vfs.Inode, error) {
+// MkdirAll returns the directory at p, creating missing ones.
+func (c *Container) MkdirAll(p string) (*vfs.Inode, error) {
 	w := vfs.Walker{Root: c.K.Root}
 	cur := c.K.Root
 	for _, part := range strings.Split(path.Clean("/"+p), "/") {
@@ -231,7 +248,7 @@ func (c *Container) mkdirAll(p string) (*vfs.Inode, error) {
 
 func (c *Container) writeEtc() {
 	k := c.K
-	c.mkdirAll("/etc")
+	c.MkdirAll("/etc")
 	n := k.NetConfig()
 	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" +
 		n.IP.String() + "\t" + k.Hostname + "\n" + n.Gateway.String() + "\thost.docker.internal\n"
@@ -447,7 +464,7 @@ func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 	if wd == "" {
 		wd = "/"
 	} else {
-		c.mkdirAll(wd)
+		c.MkdirAll(wd)
 	}
 	argv := e.Argv
 	exe := argv[0]

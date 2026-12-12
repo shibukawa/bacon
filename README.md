@@ -32,6 +32,7 @@ go build -o bin/tct.exe ./cmd/tct
 tct pull alpine
 tct run --rm -it alpine sh
 tct run --rm -p 8080:80 -v C:\data:/data nginx:alpine
+tct build -t myapp .
 tct images
 tct serve -H tcp://127.0.0.1:2375      # Docker Engine API for the docker CLI
 ```
@@ -39,10 +40,29 @@ tct serve -H tcp://127.0.0.1:2375      # Docker Engine API for the docker CLI
 Images are stored under `%USERPROFILE%\.tct` (override with `TCT_HOME`).
 `tct run --strace ...` traces guest system calls.
 
+### Building images
+
+`tct build` builds a Dockerfile, and with `tct serve` so do `docker build` (BuildKit and the
+classic builder) and `docker compose build`:
+
+```
+set DOCKER_HOST=tcp://127.0.0.1:2375
+docker build -t myapp .
+```
+
+The Dockerfile frontend is BuildKit's own, compiled in; the steps run in tct containers.
+Multi-stage builds, the build cache, `RUN --mount` (bind, cache, tmpfs, secret), `COPY --link`,
+heredocs, `ADD` of URLs, archives and git repositories (needs `git`), and `-o type=local|tar`
+work. `docker builder prune` empties the cache. Each RUN step may use 4 GB of memory; set
+`TCT_BUILD_MEMORY` (in MB) to change that.
+
+Not supported: other platforms than the host's, `--push`, `--ssh`, `--cache-from`/`--cache-to`
+with external caches, attestations, git submodules, custom frontends, and prune filters.
+
 ## Layout
 
 ```
-cmd/tct              CLI (run, pull, images, serve, rootfs)
+cmd/tct              CLI (run, build, pull, images, serve, rootfs)
 internal/whp         WinHvPlatform.dll bindings (common + arm64/amd64 definitions)
 internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go)
 internal/arm64       ARM64 stage-1 page tables, instruction encoders
@@ -55,6 +75,7 @@ internal/kernel      Linux system calls, processes, signals, files, sockets, pro
 internal/vfs         container file system over image layer tars
 internal/image       OCI registry client and image store
 internal/container   container assembly (rootfs, mounts, /etc)
+internal/build       image builds: executes BuildKit LLB on tct containers
 internal/api         Docker Engine API server
 ```
 

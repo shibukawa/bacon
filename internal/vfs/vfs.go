@@ -93,6 +93,30 @@ type FS struct {
 	// ReadOnly rejects changes with EROFS (read-only bind mounts). Set it
 	// before the file system is mounted.
 	ReadOnly bool
+
+	mu   sync.Mutex
+	open map[*HostData]struct{} // open files in Upper
+}
+
+// CloseFiles closes the host files backing fs. They are reopened on use, so
+// the tree stays valid until the Upper directory is deleted.
+func (fs *FS) CloseFiles() {
+	fs.mu.Lock()
+	open := fs.open
+	fs.open = nil
+	fs.mu.Unlock()
+	for h := range open {
+		h.close()
+	}
+}
+
+func (fs *FS) track(h *HostData) {
+	fs.mu.Lock()
+	if fs.open == nil {
+		fs.open = map[*HostData]struct{}{}
+	}
+	fs.open[h] = struct{}{}
+	fs.mu.Unlock()
 }
 
 // ReadOnly reports whether n is on a read-only file system.
@@ -115,7 +139,9 @@ func (fs *FS) newData() (WritableData, error) {
 	if err != nil {
 		return nil, EIO
 	}
-	return &HostData{f: f, Path: p}, nil
+	h := &HostData{f: f, Path: p, fs: fs}
+	fs.track(h)
+	return h, nil
 }
 
 func strconvU(v uint64) string {
@@ -578,6 +604,21 @@ type HostData struct {
 	size int64
 	lazy bool
 	ro   bool
+	fs   *FS // owner of the file if it lives in an Upper directory
+}
+
+// close drops the open handle; the next access reopens the file.
+func (h *HostData) close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.f == nil {
+		return
+	}
+	if fi, err := h.f.Stat(); err == nil {
+		h.size, h.lazy = fi.Size(), true
+	}
+	h.f.Close()
+	h.f = nil
 }
 
 func (h *HostData) file() (*os.File, error) {
@@ -596,6 +637,9 @@ func (h *HostData) file() (*os.File, error) {
 	}
 	h.f = f
 	h.lazy = false
+	if h.fs != nil {
+		h.fs.track(h)
+	}
 	return f, nil
 }
 

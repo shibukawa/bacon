@@ -58,7 +58,7 @@ func cmdPull(args []string) int {
 
 func cmdImages(args []string) int {
 	s := openStore()
-	ims, err := s.Images()
+	ims, err := s.Visible()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tct:", err)
 		return 1

@@ -78,6 +78,7 @@ type NetConfig struct {
 	IP        netip.Addr        // container address (e.g. 10.89.0.2)
 	Gateway   netip.Addr        // host.docker.internal
 	Publish   map[uint16]string // container TCP port -> host listen address
+	Isolated  bool              // no traffic leaves the container (--network=none)
 	mu        sync.Mutex
 	listeners map[uint16][]*socket // TCP listeners by port
 	udp       map[uint16]*socket   // bound UDP sockets
@@ -964,6 +965,9 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 		}
 		return t.connectInKernel(s, l, sa)
 	}
+	if n.Isolated {
+		return errno(ENETUNREACH)
+	}
 	hostDst := dst
 	if dst.Addr().Unmap() == n.Gateway {
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), dst.Port())
@@ -1231,6 +1235,9 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 			target.q.Notify()
 			return len(data), nil
 		}
+	}
+	if n.Isolated {
+		return 0, ENETUNREACH
 	}
 	t.ensureUDP(s)
 	if s.udp == nil {

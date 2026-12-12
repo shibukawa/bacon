@@ -39,7 +39,15 @@ type LayerBlob interface {
 
 // ApplyLayer merges an uncompressed OCI layer tar into root, honoring
 // whiteouts (.wh.name) and opaque directories (.wh..wh..opq).
-func ApplyLayer(root *Inode, blob LayerBlob) error {
+func ApplyLayer(root *Inode, blob LayerBlob) error { return applyTar(root, blob, true, nil) }
+
+// Extract unpacks an uncompressed tar into dir, which also serves as the
+// root for links in the archive. The file data keeps referring to blob.
+func Extract(dir *Inode, blob LayerBlob, chown func(*Inode)) error {
+	return applyTar(dir, blob, false, chown)
+}
+
+func applyTar(root *Inode, blob LayerBlob, whiteouts bool, chown func(*Inode)) error {
 	if _, err := blob.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -61,6 +69,9 @@ func ApplyLayer(root *Inode, blob LayerBlob) error {
 		name := path.Clean("/" + h.Name)
 		if name == "/" {
 			applyMeta(root, h)
+			if chown != nil {
+				chown(root)
+			}
 			continue
 		}
 		dirPath, base := path.Split(name)
@@ -68,13 +79,13 @@ func ApplyLayer(root *Inode, blob LayerBlob) error {
 		if dir == nil {
 			continue
 		}
-		if base == ".wh..wh..opq" {
+		if whiteouts && base == ".wh..wh..opq" {
 			for _, k := range dir.Names() {
 				dir.RemoveChild(k)
 			}
 			continue
 		}
-		if strings.HasPrefix(base, ".wh.") {
+		if whiteouts && strings.HasPrefix(base, ".wh.") {
 			dir.RemoveChild(strings.TrimPrefix(base, ".wh."))
 			continue
 		}
@@ -84,6 +95,9 @@ func ApplyLayer(root *Inode, blob LayerBlob) error {
 		case tar.TypeDir:
 			if old := dir.Child(base); old != nil && old.IsDir() {
 				applyMeta(old, h)
+				if chown != nil {
+					chown(old)
+				}
 				continue
 			}
 			n = NewInode(root.FS, S_IFDIR|perm)
@@ -108,6 +122,9 @@ func ApplyLayer(root *Inode, blob LayerBlob) error {
 			continue
 		}
 		applyMeta(n, h)
+		if chown != nil {
+			chown(n)
+		}
 		dir.SetChild(base, n)
 	}
 	for _, l := range links {
