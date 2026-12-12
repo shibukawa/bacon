@@ -100,7 +100,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_GET_ROBUST_LIST:
 		return errno(ENOSYS)
 	case SYS_CLONE:
-		return t.sysClone(a0, a1, a2, a3, a4)
+		return t.archClone(a0, a1, a2, a3, a4)
 	case SYS_CLONE3:
 		return t.sysClone3(a0, a1)
 	case SYS_EXECVE:
@@ -440,6 +440,9 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		return r
 	}
 	if r, ok := t.netSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
+		return r
+	}
+	if r, ok := t.archSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
 		return r
 	}
 	p.k.Unsupported("syscall " + sysName(nr))
@@ -799,7 +802,7 @@ func (t *Thread) sysUname(addr uint64) uint64 {
 	put(1, t.P.k.Hostname)
 	put(2, "6.12.0-tct")
 	put(3, "#1 SMP PREEMPT_DYNAMIC")
-	put(4, "aarch64")
+	put(4, unameMachine)
 	put(5, "(none)")
 	return errno(t.P.MM.CopyOut(addr, b))
 }

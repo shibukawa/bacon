@@ -7,7 +7,6 @@ package kernel
 import (
 	"errors"
 	"fmt"
-	"github.com/shibukawa/tct/internal/whp"
 	"io"
 	"os"
 	"runtime"
@@ -16,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shibukawa/tct/internal/arm64"
 	. "github.com/shibukawa/tct/internal/linux"
 	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vfs"
@@ -63,7 +61,7 @@ func NewKernel(m *vm.Machine, root *vfs.Inode) (*Kernel, error) {
 	if err != nil {
 		return nil, err
 	}
-	copy(m.Mem.Page(pa), arm64.Words(arm64.MOVZ(8, SYS_RT_SIGRETURN, 0), arm64.SVC(0)))
+	copy(m.Mem.Page(pa), sigtrampCode())
 	k.sigtramp = pa
 	return k, nil
 }
@@ -205,7 +203,7 @@ type Thread struct {
 	exited  atomic.Bool
 
 	start   vm.Regs
-	exc     vm.Exception
+	exc     vm.Trap
 	regsSet bool // the syscall set the full context; don't write X0
 	kill    atomic.Bool
 	// For restart after signal.
@@ -349,7 +347,7 @@ func (t *Thread) run() {
 	defer v.Release()
 	dbg := os.Getenv("TCT_DEBUG") != ""
 	if dbg {
-		fmt.Fprintf(os.Stderr, "thread %d got vcpu %d pc=%#x sp=%#x\n", t.TID, v.Index, t.start.PC, t.start.SP)
+		fmt.Fprintf(os.Stderr, "thread %d got vcpu %d pc=%#x sp=%#x\n", t.TID, v.Index, t.start.Pc(), t.start.Sp())
 	}
 	t.loadContext(&t.start)
 	if dbg {
@@ -370,7 +368,7 @@ func (t *Thread) run() {
 			return
 		}
 		as := t.P.MM
-		if err := v.SetTTBR0(as.TTBR0()); err != nil {
+		if err := v.SetRoot(as.TTBR0()); err != nil {
 			t.fatal(err)
 			return
 		}
@@ -397,9 +395,7 @@ func (t *Thread) run() {
 		flush = false
 		if errors.Is(err, vm.ErrCanceled) {
 			if dbg {
-				vals := make([]uint64, 5)
-				v.Get([]whp.Reg{whp.Pc, whp.Pstate, whp.ElrEl1, whp.EsrEl1, whp.SpEl0}, vals)
-				fmt.Fprintf(os.Stderr, "thread %d canceled: pc=%#x pstate=%#x elr=%#x esr=%#x sp0=%#x"+NL, t.TID, vals[0], vals[1], vals[2], vals[3], vals[4])
+				fmt.Fprintf(os.Stderr, "thread %d canceled: %s"+NL, t.TID, v.DebugState())
 			}
 			continue
 		}
@@ -432,15 +428,14 @@ func (t *Thread) loadContext(r *vm.Regs) {
 	}
 }
 
-// handleException processes one EL0 exception. Returns true if the thread is gone.
+// handleException processes one trap. Returns true if the thread is gone.
 func (t *Thread) handleException() bool {
 	e := &t.exc
-	ec := arm64.ESRClass(e.ESR)
-	switch ec {
-	case arm64.ECSVC64:
-		nr := e.X[8]
+	switch e.Kind {
+	case vm.TrapSyscall:
 		t.regsSet = false
-		ret := t.syscall(nr, e.X[0], e.X[1], e.X[2], e.X[3], e.X[4], e.X[5])
+		a := e.Args
+		ret := t.syscall(e.Nr, a[0], a[1], a[2], a[3], a[4], a[5])
 		if t.exited.Load() {
 			return true
 		}
@@ -451,108 +446,55 @@ func (t *Thread) handleException() bool {
 			// Interrupted: if a handler runs, decide restart in signal delivery.
 			t.restartCode = ret
 		}
-		if err := t.vcpu.ReturnToUser(e.ELR, e.SPSR, ret); err != nil {
+		if err := t.vcpu.ReturnSyscall(e, ret); err != nil {
 			t.fatal(err)
 			return true
 		}
 		return false
-	case arm64.ECDAbortLower, arm64.ECIAbortLower:
-		fsc := arm64.AbortFSC(e.ESR)
-		write := ec == arm64.ECDAbortLower && arm64.AbortWnR(e.ESR)
-		// Cache maintenance ops report WnR=1 (CM bit 8); treat as read.
-		if e.ESR&(1<<8) != 0 {
-			write = false
-		}
-		var r mm.FaultResult
-		switch {
-		case arm64.FSCIsTranslation(fsc), arm64.FSCIsPermission(fsc), arm64.FSCIsAccessFlag(fsc):
-			r = t.P.MM.HandleFault(e.FAR, write, ec == arm64.ECIAbortLower)
-		case fsc == 0x21: // alignment
-			t.forceSignal(SigInfo{Signo: SIGBUS, Code: 1, Addr: e.FAR})
-			return t.resume()
-		default:
-			r = mm.FaultSegv
+	case vm.TrapPageFault, vm.TrapSegv:
+		r := mm.FaultSegv
+		if e.Kind == vm.TrapPageFault {
+			r = t.P.MM.HandleFault(e.Addr, e.Write, e.Exec)
 		}
 		if k := t.P.k; k.Trace != nil && k.TraceFaults {
-			fmt.Fprintf(k.Trace, "[%d] fault pc=%#x far=%#x esr=%#x write=%v -> %d\n", t.TID, e.ELR, e.FAR, e.ESR, write, r)
+			fmt.Fprintf(k.Trace, "[%d] fault pc=%#x addr=%#x write=%v exec=%v -> %d (%s)\n", t.TID, e.PC, e.Addr, e.Write, e.Exec, r, e.Info)
 		}
 		switch r {
 		case mm.FaultHandled:
-			return t.resume()
 		case mm.FaultAccess:
-			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 2, Addr: e.FAR})
+			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 2, Addr: e.Addr})
 		case mm.FaultOOM:
 			t.forceSignal(SigInfo{Signo: SIGKILL})
 		default:
-			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 1, Addr: e.FAR})
+			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 1, Addr: e.Addr})
 		}
 		return t.resume()
-	case arm64.ECBRK64:
-		t.forceSignal(SigInfo{Signo: SIGTRAP, Code: 1, Addr: e.ELR})
-		return t.resume()
-	case arm64.ECPCAlign, arm64.ECSPAlign:
-		t.forceSignal(SigInfo{Signo: SIGBUS, Code: 1, Addr: e.FAR})
-		return t.resume()
-	case arm64.ECFP64:
-		t.forceSignal(SigInfo{Signo: SIGFPE, Addr: e.ELR})
-		return t.resume()
-	case arm64.ECSysReg:
-		if t.emulateSysReg() {
-			return t.resume()
-		}
-		t.forceSignal(SigInfo{Signo: SIGILL, Code: 1, Addr: e.ELR})
-		return t.resume()
+	case vm.TrapAlignment:
+		t.forceSignal(SigInfo{Signo: SIGBUS, Code: 1, Addr: e.Addr})
+	case vm.TrapBreakpoint:
+		t.forceSignal(SigInfo{Signo: SIGTRAP, Code: 1, Addr: e.Addr})
+	case vm.TrapFPE:
+		t.forceSignal(SigInfo{Signo: SIGFPE, Addr: e.Addr})
 	default:
 		if t.P.k.Trace != nil {
-			fmt.Fprintf(t.P.k.Trace, "[%d] exception ec=%#x esr=%#x elr=%#x far=%#x vec=%d\n", t.TID, ec, e.ESR, e.ELR, e.FAR, e.Vector)
+			fmt.Fprintf(t.P.k.Trace, "[%d] exception kind=%d pc=%#x %s\n", t.TID, e.Kind, e.PC, e.Info)
 		}
-		t.forceSignal(SigInfo{Signo: SIGILL, Code: 1, Addr: e.ELR})
-		return t.resume()
+		t.forceSignal(SigInfo{Signo: SIGILL, Code: 1, Addr: e.Addr})
 	}
+	return t.resume()
 }
 
-// resume returns to EL0 at the faulting instruction (or wherever signal
-// delivery points it).
+// resume returns to user mode at the trapping instruction (signal
+// delivery, if any, redirects it afterwards).
 func (t *Thread) resume() bool {
 	if t.exited.Load() {
 		return true
 	}
-	if err := t.vcpu.ResumeUser(t.exc.ELR, t.exc.SPSR); err != nil {
+	if err := t.vcpu.Resume(&t.exc); err != nil {
 		t.fatal(err)
 		return true
 	}
 	return false
-}
-
-// emulateSysReg handles EL0 accesses to registers like MRS CTR_EL0 or
-// ID registers that trap.
-func (t *Thread) emulateSysReg() bool {
-	iss := t.exc.ESR & 0x1FFFFFF
-	if iss&1 == 0 {
-		return false // only reads
-	}
-	rt := int(iss>>5) & 0x1F
-	op0 := (iss >> 20) & 3
-	op2 := (iss >> 17) & 7
-	op1 := (iss >> 14) & 7
-	crn := (iss >> 10) & 0xF
-	crm := (iss >> 1) & 0xF
-	var val uint64
-	switch {
-	case op0 == 3 && op1 == 0 && crn == 0: // ID registers: report minimal features
-		val = 0
-		if crm == 0 && op2 == 0 {
-			val = 0x410FD4F0 // MIDR: generic
-		}
-	default:
-		return false
-	}
-	t.exc.ELR += 4
-	if rt != 31 {
-		names := []vmReg{vmXn(rt)}
-		t.vcpu.Set(names, []uint64{val})
-	}
-	return true
 }
 
 // exitThread terminates the calling thread.

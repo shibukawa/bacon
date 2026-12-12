@@ -11,9 +11,6 @@ import (
 )
 
 const (
-	SYS_TIMER_GETTIME    = 108
-	SYS_TIMER_GETOVERRUN = 109
-
 	SIGEV_SIGNAL    = 0
 	SIGEV_NONE      = 1
 	SIGEV_THREAD    = 2

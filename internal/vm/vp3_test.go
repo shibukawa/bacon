@@ -27,10 +27,10 @@ func TestConcurrentVP(t *testing.T) {
 	go func() {
 		runtime.LockOSThread()
 		v, _ := m.AcquireVCPU()
-		v.SetTTBR0(as.TTBR0())
-		v.ResumeUser(base, 0) // spins forever
+		v.SetRoot(as.TTBR0())
+		v.ResumeAt(base, 0) // spins forever
 		started <- v
-		var e vm.Exception
+		var e vm.Trap
 		err := v.Run(true, &e)
 		t.Logf("vp0 run returned: %v", err)
 	}()
@@ -46,9 +46,9 @@ func TestConcurrentVP(t *testing.T) {
 			done <- err.Error()
 			return
 		}
-		v.SetTTBR0(as.TTBR0())
-		v.ResumeUser(base+4, 0)
-		var e vm.Exception
+		v.SetRoot(as.TTBR0())
+		v.ResumeAt(base+4, 0)
+		var e vm.Trap
 		err = v.Run(true, &e)
 		if err != nil {
 			done <- err.Error()

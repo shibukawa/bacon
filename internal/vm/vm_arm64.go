@@ -12,8 +12,6 @@ import (
 )
 
 const (
-	RAMBase = 0x4000_0000
-
 	// Kernel stub, mapped through TTBR1 (EL1 only).
 	KernelVA    = 0xFFFF_FFFF_FFFF_0000
 	VectorsVA   = KernelVA
@@ -31,11 +29,6 @@ type Machine struct {
 	mu     sync.Mutex
 	freeVP []uint32
 	cond   *sync.Cond
-}
-
-type Config struct {
-	RAM  uint64 // bytes
-	VCPU uint32
 }
 
 func NewMachine(cfg Config) (*Machine, error) {
@@ -123,14 +116,14 @@ func (m *Machine) buildKernel() error {
 type VCPU struct {
 	m     *Machine
 	Index uint32
-	ttbr0 uint64
+	root  uint64
 	ctx   whp.ExitContext
 	// FlushGen is the address space TLB generation this vCPU has seen.
 	FlushGen uint64
 }
 
 // AcquireVCPU takes a VP from the pool (blocking) and initializes its
-// system registers for EL0 execution under ttbr0.
+// system registers for EL0 execution.
 func (m *Machine) AcquireVCPU() (*VCPU, error) {
 	m.mu.Lock()
 	for len(m.freeVP) == 0 {
@@ -170,12 +163,12 @@ func (v *VCPU) Release() {
 	v.m.ReleaseIndex(v.Index)
 }
 
-// SetTTBR0 switches the address space.
-func (v *VCPU) SetTTBR0(ttbr0 uint64) error {
-	if v.ttbr0 == ttbr0 {
+// SetRoot switches the address space (TTBR0_EL1 value from mm).
+func (v *VCPU) SetRoot(ttbr0 uint64) error {
+	if v.root == ttbr0 {
 		return nil
 	}
-	v.ttbr0 = ttbr0
+	v.root = ttbr0
 	return v.m.Part.SetRegs(v.Index, []whp.Reg{whp.Ttbr0El1}, []uint64{ttbr0})
 }
 
@@ -190,6 +183,17 @@ type Regs struct {
 	FPCR   uint64
 	FPSR   uint64
 }
+
+// NewUserRegs returns a fresh context starting at pc with stack sp.
+func NewUserRegs(pc, sp uint64) Regs { return Regs{PC: pc, SP: sp} }
+
+func (r *Regs) Pc() uint64      { return r.PC }
+func (r *Regs) SetPc(v uint64)  { r.PC = v }
+func (r *Regs) Sp() uint64      { return r.SP }
+func (r *Regs) SetSp(v uint64)  { r.SP = v }
+func (r *Regs) SetRet(v uint64) { r.X[0] = v }
+func (r *Regs) SetTLS(v uint64) { r.TPIDR = v }
+func (r *Regs) TLS() uint64     { return r.TPIDR }
 
 var gpNames = func() []whp.Reg {
 	n := make([]whp.Reg, 0, 36)
@@ -221,7 +225,7 @@ func (v *VCPU) GetRegs(r *Regs) error {
 	return v.m.Part.GetRegs128(v.Index, fpNames, r.V[:])
 }
 
-// SetRegs loads a full EL0 context; the next Resume enters EL0 at r.PC.
+// SetRegs loads a full EL0 context; the next Run enters EL0 at r.PC.
 func (v *VCPU) SetRegs(r *Regs) error {
 	vals := make([]uint64, 0, len(gpNames)+2)
 	vals = append(vals, r.X[:]...)
@@ -235,29 +239,25 @@ func (v *VCPU) SetRegs(r *Regs) error {
 	return v.m.Part.SetRegs128(v.Index, fpNames, r.V[:])
 }
 
-func (v *VCPU) Set(names []whp.Reg, vals []uint64) error {
-	return v.m.Part.SetRegs(v.Index, names, vals)
+// UserSP returns the EL0 stack pointer.
+func (v *VCPU) UserSP() (uint64, error) {
+	var sp [1]uint64
+	err := v.m.Part.GetRegs(v.Index, []whp.Reg{whp.SpEl0}, sp[:])
+	return sp[0], err
 }
 
-func (v *VCPU) Get(names []whp.Reg, vals []uint64) error {
-	return v.m.Part.GetRegs(v.Index, names, vals)
+// archTrap holds the raw exception state.
+type archTrap struct {
+	esr, far, elr, spsr uint64
+	x0                  uint64
+	vector              uint16
 }
-
-// Exception is an EL0 exception delivered to the host.
-type Exception struct {
-	ESR, FAR, ELR, SPSR uint64
-	X                   [18]uint64 // X0..X17 at the time of the trap
-	Vector              uint16
-}
-
-// ErrCanceled is returned when the run was canceled (signal delivery etc).
-var ErrCanceled = errors.New("vcpu canceled")
 
 var excNames = []whp.Reg{whp.EsrEl1, whp.FarEl1, whp.ElrEl1, whp.SpsrEl1}
 
 // Run enters the guest. flush requests a TLB/I-cache invalidation first.
-// It returns the next exception taken from EL0.
-func (v *VCPU) Run(flush bool, e *Exception) error {
+// It returns the next trap taken from EL0.
+func (v *VCPU) Run(flush bool, t *Trap) error {
 	if flush {
 		// Enter at the EL1 flush routine, which erets to ELR/SPSR.
 		if err := v.m.Part.SetRegs(v.Index, []whp.Reg{whp.Pc, whp.Pstate}, []uint64{FlushVA, 0x3C5}); err != nil {
@@ -270,15 +270,23 @@ func (v *VCPU) Run(flush bool, e *Exception) error {
 		}
 		switch v.ctx.Reason() {
 		case whp.ExitHypercall:
-			e.Vector = v.ctx.HvcImm()
-			for i := range e.X {
-				e.X[i] = v.ctx.HvcX(i)
-			}
 			var vals [4]uint64
 			if err := v.m.Part.GetRegs(v.Index, excNames, vals[:]); err != nil {
 				return err
 			}
-			e.ESR, e.FAR, e.ELR, e.SPSR = vals[0], vals[1], vals[2], vals[3]
+			a := archTrap{esr: vals[0], far: vals[1], elr: vals[2], spsr: vals[3], x0: v.ctx.HvcX(0), vector: v.ctx.HvcImm()}
+			if a.vector != arm64.VecLowerA64Sync {
+				return fmt.Errorf("vcpu %d: exception in EL1 stub (vector %d, esr=%#x elr=%#x far=%#x)", v.Index, a.vector, a.esr, a.elr, a.far)
+			}
+			if v.emulate(&a) {
+				// Handled transparently: resume after the instruction.
+				if err := v.ResumeAt(a.elr+4, a.spsr); err != nil {
+					return err
+				}
+				continue
+			}
+			*t = Trap{arch: a}
+			v.decode(t)
 			return nil
 		case whp.ExitCanceled:
 			// Stopped asynchronously. If it was running user code, make
@@ -305,18 +313,122 @@ func (v *VCPU) Run(flush bool, e *Exception) error {
 	}
 }
 
-// ReturnToUser sets the state so the next Run resumes EL0 at pc with x0.
-func (v *VCPU) ReturnToUser(pc, pstate, x0 uint64) error {
-	return v.m.Part.SetRegs(v.Index,
-		[]whp.Reg{whp.Pc, whp.Pstate, whp.X0, whp.ElrEl1, whp.SpsrEl1},
-		[]uint64{pc, pstate, x0, pc, pstate})
+// decode classifies the exception.
+func (v *VCPU) decode(t *Trap) {
+	a := &t.arch
+	ec := arm64.ESRClass(a.esr)
+	t.PC = a.elr
+	t.Info = fmt.Sprintf("ec=%#x esr=%#x elr=%#x far=%#x", ec, a.esr, a.elr, a.far)
+	switch ec {
+	case arm64.ECSVC64:
+		t.Kind = TrapSyscall
+		t.PC = a.elr - 4
+		x := v.ctx
+		t.Nr = x.HvcX(8)
+		for i := range t.Args {
+			t.Args[i] = x.HvcX(i)
+		}
+	case arm64.ECDAbortLower, arm64.ECIAbortLower:
+		fsc := arm64.AbortFSC(a.esr)
+		t.Addr = a.far
+		t.Exec = ec == arm64.ECIAbortLower
+		t.Write = ec == arm64.ECDAbortLower && arm64.AbortWnR(a.esr)
+		// Cache maintenance ops report WnR=1 (CM bit 8); treat as read.
+		if a.esr&(1<<8) != 0 {
+			t.Write = false
+		}
+		switch {
+		case arm64.FSCIsTranslation(fsc), arm64.FSCIsPermission(fsc), arm64.FSCIsAccessFlag(fsc):
+			t.Kind = TrapPageFault
+		case fsc == 0x21:
+			t.Kind = TrapAlignment
+		default:
+			t.Kind = TrapSegv
+		}
+	case arm64.ECBRK64:
+		t.Kind = TrapBreakpoint
+		t.Addr = a.elr
+	case arm64.ECPCAlign, arm64.ECSPAlign:
+		t.Kind = TrapAlignment
+		t.Addr = a.far
+	case arm64.ECFP64:
+		t.Kind = TrapFPE
+		t.Addr = a.elr
+	case arm64.ECSysReg, arm64.ECUnknown, arm64.ECIllegal:
+		t.Kind = TrapIllegal
+		t.Addr = a.elr
+	default:
+		t.Kind = TrapUnknown
+		t.Addr = a.elr
+	}
 }
 
-// ResumeUser resumes EL0 at pc without touching general registers.
-func (v *VCPU) ResumeUser(pc, pstate uint64) error {
+// emulate handles EL0 accesses to ID registers (MRS) that trap.
+func (v *VCPU) emulate(a *archTrap) bool {
+	if arm64.ESRClass(a.esr) != arm64.ECSysReg {
+		return false
+	}
+	iss := a.esr & 0x1FFFFFF
+	if iss&1 == 0 {
+		return false // only reads
+	}
+	rt := int(iss>>5) & 0x1F
+	op0 := (iss >> 20) & 3
+	op2 := (iss >> 17) & 7
+	op1 := (iss >> 14) & 7
+	crn := (iss >> 10) & 0xF
+	crm := (iss >> 1) & 0xF
+	if !(op0 == 3 && op1 == 0 && crn == 0) {
+		return false
+	}
+	var val uint64
+	if crm == 0 && op2 == 0 {
+		val = 0x410FD4F0 // MIDR: generic
+	}
+	if rt != 31 {
+		v.m.Part.SetRegs(v.Index, []whp.Reg{whp.Xn(rt)}, []uint64{val})
+	}
+	return true
+}
+
+// ResumeAt resumes EL0 at pc with pstate.
+func (v *VCPU) ResumeAt(pc, pstate uint64) error {
 	return v.m.Part.SetRegs(v.Index,
 		[]whp.Reg{whp.Pc, whp.Pstate, whp.ElrEl1, whp.SpsrEl1},
 		[]uint64{pc, pstate, pc, pstate})
+}
+
+// ReturnSyscall completes a system call trap with result ret.
+func (v *VCPU) ReturnSyscall(t *Trap, ret uint64) error {
+	a := &t.arch
+	return v.m.Part.SetRegs(v.Index,
+		[]whp.Reg{whp.Pc, whp.Pstate, whp.X0, whp.ElrEl1, whp.SpsrEl1},
+		[]uint64{a.elr, a.spsr, ret, a.elr, a.spsr})
+}
+
+// Resume re-executes the trapping instruction (after a fixed fault).
+func (v *VCPU) Resume(t *Trap) error {
+	return v.ResumeAt(t.arch.elr, t.arch.spsr)
+}
+
+// RestartSyscall makes the next Run execute the system call again with its
+// original arguments (after ReturnSyscall).
+func (v *VCPU) RestartSyscall(t *Trap) error {
+	pc := t.arch.elr - 4
+	return v.m.Part.SetRegs(v.Index,
+		[]whp.Reg{whp.X0, whp.Pc, whp.ElrEl1}, []uint64{t.Args[0], pc, pc})
+}
+
+// SetSyscallRet overrides the result register.
+func (v *VCPU) SetSyscallRet(ret uint64) error {
+	return v.m.Part.SetRegs(v.Index, []whp.Reg{whp.X0}, []uint64{ret})
+}
+
+// DebugState describes where the vCPU is (for diagnostics).
+func (v *VCPU) DebugState() string {
+	vals := make([]uint64, 5)
+	v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Pc, whp.Pstate, whp.ElrEl1, whp.EsrEl1, whp.SpEl0}, vals)
+	return fmt.Sprintf("pc=%#x pstate=%#x elr=%#x esr=%#x sp0=%#x", vals[0], vals[1], vals[2], vals[3], vals[4])
 }
 
 func (v *VCPU) Cancel() error { return v.m.Part.Cancel(v.Index) }

@@ -46,11 +46,6 @@ type Image struct {
 	Interp     string
 }
 
-const (
-	pieBase    = 0x0000_AAAA_AAAA_0000
-	interpBase = 0x0000_FFFF_B7F0_0000
-)
-
 var ErrNotELF = errors.New("exec format error")
 
 type loaded struct {
@@ -64,7 +59,7 @@ func loadOne(as AddressSpace, r io.ReaderAt, bias uint64) (*loaded, error) {
 	if err != nil {
 		return nil, ErrNotELF
 	}
-	if f.Class != elf.ELFCLASS64 || f.Machine != elf.EM_AARCH64 || f.Data != elf.ELFDATA2LSB {
+	if f.Class != elf.ELFCLASS64 || f.Machine != elfMachine || f.Data != elf.ELFDATA2LSB {
 		return nil, ErrNotELF
 	}
 	if f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN {
@@ -196,6 +191,7 @@ type StackOptions struct {
 	HWCap2   uint64
 	ExecFn   string
 	VDSO     uint64
+	Platform string // AT_PLATFORM ("aarch64", "x86_64")
 }
 
 // BuildStack writes argv/envp/auxv below top and returns the initial SP.
@@ -219,7 +215,11 @@ func BuildStack(as AddressSpace, top uint64, img *Image, argv, envp []string, o 
 		execfn = argv[0]
 	}
 	execOff := strOff(execfn)
-	platOff := strOff("aarch64")
+	plat := o.Platform
+	if plat == "" {
+		plat = defaultPlatform
+	}
+	platOff := strOff(plat)
 	randOff := uint64(len(strs))
 	rnd := make([]byte, 16)
 	rand.Read(rnd)

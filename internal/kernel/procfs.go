@@ -148,14 +148,6 @@ func randomUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x\n", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func cpuinfo() string {
-	var sb strings.Builder
-	for i := 0; i < runtime.NumCPU(); i++ {
-		fmt.Fprintf(&sb, "processor\t: %d\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\nCPU implementer\t: 0x51\nCPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x001\nCPU revision\t: 0\n\n", i)
-	}
-	return sb.String()
-}
-
 func (k *Kernel) meminfo() string {
 	mem := k.M.Mem
 	total := mem.Size / 1024

@@ -46,46 +46,44 @@ func TestEL0Syscalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Release()
-	if err := v.SetTTBR0(as.TTBR0()); err != nil {
+	if err := v.SetRoot(as.TTBR0()); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.ResumeUser(base, 0); err != nil {
+	if err := v.ResumeAt(base, 0); err != nil {
 		t.Fatal(err)
 	}
 	var out string
 	flush := true
 	for i := 0; i < 20; i++ {
-		var e vm.Exception
-		if err := v.Run(flush, &e); err != nil {
+		var tr vm.Trap
+		if err := v.Run(flush, &tr); err != nil {
 			t.Fatal(err)
 		}
 		flush = false
-		ec := arm64.ESRClass(e.ESR)
-		t.Logf("vector=%d ec=%#x esr=%#x elr=%#x far=%#x x8=%d", e.Vector, ec, e.ESR, e.ELR, e.FAR, e.X[8])
-		switch ec {
-		case arm64.ECSVC64:
-			switch e.X[8] {
+		t.Logf("kind=%d nr=%d %s", tr.Kind, tr.Nr, tr.Info)
+		switch tr.Kind {
+		case vm.TrapSyscall:
+			switch tr.Nr {
 			case 64:
-				b := make([]byte, e.X[2])
-				if err := as.CopyIn(e.X[1], b); err != nil {
+				b := make([]byte, tr.Args[2])
+				if err := as.CopyIn(tr.Args[1], b); err != nil {
 					t.Fatal(err)
 				}
 				out += string(b)
-				v.ReturnToUser(e.ELR, e.SPSR, uint64(len(b)))
+				v.ReturnSyscall(&tr, uint64(len(b)))
 			case 93:
-				if e.X[0] != 42 || out != msg {
-					t.Fatalf("exit %d out %q", e.X[0], out)
+				if tr.Args[0] != 42 || out != msg {
+					t.Fatalf("exit %d out %q", tr.Args[0], out)
 				}
 				return
 			}
-		case arm64.ECIAbortLower, arm64.ECDAbortLower:
-			r := as.HandleFault(e.FAR, arm64.AbortWnR(e.ESR), ec == arm64.ECIAbortLower)
-			if r != mm.FaultHandled {
+		case vm.TrapPageFault:
+			if r := as.HandleFault(tr.Addr, tr.Write, tr.Exec); r != mm.FaultHandled {
 				t.Fatalf("fault %v", r)
 			}
-			v.ResumeUser(e.ELR, e.SPSR)
+			v.Resume(&tr)
 		default:
-			t.Fatalf("unexpected exception")
+			t.Fatalf("unexpected trap")
 		}
 	}
 	t.Fatal("too many exits")

@@ -12,17 +12,17 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/arm64"
+	"github.com/shibukawa/tct/internal/pt"
 )
 
 const (
-	PageSize = arm64.PageSize
-	pageMask = arm64.PageMask
+	PageSize = pt.PageSize
+	pageMask = pt.PageMask
 
-	UserTop   = 0x0001_0000_0000_0000 // 48-bit
-	StackTop  = 0x0000_FFFF_FFFF_0000
+	UserTop   = pt.UserTop
+	StackTop  = pt.StackTop
 	StackSize = 8 << 20
-	MmapTop   = 0x0000_FFFF_F000_0000
+	MmapTop   = pt.MmapTop
 	MmapMin   = 0x0000_0000_1000_0000
 )
 
@@ -53,7 +53,7 @@ var (
 
 // Phys is guest physical memory.
 type Phys interface {
-	arm64.Memory
+	pt.Memory
 	Page(pa uint64) []byte
 	Ref(pa uint64)
 	RefCount(pa uint64) uint32
@@ -175,7 +175,7 @@ func (v *VMA) private() bool { return v.Shared == nil }
 type AddressSpace struct {
 	mu     sync.Mutex
 	phys   Phys
-	tables *arm64.Tables
+	tables *pt.Tables
 	vmas   []*VMA // sorted, non overlapping
 	ASID   uint16
 
@@ -188,7 +188,7 @@ type AddressSpace struct {
 }
 
 func New(phys Phys, asid uint16) (*AddressSpace, error) {
-	t, err := arm64.New(phys, false)
+	t, err := pt.New(phys, false)
 	if err != nil {
 		return nil, err
 	}
@@ -197,22 +197,22 @@ func New(phys Phys, asid uint16) (*AddressSpace, error) {
 
 // TTBR0 returns the TTBR0_EL1 value for this address space.
 func (as *AddressSpace) TTBR0() uint64 {
-	return as.tables.Root | uint64(as.ASID)<<48
+	return pt.RootValue(as.tables.Root, as.ASID)
 }
 
 func pageDown(v uint64) uint64 { return v &^ pageMask }
 func pageUp(v uint64) uint64   { return (v + pageMask) &^ pageMask }
 
-func toArmProt(prot int) arm64.Prot {
-	var p arm64.Prot
+func toArmProt(prot int) pt.Prot {
+	var p pt.Prot
 	if prot&PROT_READ != 0 {
-		p |= arm64.ProtRead
+		p |= pt.ProtRead
 	}
 	if prot&PROT_WRITE != 0 {
-		p |= arm64.ProtWrite | arm64.ProtRead
+		p |= pt.ProtWrite | pt.ProtRead
 	}
 	if prot&PROT_EXEC != 0 {
-		p |= arm64.ProtExec | arm64.ProtRead
+		p |= pt.ProtExec | pt.ProtRead
 	}
 	return p
 }
@@ -342,7 +342,7 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 	removed := false
 	as.tables.Range(start, end, func(va, d uint64) {
 		as.tables.Unmap(va)
-		as.deferFree(arm64.OA(d))
+		as.deferFree(pt.OA(d))
 		removed = true
 	})
 	if removed {
@@ -453,11 +453,11 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 	as.tables.Range(addr, end, func(va, d uint64) {
 		v := as.find(va)
 		p := ap
-		if v.private() && as.phys.RefCount(arm64.OA(d)) > 1 {
-			p &^= arm64.ProtWrite // keep COW
+		if v.private() && as.phys.RefCount(pt.OA(d)) > 1 {
+			p &^= pt.ProtWrite // keep COW
 		}
-		sw := d & (arm64.SwCOW | arm64.SwShared)
-		as.tables.Set(va, arm64.PTE(arm64.OA(d), p)|sw)
+		sw := d & (pt.SwCOW | pt.SwShared)
+		as.tables.Set(va, pt.PTE(pt.OA(d), p)|sw)
 	})
 	as.TLBGen.Add(1)
 	return nil
@@ -535,7 +535,7 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 	}
 	d := as.tables.Lookup(page)
 	prot := toArmProt(v.Prot)
-	if !arm64.Present(d) {
+	if !pt.Present(d) {
 		var pa uint64
 		var err error
 		var sw uint64
@@ -545,7 +545,7 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 				return FaultOOM
 			}
 			as.phys.Ref(pa)
-			sw = arm64.SwShared
+			sw = pt.SwShared
 		} else {
 			pa, err = as.phys.AllocPage()
 			if err != nil {
@@ -558,9 +558,9 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 		as.tables.Map(page, pa, prot, sw)
 		return FaultHandled
 	}
-	if write && !arm64.Writable(d) && v.Prot&PROT_WRITE != 0 {
-		old := arm64.OA(d)
-		if d&arm64.SwShared == 0 && as.phys.RefCount(old) > 1 {
+	if write && !pt.Writable(d) && v.Prot&PROT_WRITE != 0 {
+		old := pt.OA(d)
+		if d&pt.SwShared == 0 && as.phys.RefCount(old) > 1 {
 			pa, err := as.phys.AllocPage()
 			if err != nil {
 				return FaultOOM
@@ -569,7 +569,7 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 			as.deferFree(old)
 			as.tables.Map(page, pa, prot, 0)
 		} else {
-			as.tables.Set(page, arm64.PTE(old, prot)|d&arm64.SwShared)
+			as.tables.Set(page, pt.PTE(old, prot)|d&pt.SwShared)
 		}
 		as.TLBGen.Add(1)
 		return FaultHandled
@@ -585,8 +585,8 @@ func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
 	page := pageDown(va)
 	for tries := 0; tries < 3; tries++ {
 		d := as.tables.Lookup(page)
-		if arm64.Present(d) && d&1 != 0 && (!write || arm64.Writable(d)) {
-			return as.phys.Page(arm64.OA(d))[va-page:], nil
+		if pt.Present(d) && pt.Valid(d) && (!write || pt.Writable(d)) {
+			return as.phys.Page(pt.OA(d))[va-page:], nil
 		}
 		v := as.find(page)
 		if v == nil {
@@ -601,7 +601,7 @@ func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
 				return nil, ErrFault
 			}
 			d = as.tables.Lookup(page)
-			old := arm64.OA(d)
+			old := pt.OA(d)
 			if as.phys.RefCount(old) > 1 {
 				pa, err := as.phys.AllocPage()
 				if err != nil {
@@ -609,7 +609,7 @@ func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
 				}
 				copy(as.phys.Page(pa), as.phys.Page(old))
 				as.deferFree(old)
-				as.tables.Set(page, arm64.PTE(pa, toArmProt(v.Prot)))
+				as.tables.Set(page, pt.PTE(pa, toArmProt(v.Prot)))
 				as.TLBGen.Add(1)
 				return as.phys.Page(pa)[va-page:], nil
 			}
@@ -693,10 +693,10 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 		if ferr != nil {
 			return
 		}
-		pa := arm64.OA(d)
+		pa := pt.OA(d)
 		as.phys.Ref(pa)
-		if d&arm64.SwShared == 0 && arm64.Writable(d) {
-			d = arm64.MakeReadOnly(d) | arm64.SwCOW
+		if d&pt.SwShared == 0 && pt.Writable(d) {
+			d = pt.MakeReadOnly(d) | pt.SwCOW
 			as.tables.Set(va, d)
 		}
 		ferr = child.tables.Set(va, d)
@@ -767,7 +767,7 @@ func (as *AddressSpace) PhysAddr(va uint64) uint64 {
 		return 0
 	}
 	d := as.tables.Lookup(va)
-	return arm64.OA(d) | va&pageMask
+	return pt.OA(d) | va&pageMask
 }
 
 // DiscardPages drops the pages in a range (MADV_DONTNEED); they are
@@ -779,7 +779,7 @@ func (as *AddressSpace) DiscardPages(addr, length uint64) {
 	removed := false
 	as.tables.Range(pageDown(addr), end, func(va, d uint64) {
 		as.tables.Unmap(va)
-		as.deferFree(arm64.OA(d))
+		as.deferFree(pt.OA(d))
 		removed = true
 	})
 	if removed {
@@ -853,7 +853,7 @@ func (as *AddressSpace) PageStats(start, end uint64) (rss, shared int) {
 	defer as.mu.Unlock()
 	as.tables.Range(start, end, func(va, d uint64) {
 		rss++
-		if as.phys.RefCount(arm64.OA(d)) > 1 {
+		if as.phys.RefCount(pt.OA(d)) > 1 {
 			shared++
 		}
 	})

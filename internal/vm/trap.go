@@ -1,0 +1,41 @@
+package vm
+
+import "errors"
+
+// TrapKind classifies why a guest thread stopped.
+type TrapKind int
+
+const (
+	TrapSyscall    TrapKind = iota // Linux system call
+	TrapPageFault                  // access to Addr (Write/Exec) that may be fixable
+	TrapSegv                       // access that can never succeed (SIGSEGV, SEGV_MAPERR)
+	TrapAlignment                  // SIGBUS
+	TrapIllegal                    // SIGILL
+	TrapBreakpoint                 // SIGTRAP
+	TrapFPE                        // SIGFPE
+	TrapUnknown                    // anything else (treated as SIGILL)
+)
+
+// Trap describes one stop of a guest thread in architecture-neutral terms.
+type Trap struct {
+	Kind  TrapKind
+	Nr    uint64    // system call number
+	Args  [6]uint64 // system call arguments
+	PC    uint64    // user PC of the trapping instruction
+	Addr  uint64    // fault address
+	Write bool
+	Exec  bool
+	Info  string // architecture-specific description for tracing
+
+	arch archTrap
+}
+
+// ErrCanceled is returned when the run was canceled (signal delivery etc).
+var ErrCanceled = errors.New("vcpu canceled")
+
+type Config struct {
+	RAM  uint64 // bytes
+	VCPU uint32
+}
+
+const RAMBase = 0x4000_0000

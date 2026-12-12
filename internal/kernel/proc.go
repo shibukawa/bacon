@@ -15,31 +15,7 @@ import (
 	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/whp"
 )
-
-// HWCAP bits advertised to the guest (conservative baseline ARMv8.2).
-const (
-	hwcapFP       = 1 << 0
-	hwcapASIMD    = 1 << 1
-	hwcapEVTSTRM  = 1 << 2
-	hwcapAES      = 1 << 3
-	hwcapPMULL    = 1 << 4
-	hwcapSHA1     = 1 << 5
-	hwcapSHA2     = 1 << 6
-	hwcapCRC32    = 1 << 7
-	hwcapATOMICS  = 1 << 8
-	hwcapFPHP     = 1 << 9
-	hwcapASIMDHP  = 1 << 10
-	hwcapCPUID    = 1 << 11
-	hwcapASIMDRDM = 1 << 12
-	hwcapLRCPC    = 1 << 15
-	hwcapDCPOP    = 1 << 16
-	hwcapASIMDDP  = 1 << 20
-)
-
-const defaultHWCap = hwcapFP | hwcapASIMD | hwcapAES | hwcapPMULL | hwcapSHA1 | hwcapSHA2 |
-	hwcapCRC32 | hwcapATOMICS | hwcapFPHP | hwcapASIMDHP | hwcapASIMDRDM | hwcapLRCPC | hwcapDCPOP | hwcapASIMDDP
 
 type inodeReader struct{ d vfs.Data }
 
@@ -167,7 +143,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		return fail(ENOMEM)
 	}
 	sp, err := loader.BuildStack(as, top, img, argv, envp, loader.StackOptions{
-		UID: p.Creds.UID, GID: p.Creds.GID, HWCap: defaultHWCap, ExecFn: execPath,
+		UID: p.Creds.UID, GID: p.Creds.GID, HWCap: defaultHWCap, Platform: elfPlatform, ExecFn: execPath,
 	})
 	if err != nil {
 		return fail(E2BIG)
@@ -229,14 +205,13 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		close(p.vforkDone)
 		p.vforkDone = nil
 	}
-	r := vm.Regs{SP: sp, PC: img.Entry}
+	r := vm.NewUserRegs(img.Entry, sp)
 	if t.vcpu == nil {
 		t.start = r
 	} else {
 		if err := t.vcpu.SetRegs(&r); err != nil {
 			return EIO
 		}
-		t.exc.ELR, t.exc.SPSR = r.PC, 0
 		t.regsSet = true
 	}
 	return nil
@@ -376,12 +351,12 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	if err := t.vcpu.GetRegs(&regs); err != nil {
 		return errno(EIO)
 	}
-	regs.X[0] = 0
+	regs.SetRet(0)
 	if a.stack != 0 {
-		regs.SP = a.stack
+		regs.SetSp(a.stack)
 	}
 	if a.flags&CLONE_SETTLS != 0 {
-		regs.TPIDR = a.tls
+		regs.SetTLS(a.tls)
 	}
 	tid := k.allocID()
 	nt := &Thread{TID: tid, wake: make(chan struct{}, 1), start: regs}
@@ -668,5 +643,3 @@ func cstring(b []byte) string {
 	}
 	return string(b)
 }
-
-var _ = whp.X0

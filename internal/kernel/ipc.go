@@ -12,15 +12,6 @@ import (
 )
 
 const (
-	SYS_SEMGET     = 190
-	SYS_SEMCTL     = 191
-	SYS_SEMTIMEDOP = 192
-	SYS_SEMOP      = 193
-	SYS_SHMGET     = 194
-	SYS_SHMCTL     = 195
-	SYS_SHMAT      = 196
-	SYS_SHMDT      = 197
-
 	IPC_PRIVATE = 0
 	IPC_CREAT   = 0o1000
 	IPC_EXCL    = 0o2000

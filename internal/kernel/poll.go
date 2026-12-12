@@ -375,13 +375,13 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 	var events uint32
 	var data uint64
 	if op != EPOLL_CTL_DEL {
-		var b [16]byte
+		var b [epollEventSize]byte
 		if err := t.P.MM.CopyIn(evAddr, b[:]); err != nil {
 			f.DecRef()
 			return errno(EFAULT)
 		}
 		events = binary.LittleEndian.Uint32(b[0:])
-		data = binary.LittleEndian.Uint64(b[8:])
+		data = binary.LittleEndian.Uint64(b[epollDataOff:])
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -504,10 +504,10 @@ func (t *Thread) sysEpollWait(epfd int, evAddr uint64, maxev int, timeoutMs int,
 			return errno(EINTR)
 		}
 	}
-	b := make([]byte, 16*len(evs))
+	b := make([]byte, epollEventSize*len(evs))
 	for i, ev := range evs {
-		binary.LittleEndian.PutUint32(b[16*i:], ev.events)
-		binary.LittleEndian.PutUint64(b[16*i+8:], ev.data)
+		binary.LittleEndian.PutUint32(b[epollEventSize*i:], ev.events)
+		binary.LittleEndian.PutUint64(b[epollEventSize*i+epollDataOff:], ev.data)
 	}
 	if err := t.P.MM.CopyOut(evAddr, b); err != nil {
 		return errno(EFAULT)

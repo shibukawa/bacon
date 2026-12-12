@@ -10,7 +10,6 @@ import (
 	"github.com/shibukawa/tct/internal/arm64"
 	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/whp"
 )
 
 func TestSecondVP(t *testing.T) {
@@ -34,12 +33,10 @@ func TestSecondVP(t *testing.T) {
 			return
 		}
 		defer v.Release()
-		var act [1]uint64
-		err = v.Get([]whp.Reg{whp.InternalActivityState}, act[:])
-		t.Logf("vp %d activity=%#x err=%v", v.Index, act[0], err)
-		v.SetTTBR0(as.TTBR0())
-		v.ResumeUser(base, 0)
-		var e vm.Exception
+		t.Logf("vp %d: %s", v.Index, v.DebugState())
+		v.SetRoot(as.TTBR0())
+		v.ResumeAt(base, 0)
+		var e vm.Trap
 		err = v.Run(true, &e)
 		if err != nil {
 			done <- err.Error()

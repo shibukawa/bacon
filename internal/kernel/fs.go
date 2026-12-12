@@ -591,28 +591,6 @@ func (t *Thread) sysLseek(fd int, off int64, whence int) uint64 {
 	return uint64(n)
 }
 
-func encodeStat(s Stat) []byte {
-	b := make([]byte, 128)
-	le := binary.LittleEndian
-	le.PutUint64(b[0:], s.Dev)
-	le.PutUint64(b[8:], s.Ino)
-	le.PutUint32(b[16:], s.Mode)
-	le.PutUint32(b[20:], s.Nlink)
-	le.PutUint32(b[24:], s.UID)
-	le.PutUint32(b[28:], s.GID)
-	le.PutUint64(b[32:], s.Rdev)
-	le.PutUint64(b[48:], uint64(s.Size))
-	le.PutUint32(b[56:], uint32(s.Blksize))
-	le.PutUint64(b[64:], uint64(s.Blocks))
-	le.PutUint64(b[72:], uint64(s.Atime/1e9))
-	le.PutUint64(b[80:], uint64(s.Atime%1e9))
-	le.PutUint64(b[88:], uint64(s.Mtime/1e9))
-	le.PutUint64(b[96:], uint64(s.Mtime%1e9))
-	le.PutUint64(b[104:], uint64(s.Ctime/1e9))
-	le.PutUint64(b[112:], uint64(s.Ctime%1e9))
-	return b
-}
-
 func (t *Thread) statAt(dirfd int, p string, flags int) (Stat, error) {
 	if p == "" && flags&AT_EMPTY_PATH != 0 && dirfd != AT_FDCWD {
 		f, err := t.getFile(dirfd)
@@ -1724,7 +1702,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_GETXATTR, SYS_LGETXATTR, SYS_FGETXATTR, SYS_SETXATTR, SYS_LSETXATTR, SYS_FSETXATTR,
 		SYS_LISTXATTR, SYS_LLISTXATTR, SYS_FLISTXATTR:
 		return t.sysXattr(nr, a0, a1, a2, a3), true
-	case 14, 15, 16: // removexattr
+	case SYS_REMOVEXATTR, SYS_LREMOVEXATTR, SYS_FREMOVEXATTR:
 		return 0, true
 	case SYS_PPOLL:
 		return t.sysPpoll(a0, a1, a2, a3), true

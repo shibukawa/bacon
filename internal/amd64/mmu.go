@@ -1,0 +1,244 @@
+// Package amd64 builds x86-64 4-level page tables (4KB pages, 48-bit VA)
+// inside guest physical memory owned by the host. Its API mirrors package
+// arm64 so the address space code can use either through package pt.
+package amd64
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+)
+
+const (
+	PageSize  = 4096
+	PageShift = 12
+	PageMask  = PageSize - 1
+)
+
+// Entry bits.
+const (
+	bitP  = 1 << 0
+	bitRW = 1 << 1
+	bitUS = 1 << 2
+	bitA  = 1 << 5
+	bitD  = 1 << 6
+	bitNX = 1 << 63
+	// Software-available bits [11:9] and [62:52].
+	SwCOW    = 1 << 9  // page is copy-on-write
+	SwShared = 1 << 10 // page backs a MAP_SHARED object
+	swAlloc  = 1 << 11 // entry holds a page (set even for PROT_NONE, where P=0)
+
+	addrMask = 0x000F_FFFF_FFFF_F000
+	// Non-leaf entries grant everything; leaves decide.
+	tableBits = bitP | bitRW | bitUS | bitA
+)
+
+// Prot is a protection set.
+type Prot uint8
+
+const (
+	ProtRead Prot = 1 << iota
+	ProtWrite
+	ProtExec
+	ProtKernel // supervisor only
+)
+
+// Recommended control register values for a 64-bit user-only guest.
+const (
+	CR0 = 1<<0 | 1<<1 | 1<<4 | 1<<5 | 1<<16 | 1<<31 // PE MP ET NE WP PG
+	CR4 = 1<<5 | 1<<9 | 1<<10                       // PAE OSFXSR OSXMMEXCPT
+	// EFER: LME | LMA | NXE. SCE is deliberately clear so that the
+	// SYSCALL instruction raises #UD, which the host intercepts.
+	EFER = 1<<8 | 1<<10 | 1<<11
+)
+
+// Memory is guest physical memory as seen by the host.
+type Memory interface {
+	Bytes(pa uint64, n int) []byte
+	AllocPage() (uint64, error)
+	FreePage(pa uint64)
+}
+
+// Tables is one PML4 hierarchy.
+type Tables struct {
+	mem  Memory
+	Root uint64 // PA of the PML4
+}
+
+// New allocates an empty hierarchy. high is accepted for API parity with
+// arm64 (x86-64 uses a single root for both halves).
+func New(mem Memory, high bool) (*Tables, error) {
+	root, err := mem.AllocPage()
+	if err != nil {
+		return nil, err
+	}
+	return &Tables{mem: mem, Root: root}, nil
+}
+
+func (t *Tables) entry(table uint64, idx uint64) []byte {
+	return t.mem.Bytes(table+idx*8, 8)
+}
+
+func get(b []byte) uint64    { return binary.LittleEndian.Uint64(b) }
+func put(b []byte, v uint64) { binary.LittleEndian.PutUint64(b, v) }
+
+func index(va uint64, level int) uint64 {
+	return (va >> (39 - 9*uint(level))) & 0x1FF
+}
+
+func (t *Tables) walk(va uint64, alloc bool) ([]byte, error) {
+	table := t.Root
+	for level := 0; level < 3; level++ {
+		e := t.entry(table, index(va, level))
+		d := get(e)
+		if d&bitP == 0 {
+			if !alloc {
+				return nil, nil
+			}
+			pa, err := t.mem.AllocPage()
+			if err != nil {
+				return nil, err
+			}
+			d = pa | tableBits
+			put(e, d)
+		}
+		table = d & addrMask
+	}
+	return t.entry(table, index(va, 3)), nil
+}
+
+// PTE builds a leaf entry.
+func PTE(pa uint64, prot Prot) uint64 {
+	d := pa&addrMask | swAlloc | bitA | bitD
+	if prot&(ProtRead|ProtWrite|ProtExec) != 0 || prot&ProtKernel != 0 {
+		d |= bitP
+	}
+	if prot&ProtKernel == 0 {
+		d |= bitUS
+	}
+	if prot&ProtWrite != 0 {
+		d |= bitRW
+	}
+	if prot&ProtExec == 0 {
+		d |= bitNX
+	}
+	return d
+}
+
+// Map installs a page mapping va -> pa.
+func (t *Tables) Map(va, pa uint64, prot Prot, sw uint64) error {
+	if va&PageMask != 0 || pa&PageMask != 0 {
+		return fmt.Errorf("amd64: unaligned map %#x -> %#x", va, pa)
+	}
+	e, err := t.walk(va, true)
+	if err != nil {
+		return err
+	}
+	put(e, PTE(pa, prot)|sw)
+	return nil
+}
+
+// Lookup returns the raw leaf entry for va (0 if no table path).
+func (t *Tables) Lookup(va uint64) uint64 {
+	e, _ := t.walk(va&^PageMask, false)
+	if e == nil {
+		return 0
+	}
+	return get(e)
+}
+
+// Set overwrites the raw leaf entry for va.
+func (t *Tables) Set(va uint64, d uint64) error {
+	e, err := t.walk(va&^PageMask, true)
+	if err != nil {
+		return err
+	}
+	put(e, d)
+	return nil
+}
+
+// Unmap clears the entry for va and returns the previous one.
+func (t *Tables) Unmap(va uint64) uint64 {
+	e, _ := t.walk(va&^PageMask, false)
+	if e == nil {
+		return 0
+	}
+	d := get(e)
+	put(e, 0)
+	return d
+}
+
+// OA returns the physical address of an entry.
+func OA(d uint64) uint64 { return d & addrMask }
+
+// Present reports whether the entry holds a page (accessible or PROT_NONE).
+func Present(d uint64) bool { return d&swAlloc != 0 }
+
+// Valid reports whether user code can access the page at all.
+func Valid(d uint64) bool { return d&bitP != 0 }
+
+// Writable reports whether user code may write via the entry.
+func Writable(d uint64) bool { return d&bitP != 0 && d&bitRW != 0 }
+
+// Readable reports whether user code may read via the entry.
+func Readable(d uint64) bool { return d&bitP != 0 && d&bitUS != 0 }
+
+func MakeWritable(d uint64) uint64 { return d | bitRW }
+func MakeReadOnly(d uint64) uint64 { return d &^ bitRW }
+
+// RootValue is what goes into CR3 for this hierarchy. PCIDs are not used.
+func RootValue(root uint64, asid uint16) uint64 { return root }
+
+var ErrFault = errors.New("amd64: fault")
+
+func (t *Tables) Translate(va uint64, write bool) (uint64, error) {
+	d := t.Lookup(va)
+	if d&bitP == 0 || write && d&bitRW == 0 {
+		return 0, ErrFault
+	}
+	return OA(d) | va&PageMask, nil
+}
+
+// Range calls fn for every present leaf entry in [start, end).
+func (t *Tables) Range(start, end uint64, fn func(va uint64, d uint64)) {
+	t.rangeLevel(t.Root, 0, 0, start, end, fn)
+}
+
+func (t *Tables) rangeLevel(table uint64, level int, base, start, end uint64, fn func(uint64, uint64)) {
+	span := uint64(1) << (39 - 9*uint(level))
+	for i := uint64(0); i < 512; i++ {
+		va := base + i*span
+		if va+span <= start || va >= end {
+			continue
+		}
+		d := get(t.entry(table, i))
+		if level == 3 {
+			if Present(d) {
+				fn(va, d)
+			}
+			continue
+		}
+		if d&bitP == 0 {
+			continue
+		}
+		t.rangeLevel(d&addrMask, level+1, va, start, end, fn)
+	}
+}
+
+// Free releases the table pages (not the mapped pages).
+func (t *Tables) Free() {
+	t.freeLevel(t.Root, 0)
+	t.Root = 0
+}
+
+func (t *Tables) freeLevel(table uint64, level int) {
+	if level < 3 {
+		for i := uint64(0); i < 512; i++ {
+			d := get(t.entry(table, i))
+			if d&bitP != 0 {
+				t.freeLevel(d&addrMask, level+1)
+			}
+		}
+	}
+	t.mem.FreePage(table)
+}

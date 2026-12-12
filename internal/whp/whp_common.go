@@ -1,0 +1,149 @@
+//go:build windows
+
+// Package whp binds the Windows Hypervisor Platform API (WinHvPlatform.dll).
+// Architecture-specific definitions follow WinHvPlatformDefs.h and live in
+// whp_arm64.go and whp_amd64.go.
+package whp
+
+import (
+	"fmt"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	dll       = syscall.NewLazyDLL("WinHvPlatform.dll")
+	pGetCap   = dll.NewProc("WHvGetCapability")
+	pCreate   = dll.NewProc("WHvCreatePartition")
+	pSetProp  = dll.NewProc("WHvSetPartitionProperty")
+	pSetup    = dll.NewProc("WHvSetupPartition")
+	pDelete   = dll.NewProc("WHvDeletePartition")
+	pCreateVp = dll.NewProc("WHvCreateVirtualProcessor")
+	pDeleteVp = dll.NewProc("WHvDeleteVirtualProcessor")
+	pSetRegs  = dll.NewProc("WHvSetVirtualProcessorRegisters")
+	pGetRegs  = dll.NewProc("WHvGetVirtualProcessorRegisters")
+	pMap      = dll.NewProc("WHvMapGpaRange")
+	pUnmap    = dll.NewProc("WHvUnmapGpaRange")
+	pRun      = dll.NewProc("WHvRunVirtualProcessor")
+	pCancel   = dll.NewProc("WHvCancelRunVirtualProcessor")
+)
+
+// Error is a failing HRESULT.
+type Error struct {
+	Op string
+	HR uint32
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("%s: HRESULT %#08x", e.Op, e.HR) }
+
+func check(op string, r uintptr) error {
+	if uint32(r) != 0 {
+		return &Error{op, uint32(r)}
+	}
+	return nil
+}
+
+// Reg is a WHV_REGISTER_NAME.
+type Reg uint32
+
+// AnyVP is used for partition-wide registers.
+const AnyVP = 0xFFFFFFFF
+
+// Map flags.
+const (
+	MapRead    = 1
+	MapWrite   = 2
+	MapExecute = 4
+)
+
+type Partition struct {
+	h   uintptr
+	nvp uint32
+}
+
+func GetCapability(code uint32, out []byte) error {
+	var written uint32
+	r, _, _ := pGetCap.Call(uintptr(code), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)), uintptr(unsafe.Pointer(&written)))
+	return check("WHvGetCapability", r)
+}
+
+func Present() bool {
+	var b [8]byte
+	if err := GetCapability(CapHypervisorPresent, b[:]); err != nil {
+		return false
+	}
+	return b[0] != 0
+}
+
+func (p *Partition) setProp(code uint32, b []byte) error {
+	r, _, _ := pSetProp.Call(p.h, uintptr(code), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+	return check(fmt.Sprintf("WHvSetPartitionProperty(%#x)", code), r)
+}
+
+func (p *Partition) Close() {
+	if p.h != 0 {
+		pDelete.Call(p.h)
+		p.h = 0
+	}
+}
+
+func (p *Partition) MapGpa(host uintptr, gpa, size uint64, flags uint32) error {
+	r, _, _ := pMap.Call(p.h, host, uintptr(gpa), uintptr(size), uintptr(flags))
+	return check("WHvMapGpaRange", r)
+}
+
+func (p *Partition) UnmapGpa(gpa, size uint64) error {
+	r, _, _ := pUnmap.Call(p.h, uintptr(gpa), uintptr(size))
+	return check("WHvUnmapGpaRange", r)
+}
+
+func (p *Partition) DeleteVP(index uint32) error {
+	r, _, _ := pDeleteVp.Call(p.h, uintptr(index))
+	return check("WHvDeleteVirtualProcessor", r)
+}
+
+// SetRegs sets 64-bit registers.
+func (p *Partition) SetRegs(vp uint32, names []Reg, vals []uint64) error {
+	buf := make([]uint64, 2*len(vals))
+	for i, v := range vals {
+		buf[2*i] = v
+	}
+	r, _, _ := pSetRegs.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&names[0])), uintptr(len(names)), uintptr(unsafe.Pointer(&buf[0])))
+	return check("WHvSetVirtualProcessorRegisters", r)
+}
+
+// GetRegs reads 64-bit registers into vals.
+func (p *Partition) GetRegs(vp uint32, names []Reg, vals []uint64) error {
+	buf := make([]uint64, 2*len(names))
+	r, _, _ := pGetRegs.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&names[0])), uintptr(len(names)), uintptr(unsafe.Pointer(&buf[0])))
+	if err := check("WHvGetVirtualProcessorRegisters", r); err != nil {
+		return err
+	}
+	for i := range names {
+		vals[i] = buf[2*i]
+	}
+	return nil
+}
+
+// SetRegs128 / GetRegs128 handle Q registers (lo, hi pairs).
+func (p *Partition) SetRegs128(vp uint32, names []Reg, vals [][2]uint64) error {
+	r, _, _ := pSetRegs.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&names[0])), uintptr(len(names)), uintptr(unsafe.Pointer(&vals[0])))
+	return check("WHvSetVirtualProcessorRegisters", r)
+}
+
+func (p *Partition) GetRegs128(vp uint32, names []Reg, vals [][2]uint64) error {
+	r, _, _ := pGetRegs.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&names[0])), uintptr(len(names)), uintptr(unsafe.Pointer(&vals[0])))
+	return check("WHvGetVirtualProcessorRegisters", r)
+}
+
+// Run runs the VP until the next exit. Call from a locked OS thread.
+func (p *Partition) Run(vp uint32, ctx *ExitContext) error {
+	r, _, _ := pRun.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&ctx[0])), unsafe.Sizeof(*ctx))
+	return check("WHvRunVirtualProcessor", r)
+}
+
+// Cancel forces a running VP to exit with ExitCanceled.
+func (p *Partition) Cancel(vp uint32) error {
+	r, _, _ := pCancel.Call(p.h, uintptr(vp), 0)
+	return check("WHvCancelRunVirtualProcessor", r)
+}
