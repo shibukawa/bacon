@@ -180,6 +180,7 @@ type Process struct {
 	cpuNs         atomic.Int64
 	Done          chan struct{} // closed when the process exits
 	shmAtt        map[uint64]*shmSeg
+	timers        *timerTable
 	mmShared      bool // vfork child borrowing the parent's address space
 	exitSignal    int
 }
@@ -611,6 +612,7 @@ func (p *Process) exit() {
 	k := p.k
 	p.FDs.Release()
 	p.detachAllShm()
+	p.stopTimers()
 	if !p.mmShared {
 		p.MM.Release()
 		k.freeASID(p.MM.ASID)

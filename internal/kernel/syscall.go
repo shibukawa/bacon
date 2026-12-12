@@ -430,6 +430,9 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_RESTART_SYSCALL:
 		return errno(EINTR)
 	}
+	if r, ok := t.timerSyscall(nr, a0, a1, a2, a3); ok {
+		return r
+	}
 	if r, ok := t.ipcSyscall(nr, a0, a1, a2, a3); ok {
 		return r
 	}

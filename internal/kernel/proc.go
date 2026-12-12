@@ -200,6 +200,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		p.k.freeASID(old.ASID)
 	}
 	p.FDs.Exec()
+	p.stopTimers()
 	if !sharedOld {
 		p.detachAllShm()
 	}
