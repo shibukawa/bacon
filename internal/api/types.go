@@ -2,6 +2,8 @@
 
 package api
 
+import "github.com/shibukawa/tct/internal/image"
+
 type ContainerConfig struct {
 	Hostname     string              `json:"Hostname"`
 	Domainname   string              `json:"Domainname"`
@@ -22,7 +24,7 @@ type ContainerConfig struct {
 	Labels       map[string]string   `json:"Labels"`
 	StopSignal   string              `json:"StopSignal,omitempty"`
 	StopTimeout  *int                `json:"StopTimeout,omitempty"`
-	Healthcheck  any                 `json:"Healthcheck,omitempty"`
+	Healthcheck  *image.HealthConfig `json:"Healthcheck,omitempty"`
 }
 
 type PortBinding struct {

@@ -290,6 +290,9 @@ func (p *Process) Resize(rows, cols uint16) {
 	p.s.conn.send(message{Op: opResize, ID: p.id, Rows: rows, Cols: cols})
 }
 
+// KillGroup ends a process started by Exec and the rest of its process group.
+func (p *Process) KillGroup() { p.s.conn.send(message{Op: opKillGroup, ID: p.id}) }
+
 // Signal sends a signal to the main process.
 func (s *Shim) Signal(sig int) { s.conn.send(message{Op: opSignal, Signal: sig}) }
 

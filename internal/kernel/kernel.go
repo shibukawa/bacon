@@ -961,6 +961,37 @@ func (k *Kernel) Kill() {
 	}
 }
 
+// KillGroup kills every process in p's process group and waits for them to
+// end. p must come from Spawn, which makes it a group leader.
+func (k *Kernel) KillGroup(p *Process) {
+	for {
+		var live []*Process
+		k.mu.Lock()
+		for _, q := range k.procs {
+			if q == p || q.PGID == p.PID {
+				live = append(live, q)
+			}
+		}
+		k.mu.Unlock()
+		n := 0
+		for _, q := range live {
+			select {
+			case <-q.Done: // zombie
+				continue
+			default:
+			}
+			n++
+			q.exitGroup(SIGKILL, true)
+		}
+		if n == 0 {
+			<-p.Done
+			return
+		}
+		// Look again: a member may just have been forking.
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // Processes returns a snapshot for docker top/ps.
 func (k *Kernel) Processes() []ProcInfo {
 	k.mu.Lock()

@@ -647,6 +647,9 @@ func (c *Container) defaultUser() string {
 }
 
 func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
+	if len(e.Argv) == 0 {
+		return nil, nil, fmt.Errorf("no command specified")
+	}
 	uid, gid, home, err := c.resolveUser(e.User)
 	if err != nil {
 		return nil, nil, err
