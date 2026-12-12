@@ -81,6 +81,7 @@ type NetConfig struct {
 	Isolated  bool              // no traffic leaves the container (--network=none)
 	mu        sync.Mutex
 	listeners map[uint16][]*socket // TCP listeners by port
+	bound     map[uint16]string    // published port -> host address listened on
 	udp       map[uint16]*socket   // bound UDP sockets
 	unixAbs   map[string]*socket   // abstract unix namespace
 	nextPort  uint16
@@ -381,6 +382,9 @@ func (s *socket) Release() {
 	n.mu.Lock()
 	if st == ssListening && s.family != AF_UNIX {
 		n.removeListener(s)
+		if ln != nil && n.bound[s.local.ap.Port()] == ln.Addr().String() {
+			delete(n.bound, s.local.ap.Port())
+		}
 	}
 	if s.family != AF_UNIX && !s.stream() {
 		if n.udp[s.local.ap.Port()] == s {
@@ -746,17 +750,8 @@ func (t *Thread) sysListen(fd, backlog int) uint64 {
 			return errno(EADDRINUSE)
 		}
 		n.listeners[port] = append(n.listeners[port], s)
-		hostAddr, published := n.Publish[port]
 		n.mu.Unlock()
-		if published {
-			ln, err := net.Listen("tcp", hostAddr)
-			if err != nil {
-				t.P.k.Unsupported("publish " + hostAddr + ": " + err.Error())
-			} else {
-				s.hostLn = ln
-				go s.acceptLoop(ln)
-			}
-		}
+		s.publish(n)
 	} else if s.state != ssBound {
 		return errno(EINVAL)
 	}
@@ -769,6 +764,43 @@ func unspecified(family int) netip.Addr {
 		return netip.IPv6Unspecified()
 	}
 	return netip.IPv4Unspecified()
+}
+
+// publish listens on the host for a listening socket whose port is
+// published. Called with s.mu held.
+func (s *socket) publish(n *NetConfig) {
+	port := s.local.ap.Port()
+	n.mu.Lock()
+	hostAddr, published := n.Publish[port]
+	n.mu.Unlock()
+	if !published {
+		return
+	}
+	ln, err := net.Listen("tcp", hostAddr)
+	if err != nil {
+		s.k.Unsupported("publish " + hostAddr + ": " + err.Error())
+		return
+	}
+	s.hostLn = ln
+	n.mu.Lock()
+	if n.bound == nil {
+		n.bound = map[uint16]string{}
+	}
+	n.bound[port] = ln.Addr().String()
+	n.mu.Unlock()
+	go s.acceptLoop(ln)
+}
+
+// PublishedAddrs returns the host addresses listening for published ports,
+// by container port. A port appears once the container listens on it.
+func (n *NetConfig) PublishedAddrs() map[uint16]string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := make(map[uint16]string, len(n.bound))
+	for p, a := range n.bound {
+		out[p] = a
+	}
+	return out
 }
 
 // acceptLoop feeds host connections into a listening socket.
@@ -1037,7 +1069,9 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 }
 
 // ensureUDP opens the host UDP socket backing s.
-func (t *Thread) ensureUDP(s *socket) {
+func (t *Thread) ensureUDP(s *socket) { s.openUDP() }
+
+func (s *socket) openUDP() {
 	if s.udp != nil {
 		return
 	}
@@ -1047,7 +1081,7 @@ func (t *Thread) ensureUDP(s *socket) {
 	}
 	s.udp = c
 	if s.local.ap.Port() == 0 {
-		n := t.P.k.net()
+		n := s.k.net()
 		n.mu.Lock()
 		port := n.ephemeral()
 		n.udp[port] = s

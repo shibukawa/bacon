@@ -211,7 +211,7 @@ func (t *Thread) deliverSignals() bool {
 	t.restartCode = 0
 	for {
 		if t.P.stoppedFlag.Load() {
-			if t.waitWhileStopped() {
+			if t.waitWhileStopped(restart) {
 				return true
 			}
 		}

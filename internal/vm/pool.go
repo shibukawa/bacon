@@ -159,3 +159,13 @@ func (v *VCPU) Unpark() error {
 // threads; hitting a VP that has just changed hands is harmless, because
 // every thread tolerates spurious cancels.
 func (v *VCPU) Cancel() error { return v.m.Part.Cancel(atomic.LoadUint32(&v.Index)) }
+
+// NumVP returns the number of virtual processors of the partition.
+func (m *Machine) NumVP() uint32 { return m.n }
+
+// SavedRegs returns the user context saved by the last Park. Valid while
+// the vCPU is parked.
+func (v *VCPU) SavedRegs() Regs { return v.saved }
+
+// Parked reports whether the vCPU has given up its VP (see Park).
+func (v *VCPU) Parked() bool { return v.parked }

@@ -513,6 +513,12 @@ type hostInput struct {
 // NewHostInput makes a readable file fed from r (non-tty stdin).
 func NewHostInput(r io.Reader) *File {
 	h := &hostInput{}
+	h.feed(r)
+	return NewFile(h, nil, O_RDONLY, "pipe:[stdin]")
+}
+
+// feed copies r into the buffer in the background.
+func (h *hostInput) feed(r io.Reader) {
 	go func() {
 		b := make([]byte, 32<<10)
 		for {
@@ -542,7 +548,6 @@ func NewHostInput(r io.Reader) *File {
 			}
 		}
 	}()
-	return NewFile(h, nil, O_RDONLY, "pipe:[stdin]")
 }
 
 func (h *hostInput) Queue() *WaitQueue { return &h.q }

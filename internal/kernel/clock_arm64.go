@@ -177,3 +177,28 @@ func (k *Kernel) sigreturnVA(as *mm.AddressSpace) uint64 {
 	img, _ := vdsoImage()
 	return as.TrampolineVA() + vdso.PageSize + uint64(img.Syms["__kernel_rt_sigreturn"])
 }
+
+// saveClock records the clock for a checkpoint.
+func (k *Kernel) saveClock() ckClock {
+	c := &k.clock
+	return ckClock{
+		HBase: c.hBase, MonoBase: c.monoBase, Mult: c.mult, Shift: c.shift,
+		RealOff: c.realOff.Load(), VvarPA: c.vvarPA, VdsoPA: c.vdsoPA,
+	}
+}
+
+// restoreClock continues a checkpointed clock. The host counter is the same,
+// so the clocks continue where they were; the guest counter of the new
+// partition has its own offset, so the vDSO makes system calls until it is
+// calibrated again.
+func (k *Kernel) restoreClock(r ckClock) {
+	c := &k.clock
+	c.hBase, c.monoBase, c.mult, c.shift = r.HBase, r.MonoBase, r.Mult, r.Shift
+	c.realOff.Store(r.RealOff)
+	c.vvarPA, c.vdsoPA = r.VvarPA, r.VdsoPA
+	c.vvar = k.M.Mem.Page(c.vvarPA)
+	c.mu.Lock()
+	c.publish(func() { atomic.StoreUint32(c.u32(vdso.VvarMode), 1) })
+	c.mu.Unlock()
+	go c.trackRealtime(k.done)
+}

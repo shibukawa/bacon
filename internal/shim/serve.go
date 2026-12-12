@@ -21,7 +21,13 @@ type StartArgs struct {
 	Spec      container.Spec // without its streams and Trace
 	Trace     bool           // trace system calls to the shim's stderr
 	OpenStdin bool           // stream 0 has standard input
+	// Restore runs the container from the checkpoint written for ID
+	// (container.Checkpoint) instead of starting it afresh.
+	Restore bool
 }
+
+// CheckpointArgs writes a checkpoint for a copy (call "checkpoint").
+type CheckpointArgs struct{ NewID string }
 
 // ExecArgs starts a process in the container (call "exec").
 type ExecArgs struct {
@@ -45,6 +51,7 @@ type server struct {
 	f *framer
 
 	mu     sync.Mutex
+	store  *image.Store
 	c      *container.Container
 	stdins map[uint32]*bufPipe
 	ttys   map[uint32]*kernel.TTY
@@ -127,6 +134,25 @@ func (s *server) dispatch(c call) (any, error) {
 			return nil, err
 		}
 		return nil, s.start(a)
+	case "checkpoint":
+		var a CheckpointArgs
+		if err := json.Unmarshal(c.Args, &a); err != nil {
+			return nil, err
+		}
+		cc, err := s.container()
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		store := s.store
+		s.mu.Unlock()
+		return nil, cc.Checkpoint(store, a.NewID)
+	case "ports":
+		cc, err := s.container()
+		if err != nil {
+			return nil, err
+		}
+		return cc.K.NetConfig().PublishedAddrs(), nil
 	case "exec":
 		var a ExecArgs
 		if err := json.Unmarshal(c.Args, &a); err != nil {
@@ -196,15 +222,22 @@ func (s *server) start(a StartArgs) error {
 	if spec.TTY {
 		spec.Stderr = spec.Stdout
 	}
-	cc, err := container.Create(store, a.ID, spec)
-	if err != nil {
-		return err
-	}
-	if err := cc.Start(); err != nil {
-		cc.Close()
-		return err
+	var cc *container.Container
+	if a.Restore {
+		if cc, err = container.Restore(store, a.ID, spec); err != nil {
+			return err
+		}
+	} else {
+		if cc, err = container.Create(store, a.ID, spec); err != nil {
+			return err
+		}
+		if err := cc.Start(); err != nil {
+			cc.Close()
+			return err
+		}
 	}
 	s.mu.Lock()
+	s.store = store
 	s.c = cc
 	if cc.TTY != nil {
 		s.ttys[0] = cc.TTY

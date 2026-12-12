@@ -500,10 +500,9 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		k.Unsupported("CLONE_PIDFD")
 	}
 	vforkDone := nt.P.vforkDone
-	k.running.Add(1)
-	go nt.run()
+	k.startThread(nt)
 	if vforkDone != nil {
-		t.blockOn(vforkDone)
+		t.blockOn(vforkDone, nt.P, freezeVfork)
 	}
 	return uint64(tid)
 }

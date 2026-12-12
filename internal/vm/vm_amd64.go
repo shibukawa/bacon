@@ -11,6 +11,7 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/shibukawa/tct/internal/amd64"
 	"github.com/shibukawa/tct/internal/whp"
@@ -415,4 +416,16 @@ func (v *VCPU) DebugState() string {
 	vals := make([]uint64, 4)
 	v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Rip, whp.Rsp, whp.Rflags, whp.Cr3}, vals)
 	return fmt.Sprintf("rip=%#x rsp=%#x rflags=%#x cr3=%#x", vals[0], vals[1], vals[2], vals[3])
+}
+
+// RewindSyscall turns a context read while system call t was in progress
+// (before ReturnSyscall) into one that executes the call again.
+func (r *Regs) RewindSyscall(t *Trap) {
+	r.RIP = t.arch.rip
+	r.GPR[RAX] = t.Nr
+}
+
+// Load fills a new machine's RAM from a checkpoint (see PhysMem.Load).
+func (m *Machine) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
+	return m.Mem.Load(r, img)
 }

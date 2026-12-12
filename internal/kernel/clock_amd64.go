@@ -39,3 +39,9 @@ func (k *Kernel) mapSpecialPages(as *mm.AddressSpace) (uint64, error) {
 
 // sigreturnVA is the restorer for handlers installed without SA_RESTORER.
 func (k *Kernel) sigreturnVA(as *mm.AddressSpace) uint64 { return as.TrampolineVA() }
+
+// saveClock records the clock for a checkpoint.
+func (k *Kernel) saveClock() ckClock { return ckClock{Sigtramp: k.sigtramp} }
+
+// restoreClock continues a checkpointed clock.
+func (k *Kernel) restoreClock(r ckClock) { k.sigtramp = r.Sigtramp }

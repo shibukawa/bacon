@@ -106,6 +106,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /containers/{id}/stats", s.containerStats)
 	m.HandleFunc("DELETE /containers/{id}", s.containerDelete)
 	m.HandleFunc("POST /containers/{id}/exec", s.execCreate)
+	m.HandleFunc("POST /containers/{id}/fork", s.containerFork)
 	m.HandleFunc("POST /exec/{id}/start", s.execStart)
 	m.HandleFunc("POST /exec/{id}/resize", s.execResize)
 	m.HandleFunc("GET /exec/{id}/json", s.execInspect)
@@ -429,6 +430,27 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
 }
 
+// containerFork copies a running container (tct extension).
+func (s *Server) containerFork(w http.ResponseWriter, r *http.Request) {
+	src := s.ctr(w, r)
+	if src == nil {
+		return
+	}
+	var req ForkRequest
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+			writeErr(w, badRequest(err.Error()))
+			return
+		}
+	}
+	c, err := s.D.Fork(src, r.URL.Query().Get("name"), req)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, map[string]any{"Id": c.ID, "Name": c.Name, "Ports": c.ports(), "Warnings": []string{}})
+}
+
 func (s *Server) ctr(w http.ResponseWriter, r *http.Request) *Ctr {
 	c, err := s.D.Lookup(r.PathValue("id"))
 	if err != nil {
@@ -457,6 +479,7 @@ func (c *Ctr) argv() []string {
 
 func (c *Ctr) ports() []map[string]any {
 	out := []map[string]any{}
+	addrs := c.publishedAddrs()
 	for port, binds := range c.Host.PortBindings {
 		p, proto, _ := strings.Cut(port, "/")
 		if proto == "" {
@@ -464,14 +487,7 @@ func (c *Ctr) ports() []map[string]any {
 		}
 		pn, _ := strconv.Atoi(p)
 		for _, b := range binds {
-			hp, _ := strconv.Atoi(b.HostPort)
-			if hp == 0 {
-				hp = pn
-			}
-			ip := b.HostIP
-			if ip == "" {
-				ip = "127.0.0.1"
-			}
+			ip, hp := hostPort(addrs, pn, b)
 			out = append(out, map[string]any{"IP": ip, "PrivatePort": pn, "PublicPort": hp, "Type": proto})
 		}
 	}
@@ -582,8 +598,15 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 		cfgOut["Hostname"] = cfg.Hostname
 	}
 	portsOut := map[string]any{}
+	addrs := c.publishedAddrs()
 	for port, binds := range c.Host.PortBindings {
-		portsOut[port] = binds
+		pn, _ := strconv.Atoi(strings.Split(port, "/")[0])
+		out := make([]PortBinding, 0, len(binds))
+		for _, b := range binds {
+			ip, hp := hostPort(addrs, pn, b)
+			out = append(out, PortBinding{HostIP: ip, HostPort: strconv.Itoa(hp)})
+		}
+		portsOut[port] = out
 	}
 	writeJSON(w, 200, map[string]any{
 		"Id": c.ID, "Created": c.Created.Format(time.RFC3339Nano), "Path": path, "Args": args,

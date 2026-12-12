@@ -31,6 +31,7 @@ const (
 
 var (
 	New          = a.New
+	Attach       = a.Attach
 	PTE          = a.PTE
 	OA           = a.OA
 	Present      = a.Present

@@ -718,24 +718,42 @@ func (t *Thread) sysSetitimer(which int, newv, oldv uint64) uint64 {
 	interval := time.Duration(le.Uint64(b[0:]))*time.Second + time.Duration(le.Uint64(b[8:]))*time.Microsecond
 	value := time.Duration(le.Uint64(b[16:]))*time.Second + time.Duration(le.Uint64(b[24:]))*time.Microsecond
 	p.mu.Lock()
+	p.armItimerLocked(value, interval)
+	p.mu.Unlock()
+	return 0
+}
+
+// armItimerLocked (re)starts ITIMER_REAL: SIGALRM after value, then every
+// interval (if not 0). value 0 disarms it. Called with p.mu held.
+func (p *Process) armItimerLocked(value, interval time.Duration) {
 	if p.itimer != nil {
 		p.itimer.Stop()
 		p.itimer = nil
 	}
-	if value > 0 {
-		var fire func()
-		fire = func() {
-			p.signal(SigInfo{Signo: SIGALRM, Code: SI_KERNEL})
-			if interval > 0 {
-				p.mu.Lock()
-				p.itimer = time.AfterFunc(interval, fire)
-				p.mu.Unlock()
-			}
-		}
-		p.itimer = time.AfterFunc(value, fire)
+	p.itimerGen++
+	p.itimerIval = interval
+	if value <= 0 {
+		return
 	}
-	p.mu.Unlock()
-	return 0
+	gen := p.itimerGen
+	p.itimerNext = time.Now().Add(value)
+	var fire func()
+	fire = func() {
+		p.mu.Lock()
+		if p.itimerGen != gen {
+			p.mu.Unlock()
+			return // re-armed meanwhile
+		}
+		if interval > 0 {
+			p.itimerNext = time.Now().Add(interval)
+			p.itimer = time.AfterFunc(interval, fire)
+		} else {
+			p.itimer = nil
+		}
+		p.mu.Unlock()
+		p.signal(SigInfo{Signo: SIGALRM, Code: SI_KERNEL})
+	}
+	p.itimer = time.AfterFunc(value, fire)
 }
 
 func (t *Thread) sysSetid(nr, a0, a1, a2 uint64) uint64 {
