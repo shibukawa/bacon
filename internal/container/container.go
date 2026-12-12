@@ -41,6 +41,7 @@ type Spec struct {
 	ExtraHosts    []string
 	Trace         io.Writer
 	RAM           uint64
+	GPU           bool              // expose the host GPUs through /dev/dxg
 	Publish       map[uint16]string // container TCP port -> host listen address
 	MemFS         bool              // keep the writable layer in memory; discard on stop
 
@@ -118,6 +119,7 @@ func (c *Container) boot() error {
 	} else {
 		k.Hostname = c.ID[:12]
 	}
+	k.GPU = spec.GPU
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
 		k.NetConfig().Publish[port] = addr
@@ -177,6 +179,7 @@ func (c *Container) bind(b Bind) error {
 		}
 		return c.bindFile(b)
 	}
+	src.FS.ReadOnly = b.ReadOnly
 	mp, err := c.mkdirAll(b.Guest)
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
@@ -195,6 +198,7 @@ func (c *Container) bindFile(b Bind) error {
 	if err != nil {
 		return err
 	}
+	parent.FS.ReadOnly = b.ReadOnly
 	n := parent.Child(filepath.Base(b.Host))
 	if n == nil {
 		return fmt.Errorf("bind %s: not found", b.Host)

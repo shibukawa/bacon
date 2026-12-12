@@ -53,6 +53,9 @@ type PhysMem struct {
 	// partition's guest physical address space. Guest RAM must be mapped
 	// chunk by chunk because WHvMapGpaRange locks the host pages.
 	onCommit func(off, size uint64) error
+
+	// Windows expose host memory that is not guest RAM; see window.go.
+	windows winTable
 }
 
 func NewPhysMem(base, size uint64) (*PhysMem, error) {
@@ -107,6 +110,9 @@ func (m *PhysMem) Close() {
 
 // Bytes returns a host slice for guest physical [pa, pa+n).
 func (m *PhysMem) Bytes(pa uint64, n int) []byte {
+	if w := m.window(pa); w != nil {
+		return w.bytes(pa, n)
+	}
 	off := pa - m.Base
 	if pa < m.Base || off+uint64(n) > m.Size {
 		panic(fmt.Sprintf("vm: PA %#x+%d out of range", pa, n))
@@ -145,6 +151,10 @@ func (m *PhysMem) AllocPage() (uint64, error) {
 
 // Ref increments the page reference count (for COW sharing).
 func (m *PhysMem) Ref(pa uint64) {
+	if w := m.window(pa); w != nil {
+		w.live.Add(1)
+		return
+	}
 	m.mu.Lock()
 	m.ref[(pa-m.Base)>>arm64.PageShift]++
 	m.mu.Unlock()
@@ -152,6 +162,9 @@ func (m *PhysMem) Ref(pa uint64) {
 
 // RefCount returns the current reference count.
 func (m *PhysMem) RefCount(pa uint64) uint32 {
+	if w := m.window(pa); w != nil {
+		return uint32(w.live.Load())
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.ref[(pa-m.Base)>>arm64.PageShift]
@@ -159,6 +172,10 @@ func (m *PhysMem) RefCount(pa uint64) uint32 {
 
 // FreePage drops one reference and frees the page when it reaches zero.
 func (m *PhysMem) FreePage(pa uint64) {
+	if w := m.window(pa); w != nil {
+		m.PutWindow(w)
+		return
+	}
 	pfn := uint32((pa - m.Base) >> arm64.PageShift)
 	m.mu.Lock()
 	if m.ref[pfn] == 0 {
