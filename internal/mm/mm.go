@@ -81,9 +81,11 @@ type Backing interface {
 }
 
 // SharedObject backs MAP_SHARED mappings: a set of physical pages indexed by
-// page offset, shared by every mapping of the object.
+// page offset, shared by every mapping of the object. The creator and every
+// VMA hold the object; the pages are given back when the last of them lets go.
 type SharedObject struct {
 	mu    sync.Mutex
+	users int
 	pages map[uint64]uint64 // page index -> PA (holding one ref)
 	clean map[uint64]uint64 // page index -> hash of the contents in the file
 	file  Backing
@@ -196,8 +198,9 @@ func (o *SharedObject) HasWriter() bool {
 	return o.wfile != nil
 }
 
+// NewSharedObject returns an object held by the caller, who must Release it.
 func NewSharedObject(phys Phys, file Backing) *SharedObject {
-	return &SharedObject{pages: map[uint64]uint64{}, clean: map[uint64]uint64{}, file: file, phys: phys}
+	return &SharedObject{users: 1, pages: map[uint64]uint64{}, clean: map[uint64]uint64{}, file: file, phys: phys}
 }
 
 // page returns a page with a reference for the caller's mapping.
@@ -216,15 +219,50 @@ func (o *SharedObject) page(idx uint64) (uint64, error) {
 		o.file.ReadAt(o.phys.Page(pa), int64(idx*PageSize))
 		o.clean[idx] = maphash.Bytes(pageSeed, o.phys.Page(pa))
 	}
+	if o.pages == nil {
+		o.pages = map[uint64]uint64{} // mapped again after the last user left
+	}
 	o.pages[idx] = pa
 	o.phys.Ref(pa)
 	return pa, nil
 }
 
-// Release drops the object's references.
-func (o *SharedObject) Release() {
+// ReadAt and WriteAt access the object's memory from the host, without
+// regard to a backing file.
+func (o *SharedObject) ReadAt(p []byte, off uint64) error { return o.access(p, off, false) }
+
+func (o *SharedObject) WriteAt(p []byte, off uint64) error { return o.access(p, off, true) }
+
+func (o *SharedObject) access(p []byte, off uint64, write bool) error {
+	for len(p) > 0 {
+		pa, err := o.page(off / PageSize)
+		if err != nil {
+			return err
+		}
+		h := o.phys.Page(pa)[off%PageSize:]
+		var n int
+		if write {
+			n = copy(h, p)
+		} else {
+			n = copy(p, h)
+		}
+		o.phys.FreePage(pa) // page's reference
+		p = p[n:]
+		off += uint64(n)
+	}
+	return nil
+}
+
+// Release ends the creator's use of the object. Mappings keep it alive.
+func (o *SharedObject) Release() { o.hold(-1) }
+
+// hold changes the number of users by n.
+func (o *SharedObject) hold(n int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.users += n; o.users > 0 {
+		return
+	}
 	for _, pa := range o.pages {
 		o.phys.FreePage(pa)
 	}
@@ -402,6 +440,7 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 			out = append(out, v)
 			continue
 		}
+		before := len(out)
 		if v.Start < start {
 			l := *v
 			l.End = start
@@ -416,6 +455,10 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 			}
 			r.Start = end
 			out = append(out, &r)
+		}
+		if v.Shared != nil {
+			// Pages still in the page tables have their own references.
+			v.Shared.hold(len(out) - before - 1)
 		}
 	}
 	as.vmas = out
@@ -475,6 +518,8 @@ func (as *AddressSpace) Mmap(addr, length uint64, prot, flags int, file Backing,
 	v := &VMA{Start: addr, End: addr + length, Prot: prot, Flags: flags, Name: name, Off: off, Shared: shared}
 	if shared == nil {
 		v.File = file
+	} else {
+		shared.hold(1)
 	}
 	as.insert(v)
 	if flags&MAP_POPULATE != 0 {
@@ -516,6 +561,7 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 			out = append(out, v)
 			continue
 		}
+		before := len(out)
 		if v.Start < addr {
 			l := *v
 			l.End = addr
@@ -532,6 +578,9 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 			r.Off += end - v.Start
 			r.Start = end
 			out = append(out, &r)
+		}
+		if v.Shared != nil {
+			v.Shared.hold(len(out) - before - 1)
 		}
 	}
 	as.vmas = out
@@ -789,6 +838,9 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 	for _, v := range as.vmas {
 		c := *v
 		child.vmas = append(child.vmas, &c)
+		if c.Shared != nil {
+			c.Shared.hold(1)
+		}
 	}
 	var ferr error
 	as.tables.Range(0, UserTop, func(va, d uint64) {
@@ -840,6 +892,7 @@ func (as *AddressSpace) MapFixedPage(va, pa uint64, prot int, name string) error
 	obj := NewSharedObject(as.phys, nil)
 	as.phys.Ref(pa)
 	obj.pages[0] = pa
+	defer obj.Release()
 	_, err := as.Mmap(va, PageSize, prot, MAP_SHARED|MAP_FIXED, nil, 0, obj, name)
 	return err
 }
@@ -929,6 +982,9 @@ func (as *AddressSpace) Mremap(old, oldSize, newSize, newAddr uint64, flags int)
 	nv := tmpl
 	nv.Start, nv.End = newAddr, newAddr+newSize
 	nv.Off = tmpl.Off + (old - tmpl.Start)
+	if nv.Shared != nil {
+		nv.Shared.hold(1) // before the old mapping goes
+	}
 	// Move PTEs.
 	type mv struct{ va, d uint64 }
 	var moves []mv
@@ -1000,6 +1056,7 @@ func (as *AddressSpace) ReplaceWithShared(va, length uint64, obj *SharedObject) 
 			return err
 		}
 		copy(as.phys.Page(pa), h[:PageSize])
+		as.phys.FreePage(pa) // page's reference; obj keeps its own
 	}
 	as.mu.Unlock()
 	_, err := as.Mmap(va, length, prot, MAP_SHARED|MAP_FIXED, nil, 0, obj, name)

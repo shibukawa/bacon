@@ -569,6 +569,7 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 		}
 	} else if typ != mm.MAP_PRIVATE {
 		shared = mm.NewSharedObject(p.k.M.Mem, nil)
+		defer shared.Release() // the mapping keeps it
 		off = 0
 	}
 	if flags&mm.MAP_STACK != 0 {

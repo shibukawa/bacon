@@ -151,3 +151,126 @@ func TestForkKeepsLayout(t *testing.T) {
 		t.Fatalf("layout changed: mmap %#x/%#x", a, b)
 	}
 }
+
+// An object nobody else owns goes away with its last mapping.
+func TestSharedObjectLifetime(t *testing.T) {
+	const size = 8 * 4096
+	const rw, shared = mm.PROT_READ | mm.PROT_WRITE, mm.MAP_SHARED
+	for _, c := range []struct {
+		name string
+		use  func(t *testing.T, as *mm.AddressSpace, addr uint64)
+	}{
+		{"munmap", func(t *testing.T, as *mm.AddressSpace, addr uint64) {
+			as.Munmap(addr, size)
+		}},
+		{"munmap in pieces", func(t *testing.T, as *mm.AddressSpace, addr uint64) {
+			as.Munmap(addr+2*4096, 4096) // leaves two
+			as.Munmap(addr, 2*4096)
+			check(t, as, addr+4*4096, "page 4")
+			as.Munmap(addr, size)
+		}},
+		{"mprotect", func(t *testing.T, as *mm.AddressSpace, addr uint64) {
+			if err := as.Mprotect(addr+4096, 2*4096, mm.PROT_READ); err != nil {
+				t.Fatal(err)
+			}
+			as.Munmap(addr, 3*4096)
+			check(t, as, addr+4*4096, "page 4")
+			as.Munmap(addr, size)
+		}},
+		{"mremap", func(t *testing.T, as *mm.AddressSpace, addr uint64) {
+			to, err := as.Mremap(addr, size, size, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, as, to+4*4096, "page 4")
+			as.Munmap(to, size)
+		}},
+		{"mapped over", func(t *testing.T, as *mm.AddressSpace, addr uint64) {
+			if _, err := as.Mmap(addr, size, rw, mm.MAP_PRIVATE|mm.MAP_ANONYMOUS|mm.MAP_FIXED, nil, 0, nil, ""); err != nil {
+				t.Fatal(err)
+			}
+			as.Munmap(addr, size)
+		}},
+		{"fork", func(t *testing.T, as *mm.AddressSpace, addr uint64) {
+			child, err := as.Fork(2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			as.Munmap(addr, size)
+			as.ReleasePending()
+			// Pages touched by nobody yet must still be the object's.
+			if err := child.CopyOut(addr+6*4096, []byte("child")); err != nil {
+				t.Fatal(err)
+			}
+			check(t, child, addr+4*4096, "page 4")
+			child.Release()
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pm, as := newAS(t)
+			// Page table pages stay: let them be allocated first.
+			warm, _ := as.Mmap(0, 2*size, rw, mm.MAP_PRIVATE|mm.MAP_ANONYMOUS|mm.MAP_POPULATE, nil, 0, nil, "")
+			as.Munmap(warm, 2*size)
+			as.ReleasePending()
+			before := pm.Used()
+			o := mm.NewSharedObject(pm, nil)
+			addr, err := as.Mmap(0, size, rw, shared, nil, 0, o, "")
+			o.Release()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := as.CopyOut(addr+4*4096, []byte("page 4")); err != nil {
+				t.Fatal(err)
+			}
+			c.use(t, as, addr)
+			as.ReleasePending()
+			if n := pm.Used() - before; n != 0 {
+				t.Errorf("%d pages leaked", n)
+			}
+		})
+	}
+}
+
+func check(t *testing.T, as *mm.AddressSpace, va uint64, want string) {
+	t.Helper()
+	b := make([]byte, len(want))
+	if err := as.CopyIn(va, b); err != nil || string(b) != want {
+		t.Errorf("at %#x: %q, %v", va, b, err)
+	}
+}
+
+// A restored address space holds its shared objects like the saved one did.
+func TestImportShared(t *testing.T) {
+	const size = 8 * 4096
+	pm, as := newAS(t)
+	o := mm.NewSharedObject(pm, nil)
+	addr, err := as.Mmap(0, size, mm.PROT_READ|mm.PROT_WRITE, mm.MAP_SHARED, nil, 0, o, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Release()
+	if err := as.CopyOut(addr+4*4096, []byte("page 4")); err != nil {
+		t.Fatal(err)
+	}
+	before := pm.Used()
+	img, err := as.Export(nil, func(*mm.SharedObject) (int, error) { return 1, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	so, _, _ := o.Export()
+	// The copy takes the place of as, on the same memory.
+	c := mm.ImportShared(pm, so, nil, nil)
+	re := mm.Import(pm, img, nil, nil, func(int) *mm.SharedObject { return c })
+	c.Release()
+
+	re.Munmap(addr, 2*4096) // the rest still needs the object
+	re.ReleasePending()
+	re.DiscardPages(addr+4*4096, 4096)
+	re.ReleasePending()
+	check(t, re, addr+4*4096, "page 4")
+	re.Munmap(addr, size)
+	re.ReleasePending()
+	if n := before - pm.Used(); n != 1 {
+		t.Errorf("%d pages released, want 1", n)
+	}
+}

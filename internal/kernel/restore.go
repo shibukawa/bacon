@@ -108,6 +108,7 @@ func (r *Restored) Start() {
 	for _, f := range r.l.post {
 		f()
 	}
+	r.l.releaseShared()
 	for _, t := range r.l.threads {
 		if t != nil {
 			r.K.startThread(t)
@@ -439,6 +440,25 @@ func (l *restorer) shared(id int) *mm.SharedObject {
 	o := mm.ImportShared(l.mem, r.Img, file, w)
 	l.objs[id-1] = o
 	return o
+}
+
+// releaseShared leaves the shared objects to those who use them: mappings hold
+// theirs already, the owners take over the restorer's hold.
+func (l *restorer) releaseShared() {
+	owned := map[int]bool{}
+	for _, id := range l.img.SharedObjs {
+		owned[id] = true
+	}
+	for i, s := range l.shms {
+		if s != nil {
+			owned[l.img.Shm[i].Obj] = true
+		}
+	}
+	for i, o := range l.objs {
+		if o != nil && !owned[i+1] {
+			o.Release()
+		}
+	}
 }
 
 func (l *restorer) ipc(r *ckIPC) *ipcState {
