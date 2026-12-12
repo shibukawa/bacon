@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -25,7 +24,7 @@ import (
 // the argument "shim"; tests set it.
 var Command []string
 
-// closeTimeout is how long the child may take to remove its container.
+// closeTimeout is how long the child may take to save or remove its container.
 const closeTimeout = 30 * time.Second
 
 // crashCode is the exit code of processes whose shim died.
@@ -34,6 +33,7 @@ const crashCode = 255
 // Shim is the process of one container.
 type Shim struct {
 	root, id string
+	keep     bool
 	conn     *conn
 	cmd      *exec.Cmd
 	stdin    io.Closer
@@ -62,8 +62,9 @@ type Process struct {
 }
 
 // Launch starts the process for container id, whose files are in the image
-// store at root.
-func Launch(root, id string) (*Shim, error) {
+// store at root. With keep the files outlive the process and the server until
+// Close or Remove; else they are deleted at the end in any case.
+func Launch(root, id string, keep bool) (*Shim, error) {
 	argv := Command
 	if len(argv) == 0 {
 		self, err := os.Executable()
@@ -76,7 +77,7 @@ func Launch(root, id string) (*Shim, error) {
 	// Ctrl+C in a console must reach only the server.
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
 	s := &Shim{
-		root: root, id: id, cmd: cmd, stderr: &tailWriter{w: os.Stderr}, dead: make(chan struct{}),
+		root: root, id: id, keep: keep, cmd: cmd, stderr: &tailWriter{w: os.Stderr}, dead: make(chan struct{}),
 		calls: map[uint64]chan message{}, procs: map[uint64]*Process{},
 	}
 	cmd.Stderr = s.stderr
@@ -99,7 +100,7 @@ func Launch(root, id string) (*Shim, error) {
 // PID is the Windows process ID.
 func (s *Shim) PID() int { return s.cmd.Process.Pid }
 
-// Dead reports whether the process is gone, and the container with it.
+// Dead reports whether the process is gone.
 func (s *Shim) Dead() bool {
 	select {
 	case <-s.dead:
@@ -124,8 +125,10 @@ func (s *Shim) read(stdout io.Reader) {
 	}
 	werr := s.cmd.Wait()
 	s.stdin.Close()
-	// Normally the child has deleted it. Nothing can use it any more.
-	os.RemoveAll(filepath.Join(s.root, "containers", s.id))
+	if !s.keep {
+		// Normally the child has deleted it. Nothing can use it any more.
+		os.RemoveAll(containerDir(s.root, s.id))
+	}
 
 	s.mu.Lock()
 	s.err = fmt.Errorf("the process of the container ended: %v: %s", werr, s.stderr)
@@ -203,12 +206,13 @@ func (s *Shim) call(m message, p *Process) (message, error) {
 }
 
 // Start runs the container. After it ended, Start can run it again with the
-// same file system.
+// same file system (with Spec.MemFS: with the files of the image). With keep
+// that also works in a new Shim.
 //
 // With restore the container continues from the checkpoint written for it.
 func (s *Shim) Start(spec container.Spec, restore bool) (*Process, error) {
 	return s.start(message{
-		Op: opStart, Start: &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore},
+		Op: opStart, Start: &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep},
 	}, spec.Stdin, spec.Stdout, spec.Stderr)
 }
 
@@ -328,8 +332,8 @@ func (s *Shim) Stats() (Stats, error) {
 	return *r.Stats, nil
 }
 
-// Terminate ends the process without its cooperation. The file system of the
-// container is lost.
+// Terminate ends the process without its cooperation. The changes to the files
+// of the container since the end of its last run are lost.
 func (s *Shim) Terminate() {
 	s.cmd.Process.Kill()
 	<-s.dead
@@ -337,7 +341,21 @@ func (s *Shim) Terminate() {
 
 // Close removes the container and ends the process.
 func (s *Shim) Close() {
-	s.stdin.Close()
+	s.end(true)
+	os.RemoveAll(containerDir(s.root, s.id)) // if the child could not
+}
+
+// Leave ends the process. The files of the container stay if it was launched
+// with keep.
+func (s *Shim) Leave() { s.end(false) }
+
+func (s *Shim) end(remove bool) {
+	go func() { // a hanging child may not even read
+		if remove {
+			s.conn.send(message{Op: opRemove})
+		}
+		s.stdin.Close()
+	}()
 	select {
 	case <-s.dead:
 	case <-time.After(closeTimeout):

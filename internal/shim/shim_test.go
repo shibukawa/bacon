@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 	case "server": // of TestServerDies
 		os.Setenv(roleEnv, "shim")
 		Command = []string{os.Args[0]}
-		s, err := Launch(os.Args[1], "c1")
+		s, err := Launch(os.Args[1], "c1", false)
 		if err == nil {
 			_, err = s.Start(spec("wait"), false)
 		}
@@ -62,6 +62,7 @@ func spec(argv ...string) container.Spec {
 type fakeGuest struct {
 	mu   sync.Mutex
 	dir  string
+	keep bool
 	main *fakeProcess
 	runs int
 }
@@ -83,7 +84,7 @@ func (p *fakeProcess) resize(rows, cols uint16) { p.sizes <- [2]uint16{rows, col
 func (g *fakeGuest) start(r *startRequest) (process, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.dir = filepath.Join(r.Root, "containers", r.ID)
+	g.dir, g.keep = filepath.Join(r.Root, "containers", r.ID), r.Keep
 	if err := os.MkdirAll(g.dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -175,11 +176,15 @@ func (g *fakeGuest) checkpoint(newID string) error {
 	}
 	return nil
 }
-func (g *fakeGuest) remove() { os.RemoveAll(g.dir) }
+func (g *fakeGuest) end(remove bool) {
+	if remove || !g.keep {
+		os.RemoveAll(g.dir)
+	}
+}
 
 func launch(t *testing.T) *Shim {
 	t.Helper()
-	s, err := Launch(t.TempDir(), "c1")
+	s, err := Launch(t.TempDir(), "c1", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,6 +414,44 @@ func TestClose(t *testing.T) {
 	}
 }
 
+// With keep the files outlive the process, however it ends, until the
+// container is removed.
+func TestKeep(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "containers", "c1")
+	exists := func(want bool) {
+		t.Helper()
+		if _, err := os.Stat(dir); (err == nil) != want {
+			t.Error("files exist:", err == nil)
+		}
+	}
+	run := func() *Shim {
+		t.Helper()
+		s, err := Launch(root, "c1", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		start(t, s, spec("wait"))
+		return s
+	}
+	run().Leave()
+	exists(true)
+	run().Terminate()
+	exists(true)
+	s := run()
+	s.Terminate()
+	s.Close()
+	exists(false)
+	run().Close()
+	exists(false)
+	run().Leave()
+	if err := Remove(root, "c1"); err != nil {
+		t.Error(err)
+	}
+	exists(false)
+}
+
 // Containers run at the same time, each in a process of its own.
 func TestSeveral(t *testing.T) {
 	var ps []*Process
@@ -515,7 +558,7 @@ func TestSenderFree(t *testing.T) {
 }
 
 func BenchmarkOutput(b *testing.B) {
-	s, err := Launch(b.TempDir(), "c1")
+	s, err := Launch(b.TempDir(), "c1", false)
 	if err != nil {
 		b.Fatal(err)
 	}
