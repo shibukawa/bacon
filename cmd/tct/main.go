@@ -11,6 +11,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/build"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/shim"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
 )
@@ -42,6 +43,9 @@ func main() {
 		os.Exit(build.ServeStep())
 	case "pull":
 		os.Exit(cmdPull(os.Args[2:]))
+	case "shim":
+		// Internal: one container of "tct serve" (see internal/shim).
+		os.Exit(shim.Serve(os.Stdin, os.Stdout))
 	case "serve":
 		os.Exit(cmdServe(os.Args[2:]))
 	case "images":

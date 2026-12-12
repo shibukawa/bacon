@@ -977,15 +977,20 @@ func (s *Server) containerTop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.mu.Lock()
-	cc := c.c
+	rt := c.rt
 	running := c.state == "running"
 	c.mu.Unlock()
-	if !running || cc == nil || cc.K == nil {
+	var ps []kernel.ProcInfo
+	var err error
+	if running {
+		ps, err = rt.Processes()
+	}
+	if !running || err != nil {
 		writeErr(w, conflict("container is not running"))
 		return
 	}
 	var rows [][]string
-	for _, p := range cc.K.Processes() {
+	for _, p := range ps {
 		rows = append(rows, []string{strconv.Itoa(int(p.UID)), strconv.Itoa(p.PID), strconv.Itoa(p.PPID), "0", "", "?", "00:00:00", p.Cmd})
 	}
 	writeJSON(w, 200, map[string]any{"Titles": []string{"UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"}, "Processes": rows})
@@ -1004,11 +1009,13 @@ func (s *Server) containerStats(w http.ResponseWriter, r *http.Request) {
 	for {
 		c.mu.Lock()
 		var used, limit uint64
-		if c.c != nil && c.c.M != nil {
-			used = uint64(c.c.M.Mem.Used()) * 4096
-			limit = c.c.M.Mem.Size
-		}
+		rt, running := c.rt, c.state == "running"
 		c.mu.Unlock()
+		if running {
+			if m, err := rt.Mem(); err == nil {
+				used, limit = m.Used, m.Limit
+			}
+		}
 		enc.Encode(map[string]any{
 			"read": time.Now().Format(time.RFC3339Nano), "name": "/" + c.Name, "id": c.ID,
 			"memory_stats": map[string]any{"usage": used, "limit": limit, "stats": map[string]any{}},
@@ -1129,10 +1136,10 @@ func (s *Server) execResize(w http.ResponseWriter, r *http.Request) {
 	h, _ := strconv.Atoi(r.URL.Query().Get("h"))
 	wd, _ := strconv.Atoi(r.URL.Query().Get("w"))
 	e.mu.Lock()
-	tty := e.tty
+	p := e.proc
 	e.mu.Unlock()
-	if tty != nil {
-		tty.Resize(uint16(h), uint16(wd))
+	if p != nil && e.Config.Tty {
+		p.Resize(uint16(h), uint16(wd))
 	}
 	w.WriteHeader(200)
 }
