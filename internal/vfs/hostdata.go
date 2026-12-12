@@ -1,0 +1,335 @@
+package vfs
+
+import (
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	. "github.com/shibukawa/tct/internal/linux"
+)
+
+// idleClose is how long a host file stays open after a use that did not go
+// through an open guest file (page faults of a mapping, truncate by path).
+const idleClose = time.Second
+
+// HostData is a host file. Like on Linux, the host file is open while a guest
+// has it open (Open, Release), so that other Windows programs can use it
+// afterwards. It is opened for writing only when the guest writes: a program
+// that does not share write access cannot open a file that has a writer.
+type HostData struct {
+	mu       sync.RWMutex // held for reading while f is in use
+	f        *os.File
+	writable bool // f allows writing
+	Path     string
+	size     int64 // fallback while f is nil
+	users    int   // open guest files
+	unlinked bool  // Path no longer names this file
+	private  bool  // in the container's writable layer; stays open
+	fs       *FS   // of a private file, for FS.CloseFiles
+
+	mapped atomic.Bool // a mapping may read the file without a user
+	used   atomic.Bool // used since the idle timer last looked
+	dirty  atomic.Bool // written since the last Sync
+}
+
+// newHostData wraps a file that was just created.
+func newHostData(f *os.File, path string) *HostData {
+	h := &HostData{f: f, Path: path, writable: true}
+	h.dirty.Store(true) // the new directory entry
+	h.closeWhenIdle()
+	return h
+}
+
+// Open registers a guest file using h. Release must be called for it.
+func (h *HostData) Open(write bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.open(write); err != nil {
+		return err
+	}
+	h.users++
+	return nil
+}
+
+// Release undoes one Open and closes the host file after the last one.
+func (h *HostData) Release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.users--; h.users == 0 && !h.pinned() {
+		h.close()
+	}
+}
+
+// pinned reports whether f must stay open without users: it is the only way
+// left to reach the contents of an unlinked file. The garbage collector
+// closes it together with the last mapping.
+func (h *HostData) pinned() bool { return h.private || h.unlinked && h.mapped.Load() }
+
+// closeWhenIdle closes f once it was not used for idleClose.
+func (h *HostData) closeWhenIdle() {
+	if h.private {
+		return
+	}
+	h.used.Store(false)
+	var timer *time.Timer
+	var mu sync.Mutex // orders the assignment of timer before its use
+	mu.Lock()
+	defer mu.Unlock()
+	timer = time.AfterFunc(idleClose, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		switch {
+		case h.f == nil || h.users > 0 || h.pinned():
+		case h.used.Swap(false):
+			timer.Reset(idleClose)
+		default:
+			h.close()
+		}
+	})
+}
+
+// open opens the file unless it is open with the needed access. The caller
+// holds h.mu.
+func (h *HostData) open(write bool) error {
+	if h.f != nil && (h.writable || !write) {
+		return nil
+	}
+	if h.unlinked {
+		if h.f != nil {
+			return EACCES
+		}
+		return EIO
+	}
+	flag := os.O_RDONLY
+	if write {
+		flag = os.O_RDWR
+	}
+	f, err := openHost(h.Path, flag)
+	if err != nil {
+		return hostErr(err)
+	}
+	if h.f != nil {
+		h.f.Close()
+	}
+	h.f, h.writable = f, write
+	if h.fs != nil {
+		h.fs.track(h)
+	}
+	return nil
+}
+
+// close closes the host file. The caller holds h.mu.
+func (h *HostData) close() {
+	if h.f == nil {
+		return
+	}
+	if fi, err := h.f.Stat(); err == nil {
+		h.size = fi.Size()
+	}
+	h.f.Close()
+	h.f, h.writable = nil, false
+}
+
+// Close closes the host file; the next use opens it again.
+func (h *HostData) Close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.close()
+}
+
+// acquire returns the open file with h.mu read-locked.
+func (h *HostData) acquire(write bool) (*os.File, error) {
+	for {
+		h.mu.RLock()
+		if h.f != nil && (h.writable || !write) {
+			h.used.Store(true)
+			return h.f, nil
+		}
+		h.mu.RUnlock()
+		h.mu.Lock()
+		err := h.open(write)
+		if err == nil && h.users == 0 {
+			h.closeWhenIdle()
+		}
+		h.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (h *HostData) ReadAt(p []byte, off int64) (int, error) {
+	f, err := h.acquire(false)
+	if err != nil {
+		return 0, err
+	}
+	defer h.mu.RUnlock()
+	return f.ReadAt(p, off)
+}
+
+func (h *HostData) WriteAt(p []byte, off int64) (int, error) {
+	f, err := h.acquire(true)
+	if err != nil {
+		return 0, err
+	}
+	defer h.mu.RUnlock()
+	h.dirty.Store(true)
+	return f.WriteAt(p, off)
+}
+
+func (h *HostData) Truncate(size int64) error {
+	f, err := h.acquire(true)
+	if err != nil {
+		return err
+	}
+	defer h.mu.RUnlock()
+	h.dirty.Store(true)
+	if err := f.Truncate(size); err != nil {
+		return EIO
+	}
+	return nil
+}
+
+func (h *HostData) Size() int64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var fi os.FileInfo
+	var err error
+	if h.f != nil {
+		fi, err = h.f.Stat()
+	} else if !h.unlinked {
+		fi, err = os.Lstat(h.Path) // it may have changed on the host
+	}
+	if fi == nil || err != nil {
+		return h.size
+	}
+	return fi.Size()
+}
+
+// Sync writes the file to disk. The container's writable layer is skipped:
+// its directory tree exists only in this process, so the layer cannot outlive
+// a crash anyway.
+func (h *HostData) Sync() error {
+	if h.private || !h.dirty.Swap(false) {
+		return nil
+	}
+	f, err := h.acquire(true)
+	if err == nil {
+		defer h.mu.RUnlock()
+		if err = f.Sync(); err == nil {
+			return nil
+		}
+	}
+	h.dirty.Store(true)
+	return EIO
+}
+
+// detach prepares h for the removal of its name.
+func (h *HostData) detach() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.f == nil && h.mapped.Load() {
+		h.open(false)
+	}
+	h.unlinked = true
+	if h.users == 0 && !h.pinned() {
+		h.close()
+	}
+}
+
+func (h *HostData) attach() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.unlinked = false
+	if h.f != nil && h.users == 0 {
+		h.closeWhenIdle()
+	}
+}
+
+// detach is called before the name of n is removed from the host; the
+// returned function undoes it.
+func (n *Inode) detach() func() {
+	h, ok := n.Data.(*HostData)
+	if !ok {
+		return func() {}
+	}
+	h.detach()
+	return h.attach
+}
+
+// LinkHost makes a hard link to the host file c as name in n. The new name
+// gets its own inode, because each one tracks a single host path.
+func (n *Inode) LinkHost(name string, c *Inode) error {
+	p := filepath.Join(n.Host, name)
+	if err := os.Link(c.Host, p); err != nil {
+		return hostErr(err)
+	}
+	l := hostInode(p, n.FS)
+	if l == nil {
+		return EIO
+	}
+	l.Mode, l.UID, l.GID = c.Mode, c.UID, c.GID
+	n.SetChild(name, l)
+	return nil
+}
+
+// Open registers an open guest file; call the returned function when it is
+// closed.
+func (n *Inode) Open(write bool) (release func(), err error) {
+	h, ok := n.Contents().(*HostData)
+	if !ok {
+		return func() {}, nil
+	}
+	if err := h.Open(write); err != nil {
+		return nil, err
+	}
+	return h.Release, nil
+}
+
+// SetMapped notes that a mapping of n can outlive its open files.
+func (n *Inode) SetMapped() {
+	if h, ok := n.Contents().(*HostData); ok {
+		h.mapped.Store(true)
+	}
+}
+
+// Sync writes a file or directory to disk if it lives on the host.
+func (n *Inode) Sync() error {
+	if h, ok := n.Contents().(*HostData); ok {
+		return h.Sync()
+	}
+	if n.IsDir() && n.Host != "" {
+		// Makes created, removed and renamed entries durable. Not every file
+		// system supports it.
+		syncHostDir(n.Host)
+	}
+	return nil
+}
+
+// SyncAll writes all changed host files below n to disk, including mounts.
+func (n *Inode) SyncAll() error {
+	var first error
+	n = cross(n)
+	if n.GenDir != nil || n.Gen != nil {
+		return nil
+	}
+	if err := n.Sync(); err != nil {
+		first = err
+	}
+	n.mu.Lock()
+	children := make([]*Inode, 0, len(n.children))
+	for _, c := range n.children {
+		children = append(children, c)
+	}
+	n.mu.Unlock()
+	for _, c := range children {
+		if err := c.SyncAll(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}

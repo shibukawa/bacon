@@ -66,7 +66,7 @@ func LoadTree(dir string) (*Inode, error) {
 				if err != nil {
 					continue
 				}
-				n.Data = &HostData{Path: p, size: fi.Size(), lazy: true, fs: root.FS}
+				n.Data = &HostData{Path: p, size: fi.Size(), private: true, fs: root.FS}
 				if id, err := strconv.ParseUint(e.File[1:], 36, 64); err == nil && id > root.FS.seq.Load() {
 					root.FS.seq.Store(id)
 				}

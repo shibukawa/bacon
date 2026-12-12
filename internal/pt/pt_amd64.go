@@ -26,6 +26,7 @@ const (
 	UserTop  = 0x0000_7FFF_FFFF_F000
 	StackTop = 0x0000_7FFF_FFFF_0000
 	MmapTop  = 0x0000_7FFF_F000_0000
+	PIEBase  = 0x0000_5555_5555_4000
 )
 
 var (

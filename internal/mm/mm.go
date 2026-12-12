@@ -6,6 +6,7 @@ package mm
 import (
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"sort"
 	"sync"
@@ -20,9 +21,7 @@ const (
 	pageMask = pt.PageMask
 
 	UserTop   = pt.UserTop
-	StackTop  = pt.StackTop
 	StackSize = 8 << 20
-	MmapTop   = pt.MmapTop
 	MmapMin   = 0x0000_0000_1000_0000
 )
 
@@ -61,8 +60,8 @@ type Phys interface {
 }
 
 // Identified is implemented by a file-backed mapping source whose read-only
-// pages can be shared across mappings. CacheID returns a stable non-zero id
-// for identical content (0 = not shareable).
+// pages can be shared across mappings. CacheID returns the file's non-zero id
+// (0 = not shareable). Whoever changes the file must invalidate its pages.
 type Identified interface{ CacheID() uint64 }
 
 // Backing is a file that can back a mapping.
@@ -75,6 +74,7 @@ type Backing interface {
 type SharedObject struct {
 	mu    sync.Mutex
 	pages map[uint64]uint64 // page index -> PA (holding one ref)
+	clean map[uint64]uint64 // page index -> hash of the contents in the file
 	file  Backing
 	wfile FileWriter // write-back target for MAP_SHARED file mappings
 	phys  Phys
@@ -93,21 +93,50 @@ func (o *SharedObject) SetWriter(w FileWriter) {
 	o.mu.Unlock()
 }
 
-// WriteBack stores resident pages into the file (up to its size).
+// flush writes the file itself to disk, if it is on one.
+func (o *SharedObject) flush() error {
+	o.mu.Lock()
+	w := o.wfile
+	o.mu.Unlock()
+	if s, ok := w.(interface{ Sync() error }); ok {
+		return s.Sync()
+	}
+	return nil
+}
+
+// pageSeed hashes page contents to find the pages guests stored to.
+var pageSeed = maphash.MakeSeed()
+
+// WriteBack stores pages that guests changed into the file (up to its size)
+// and forgets pages that are no longer mapped. Unchanged pages must not be
+// written: the file may have been edited on the host since.
 func (o *SharedObject) WriteBack() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.wfile == nil {
+	if o.file == nil || len(o.pages) == 0 {
 		return
 	}
-	size := o.wfile.Size()
+	var size int64
+	if o.wfile != nil {
+		size = o.wfile.Size()
+	}
+	buf := make([]byte, PageSize)
 	for idx, pa := range o.pages {
-		off := int64(idx * PageSize)
-		if off >= size {
-			continue
+		unused := o.phys.RefCount(pa) == 1 // before looking at the contents
+		if off := int64(idx * PageSize); off < size {
+			copy(buf, o.phys.Page(pa)) // guests may be storing to it
+			if sum := maphash.Bytes(pageSeed, buf); sum != o.clean[idx] {
+				if _, err := o.wfile.WriteAt(buf[:min(PageSize, size-off)], off); err != nil {
+					continue
+				}
+				o.clean[idx] = sum
+			}
 		}
-		n := min(int64(PageSize), size-off)
-		o.wfile.WriteAt(o.phys.Page(pa)[:n], off)
+		if unused {
+			o.phys.FreePage(pa)
+			delete(o.pages, idx)
+			delete(o.clean, idx)
+		}
 	}
 }
 
@@ -121,14 +150,35 @@ func (o *SharedObject) Update(p []byte, off int64) {
 		in := int(uint64(off) % PageSize)
 		n := min(len(p), PageSize-in)
 		if pa, ok := o.pages[idx]; ok {
-			copy(o.phys.Page(pa)[in:], p[:n])
+			page := o.phys.Page(pa)
+			changed := maphash.Bytes(pageSeed, page) != o.clean[idx]
+			copy(page[in:], p[:n])
+			if !changed {
+				o.clean[idx] = maphash.Bytes(pageSeed, page)
+			}
 		}
 		p = p[n:]
 		off += int64(n)
 	}
 }
 
-// Drop forgets resident pages beyond size (truncate).
+// Truncate zeroes resident bytes beyond size, after the file was truncated.
+func (o *SharedObject) Truncate(size int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for idx, pa := range o.pages {
+		if off := int64(idx * PageSize); off+PageSize > size {
+			page := o.phys.Page(pa)
+			changed := maphash.Bytes(pageSeed, page) != o.clean[idx]
+			clear(page[max(size-off, 0):])
+			if !changed {
+				o.clean[idx] = maphash.Bytes(pageSeed, page)
+			}
+		}
+	}
+}
+
+// HasWriter reports whether mapped pages are written back to a file.
 func (o *SharedObject) HasWriter() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -136,13 +186,15 @@ func (o *SharedObject) HasWriter() bool {
 }
 
 func NewSharedObject(phys Phys, file Backing) *SharedObject {
-	return &SharedObject{pages: map[uint64]uint64{}, file: file, phys: phys}
+	return &SharedObject{pages: map[uint64]uint64{}, clean: map[uint64]uint64{}, file: file, phys: phys}
 }
 
+// page returns a page with a reference for the caller's mapping.
 func (o *SharedObject) page(idx uint64) (uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if pa, ok := o.pages[idx]; ok {
+		o.phys.Ref(pa)
 		return pa, nil
 	}
 	pa, err := o.phys.AllocPage()
@@ -151,8 +203,10 @@ func (o *SharedObject) page(idx uint64) (uint64, error) {
 	}
 	if o.file != nil {
 		o.file.ReadAt(o.phys.Page(pa), int64(idx*PageSize))
+		o.clean[idx] = maphash.Bytes(pageSeed, o.phys.Page(pa))
 	}
 	o.pages[idx] = pa
+	o.phys.Ref(pa)
 	return pa, nil
 }
 
@@ -185,6 +239,7 @@ type AddressSpace struct {
 	vmas   []*VMA // sorted, non overlapping
 	ASID   uint16
 
+	layout        Layout
 	brkStart, brk uint64
 
 	// TLBGen is bumped whenever a mapping is removed or restricted; vCPUs
@@ -198,7 +253,7 @@ func New(phys Phys, asid uint16) (*AddressSpace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &AddressSpace{phys: phys, tables: t, ASID: asid}, nil
+	return &AddressSpace{phys: phys, tables: t, ASID: asid, layout: fixedLayout}, nil
 }
 
 // TTBR0 returns the TTBR0_EL1 value for this address space.
@@ -305,14 +360,22 @@ func dirtyObjs(as *AddressSpace, start, end uint64) []*SharedObject {
 	return out
 }
 
-// Sync writes back shared file mappings in a range (msync).
-func (as *AddressSpace) Sync(start, length uint64) {
+// Sync writes back shared file mappings in a range (msync), and on to the
+// disk if flush is set.
+func (as *AddressSpace) Sync(start, length uint64, flush bool) error {
 	as.mu.Lock()
 	objs := dirtyObjs(as, start, start+length)
 	as.mu.Unlock()
+	var first error
 	for _, o := range objs {
 		o.WriteBack()
+		if flush {
+			if err := o.flush(); err != nil && first == nil {
+				first = err
+			}
+		}
 	}
+	return first
 }
 
 func (as *AddressSpace) unmapLocked(start, end uint64) {
@@ -384,9 +447,9 @@ func (as *AddressSpace) Mmap(addr, length uint64, prot, flags int, file Backing,
 		as.unmapLocked(addr, addr+length)
 	} else {
 		addr = pageDown(addr)
-		if addr == 0 || addr < MmapMin || addr+length > MmapTop || !as.free(addr, addr+length) {
+		if addr == 0 || addr < MmapMin || addr+length > as.layout.MmapTop || !as.free(addr, addr+length) {
 			var ok bool
-			addr, ok = as.findGap(length, MmapTop)
+			addr, ok = as.findGap(length, as.layout.MmapTop)
 			if !ok {
 				return 0, ErrNoMem
 			}
@@ -469,10 +532,10 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 	return nil
 }
 
-// SetBrk sets the initial break (loader).
+// SetBrk sets the initial break (loader): start plus the layout's offset.
 func (as *AddressSpace) SetBrk(start uint64) {
 	as.mu.Lock()
-	as.brkStart = pageUp(start)
+	as.brkStart = pageUp(start) + as.layout.BrkOffset
 	as.brk = as.brkStart
 	as.mu.Unlock()
 }
@@ -502,10 +565,10 @@ func (as *AddressSpace) Brk(newBrk uint64) uint64 {
 	return as.brk
 }
 
-// SetupStack maps the main thread stack and returns its top.
+// SetupStack maps the main thread stack and returns the initial stack pointer.
 func (as *AddressSpace) SetupStack() (uint64, error) {
-	_, err := as.Mmap(StackTop-StackSize, StackSize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED|MAP_GROWSDOWN, nil, 0, nil, "[stack]")
-	return StackTop, err
+	_, err := as.Mmap(as.layout.StackTop-StackSize, StackSize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED|MAP_GROWSDOWN, nil, 0, nil, "[stack]")
+	return as.layout.StackTop - as.layout.StackOffset, err
 }
 
 // FaultResult tells the vCPU loop what happened.
@@ -550,7 +613,6 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 			if err != nil {
 				return FaultOOM
 			}
-			as.phys.Ref(pa)
 			sw = pt.SwShared
 		} else if id, ok := shareableID(v); ok {
 			// Read-only file page: share one copy across all mappings in this
@@ -699,6 +761,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 	if err != nil {
 		return nil, err
 	}
+	child.layout = as.layout
 	child.brkStart, child.brk = as.brkStart, as.brk
 	for _, v := range as.vmas {
 		c := *v
@@ -835,7 +898,7 @@ func (as *AddressSpace) Mremap(old, oldSize, newSize, newAddr uint64, flags int)
 		as.unmapLocked(newAddr, newAddr+newSize)
 	} else {
 		var ok bool
-		newAddr, ok = as.findGap(newSize, MmapTop)
+		newAddr, ok = as.findGap(newSize, as.layout.MmapTop)
 		if !ok {
 			return 0, ErrNoMem
 		}

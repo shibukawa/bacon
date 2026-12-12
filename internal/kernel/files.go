@@ -32,7 +32,14 @@ func inodeStat(n *vfs.Inode) Stat {
 
 type regFile struct {
 	fileBase
-	ino *vfs.Inode
+	ino     *vfs.Inode
+	release func() // closes the host file; may be nil
+}
+
+func (r *regFile) Release() {
+	if r.release != nil {
+		r.release()
+	}
 }
 
 func (r *regFile) data(write bool) (vfs.Data, vfs.WritableData, error) {
@@ -88,14 +95,17 @@ func (r *regFile) Pwrite(t *Thread, f *File, p []byte, off int64) (int, error) {
 		return 0, err
 	}
 	n, err := w.WriteAt(p, off)
+	t.P.k.fileWritten(r.ino, p[:n], off)
 	if err != nil {
 		return n, EIO
 	}
-	if o := t.P.k.sharedObject(r.ino); o != nil {
-		o.Update(p[:n], off)
-	}
 	r.ino.Mtime = time.Now()
 	r.ino.Ctime = r.ino.Mtime
+	if f.Flags()&O_DSYNC != 0 { // also set in O_SYNC
+		if err := r.ino.Sync(); err != nil {
+			return n, err
+		}
+	}
 	return n, nil
 }
 

@@ -30,6 +30,7 @@ type Kernel struct {
 	TraceFaults bool
 	GPU         bool // provide /dev/dxg; set before SetupMounts
 	Boot        time.Time
+	bootID      string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
 	mu      sync.Mutex
 	procs   map[int]*Process
@@ -47,13 +48,14 @@ type Kernel struct {
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page
 	unsupported sync.Map
 	Net         *NetConfig
+	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
 }
 
 // NewKernel creates a kernel for a container whose root is root.
 func NewKernel(m *vm.Machine, root *vfs.Inode) (*Kernel, error) {
 	k := &Kernel{
-		M: m, Root: root, Hostname: "tct", Boot: time.Now(),
+		M: m, Root: root, Hostname: "tct", Boot: time.Now(), bootID: randomUUID(),
 		procs: map[int]*Process{}, threads: map[int]*Thread{},
 		nextID: 1, done: make(chan struct{}),
 	}
@@ -182,6 +184,7 @@ type Process struct {
 	timers        *timerTable
 	mmShared      bool // vfork child borrowing the parent's address space
 	exitSignal    int
+	personality   uint32 // only ADDR_NO_RANDOMIZE has an effect, at exec
 }
 
 type Thread struct {

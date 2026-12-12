@@ -3,6 +3,7 @@
 package kernel
 
 import (
+	"crypto/rand"
 	"fmt"
 	"runtime"
 	"sort"
@@ -100,19 +101,20 @@ func (k *Kernel) procSys() *vfs.Inode {
 		return map[string]*vfs.Inode{
 			"kernel": dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{
-					"hostname":     genText(func() string { return k.Hostname + "\n" }),
-					"osrelease":    val("6.12.0-tct"),
-					"ostype":       val("Linux"),
-					"pid_max":      val("4194304"),
-					"threads-max":  val("63508"),
-					"ngroups_max":  val("65536"),
-					"cap_last_cap": val("40"),
-					"overflowuid":  val("65534"),
-					"overflowgid":  val("65534"),
+					"hostname":           genText(func() string { return k.Hostname + "\n" }),
+					"osrelease":          val("6.12.0-tct"),
+					"ostype":             val("Linux"),
+					"pid_max":            val("4194304"),
+					"threads-max":        val("63508"),
+					"ngroups_max":        val("65536"),
+					"cap_last_cap":       val("40"),
+					"randomize_va_space": val("2"),
+					"overflowuid":        val("65534"),
+					"overflowgid":        val("65534"),
 					"random": dirNode(func() map[string]*vfs.Inode {
 						return map[string]*vfs.Inode{
-							"uuid":    genText(randomUUID),
-							"boot_id": val("6c3e6a1c-5d9b-4c9f-8f0e-7a1b2c3d4e5f"),
+							"uuid":    genText(func() string { return randomUUID() + "\n" }),
+							"boot_id": val(k.bootID),
 						}
 					}),
 				}
@@ -140,12 +142,13 @@ func (k *Kernel) procSys() *vfs.Inode {
 	})
 }
 
+// randomUUID returns a random (version 4) UUID from the host's CSPRNG.
 func randomUUID() string {
 	var b [16]byte
-	for i := range b {
-		b[i] = byte(time.Now().UnixNano() >> (i % 8 * 8))
-	}
-	return fmt.Sprintf("%x-%x-%x-%x-%x\n", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40 // version 4
+	b[8] = b[8]&0x3f | 0x80 // RFC 9562 variant
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 func (k *Kernel) meminfo() string {
@@ -419,8 +422,10 @@ func (k *Kernel) WriteFile(path string, data []byte, mode uint32) error {
 			return err
 		}
 		wd.Truncate(0)
-		wd.WriteAt(data, 0)
-		return nil
+		k.fileTruncated(child, 0)
+		n, err := wd.WriteAt(data, 0)
+		k.fileWritten(child, data[:n], 0)
+		return err
 	}
 	if child != nil {
 		dir.RemoveChild(name)
@@ -439,19 +444,20 @@ func (k *Kernel) WriteFile(path string, data []byte, mode uint32) error {
 
 // sharedObjectFor returns the shared page object for MAP_SHARED file mappings.
 func (k *Kernel) sharedObjectFor(f *File) *mm.SharedObject {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.sharedMu.Lock()
+	defer k.sharedMu.Unlock()
 	if k.sharedObjs == nil {
 		k.sharedObjs = map[*vfs.Inode]*mm.SharedObject{}
 	}
 	o, ok := k.sharedObjs[f.Inode]
 	if !ok {
-		o = mm.NewSharedObject(k.M.Mem, inodeReader{d: f.Inode.Data, id: f.Inode.Ino})
+		o = mm.NewSharedObject(k.M.Mem, fileReader{f.Inode})
 		k.sharedObjs[f.Inode] = o
 	}
 	if f.Writable() && !o.HasWriter() {
 		if w, err := f.Inode.Writable(); err == nil {
 			o.SetWriter(w)
+			k.M.Mem.ImageDisable(f.Inode.Ino) // stores bypass fileWritten
 		}
 	}
 	return o
@@ -472,9 +478,26 @@ func (p *Process) smapsText() string {
 	return sb.String()
 }
 
+// fileWritten makes mappings see data written to a file. Every path that
+// changes file contents must call it (or fileTruncated) afterwards.
+func (k *Kernel) fileWritten(n *vfs.Inode, p []byte, off int64) {
+	if o := k.sharedObject(n); o != nil {
+		o.Update(p, off)
+	}
+	k.M.Mem.ImageInvalidate(n.Ino, off, int64(len(p)))
+}
+
+// fileTruncated makes mappings see a new file size.
+func (k *Kernel) fileTruncated(n *vfs.Inode, size int64) {
+	if o := k.sharedObject(n); o != nil {
+		o.Truncate(size)
+	}
+	k.M.Mem.ImageInvalidate(n.Ino, size, -1)
+}
+
 // sharedObject returns the page cache object of an inode if it is mmapped.
 func (k *Kernel) sharedObject(n *vfs.Inode) *mm.SharedObject {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.sharedMu.Lock()
+	defer k.sharedMu.Unlock()
 	return k.sharedObjs[n]
 }

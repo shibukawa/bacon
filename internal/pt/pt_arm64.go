@@ -26,6 +26,7 @@ const (
 	UserTop  = 0x0001_0000_0000_0000 // 48-bit
 	StackTop = 0x0000_FFFF_FFFF_0000
 	MmapTop  = 0x0000_FFFF_F000_0000
+	PIEBase  = 0x0000_AAAA_AAAA_0000
 )
 
 var (

@@ -166,3 +166,6 @@ const (
 	CLONE_UNTRACED       = 0x00800000
 	CLONE_CHILD_SETTID   = 0x01000000
 )
+
+// ADDR_NO_RANDOMIZE is the personality(2) flag that turns ASLR off.
+const ADDR_NO_RANDOMIZE = 0x0040000

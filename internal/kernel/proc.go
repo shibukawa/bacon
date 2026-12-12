@@ -17,15 +17,35 @@ import (
 	"github.com/shibukawa/tct/internal/vm"
 )
 
+// inodeReader reads a file for mappings. It goes through the inode because a
+// write can replace its data (copy-up).
 type inodeReader struct {
-	d  vfs.Data
-	id uint64
+	k   *Kernel
+	ino *vfs.Inode
 }
 
-func (r inodeReader) CacheID() uint64 { return r.id }
+// CacheID allows sharing read-only pages. Files on bind mounts can change on
+// the host without tct noticing, so their pages are not kept.
+func (r inodeReader) CacheID() uint64 {
+	if r.ino.Host != "" {
+		return 0
+	}
+	return r.ino.Ino
+}
 
 func (r inodeReader) ReadAt(p []byte, off int64) (int, error) {
-	n, err := r.d.ReadAt(p, off)
+	if o := r.k.sharedObject(r.ino); o != nil {
+		o.WriteBack() // include stores through shared mappings
+	}
+	return fileReader{r.ino}.ReadAt(p, off)
+}
+
+// fileReader reads only what was written to the file. Shared objects fill
+// their pages with it.
+type fileReader struct{ ino *vfs.Inode }
+
+func (r fileReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.ino.Contents().ReadAt(p, off)
 	if n == len(p) {
 		return n, nil
 	}
@@ -62,6 +82,7 @@ func (p *Process) openExec(name string) (*vfs.Inode, error) {
 	if n.Mode&0o111 == 0 {
 		return nil, EACCES
 	}
+	n.SetMapped()
 	return n, nil
 }
 
@@ -118,6 +139,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		p.k.freeASID(asid)
 		return ENOMEM
 	}
+	if p.personality&ADDR_NO_RANDOMIZE == 0 {
+		as.Randomize()
+	}
 	fail := func(e error) error {
 		as.Release()
 		p.k.freeASID(asid)
@@ -128,9 +152,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		if err != nil {
 			return nil, err
 		}
-		return inodeReader{d: n.Data, id: n.Ino}, nil
+		return inodeReader{p.k, n}, nil
 	}
-	img, err := loader.Load(as, inodeReader{d: ino.Data, id: ino.Ino}, open)
+	img, err := loader.Load(as, inodeReader{p.k, ino}, open)
 	if err != nil {
 		if err == loader.ErrNotELF {
 			return fail(ENOEXEC)
@@ -144,7 +168,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return fail(ENOMEM)
 	}
-	if err := as.MapFixedPage(SigtrampVA, p.k.sigtramp, mm.PROT_READ|mm.PROT_EXEC, "[vdso]"); err != nil {
+	if err := as.MapFixedPage(as.TrampolineVA(), p.k.sigtramp, mm.PROT_READ|mm.PROT_EXEC, "[vdso]"); err != nil {
 		return fail(ENOMEM)
 	}
 	sp, err := loader.BuildStack(as, top, img, argv, envp, loader.StackOptions{
@@ -390,6 +414,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
 			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
 			rlimits: map[int][2]uint64{}, start: time.Now(), ctty: p.ctty,
+			personality: p.personality,
 		}
 		for k, v := range p.rlimits {
 			np.rlimits[k] = v
