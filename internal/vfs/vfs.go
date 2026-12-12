@@ -105,7 +105,7 @@ func (fs *FS) newData() (WritableData, error) {
 	}
 	id := fs.seq.Add(1)
 	p := filepath.Join(fs.Upper, "f"+strings.ToLower(strconvU(id)))
-	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := openHost(p, os.O_RDWR|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return nil, EIO
 	}
@@ -361,7 +361,7 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 	case S_IFREG:
 		if n.Host != "" {
 			p := filepath.Join(n.Host, name)
-			f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+			f, err := openHost(p, os.O_RDWR|os.O_CREATE|os.O_EXCL)
 			if err != nil {
 				return nil, hostErr(err)
 			}
@@ -565,9 +565,9 @@ func (h *HostData) file() (*os.File, error) {
 	if h.f != nil {
 		return h.f, nil
 	}
-	f, err := os.OpenFile(h.Path, os.O_RDWR, 0)
+	f, err := openHost(h.Path, os.O_RDWR)
 	if err != nil {
-		f, err = os.Open(h.Path)
+		f, err = openHost(h.Path, os.O_RDONLY)
 		if err != nil {
 			return nil, hostErr(err)
 		}
