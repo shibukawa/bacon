@@ -1,4 +1,4 @@
-module github.com/yoshi/tct
+module github.com/shibukawa/tct
 
 go 1.27.4
 

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yoshi/tct/internal/arm64"
-	"github.com/yoshi/tct/internal/mm"
-	"github.com/yoshi/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/arm64"
+	"github.com/shibukawa/tct/internal/mm"
+	"github.com/shibukawa/tct/internal/vm"
 )
 
 // VP0 spins in the guest while VP1 is acquired and run.

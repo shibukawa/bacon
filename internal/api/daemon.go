@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yoshi/tct/internal/container"
-	"github.com/yoshi/tct/internal/image"
-	"github.com/yoshi/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/kernel"
 )
 
 // Daemon owns all containers.

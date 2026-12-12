@@ -14,11 +14,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yoshi/tct/internal/image"
-	"github.com/yoshi/tct/internal/kernel"
-	"github.com/yoshi/tct/internal/linux"
-	"github.com/yoshi/tct/internal/vfs"
-	"github.com/yoshi/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/tct/internal/vm"
 )
 
 type Bind struct {

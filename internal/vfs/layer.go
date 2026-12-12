@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/yoshi/tct/internal/linux"
+	. "github.com/shibukawa/tct/internal/linux"
 )
 
 // countingReader tracks the offset of a sequential reader that can also seek,

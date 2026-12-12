@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yoshi/tct/internal/image"
-	"github.com/yoshi/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/kernel"
 )
 
 const (

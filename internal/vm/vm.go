@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/yoshi/tct/internal/arm64"
-	"github.com/yoshi/tct/internal/whp"
+	"github.com/shibukawa/tct/internal/arm64"
+	"github.com/shibukawa/tct/internal/whp"
 )
 
 const (

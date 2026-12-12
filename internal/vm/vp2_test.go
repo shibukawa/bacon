@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yoshi/tct/internal/arm64"
-	"github.com/yoshi/tct/internal/mm"
-	"github.com/yoshi/tct/internal/vm"
-	"github.com/yoshi/tct/internal/whp"
+	"github.com/shibukawa/tct/internal/arm64"
+	"github.com/shibukawa/tct/internal/mm"
+	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/whp"
 )
 
 func TestSecondVP(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/yoshi/tct/internal/mm"
-	"github.com/yoshi/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/mm"
+	"github.com/shibukawa/tct/internal/vm"
 )
 
 func newAS(t *testing.T) (*vm.PhysMem, *mm.AddressSpace) {

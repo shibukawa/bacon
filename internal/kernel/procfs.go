@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/yoshi/tct/internal/linux"
-	"github.com/yoshi/tct/internal/mm"
-	"github.com/yoshi/tct/internal/vfs"
+	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/mm"
+	"github.com/shibukawa/tct/internal/vfs"
 )
 
 func genFileNode(gen func() []byte) *vfs.Inode {

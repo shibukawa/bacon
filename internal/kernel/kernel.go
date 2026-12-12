@@ -7,7 +7,7 @@ package kernel
 import (
 	"errors"
 	"fmt"
-	"github.com/yoshi/tct/internal/whp"
+	"github.com/shibukawa/tct/internal/whp"
 	"io"
 	"os"
 	"runtime"
@@ -16,11 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/yoshi/tct/internal/arm64"
-	. "github.com/yoshi/tct/internal/linux"
-	"github.com/yoshi/tct/internal/mm"
-	"github.com/yoshi/tct/internal/vfs"
-	"github.com/yoshi/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/arm64"
+	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/mm"
+	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/tct/internal/vm"
 )
 
 // Kernel is one container's kernel instance.

@@ -7,7 +7,7 @@ import (
 	"io"
 	"sync"
 
-	. "github.com/yoshi/tct/internal/linux"
+	. "github.com/shibukawa/tct/internal/linux"
 )
 
 // termios flag bits.

@@ -3,7 +3,7 @@ package vfs
 import (
 	"strings"
 
-	. "github.com/yoshi/tct/internal/linux"
+	. "github.com/shibukawa/tct/internal/linux"
 )
 
 const maxSymlinks = 40

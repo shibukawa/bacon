@@ -4,8 +4,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	. "github.com/yoshi/tct/internal/linux"
-	"github.com/yoshi/tct/internal/vfs"
+	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/vfs"
 )
 
 // Poll events.

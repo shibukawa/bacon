@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/yoshi/tct/internal/container"
-	"github.com/yoshi/tct/internal/image"
+	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/image"
 )
 
 type multiFlag []string

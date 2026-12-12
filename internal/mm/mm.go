@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/yoshi/tct/internal/arm64"
+	"github.com/shibukawa/tct/internal/arm64"
 )
 
 const (

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	. "github.com/yoshi/tct/internal/linux"
-	"github.com/yoshi/tct/internal/vfs"
+	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/vfs"
 )
 
 func timeNs(t time.Time) int64 { return t.UnixNano() }

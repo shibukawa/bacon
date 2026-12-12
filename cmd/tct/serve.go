@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/yoshi/tct/internal/api"
+	"github.com/shibukawa/tct/internal/api"
 )
 
 func cmdServe(args []string) int {

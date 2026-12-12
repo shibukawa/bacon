@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/yoshi/tct/internal/kernel"
-	"github.com/yoshi/tct/internal/vfs"
-	"github.com/yoshi/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/tct/internal/vm"
 )
 
 func usage() {

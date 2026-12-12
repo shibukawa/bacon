@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"time"
 
-	. "github.com/yoshi/tct/internal/linux"
-	"github.com/yoshi/tct/internal/mm"
+	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/mm"
 )
 
 // errno converts an error to a negative syscall return value.

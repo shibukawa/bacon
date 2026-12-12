@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync"
 
-	. "github.com/yoshi/tct/internal/linux"
-	"github.com/yoshi/tct/internal/vm"
-	"github.com/yoshi/tct/internal/whp"
+	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/whp"
 )
 
 type vmReg = whp.Reg
