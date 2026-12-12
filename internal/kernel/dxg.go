@@ -505,8 +505,11 @@ func (c *dxgCall) mapHost(host uintptr, size uint64, handle uint32, writable boo
 	if writable {
 		prot |= mm.PROT_WRITE
 	}
-	va, err := as.Mmap(0, size, prot, mm.MAP_SHARED, nil, 0, mm.NewHostObject(mem, w.PA, size/4096), "/dev/dxg")
+	obj := mm.NewHostObject(mem, w.PA, size/4096)
+	va, err := as.Mmap(0, size, prot, mm.MAP_SHARED, nil, 0, obj, "/dev/dxg")
+	obj.Release() // the mapping keeps it
 	if err != nil {
+		mem.PutWindow(w)
 		return 0, ENOMEM
 	}
 	c.d.mu.Lock()
@@ -652,8 +655,9 @@ func (c *dxgCall) hostMemory(va uint64) (uintptr, *vm.Window, error) {
 		return 0, nil, ENOMEM
 	}
 	obj := mm.NewHostObject(mem, w.PA, size/4096)
-	if err := as.ReplaceWithShared(va, size, obj); err != nil {
-		obj.Release()
+	err = as.ReplaceWithShared(va, size, obj)
+	obj.Release() // the mapping keeps it
+	if err != nil {
 		mem.PutWindow(w)
 		return 0, nil, EFAULT
 	}

@@ -97,10 +97,11 @@ func cmdRun(args []string) int {
 	entry := fs.String("entrypoint", "\x00", "override the entrypoint")
 	mem := fs.Int("m", 2048, "memory in MB")
 	gpus := fs.String("gpus", "", "expose the host GPUs: all (experimental)")
-	var envs, vols, hosts, ports multiFlag
+	var envs, vols, hosts, ports, devices multiFlag
 	fs.Var(&ports, "p", "publish HOSTPORT:CONTAINERPORT (binds 127.0.0.1)")
 	fs.Var(&envs, "e", "set environment variable")
 	fs.Var(&vols, "v", "bind mount HOST:CONTAINER[:ro]")
+	fs.Var(&devices, "device", "add a device: /dev/snd (sound and microphone), /dev/snd/pcmC0D0p (sound only), /dev/video10 (hardware video decoder and encoder)")
 	fs.Var(&hosts, "add-host", "add host:ip to /etc/hosts")
 	fs.Parse(args)
 	if fs.NArg() < 1 {
@@ -163,6 +164,12 @@ func cmdRun(args []string) int {
 			return 125
 		}
 		addGPU(&spec)
+	}
+	for _, d := range devices {
+		if err := spec.AddDevice(d); err != nil {
+			fmt.Fprintln(os.Stderr, "tct:", err)
+			return 125
+		}
 	}
 	if *strace {
 		spec.Trace = os.Stderr

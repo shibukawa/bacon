@@ -52,6 +52,7 @@ const (
 	ENODATA         Errno = 61
 	ETIME           Errno = 62
 	EOVERFLOW       Errno = 75
+	EBADFD          Errno = 77
 	ENOTSOCK        Errno = 88
 	EDESTADDRREQ    Errno = 89
 	EMSGSIZE        Errno = 90

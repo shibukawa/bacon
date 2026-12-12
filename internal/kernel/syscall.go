@@ -540,14 +540,12 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 		}
 		defer f.DecRef()
 		if f.Inode == nil || f.Inode.Data == nil {
-			if dev, ok := f.Ops.(interface {
-				Mmap() (*mm.SharedObject, error)
-			}); ok {
-				obj, err := dev.Mmap()
+			if dev, ok := f.Ops.(mappable); ok {
+				obj, start, err := dev.Mmap(off, length)
 				if err != nil {
 					return errno(err)
 				}
-				shared = obj
+				shared, off = obj, start
 			} else {
 				return errno(ENODEV)
 			}
@@ -569,6 +567,7 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 		}
 	} else if typ != mm.MAP_PRIVATE {
 		shared = mm.NewSharedObject(p.k.M.Mem, nil)
+		defer shared.Release() // the mapping keeps it
 		off = 0
 	}
 	if flags&mm.MAP_STACK != 0 {

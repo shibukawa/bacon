@@ -20,3 +20,4 @@ distributed under their own licenses:
     github.com/grpc-ecosystem/grpc-gateway, github.com/pkg/errors,
     github.com/planetscale/vtprotobuf, github.com/tonistiigi/dchapes-mode,
     github.com/vbatts/tar-split (BSD-2-Clause / BSD-3-Clause)
+  - github.com/shibukawa/hwmediacodec, github.com/ebitengine/purego (Apache-2.0)

@@ -41,6 +41,14 @@ tct fork --name copy -p 0:5432 pg      # copy a running container of tct serve
 Images are stored under `%USERPROFILE%\.tct` (override with `TCT_HOME`).
 `tct run --strace ...` traces guest system calls.
 
+Host hardware is available to containers that ask for it:
+
+```
+tct run --device /dev/snd ...          # sound: PulseAudio and ALSA, see docs/audio.md
+tct run --device /dev/video10 ...      # H.264/HEVC codecs of any GPU, see docs/video.md
+tct run --gpus all ...                 # CUDA, see docs/gpu.md
+```
+
 Containers share the memory of unmodified image file pages (executables, libraries) through
 a page cache in a shared memory section that every container's VM maps read-only. It holds
 up to 1 GiB by default (`TCT_PAGECACHE_MB`, 0 disables it) and lasts while some tct process
@@ -71,7 +79,7 @@ PostgreSQL with an in-memory writable layer; a writable layer on disk is copied 
 The copy runs in a new shim process from that checkpoint. In the copy, connections to the
 host (clients of published ports, connections out) are reset, standard input reads nothing,
 `docker exec` sessions are not carried over, and bind mounts are shared with the source.
-Containers using the GPU cannot be forked.
+Containers using the GPU, sound or video codec devices cannot be forked.
 
 ### Building images
 
@@ -105,6 +113,9 @@ internal/linux       Linux ABI constants (syscall numbers and open flags per arc
 internal/mm          address spaces: VMAs, demand paging, COW, mmap
 internal/loader      ELF loader, initial stack
 internal/kernel      Linux system calls, processes, signals, files, sockets, procfs
+internal/audio       sound devices of Windows (WASAPI)
+internal/pulse       PulseAudio server for containers
+internal/video       helpers for the V4L2 codec devices
 internal/vfs         container file system over image layer tars
 internal/image       OCI registry client and image store
 internal/container   container assembly (rootfs, mounts, /etc)

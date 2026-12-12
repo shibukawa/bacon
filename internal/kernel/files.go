@@ -10,6 +10,7 @@ import (
 	"time"
 
 	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vfs"
 )
 
@@ -270,6 +271,19 @@ func (d devFile) Stat(f *File) (Stat, error) {
 		return d.FileOps.Stat(f)
 	}
 	return inodeStat(d.ino), nil
+}
+
+// Mmap forwards to devices that can be mapped. It returns the object to map
+// and the offset of the mapping in it.
+func (d devFile) Mmap(off, length uint64) (*mm.SharedObject, uint64, error) {
+	if m, ok := d.FileOps.(mappable); ok {
+		return m.Mmap(off, length)
+	}
+	return nil, 0, ENODEV
+}
+
+type mappable interface {
+	Mmap(off, length uint64) (*mm.SharedObject, uint64, error)
 }
 
 func mkdev(major, minor uint32) uint64 {
