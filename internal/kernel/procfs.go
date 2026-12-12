@@ -449,12 +449,16 @@ func (k *Kernel) sharedObjectFor(f *File) *mm.SharedObject {
 	if k.sharedObjs == nil {
 		k.sharedObjs = map[*vfs.Inode]*mm.SharedObject{}
 	}
-	if o, ok := k.sharedObjs[f.Inode]; ok {
-		return o
+	o, ok := k.sharedObjs[f.Inode]
+	if !ok {
+		o = mm.NewSharedObject(k.M.Mem, inodeReader{f.Inode.Data})
+		k.sharedObjs[f.Inode] = o
 	}
-	k.Unsupported("MAP_SHARED file write-back")
-	o := mm.NewSharedObject(k.M.Mem, inodeReader{f.Inode.Data})
-	k.sharedObjs[f.Inode] = o
+	if f.Writable() && !o.HasWriter() {
+		if w, err := f.Inode.Writable(); err == nil {
+			o.SetWriter(w)
+		}
+	}
 	return o
 }
 
@@ -471,4 +475,11 @@ func (p *Process) smapsText() string {
 			kb, rss*4, priv*4+shared*2, shared*4, priv*4, rss*4, rss*4)
 	}
 	return sb.String()
+}
+
+// sharedObject returns the page cache object of an inode if it is mmapped.
+func (k *Kernel) sharedObject(n *vfs.Inode) *mm.SharedObject {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.sharedObjs[n]
 }

@@ -222,7 +222,10 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		return t.sysMremap(a0, a1, a2, i(a3), a4)
 	case SYS_MADVISE:
 		return t.sysMadvise(a0, a1, i(a2))
-	case SYS_MSYNC, SYS_MLOCK, SYS_MUNLOCK, SYS_FADVISE64:
+	case SYS_MSYNC:
+		p.MM.Sync(a0, a1)
+		return 0
+	case SYS_MLOCK, SYS_MUNLOCK, SYS_FADVISE64:
 		return 0
 	case SYS_MINCORE:
 		n := (a1 + 4095) / 4096

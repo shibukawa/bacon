@@ -70,7 +70,63 @@ type SharedObject struct {
 	mu    sync.Mutex
 	pages map[uint64]uint64 // page index -> PA (holding one ref)
 	file  Backing
+	wfile FileWriter // write-back target for MAP_SHARED file mappings
 	phys  Phys
+}
+
+// FileWriter is a file that shared mappings write back to.
+type FileWriter interface {
+	WriteAt(p []byte, off int64) (int, error)
+	Size() int64
+}
+
+// SetWriter enables write-back of mapped pages to w.
+func (o *SharedObject) SetWriter(w FileWriter) {
+	o.mu.Lock()
+	o.wfile = w
+	o.mu.Unlock()
+}
+
+// WriteBack stores resident pages into the file (up to its size).
+func (o *SharedObject) WriteBack() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.wfile == nil {
+		return
+	}
+	size := o.wfile.Size()
+	for idx, pa := range o.pages {
+		off := int64(idx * PageSize)
+		if off >= size {
+			continue
+		}
+		n := min(int64(PageSize), size-off)
+		o.wfile.WriteAt(o.phys.Page(pa)[:n], off)
+	}
+}
+
+// Update copies data written through write(2) into resident pages so that
+// mappings observe it.
+func (o *SharedObject) Update(p []byte, off int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for len(p) > 0 {
+		idx := uint64(off) / PageSize
+		in := int(uint64(off) % PageSize)
+		n := min(len(p), PageSize-in)
+		if pa, ok := o.pages[idx]; ok {
+			copy(o.phys.Page(pa)[in:], p[:n])
+		}
+		p = p[n:]
+		off += int64(n)
+	}
+}
+
+// Drop forgets resident pages beyond size (truncate).
+func (o *SharedObject) HasWriter() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.wfile != nil
 }
 
 func NewSharedObject(phys Phys, file Backing) *SharedObject {
@@ -230,7 +286,36 @@ func (as *AddressSpace) findGap(length, top uint64) (uint64, bool) {
 }
 
 // unmapLocked removes [start,end) splitting VMAs and releasing pages.
+// dirtyObjs lists file-backed shared objects mapped in [start,end).
+func dirtyObjs(as *AddressSpace, start, end uint64) []*SharedObject {
+	seen := map[*SharedObject]bool{}
+	var out []*SharedObject
+	for _, v := range as.vmas {
+		if v.Shared != nil && v.Start < end && v.End > start && !seen[v.Shared] && v.Shared.HasWriter() {
+			seen[v.Shared] = true
+			out = append(out, v.Shared)
+		}
+	}
+	return out
+}
+
+// Sync writes back shared file mappings in a range (msync).
+func (as *AddressSpace) Sync(start, length uint64) {
+	as.mu.Lock()
+	objs := dirtyObjs(as, start, start+length)
+	as.mu.Unlock()
+	for _, o := range objs {
+		o.WriteBack()
+	}
+}
+
 func (as *AddressSpace) unmapLocked(start, end uint64) {
+	objs := dirtyObjs(as, start, end)
+	defer func() {
+		for _, o := range objs {
+			o.WriteBack()
+		}
+	}()
 	var out []*VMA
 	for _, v := range as.vmas {
 		if v.End <= start || v.Start >= end {

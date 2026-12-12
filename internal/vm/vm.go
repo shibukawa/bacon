@@ -288,10 +288,14 @@ func (v *VCPU) Run(flush bool, e *Exception) error {
 			if err := v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Pc, whp.Pstate}, st[:]); err != nil {
 				return err
 			}
-			if st[1]&0xF == 0 { // EL0t
-				if err := v.m.Part.SetRegs(v.Index, []whp.Reg{whp.ElrEl1, whp.SpsrEl1}, st[:]); err != nil {
-					return err
-				}
+			if st[1]&0xF != 0 {
+				// Stopped inside our EL1 stub (vector entry before its hvc,
+				// or the TLB flush routine). Let it finish: interrupting
+				// here would lose a pending syscall or a TLB flush.
+				continue
+			}
+			if err := v.m.Part.SetRegs(v.Index, []whp.Reg{whp.ElrEl1, whp.SpsrEl1}, st[:]); err != nil {
+				return err
 			}
 			return ErrCanceled
 		default:
