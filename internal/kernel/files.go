@@ -95,11 +95,9 @@ func (r *regFile) Pwrite(t *Thread, f *File, p []byte, off int64) (int, error) {
 		return 0, err
 	}
 	n, err := w.WriteAt(p, off)
+	t.P.k.fileWritten(r.ino, p[:n], off)
 	if err != nil {
 		return n, EIO
-	}
-	if o := t.P.k.sharedObject(r.ino); o != nil {
-		o.Update(p[:n], off)
 	}
 	r.ino.Mtime = time.Now()
 	r.ino.Ctime = r.ino.Mtime

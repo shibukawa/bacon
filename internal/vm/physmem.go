@@ -45,9 +45,10 @@ type PhysMem struct {
 	ref       []uint32
 	committed uint64 // bytes of the region committed so far (chunk-aligned)
 
-	imgMu    sync.Mutex
-	imgCache map[imgKey]uint64 // (file id, offset) -> shared read-only page
-	imgHits  uint64            // reuses of a cached page (pages saved)
+	imgMu    sync.Mutex            // taken before mu
+	imgCache map[uint64]*imageFile // file id -> shared read-only pages
+	imgPages int                   // pages in imgCache
+	imgHits  uint64                // reuses of a cached page (pages saved)
 
 	// onCommit maps a freshly committed [off, off+size) host range into the
 	// partition's guest physical address space. Guest RAM must be mapped
@@ -66,7 +67,7 @@ func NewPhysMem(base, size uint64) (*PhysMem, error) {
 	}
 	return &PhysMem{
 		Base: base, Size: size, host: *(*unsafe.Pointer)(unsafe.Pointer(&h)),
-		ref: make([]uint32, size/arm64.PageSize),
+		ref: make([]uint32, size/arm64.PageSize), imgCache: map[uint64]*imageFile{},
 	}, nil
 }
 
@@ -125,7 +126,18 @@ func (m *PhysMem) Page(pa uint64) []byte {
 	return m.Bytes(pa&^arm64.PageMask, arm64.PageSize)
 }
 
+// AllocPage returns a zeroed page with one reference. When memory runs out it
+// takes pages back from the file page cache.
 func (m *PhysMem) AllocPage() (uint64, error) {
+	for {
+		pa, err := m.allocPage()
+		if err == nil || !m.reclaim() {
+			return pa, err
+		}
+	}
+}
+
+func (m *PhysMem) allocPage() (uint64, error) {
 	m.mu.Lock()
 	var pfn uint32
 	if n := len(m.free); n > 0 {
@@ -196,43 +208,161 @@ func (m *PhysMem) Used() int {
 	return int(m.next) - len(m.free)
 }
 
-type imgKey struct{ id, off uint64 }
+// imageFile holds the cached pages of one file.
+type imageFile struct {
+	pages   map[uint64]uint64 // offset -> page; the cache holds one reference
+	gen     uint64            // bumped by every invalidation
+	loading int               // ImageGet calls reading the file right now
+	private bool              // never cache (see ImageDisable)
+}
 
 // ImageGet returns a read-only physical page holding the content for
 // (id, off), loading it with load on first use. All mappings of the same
 // read-only file page across processes in this container share it (copy on
 // write via the normal refcount path). The cache keeps one reference so the
-// page survives after every mapping unmaps; the returned page carries an
-// additional reference for the caller's mapping.
+// page survives after every mapping unmaps, until the file changes
+// (ImageInvalidate) or memory runs out (reclaim); the returned page carries
+// an additional reference for the caller's mapping.
 func (m *PhysMem) ImageGet(id, off uint64, load func([]byte)) (uint64, error) {
-	k := imgKey{id, off}
 	m.imgMu.Lock()
-	if m.imgCache == nil {
-		m.imgCache = map[imgKey]uint64{}
+	f := m.imgCache[id]
+	if f == nil {
+		f = &imageFile{pages: map[uint64]uint64{}}
+		m.imgCache[id] = f
 	}
-	if pa, ok := m.imgCache[k]; ok {
+	if pa, ok := f.pages[off]; ok {
 		m.imgHits++
+		m.Ref(pa) // under imgMu, so that the page cannot be reclaimed
 		m.imgMu.Unlock()
-		m.Ref(pa)
 		return pa, nil
 	}
+	f.loading++ // keeps f in imgCache, where an invalidation finds it
+	gen := f.gen
 	m.imgMu.Unlock()
-	pa, err := m.AllocPage() // ref = 1: held by the cache
+
+	pa, err := m.AllocPage() // ref = 1: the caller's mapping
+	for err == nil {
+		load(m.Page(pa))
+		m.imgMu.Lock()
+		if f.gen == gen {
+			break
+		}
+		// The file changed meanwhile; what was read may be old.
+		gen = f.gen
+		m.imgMu.Unlock()
+		clear(m.Page(pa))
+	}
 	if err != nil {
+		m.imgMu.Lock()
+	}
+	defer m.imgMu.Unlock()
+	f.loading--
+	if err != nil {
+		m.imgDropEmpty(id, f)
 		return 0, err
 	}
-	load(m.Page(pa))
-	m.imgMu.Lock()
-	if existing, ok := m.imgCache[k]; ok { // lost a race; reuse the winner
-		m.imgMu.Unlock()
-		m.FreePage(pa)
-		m.Ref(existing)
-		return existing, nil
+	if f.private {
+		return pa, nil
 	}
-	m.imgCache[k] = pa
-	m.imgMu.Unlock()
-	m.Ref(pa) // ref = 2: the caller's mapping
+	if existing, ok := f.pages[off]; ok { // lost a race; reuse the winner
+		m.FreePage(pa)
+		pa = existing
+	} else {
+		f.pages[off] = pa
+		m.imgPages++
+	}
+	m.Ref(pa)
 	return pa, nil
+}
+
+// imgDropEmpty forgets a file without pages. Called with imgMu held.
+func (m *PhysMem) imgDropEmpty(id uint64, f *imageFile) {
+	if len(f.pages) == 0 && f.loading == 0 && !f.private {
+		delete(m.imgCache, id)
+	}
+}
+
+// ImageInvalidate forgets the cached pages of file id that overlap
+// [off, off+n); n < 0 means to the end of the file. Call it after changing
+// the file. Existing mappings keep the pages they already use.
+func (m *PhysMem) ImageInvalidate(id uint64, off, n int64) {
+	m.imgMu.Lock()
+	defer m.imgMu.Unlock()
+	if f := m.imgCache[id]; f != nil {
+		m.imgInvalidate(f, off, n)
+		m.imgDropEmpty(id, f)
+	}
+}
+
+func (m *PhysMem) imgInvalidate(f *imageFile, off, n int64) {
+	f.gen++
+	drop := func(o, pa uint64) {
+		delete(f.pages, o)
+		m.imgPages--
+		m.FreePage(pa)
+	}
+	first := uint64(off) &^ arm64.PageMask
+	if n >= 0 && uint64(n)/arm64.PageSize < uint64(len(f.pages)) {
+		for o := first; o < uint64(off+n); o += arm64.PageSize {
+			if pa, ok := f.pages[o]; ok {
+				drop(o, pa)
+			}
+		}
+		return
+	}
+	for o, pa := range f.pages {
+		if o >= first && (n < 0 || o < uint64(off+n)) {
+			drop(o, pa)
+		}
+	}
+}
+
+// ImageDisable stops caching file id for good. Used once the file can change
+// without a system call (writable shared mappings).
+func (m *PhysMem) ImageDisable(id uint64) {
+	m.imgMu.Lock()
+	defer m.imgMu.Unlock()
+	f := m.imgCache[id]
+	if f == nil {
+		f = &imageFile{pages: map[uint64]uint64{}}
+		m.imgCache[id] = f
+	}
+	m.imgInvalidate(f, 0, -1)
+	f.private = true
+}
+
+// reclaimBatch limits how many cached pages one reclaim frees, so that a
+// container short of memory does not lose its whole cache at once.
+const reclaimBatch = 1024
+
+// reclaim frees cached pages no mapping uses and reports whether it freed
+// any. Pages are picked in map order, i.e. arbitrarily.
+func (m *PhysMem) reclaim() bool {
+	m.imgMu.Lock()
+	defer m.imgMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	freed := 0
+	for id, f := range m.imgCache {
+		for o, pa := range f.pages {
+			pfn := uint32((pa - m.Base) >> arm64.PageShift)
+			if m.ref[pfn] != 1 {
+				continue
+			}
+			m.ref[pfn] = 0
+			m.free = append(m.free, pfn)
+			delete(f.pages, o)
+			m.imgPages--
+			if freed++; freed == reclaimBatch {
+				break
+			}
+		}
+		m.imgDropEmpty(id, f)
+		if freed == reclaimBatch {
+			break
+		}
+	}
+	return freed > 0
 }
 
 // ImageStats returns the number of unique shared image pages and how many
@@ -240,5 +370,5 @@ func (m *PhysMem) ImageGet(id, off uint64, load func([]byte)) (uint64, error) {
 func (m *PhysMem) ImageStats() (unique, saved int) {
 	m.imgMu.Lock()
 	defer m.imgMu.Unlock()
-	return len(m.imgCache), int(m.imgHits)
+	return m.imgPages, int(m.imgHits)
 }

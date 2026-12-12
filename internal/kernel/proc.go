@@ -17,15 +17,35 @@ import (
 	"github.com/shibukawa/tct/internal/vm"
 )
 
+// inodeReader reads a file for mappings. It goes through the inode because a
+// write can replace its data (copy-up).
 type inodeReader struct {
-	d  vfs.Data
-	id uint64
+	k   *Kernel
+	ino *vfs.Inode
 }
 
-func (r inodeReader) CacheID() uint64 { return r.id }
+// CacheID allows sharing read-only pages. Files on bind mounts can change on
+// the host without tct noticing, so their pages are not kept.
+func (r inodeReader) CacheID() uint64 {
+	if r.ino.Host != "" {
+		return 0
+	}
+	return r.ino.Ino
+}
 
 func (r inodeReader) ReadAt(p []byte, off int64) (int, error) {
-	n, err := r.d.ReadAt(p, off)
+	if o := r.k.sharedObject(r.ino); o != nil {
+		o.WriteBack() // include stores through shared mappings
+	}
+	return fileReader{r.ino}.ReadAt(p, off)
+}
+
+// fileReader reads only what was written to the file. Shared objects fill
+// their pages with it.
+type fileReader struct{ ino *vfs.Inode }
+
+func (r fileReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.ino.Contents().ReadAt(p, off)
 	if n == len(p) {
 		return n, nil
 	}
@@ -129,9 +149,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		if err != nil {
 			return nil, err
 		}
-		return inodeReader{d: n.Data, id: n.Ino}, nil
+		return inodeReader{p.k, n}, nil
 	}
-	img, err := loader.Load(as, inodeReader{d: ino.Data, id: ino.Ino}, open)
+	img, err := loader.Load(as, inodeReader{p.k, ino}, open)
 	if err != nil {
 		if err == loader.ErrNotELF {
 			return fail(ENOEXEC)

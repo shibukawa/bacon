@@ -47,6 +47,7 @@ type Kernel struct {
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page
 	unsupported sync.Map
 	Net         *NetConfig
+	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
 }
 
