@@ -88,6 +88,7 @@ func cmdRun(args []string) int {
 	tty := fs.Bool("t", false, "allocate a pseudo-TTY")
 	it := fs.Bool("it", false, "-i -t")
 	rm := fs.Bool("rm", false, "remove the container when it exits")
+	memfs := fs.Bool("memfs", false, "keep the writable layer in memory; discard all changes on exit")
 	strace := fs.Bool("strace", false, "trace system calls")
 	workdir := fs.String("w", "", "working directory")
 	user := fs.String("u", "", "user[:group]")
@@ -120,6 +121,7 @@ func cmdRun(args []string) int {
 	spec := container.Spec{
 		Image: im, Cmd: fs.Args()[1:], Env: envs, WorkingDir: *workdir, User: *user,
 		Hostname: *hostname, TTY: *tty, ExtraHosts: hosts, RAM: uint64(*mem) << 20,
+		MemFS:  *memfs,
 		Stdout: os.Stdout, Stderr: os.Stderr,
 	}
 	if *entry != "\x00" {

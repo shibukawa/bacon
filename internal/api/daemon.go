@@ -281,6 +281,12 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.RAM = 256 << 20
 		}
 	}
+	// "tct.memfs" label (-l tct.memfs) keeps the writable layer in memory and
+	// discards it on stop; no native Docker HostConfig field maps to this.
+	// The label's presence enables it unless set to an explicit false value.
+	if v, ok := cfg.Labels["tct.memfs"]; ok && v != "0" && v != "false" {
+		spec.MemFS = true
+	}
 	if cfg.Entrypoint != nil {
 		spec.EntrypointSet = true
 		spec.Entrypoint = cfg.Entrypoint

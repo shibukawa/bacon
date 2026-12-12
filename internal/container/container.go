@@ -42,6 +42,7 @@ type Spec struct {
 	Trace         io.Writer
 	RAM           uint64
 	Publish       map[uint16]string // container TCP port -> host listen address
+	MemFS         bool              // keep the writable layer in memory; discard on stop
 
 	Stdin      io.Reader
 	Stdout     io.Writer
@@ -64,9 +65,15 @@ type Container struct {
 // Create builds the root file system from the image layers.
 func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 	dir := filepath.Join(store.Root, "containers", id)
-	upper := filepath.Join(dir, "upper")
-	if err := os.MkdirAll(upper, 0o755); err != nil {
-		return nil, err
+	// MemFS keeps the writable layer in host memory (vfs.MemData) instead of a
+	// host directory, so file and copy-up writes never touch disk and vanish
+	// when the container stops. Good for throwaway test runs (databases, etc.).
+	upper := ""
+	if !spec.MemFS {
+		upper = filepath.Join(dir, "upper")
+		if err := os.MkdirAll(upper, 0o755); err != nil {
+			return nil, err
+		}
 	}
 	c := &Container{ID: id, Spec: spec, Dir: dir}
 	root := vfs.NewDir(vfs.NewFS(upper), 0o755)
