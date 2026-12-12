@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -45,8 +46,10 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 		d.mu.Unlock()
 		return nil, taken()
 	}
+	nets := slices.Clone(src.nets)
 	d.mu.Unlock()
 	c := d.newCtr(name, cfg, host, src.Image)
+	c.mounts, c.nets = src.mounts, nets
 	src.mu.Lock()
 	sh, running := src.shim, src.state == "running"
 	c.rows, c.cols = src.rows, src.cols

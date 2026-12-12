@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shibukawa/tct/internal/build"
@@ -30,15 +31,18 @@ type Daemon struct {
 	Trace   io.Writer
 	Builder *build.Engine
 
+	volMu sync.Mutex // serializes creating, using and removing volumes; taken before mu
+
 	mu         sync.Mutex
 	containers map[string]*Ctr
 	execs      map[string]*Exec
 	ports      map[string]string // published host address -> container ID
+	networks   map[string]*network
 	events     *broadcaster
 }
 
 func NewDaemon(store *image.Store) (*Daemon, error) {
-	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, events: newBroadcaster()}
+	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, networks: builtinNetworks(), events: newBroadcaster()}
 	return d, d.newBuilder()
 }
 
@@ -51,6 +55,9 @@ type Ctr struct {
 	Config  ContainerConfig
 	Host    HostConfig
 	Image   *image.Image
+	mounts  []mount
+	nets    []endpoint  // guarded by d.mu
+	up      atomic.Bool // has active endpoints; set under d.mu
 
 	mu         sync.Mutex
 	shim       *shim.Shim    // from the first start until removal
@@ -184,10 +191,16 @@ func badRequest(msg string) error { return &apiError{400, msg} }
 // ---- lifecycle ----
 
 // Create registers a new container.
-func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig) (*Ctr, error) {
+func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCfg NetworkingConfig) (*Ctr, error) {
 	im, err := d.Store.Lookup(cfg.Image)
 	if err != nil {
 		return nil, notFound("No such image: " + cfg.Image)
+	}
+	d.volMu.Lock()
+	defer d.volMu.Unlock()
+	mounts, err := d.resolveMountsLocked(host)
+	if err != nil {
+		return nil, err
 	}
 	d.mu.Lock()
 	if name != "" {
@@ -199,6 +212,7 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig) (*Ctr
 		name = d.uniqueName()
 	}
 	c := d.newCtr(name, cfg, host, im)
+	c.mounts, c.nets = mounts, d.endpointsLocked(host, netCfg)
 	d.containers[c.ID] = c
 	d.mu.Unlock()
 	d.event("container", "create", c.ID, map[string]string{"name": c.Name, "image": cfg.Image})
@@ -246,26 +260,8 @@ func (c *Ctr) spec() (container.Spec, error) {
 		spec.EntrypointSet = true
 		spec.Entrypoint = cfg.Entrypoint
 	}
-	for _, b := range host.Binds {
-		bind, err := parseBind(b)
-		if err != nil {
-			return spec, badRequest(err.Error())
-		}
-		spec.Binds = append(spec.Binds, bind)
-	}
-	for _, m := range host.Mounts {
-		switch m.Type {
-		case "bind", "":
-			spec.Binds = append(spec.Binds, container.Bind{Host: m.Source, Guest: m.Target, ReadOnly: m.ReadOnly})
-		case "volume":
-			src, err := c.d.volumePath(m.Source)
-			if err != nil {
-				return spec, err
-			}
-			spec.Binds = append(spec.Binds, container.Bind{Host: src, Guest: m.Target, ReadOnly: m.ReadOnly})
-		case "tmpfs":
-			// The container's upper layer already behaves like tmpfs here.
-		}
+	for _, m := range c.mounts {
+		spec.Binds = append(spec.Binds, m.Bind)
 	}
 	for port, binds := range host.PortBindings {
 		p, proto, _ := strings.Cut(port, "/")
@@ -379,6 +375,14 @@ func (c *Ctr) startLocked(restore bool) error {
 	if err := c.d.claimPorts(c, spec.Publish); err != nil {
 		return err
 	}
+	if err := c.d.attachNetworks(c); err != nil {
+		return err
+	}
+	defer func() {
+		if c.state != "running" {
+			c.up.Store(false)
+		}
+	}()
 	fresh := c.shim == nil || c.shim.Dead()
 	if fresh {
 		c.shim, err = shim.Launch(c.d.Store.Root, c.ID)
@@ -424,6 +428,7 @@ func (c *Ctr) startLocked(restore bool) error {
 			c.stdinW = nil
 		}
 		c.d.releasePorts(c)
+		c.up.Store(false)
 		c.out.endRun()
 		close(exitCh) // before anyone can start it again
 		c.mu.Unlock()

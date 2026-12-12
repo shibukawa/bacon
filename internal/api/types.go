@@ -35,6 +35,16 @@ type Mount struct {
 	Source   string `json:"Source"`
 	Target   string `json:"Target"`
 	ReadOnly bool   `json:"ReadOnly"`
+
+	VolumeOptions *VolumeOptions `json:"VolumeOptions,omitempty"`
+}
+
+type VolumeOptions struct {
+	Labels map[string]string `json:"Labels,omitempty"`
+}
+
+type NetworkingConfig struct {
+	EndpointsConfig map[string]*EndpointConfig `json:"EndpointsConfig"`
 }
 
 type HostConfig struct {
@@ -58,8 +68,8 @@ type HostConfig struct {
 
 type CreateRequest struct {
 	ContainerConfig
-	HostConfig       HostConfig `json:"HostConfig"`
-	NetworkingConfig any        `json:"NetworkingConfig"`
+	HostConfig       HostConfig       `json:"HostConfig"`
+	NetworkingConfig NetworkingConfig `json:"NetworkingConfig"`
 }
 
 type ExecConfig struct {
