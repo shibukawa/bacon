@@ -90,7 +90,13 @@ type FS struct {
 	Upper string // host directory for new/copied-up files ("" = memory)
 	seq   atomic.Uint64
 	Dev   uint64
+	// ReadOnly rejects changes with EROFS (read-only bind mounts). Set it
+	// before the file system is mounted.
+	ReadOnly bool
 }
+
+// ReadOnly reports whether n is on a read-only file system.
+func (n *Inode) ReadOnly() bool { return n.FS != nil && n.FS.ReadOnly }
 
 var devCounter atomic.Uint64
 
@@ -313,6 +319,9 @@ func (n *Inode) Link() string {
 
 // Writable makes the file's data writable, copying it up if needed.
 func (n *Inode) Writable() (WritableData, error) {
+	if n.ReadOnly() {
+		return nil, EROFS
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if w, ok := n.Data.(WritableData); ok {
@@ -355,6 +364,9 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 	if n.Child(name) != nil {
 		return nil, EEXIST
 	}
+	if n.ReadOnly() {
+		return nil, EROFS
+	}
 	c := NewInode(n.FS, mode)
 	c.UID, c.GID = uid, gid
 	switch mode & S_IFMT {
@@ -396,6 +408,9 @@ func (n *Inode) Unlink(name string) error {
 	if c.IsDir() {
 		return EISDIR
 	}
+	if n.ReadOnly() {
+		return EROFS
+	}
 	if c.Host != "" && n.Host != "" {
 		if err := os.Remove(c.Host); err != nil {
 			return hostErr(err)
@@ -418,6 +433,9 @@ func (n *Inode) Rmdir(name string) error {
 	if !c.IsDir() {
 		return ENOTDIR
 	}
+	if n.ReadOnly() {
+		return EROFS
+	}
 	if len(c.Names()) != 0 {
 		return ENOTEMPTY
 	}
@@ -438,6 +456,9 @@ func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
 	c := src.Child(oldName)
 	if c == nil {
 		return ENOENT
+	}
+	if src.ReadOnly() || dst.ReadOnly() {
+		return EROFS
 	}
 	if (src.Host != "") != (dst.Host != "") || (src.Host == "" && src.FS != dst.FS) {
 		return EXDEV

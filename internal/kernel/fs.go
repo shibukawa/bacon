@@ -947,6 +947,9 @@ func (t *Thread) sysSymlinkat(target uint64, dirfd int, linkpath uint64) uint64 
 	if child != nil || dir.Child(name) != nil {
 		return errno(EEXIST)
 	}
+	if dir.ReadOnly() {
+		return errno(EROFS)
+	}
 	uid, gid := t.creds()
 	if dir.Host != "" {
 		t.P.k.Unsupported("symlink on bind mount")
@@ -983,6 +986,9 @@ func (t *Thread) sysLinkat(olddirfd int, oldpath uint64, newdirfd int, newpath u
 	}
 	if dir.FS != src.FS {
 		return errno(EXDEV)
+	}
+	if dir.ReadOnly() {
+		return errno(EROFS)
 	}
 	src.Nlink++
 	src.Ctime = time.Now()
@@ -1023,6 +1029,9 @@ func (t *Thread) sysRenameat2(olddirfd int, oldpath uint64, newdirfd int, newpat
 	if flags&RENAME_EXCHANGE != 0 {
 		if dchild == nil {
 			return errno(ENOENT)
+		}
+		if sdir.ReadOnly() || ddir.ReadOnly() {
+			return errno(EROFS)
 		}
 		a := sdir.Child(sname)
 		b := ddir.Child(dname)
@@ -1073,6 +1082,9 @@ func (t *Thread) sysFaccessat(dirfd int, pathname uint64, mode int, flags int) u
 	if mode == 0 {
 		return 0
 	}
+	if mode&2 != 0 && n.ReadOnly() && (n.IsReg() || n.IsDir()) {
+		return errno(EROFS)
+	}
 	return errno(t.access(n, uint32(mode&7)))
 }
 
@@ -1080,6 +1092,9 @@ func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 	uid, _ := t.creds()
 	if uid != 0 && uid != n.UID {
 		return errno(EPERM)
+	}
+	if n.ReadOnly() {
+		return errno(EROFS)
 	}
 	n.Mode = n.Mode&S_IFMT | mode&0o7777
 	n.Ctime = time.Now()

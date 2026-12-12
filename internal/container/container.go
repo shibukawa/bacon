@@ -170,6 +170,7 @@ func (c *Container) bind(b Bind) error {
 		}
 		return c.bindFile(b)
 	}
+	src.FS.ReadOnly = b.ReadOnly
 	mp, err := c.mkdirAll(b.Guest)
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
@@ -188,6 +189,7 @@ func (c *Container) bindFile(b Bind) error {
 	if err != nil {
 		return err
 	}
+	parent.FS.ReadOnly = b.ReadOnly
 	n := parent.Child(filepath.Base(b.Host))
 	if n == nil {
 		return fmt.Errorf("bind %s: not found", b.Host)
