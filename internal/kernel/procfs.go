@@ -419,8 +419,10 @@ func (k *Kernel) WriteFile(path string, data []byte, mode uint32) error {
 			return err
 		}
 		wd.Truncate(0)
-		wd.WriteAt(data, 0)
-		return nil
+		k.fileTruncated(child, 0)
+		n, err := wd.WriteAt(data, 0)
+		k.fileWritten(child, data[:n], 0)
+		return err
 	}
 	if child != nil {
 		dir.RemoveChild(name)
@@ -439,19 +441,20 @@ func (k *Kernel) WriteFile(path string, data []byte, mode uint32) error {
 
 // sharedObjectFor returns the shared page object for MAP_SHARED file mappings.
 func (k *Kernel) sharedObjectFor(f *File) *mm.SharedObject {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.sharedMu.Lock()
+	defer k.sharedMu.Unlock()
 	if k.sharedObjs == nil {
 		k.sharedObjs = map[*vfs.Inode]*mm.SharedObject{}
 	}
 	o, ok := k.sharedObjs[f.Inode]
 	if !ok {
-		o = mm.NewSharedObject(k.M.Mem, inodeReader{d: f.Inode.Data, id: f.Inode.Ino})
+		o = mm.NewSharedObject(k.M.Mem, fileReader{f.Inode})
 		k.sharedObjs[f.Inode] = o
 	}
 	if f.Writable() && !o.HasWriter() {
 		if w, err := f.Inode.Writable(); err == nil {
 			o.SetWriter(w)
+			k.M.Mem.ImageDisable(f.Inode.Ino) // stores bypass fileWritten
 		}
 	}
 	return o
@@ -472,9 +475,26 @@ func (p *Process) smapsText() string {
 	return sb.String()
 }
 
+// fileWritten makes mappings see data written to a file. Every path that
+// changes file contents must call it (or fileTruncated) afterwards.
+func (k *Kernel) fileWritten(n *vfs.Inode, p []byte, off int64) {
+	if o := k.sharedObject(n); o != nil {
+		o.Update(p, off)
+	}
+	k.M.Mem.ImageInvalidate(n.Ino, off, int64(len(p)))
+}
+
+// fileTruncated makes mappings see a new file size.
+func (k *Kernel) fileTruncated(n *vfs.Inode, size int64) {
+	if o := k.sharedObject(n); o != nil {
+		o.Truncate(size)
+	}
+	k.M.Mem.ImageInvalidate(n.Ino, size, -1)
+}
+
 // sharedObject returns the page cache object of an inode if it is mmapped.
 func (k *Kernel) sharedObject(n *vfs.Inode) *mm.SharedObject {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.sharedMu.Lock()
+	defer k.sharedMu.Unlock()
 	return k.sharedObjs[n]
 }

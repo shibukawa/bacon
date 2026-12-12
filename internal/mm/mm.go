@@ -62,8 +62,8 @@ type Phys interface {
 }
 
 // Identified is implemented by a file-backed mapping source whose read-only
-// pages can be shared across mappings. CacheID returns a stable non-zero id
-// for identical content (0 = not shareable).
+// pages can be shared across mappings. CacheID returns the file's non-zero id
+// (0 = not shareable). Whoever changes the file must invalidate its pages.
 type Identified interface{ CacheID() uint64 }
 
 // Backing is a file that can back a mapping.
@@ -164,7 +164,23 @@ func (o *SharedObject) Update(p []byte, off int64) {
 	}
 }
 
-// Drop forgets resident pages beyond size (truncate).
+// Truncate zeroes resident bytes beyond size, after the file was truncated.
+func (o *SharedObject) Truncate(size int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for idx, pa := range o.pages {
+		if off := int64(idx * PageSize); off+PageSize > size {
+			page := o.phys.Page(pa)
+			changed := maphash.Bytes(pageSeed, page) != o.clean[idx]
+			clear(page[max(size-off, 0):])
+			if !changed {
+				o.clean[idx] = maphash.Bytes(pageSeed, page)
+			}
+		}
+	}
+}
+
+// HasWriter reports whether mapped pages are written back to a file.
 func (o *SharedObject) HasWriter() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()

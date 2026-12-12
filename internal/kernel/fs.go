@@ -142,6 +142,7 @@ func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
 		}
 		if write && flags&O_TRUNC != 0 {
 			w.Truncate(0)
+			t.P.k.fileTruncated(n, 0)
 			n.Mtime = time.Now()
 		}
 		return NewFile(&regFile{ino: n, release: release}, n, flags, p), nil
@@ -1207,6 +1208,7 @@ func (t *Thread) truncate(n *vfs.Inode, size int64) uint64 {
 	if err := w.Truncate(size); err != nil {
 		return errno(err)
 	}
+	t.P.k.fileTruncated(n, size)
 	n.Mtime = time.Now()
 	n.Ctime = n.Mtime
 	return 0
@@ -1473,12 +1475,12 @@ func (t *Thread) sysFsync(fd int) error {
 
 // syncAll writes all host files to disk (sync, syncfs).
 func (k *Kernel) syncAll() error {
-	k.mu.Lock()
+	k.sharedMu.Lock()
 	objs := make([]*mm.SharedObject, 0, len(k.sharedObjs))
 	for _, o := range k.sharedObjs {
 		objs = append(objs, o)
 	}
-	k.mu.Unlock()
+	k.sharedMu.Unlock()
 	for _, o := range objs {
 		o.WriteBack()
 	}

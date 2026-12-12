@@ -550,7 +550,7 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 			name = f.Path
 			f.Inode.SetMapped()
 			if typ == mm.MAP_PRIVATE {
-				backing = inodeReader{d: f.Inode.Data, id: f.Inode.Ino}
+				backing = inodeReader{p.k, f.Inode}
 			} else {
 				shared = p.k.sharedObjectFor(f)
 				off = 0 + off

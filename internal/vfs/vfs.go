@@ -630,6 +630,7 @@ func (m *MemData) Truncate(size int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if size <= int64(len(m.buf)) {
+		clear(m.buf[size:]) // growing again must expose zeros
 		m.buf = m.buf[:size]
 	} else {
 		nb := make([]byte, size)

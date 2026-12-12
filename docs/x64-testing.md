@@ -77,6 +77,7 @@ Stress and semantics checks (signals, TLB shootdown, FPU state, epoll):
 bin\tct.exe run --rm -v %CD%\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/stress.c -o /tmp/s && gcc /t/epoll.c -o /tmp/e && /tmp/s && /tmp/e"
 ```
 
+`mmapcache.c` checks that mappings follow writes and truncation of a file.
 `threads.c` checks more threads than virtual processors. Set `TCT_VCPUS=2` to
 force sharing in any program.
 
