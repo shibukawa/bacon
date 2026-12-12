@@ -1,0 +1,874 @@
+//go:build windows && arm64
+
+package kernel
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+	"runtime"
+	"strconv"
+	"time"
+
+	. "github.com/yoshi/tct/internal/linux"
+	"github.com/yoshi/tct/internal/mm"
+)
+
+// errno converts an error to a negative syscall return value.
+func errno(err error) uint64 {
+	if err == nil {
+		return 0
+	}
+	e, ok := err.(Errno)
+	if !ok {
+		switch err {
+		case mm.ErrFault:
+			e = EFAULT
+		case mm.ErrNoMem:
+			e = ENOMEM
+		case mm.ErrInval:
+			e = EINVAL
+		case mm.ErrExist:
+			e = EEXIST
+		default:
+			e = EIO
+		}
+	}
+	return uint64(-int64(e))
+}
+
+func itoa(v int) string { return strconv.Itoa(v) }
+
+var bootTime = time.Now()
+
+func monotonicNow() time.Duration { return time.Since(bootTime) + 1000*time.Second }
+
+func (t *Thread) syscall(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
+	k := t.P.k
+	var ret uint64
+	if k.Trace != nil && nr != SYS_RT_SIGRETURN {
+		defer func() {
+			if !t.regsSet {
+				fmt.Fprintf(k.Trace, "[%d] %s(%#x, %#x, %#x, %#x) = %s\n", t.TID, sysName(nr), a0, a1, a2, a3, retString(ret))
+			} else {
+				fmt.Fprintf(k.Trace, "[%d] %s(...) -> new context\n", t.TID, sysName(nr))
+			}
+		}()
+	}
+	if k.Trace != nil && (nr == SYS_FUTEX || nr == SYS_EPOLL_PWAIT || nr == SYS_PPOLL || nr == SYS_WAIT4 || nr == SYS_READ || nr == SYS_NANOSLEEP) {
+		fmt.Fprintf(k.Trace, "[%d] %s(%#x, %#x, %#x, %#x) ...\n", t.TID, sysName(nr), a0, a1, a2, a3)
+	}
+	ret = t.dispatch(nr, a0, a1, a2, a3, a4, a5)
+	return ret
+}
+
+func retString(r uint64) string {
+	if int64(r) < 0 && int64(r) > -4096 {
+		return "-" + Errno(-int64(r)).Error()
+	}
+	return fmt.Sprintf("%#x", r)
+}
+
+func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
+	p := t.P
+	i := func(v uint64) int { return int(int32(v)) }
+	switch nr {
+	// --- process / thread ---
+	case SYS_EXIT:
+		t.sysExit(int(a0))
+		return 0
+	case SYS_EXIT_GROUP:
+		t.sysExitGroup(int(a0))
+		return 0
+	case SYS_GETPID:
+		return uint64(p.PID)
+	case SYS_GETTID:
+		return uint64(t.TID)
+	case SYS_GETPPID:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.parent == nil {
+			return 0
+		}
+		return uint64(p.parent.PID)
+	case SYS_SET_TID_ADDRESS:
+		t.clearTID = a0
+		return uint64(t.TID)
+	case SYS_SET_ROBUST_LIST:
+		t.robust = a0
+		return 0
+	case SYS_GET_ROBUST_LIST:
+		return errno(ENOSYS)
+	case SYS_CLONE:
+		return t.sysClone(a0, a1, a2, a3, a4)
+	case SYS_CLONE3:
+		return t.sysClone3(a0, a1)
+	case SYS_EXECVE:
+		return t.sysExecve(a0, a1, a2)
+	case SYS_EXECVEAT:
+		return t.sysExecveat(i(a0), a1, a2, a3, i(a4))
+	case SYS_WAIT4:
+		return t.sysWait4(i(a0), a1, i(a2), a3)
+	case SYS_WAITID:
+		return t.sysWaitid(i(a0), i(a1), a2, i(a3), a4)
+	case SYS_FUTEX:
+		return t.sysFutex(a0, i(a1), uint32(a2), a3, a4, uint32(a5))
+	case SYS_SCHED_YIELD:
+		runtime.Gosched()
+		return 0
+	case SYS_SCHED_GETAFFINITY:
+		n := runtime.NumCPU()
+		if n > 64 {
+			n = 64
+		}
+		size := int(a1)
+		if size < 8 {
+			return errno(EINVAL)
+		}
+		b := make([]byte, 8)
+		binary.LittleEndian.PutUint64(b, (1<<uint(n))-1)
+		if err := p.MM.CopyOut(a2, b); err != nil {
+			return errno(EFAULT)
+		}
+		return 8
+	case SYS_SCHED_SETAFFINITY, SYS_SCHED_SETPARAM, SYS_SCHED_SETSCHEDULER, SYS_SETPRIORITY:
+		return 0
+	case SYS_SCHED_GETSCHEDULER, SYS_SCHED_GET_PRIORITY_MIN, SYS_SCHED_GET_PRIORITY_MAX:
+		return 0
+	case SYS_SCHED_GETPARAM:
+		p.MM.CopyOut(a1, make([]byte, 4))
+		return 0
+	case SYS_GETPRIORITY:
+		return 20
+	case SYS_GETCPU:
+		if a0 != 0 {
+			p.MM.CopyOut(a0, make([]byte, 4))
+		}
+		if a1 != 0 {
+			p.MM.CopyOut(a1, make([]byte, 4))
+		}
+		return 0
+	case SYS_PRCTL:
+		return t.sysPrctl(i(a0), a1, a2, a3, a4)
+	case SYS_PERSONALITY:
+		return 0
+	case SYS_RSEQ:
+		return errno(ENOSYS)
+	case SYS_MEMBARRIER:
+		if a0 == 0 { // MEMBARRIER_CMD_QUERY
+			return 0
+		}
+		return 0
+
+	// --- signals ---
+	case SYS_RT_SIGACTION:
+		return t.sysRtSigaction(i(a0), a1, a2, a3)
+	case SYS_RT_SIGPROCMASK:
+		return t.sysRtSigprocmask(i(a0), a1, a2, a3)
+	case SYS_RT_SIGRETURN:
+		return t.sysRtSigreturn()
+	case SYS_SIGALTSTACK:
+		return t.sysSigaltstack(a0, a1)
+	case SYS_RT_SIGSUSPEND:
+		return t.sysRtSigsuspend(a0, a1)
+	case SYS_RT_SIGPENDING:
+		return t.sysRtSigpending(a0)
+	case SYS_RT_SIGTIMEDWAIT:
+		return t.sysRtSigtimedwait(a0, a1, a2)
+	case SYS_KILL:
+		return t.sysKill(i(a0), i(a1))
+	case SYS_TKILL:
+		return t.sysTgkill(-1, i(a0), i(a1))
+	case SYS_TGKILL:
+		return t.sysTgkill(i(a0), i(a1), i(a2))
+	case SYS_RT_SIGQUEUEINFO, SYS_RT_TGSIGQUEUEINFO:
+		k := p.k
+		pid := i(a0)
+		sig := i(a1)
+		info := a2
+		if nr == SYS_RT_TGSIGQUEUEINFO {
+			sig, info = i(a2), a3
+		}
+		raw := make([]byte, 128)
+		if err := p.MM.CopyIn(info, raw); err != nil {
+			return errno(EFAULT)
+		}
+		si := SigInfo{Signo: sig, Raw: raw}
+		if nr == SYS_RT_TGSIGQUEUEINFO {
+			th := k.Thread(i(a1))
+			if th == nil {
+				return errno(ESRCH)
+			}
+			th.signalThread(si)
+			return 0
+		}
+		target := k.Process(pid)
+		if target == nil {
+			return errno(ESRCH)
+		}
+		target.signal(si)
+		return 0
+
+	// --- memory ---
+	case SYS_BRK:
+		return p.MM.Brk(a0)
+	case SYS_MMAP:
+		return t.sysMmap(a0, a1, i(a2), i(a3), i(a4), a5)
+	case SYS_MUNMAP:
+		return errno(p.MM.Munmap(a0, a1))
+	case SYS_MPROTECT:
+		return errno(p.MM.Mprotect(a0, a1, i(a2)))
+	case SYS_MREMAP:
+		return t.sysMremap(a0, a1, a2, i(a3), a4)
+	case SYS_MADVISE:
+		return t.sysMadvise(a0, a1, i(a2))
+	case SYS_MSYNC, SYS_MLOCK, SYS_MUNLOCK, SYS_FADVISE64:
+		return 0
+	case SYS_MINCORE:
+		n := (a1 + 4095) / 4096
+		b := make([]byte, n)
+		for j := range b {
+			b[j] = 1
+		}
+		return errno(p.MM.CopyOut(a2, b))
+
+	// --- time ---
+	case SYS_CLOCK_GETTIME:
+		return t.sysClockGettime(i(a0), a1)
+	case SYS_CLOCK_GETRES:
+		if a1 != 0 {
+			var b [16]byte
+			binary.LittleEndian.PutUint64(b[8:], 1)
+			return errno(p.MM.CopyOut(a1, b[:]))
+		}
+		return 0
+	case SYS_GETTIMEOFDAY:
+		if a0 != 0 {
+			now := time.Now()
+			var b [16]byte
+			binary.LittleEndian.PutUint64(b[0:], uint64(now.Unix()))
+			binary.LittleEndian.PutUint64(b[8:], uint64(now.Nanosecond()/1000))
+			return errno(p.MM.CopyOut(a0, b[:]))
+		}
+		return 0
+	case SYS_NANOSLEEP:
+		return t.sysNanosleep(a0, a1)
+	case SYS_CLOCK_NANOSLEEP:
+		return t.sysClockNanosleep(i(a0), i(a1), a2, a3)
+	case SYS_TIMES:
+		if a0 != 0 {
+			b := make([]byte, 32)
+			binary.LittleEndian.PutUint64(b[0:], uint64(p.cpuNs.Load()/1e7))
+			p.MM.CopyOut(a0, b)
+		}
+		return uint64(monotonicNow() / 1e7)
+	case SYS_SETITIMER:
+		return t.sysSetitimer(i(a0), a1, a2)
+	case SYS_GETITIMER:
+		return errno(p.MM.CopyOut(a1, make([]byte, 32)))
+
+	// --- credentials ---
+	case SYS_GETUID:
+		return uint64(p.Creds.UID)
+	case SYS_GETEUID:
+		return uint64(p.Creds.EUID)
+	case SYS_GETGID:
+		return uint64(p.Creds.GID)
+	case SYS_GETEGID:
+		return uint64(p.Creds.EGID)
+	case SYS_GETRESUID, SYS_GETRESGID:
+		c := p.Creds
+		vals := [3]uint32{c.UID, c.EUID, c.SUID}
+		if nr == SYS_GETRESGID {
+			vals = [3]uint32{c.GID, c.EGID, c.SGID}
+		}
+		for j, a := range []uint64{a0, a1, a2} {
+			var b [4]byte
+			binary.LittleEndian.PutUint32(b[:], vals[j])
+			if err := p.MM.CopyOut(a, b[:]); err != nil {
+				return errno(EFAULT)
+			}
+		}
+		return 0
+	case SYS_SETUID, SYS_SETGID, SYS_SETREUID, SYS_SETREGID, SYS_SETRESUID, SYS_SETRESGID, SYS_SETFSUID, SYS_SETFSGID:
+		return t.sysSetid(nr, a0, a1, a2)
+	case SYS_GETGROUPS:
+		g := p.Creds.Groups
+		if a0 == 0 {
+			return uint64(len(g))
+		}
+		if int(a0) < len(g) {
+			return errno(EINVAL)
+		}
+		b := make([]byte, 4*len(g))
+		for j, v := range g {
+			binary.LittleEndian.PutUint32(b[4*j:], v)
+		}
+		if len(b) > 0 {
+			if err := p.MM.CopyOut(a1, b); err != nil {
+				return errno(EFAULT)
+			}
+		}
+		return uint64(len(g))
+	case SYS_SETGROUPS:
+		if p.Creds.EUID != 0 {
+			return errno(EPERM)
+		}
+		n := int(a0)
+		if n > 65536 {
+			return errno(EINVAL)
+		}
+		b := make([]byte, 4*n)
+		if n > 0 {
+			if err := p.MM.CopyIn(a1, b); err != nil {
+				return errno(EFAULT)
+			}
+		}
+		g := make([]uint32, n)
+		for j := range g {
+			g[j] = binary.LittleEndian.Uint32(b[4*j:])
+		}
+		p.Creds.Groups = g
+		return 0
+	case SYS_CAPGET:
+		if a1 != 0 {
+			b := make([]byte, 24)
+			if p.Creds.EUID == 0 {
+				for j := 0; j < 24; j += 4 {
+					binary.LittleEndian.PutUint32(b[j:], 0xFFFFFFFF)
+				}
+			}
+			p.MM.CopyOut(a1, b)
+		}
+		return 0
+	case SYS_CAPSET:
+		return 0
+
+	// --- sessions ---
+	case SYS_SETPGID:
+		return t.sysSetpgid(i(a0), i(a1))
+	case SYS_GETPGID:
+		pid := i(a0)
+		q := p
+		if pid != 0 {
+			q = p.k.Process(pid)
+			if q == nil {
+				return errno(ESRCH)
+			}
+		}
+		return uint64(q.PGID)
+	case SYS_GETSID:
+		pid := i(a0)
+		q := p
+		if pid != 0 {
+			q = p.k.Process(pid)
+			if q == nil {
+				return errno(ESRCH)
+			}
+		}
+		return uint64(q.SID)
+	case SYS_SETSID:
+		if p.PGID == p.PID {
+			return errno(EPERM)
+		}
+		p.SID, p.PGID = p.PID, p.PID
+		p.ctty = nil
+		return uint64(p.SID)
+
+	// --- system info ---
+	case SYS_UNAME:
+		return t.sysUname(a0)
+	case SYS_SETHOSTNAME:
+		s := make([]byte, a1)
+		if err := p.MM.CopyIn(a0, s); err != nil {
+			return errno(EFAULT)
+		}
+		p.k.Hostname = string(s)
+		return 0
+	case SYS_SYSINFO:
+		return t.sysSysinfo(a0)
+	case SYS_GETRANDOM:
+		n := a1
+		if n > 1<<20 {
+			n = 1 << 20
+		}
+		b := make([]byte, n)
+		rand.Read(b)
+		if err := p.MM.CopyOut(a0, b); err != nil {
+			return errno(EFAULT)
+		}
+		return n
+	case SYS_GETRLIMIT:
+		return t.sysPrlimit(0, i(a0), 0, a1)
+	case SYS_SETRLIMIT:
+		return t.sysPrlimit(0, i(a0), a1, 0)
+	case SYS_PRLIMIT64:
+		return t.sysPrlimit(i(a0), i(a1), a2, a3)
+	case SYS_GETRUSAGE:
+		b := make([]byte, 144)
+		cpu := p.cpuNs.Load()
+		binary.LittleEndian.PutUint64(b[0:], uint64(cpu/1e9))
+		binary.LittleEndian.PutUint64(b[8:], uint64(cpu%1e9/1e3))
+		return errno(p.MM.CopyOut(a1, b))
+	case SYS_UMASK:
+		p.FS.mu.Lock()
+		old := p.FS.Umask
+		p.FS.Umask = uint32(a0) & 0o777
+		p.FS.mu.Unlock()
+		return uint64(old)
+	case SYS_SECCOMP:
+		p.k.Unsupported("seccomp")
+		return 0
+	case SYS_UNSHARE:
+		p.k.Unsupported("unshare")
+		return errno(EPERM)
+	case SYS_IO_URING_SETUP:
+		return errno(ENOSYS)
+	case SYS_RESTART_SYSCALL:
+		return errno(EINTR)
+	}
+	if r, ok := t.fsSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
+		return r
+	}
+	if r, ok := t.netSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
+		return r
+	}
+	p.k.Unsupported("syscall " + sysName(nr))
+	return errno(ENOSYS)
+}
+
+func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
+	p := t.P
+	const (
+		PR_SET_PDEATHSIG        = 1
+		PR_GET_PDEATHSIG        = 2
+		PR_GET_DUMPABLE         = 3
+		PR_SET_DUMPABLE         = 4
+		PR_SET_NAME             = 15
+		PR_GET_NAME             = 16
+		PR_SET_SECCOMP          = 22
+		PR_CAPBSET_READ         = 23
+		PR_SET_NO_NEW_PRIVS     = 38
+		PR_GET_NO_NEW_PRIVS     = 39
+		PR_SET_CHILD_SUBREAPER  = 36
+		PR_SET_VMA              = 0x53564d41
+		PR_SET_TAGGED_ADDR_CTRL = 55
+		PR_GET_TAGGED_ADDR_CTRL = 56
+	)
+	switch op {
+	case PR_SET_NAME:
+		s, err := p.MM.CopyInString(a1, 16)
+		if err != nil {
+			b := make([]byte, 16)
+			p.MM.CopyIn(a1, b)
+			s = cstring(b)
+		}
+		if len(s) > 15 {
+			s = s[:15]
+		}
+		p.Comm = s
+		return 0
+	case PR_GET_NAME:
+		b := make([]byte, 16)
+		copy(b, p.Comm)
+		return errno(p.MM.CopyOut(a1, b))
+	case PR_SET_PDEATHSIG, PR_SET_DUMPABLE, PR_SET_NO_NEW_PRIVS, PR_SET_CHILD_SUBREAPER, PR_SET_VMA:
+		return 0
+	case PR_GET_DUMPABLE:
+		return 1
+	case PR_GET_PDEATHSIG:
+		return errno(p.MM.CopyOut(a1, make([]byte, 4)))
+	case PR_CAPBSET_READ:
+		if a1 <= 40 {
+			return 1
+		}
+		return errno(EINVAL)
+	case PR_GET_NO_NEW_PRIVS:
+		return 0
+	case PR_SET_SECCOMP:
+		p.k.Unsupported("seccomp")
+		return 0
+	case PR_SET_TAGGED_ADDR_CTRL, PR_GET_TAGGED_ADDR_CTRL:
+		return errno(EINVAL)
+	}
+	p.k.Unsupported("prctl " + itoa(op))
+	return errno(EINVAL)
+}
+
+func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) uint64 {
+	p := t.P
+	if off&4095 != 0 || length == 0 {
+		return errno(EINVAL)
+	}
+	typ := flags & mm.MAP_SHARED_VALIDATE
+	if typ == 0 {
+		return errno(EINVAL)
+	}
+	name := ""
+	var backing mm.Backing
+	var shared *mm.SharedObject
+	if flags&mm.MAP_ANONYMOUS == 0 {
+		f, err := p.FDs.Get(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		if f.Inode == nil || f.Inode.Data == nil {
+			if dev, ok := f.Ops.(interface {
+				Mmap() (*mm.SharedObject, error)
+			}); ok {
+				obj, err := dev.Mmap()
+				if err != nil {
+					return errno(err)
+				}
+				shared = obj
+			} else {
+				return errno(ENODEV)
+			}
+		} else {
+			if !f.Readable() {
+				return errno(EACCES)
+			}
+			if typ != mm.MAP_PRIVATE && prot&mm.PROT_WRITE != 0 && !f.Writable() {
+				return errno(EACCES)
+			}
+			name = f.Path
+			if typ == mm.MAP_PRIVATE {
+				backing = inodeReader{f.Inode.Data}
+			} else {
+				shared = p.k.sharedObjectFor(f)
+				off = 0 + off
+			}
+		}
+	} else if typ != mm.MAP_PRIVATE {
+		shared = mm.NewSharedObject(p.k.M.Mem, nil)
+		off = 0
+	}
+	if flags&mm.MAP_STACK != 0 {
+		name = "[stack]"
+	}
+	a, err := p.MM.Mmap(addr, length, prot, flags, backing, off, shared, name)
+	if err != nil {
+		return errno(err)
+	}
+	return a
+}
+
+func (t *Thread) sysMremap(old, oldSize, newSize uint64, flags int, newAddr uint64) uint64 {
+	const (
+		MREMAP_MAYMOVE = 1
+		MREMAP_FIXED   = 2
+	)
+	p := t.P
+	if old&4095 != 0 || newSize == 0 {
+		return errno(EINVAL)
+	}
+	oldSize = (oldSize + 4095) &^ 4095
+	newSize = (newSize + 4095) &^ 4095
+	v, ok := p.MM.FindVMA(old)
+	if !ok {
+		return errno(EFAULT)
+	}
+	if newSize <= oldSize && flags&MREMAP_FIXED == 0 {
+		if newSize < oldSize {
+			p.MM.Munmap(old+newSize, oldSize-newSize)
+		}
+		return old
+	}
+	// Try to grow in place.
+	if flags&MREMAP_FIXED == 0 && v.End == old+oldSize {
+		if _, err := p.MM.Mmap(old+oldSize, newSize-oldSize, v.Prot, mm.MAP_PRIVATE|mm.MAP_ANONYMOUS|mm.MAP_FIXED_NOREPLACE, nil, 0, nil, v.Name); err == nil {
+			p.MM.MergeAdjacent(old)
+			return old
+		}
+	}
+	if flags&MREMAP_MAYMOVE == 0 {
+		return errno(ENOMEM)
+	}
+	mflags := mm.MAP_PRIVATE | mm.MAP_ANONYMOUS
+	if flags&MREMAP_FIXED != 0 {
+		mflags |= mm.MAP_FIXED
+	}
+	na, err := p.MM.Mremap(old, oldSize, newSize, newAddr, mflags)
+	if err != nil {
+		return errno(err)
+	}
+	return na
+}
+
+func (t *Thread) sysMadvise(addr, length uint64, advice int) uint64 {
+	const MADV_DONTNEED = 4
+	const MADV_FREE = 8
+	switch advice {
+	case MADV_DONTNEED:
+		t.P.MM.DiscardPages(addr, length)
+	}
+	return 0
+}
+
+func (t *Thread) sysClockGettime(clock int, ts uint64) uint64 {
+	var d time.Duration
+	switch clock {
+	case 0, 5, 8, 11: // REALTIME, REALTIME_COARSE, REALTIME_ALARM, TAI
+		d = time.Duration(time.Now().UnixNano())
+	case 1, 4, 6, 7, 9: // MONOTONIC, RAW, COARSE, BOOTTIME, BOOTTIME_ALARM
+		d = monotonicNow()
+	case 2, 3: // CPU time (approximated by host time spent in guest)
+		d = time.Duration(t.P.cpuNs.Load())
+	default:
+		if clock < 0 {
+			d = time.Duration(t.P.cpuNs.Load())
+		} else {
+			return errno(EINVAL)
+		}
+	}
+	var b [16]byte
+	binary.LittleEndian.PutUint64(b[0:], uint64(d/time.Second))
+	binary.LittleEndian.PutUint64(b[8:], uint64(d%time.Second))
+	return errno(t.P.MM.CopyOut(ts, b[:]))
+}
+
+func (t *Thread) sleep(d time.Duration, rem uint64, absEnd time.Time) uint64 {
+	start := time.Now()
+	err := t.Block(nil, d)
+	if err == EINTR {
+		if rem != 0 {
+			left := d - time.Since(start)
+			if left < 0 {
+				left = 0
+			}
+			var b [16]byte
+			binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
+			binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
+			t.P.MM.CopyOut(rem, b[:])
+		}
+		return errno(EINTR)
+	}
+	return 0
+}
+
+func (t *Thread) sysNanosleep(req, rem uint64) uint64 {
+	d, err := t.readTimeout(req)
+	if err != nil {
+		return errno(err)
+	}
+	return t.sleep(d, rem, time.Time{})
+}
+
+func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
+	d, err := t.readTimeout(req)
+	if err != nil {
+		return errno(err)
+	}
+	if flags&1 != 0 { // TIMER_ABSTIME
+		var now time.Duration
+		if clock == 0 {
+			now = time.Duration(time.Now().UnixNano())
+		} else {
+			now = monotonicNow()
+		}
+		d -= now
+		if d < 0 {
+			d = 0
+		}
+		rem = 0
+	}
+	return t.sleep(d, rem, time.Time{})
+}
+
+func (t *Thread) sysSetitimer(which int, newv, oldv uint64) uint64 {
+	p := t.P
+	if oldv != 0 {
+		p.MM.CopyOut(oldv, make([]byte, 32))
+	}
+	if which != 0 { // only ITIMER_REAL
+		p.k.Unsupported("setitimer virtual/prof")
+		return 0
+	}
+	if newv == 0 {
+		return 0
+	}
+	var b [32]byte
+	if err := p.MM.CopyIn(newv, b[:]); err != nil {
+		return errno(EFAULT)
+	}
+	le := binary.LittleEndian
+	interval := time.Duration(le.Uint64(b[0:]))*time.Second + time.Duration(le.Uint64(b[8:]))*time.Microsecond
+	value := time.Duration(le.Uint64(b[16:]))*time.Second + time.Duration(le.Uint64(b[24:]))*time.Microsecond
+	p.mu.Lock()
+	if p.itimer != nil {
+		p.itimer.Stop()
+		p.itimer = nil
+	}
+	if value > 0 {
+		var fire func()
+		fire = func() {
+			p.signal(SigInfo{Signo: SIGALRM, Code: SI_KERNEL})
+			if interval > 0 {
+				p.mu.Lock()
+				p.itimer = time.AfterFunc(interval, fire)
+				p.mu.Unlock()
+			}
+		}
+		p.itimer = time.AfterFunc(value, fire)
+	}
+	p.mu.Unlock()
+	return 0
+}
+
+func (t *Thread) sysSetid(nr, a0, a1, a2 uint64) uint64 {
+	c := &t.P.Creds
+	root := c.EUID == 0
+	keep := func(v uint64) bool { return uint32(v) == 0xFFFFFFFF }
+	switch nr {
+	case SYS_SETUID:
+		if root {
+			c.UID, c.EUID, c.SUID, c.FSUID = uint32(a0), uint32(a0), uint32(a0), uint32(a0)
+		} else if uint32(a0) == c.UID || uint32(a0) == c.SUID {
+			c.EUID, c.FSUID = uint32(a0), uint32(a0)
+		} else {
+			return errno(EPERM)
+		}
+	case SYS_SETGID:
+		if root {
+			c.GID, c.EGID, c.SGID, c.FSGID = uint32(a0), uint32(a0), uint32(a0), uint32(a0)
+		} else {
+			c.EGID, c.FSGID = uint32(a0), uint32(a0)
+		}
+	case SYS_SETREUID, SYS_SETRESUID:
+		if !keep(a0) {
+			c.UID = uint32(a0)
+		}
+		if !keep(a1) {
+			c.EUID, c.FSUID = uint32(a1), uint32(a1)
+		}
+		if nr == SYS_SETRESUID && !keep(a2) {
+			c.SUID = uint32(a2)
+		}
+	case SYS_SETREGID, SYS_SETRESGID:
+		if !keep(a0) {
+			c.GID = uint32(a0)
+		}
+		if !keep(a1) {
+			c.EGID, c.FSGID = uint32(a1), uint32(a1)
+		}
+		if nr == SYS_SETRESGID && !keep(a2) {
+			c.SGID = uint32(a2)
+		}
+	case SYS_SETFSUID:
+		old := c.FSUID
+		c.FSUID = uint32(a0)
+		return uint64(old)
+	case SYS_SETFSGID:
+		old := c.FSGID
+		c.FSGID = uint32(a0)
+		return uint64(old)
+	}
+	return 0
+}
+
+func (t *Thread) sysSetpgid(pid, pgid int) uint64 {
+	p := t.P
+	q := p
+	if pid != 0 && pid != p.PID {
+		q = p.k.Process(pid)
+		if q == nil {
+			return errno(ESRCH)
+		}
+	}
+	if pgid == 0 {
+		pgid = q.PID
+	}
+	q.PGID = pgid
+	return 0
+}
+
+func (t *Thread) sysUname(addr uint64) uint64 {
+	b := make([]byte, 65*6)
+	put := func(i int, s string) { copy(b[65*i:65*i+64], s) }
+	put(0, "Linux")
+	put(1, t.P.k.Hostname)
+	put(2, "6.12.0-tct")
+	put(3, "#1 SMP PREEMPT_DYNAMIC")
+	put(4, "aarch64")
+	put(5, "(none)")
+	return errno(t.P.MM.CopyOut(addr, b))
+}
+
+func (t *Thread) sysSysinfo(addr uint64) uint64 {
+	b := make([]byte, 112)
+	le := binary.LittleEndian
+	le.PutUint64(b[0:], uint64(monotonicNow()/time.Second))
+	mem := t.P.k.M.Mem
+	le.PutUint64(b[32:], mem.Size)
+	le.PutUint64(b[40:], mem.Size-uint64(mem.Used())*4096)
+	t.P.k.mu.Lock()
+	le.PutUint16(b[80:], uint16(len(t.P.k.procs)))
+	t.P.k.mu.Unlock()
+	le.PutUint32(b[104:], 1)
+	return errno(t.P.MM.CopyOut(addr, b))
+}
+
+const rlimInfinity = ^uint64(0)
+
+func defaultRlimit(res int) [2]uint64 {
+	switch res {
+	case 3: // RLIMIT_STACK
+		return [2]uint64{8 << 20, rlimInfinity}
+	case 7: // RLIMIT_NOFILE
+		return [2]uint64{1048576, 1048576}
+	case 4: // RLIMIT_CORE
+		return [2]uint64{0, rlimInfinity}
+	case 8: // MEMLOCK
+		return [2]uint64{8 << 20, 8 << 20}
+	}
+	return [2]uint64{rlimInfinity, rlimInfinity}
+}
+
+func (p *Process) rlimit(res int) [2]uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if v, ok := p.rlimits[res]; ok {
+		return v
+	}
+	return defaultRlimit(res)
+}
+
+func (t *Thread) sysPrlimit(pid, res int, newp, oldp uint64) uint64 {
+	p := t.P
+	if pid != 0 && pid != p.PID {
+		if p = p.k.Process(pid); p == nil {
+			return errno(ESRCH)
+		}
+	}
+	if res < 0 || res >= 16 {
+		return errno(EINVAL)
+	}
+	if oldp != 0 {
+		v := p.rlimit(res)
+		var b [16]byte
+		binary.LittleEndian.PutUint64(b[0:], v[0])
+		binary.LittleEndian.PutUint64(b[8:], v[1])
+		if err := t.P.MM.CopyOut(oldp, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+	}
+	if newp != 0 {
+		var b [16]byte
+		if err := t.P.MM.CopyIn(newp, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+		p.mu.Lock()
+		p.rlimits[res] = [2]uint64{binary.LittleEndian.Uint64(b[0:]), binary.LittleEndian.Uint64(b[8:])}
+		p.mu.Unlock()
+	}
+	return 0
+}
+
+func (p *Process) fdLimit() int {
+	v := p.rlimit(7)[0]
+	if v > 1<<20 {
+		return 1 << 20
+	}
+	return int(v)
+}

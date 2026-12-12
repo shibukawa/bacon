@@ -97,12 +97,15 @@ func (m *Machine) buildKernel() error {
 	}
 	page := m.Mem.Page(code)
 	copy(page, arm64.VectorTable())
+	// Local (non-broadcast) maintenance only: an inner-shareable TLBI makes
+	// the hypervisor wait for every VP, including ones whose host thread is
+	// blocked outside WHvRunVirtualProcessor. Other vCPUs are kicked by the
+	// kernel and flush themselves on re-entry instead.
 	copy(page[FlushVA-KernelVA:], arm64.Words(
-		0xD5033A9F, // dsb ishst
-		0xD508831F, // tlbi vmalle1is
-		0xD5033B9F, // dsb ish
-		0xD508751F, // ic ialluis
-		0xD5033B9F, // dsb ish
+		0xD503379F, // dsb nsh
+		0xD508871F, // tlbi vmalle1
+		0xD508751F, // ic iallu
+		0xD503379F, // dsb nsh
 		arm64.ISB,
 		arm64.ERET,
 	))
@@ -137,6 +140,14 @@ func (m *Machine) AcquireVCPU() (*VCPU, error) {
 	m.freeVP = m.freeVP[:len(m.freeVP)-1]
 	m.mu.Unlock()
 	v := &VCPU{m: m, Index: idx}
+	// Secondary VPs start parked (waiting for PSCI CPU_ON); wake it.
+	var act [1]uint64
+	if err := m.Part.GetRegs(idx, []whp.Reg{whp.InternalActivityState}, act[:]); err == nil && act[0] != 0 {
+		if err := m.Part.SetRegs(idx, []whp.Reg{whp.InternalActivityState}, []uint64{0}); err != nil {
+			v.Release()
+			return nil, err
+		}
+	}
 	err := m.Part.SetRegs(idx,
 		[]whp.Reg{whp.SctlrEl1, whp.TcrEl1, whp.MairEl1, whp.CpacrEl1, whp.Ttbr1El1, whp.VbarEl1, whp.SpEl1, whp.CntkctlEl1},
 		[]uint64{arm64.SCTLR, m.tcr, arm64.MAIR, arm64.CPACR, m.ktabs.Root, VectorsVA, El1StackTop, 0x3})

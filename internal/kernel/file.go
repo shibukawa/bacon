@@ -1,0 +1,295 @@
+package kernel
+
+import (
+	"sync"
+	"sync/atomic"
+
+	. "github.com/yoshi/tct/internal/linux"
+	"github.com/yoshi/tct/internal/vfs"
+)
+
+// Poll events.
+const (
+	POLLIN     = 0x001
+	POLLPRI    = 0x002
+	POLLOUT    = 0x004
+	POLLERR    = 0x008
+	POLLHUP    = 0x010
+	POLLNVAL   = 0x020
+	POLLRDNORM = 0x040
+	POLLWRNORM = 0x100
+	POLLRDHUP  = 0x2000
+)
+
+// WaitQueue lets blocked threads (and epoll) wait for readiness changes.
+type WaitQueue struct {
+	mu      sync.Mutex
+	waiters map[chan struct{}]struct{}
+}
+
+func (q *WaitQueue) Subscribe(ch chan struct{}) {
+	q.mu.Lock()
+	if q.waiters == nil {
+		q.waiters = map[chan struct{}]struct{}{}
+	}
+	q.waiters[ch] = struct{}{}
+	q.mu.Unlock()
+}
+
+func (q *WaitQueue) Unsubscribe(ch chan struct{}) {
+	q.mu.Lock()
+	delete(q.waiters, ch)
+	q.mu.Unlock()
+}
+
+// Notify wakes every subscriber (non-blocking; channels have capacity 1).
+func (q *WaitQueue) Notify() {
+	q.mu.Lock()
+	for ch := range q.waiters {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	q.mu.Unlock()
+}
+
+// FileOps is implemented by every kind of open file. Embed fileBase to get
+// default (unsupported) behaviour.
+type FileOps interface {
+	Read(t *Thread, f *File, p []byte) (int, error)
+	Write(t *Thread, f *File, p []byte) (int, error)
+	Pread(t *Thread, f *File, p []byte, off int64) (int, error)
+	Pwrite(t *Thread, f *File, p []byte, off int64) (int, error)
+	Seek(f *File, off int64, whence int) (int64, error)
+	Stat(f *File) (Stat, error)
+	Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error)
+	Readiness(mask uint32) uint32
+	Queue() *WaitQueue
+	Release()
+}
+
+// Stat is the kernel's view of struct stat.
+type Stat struct {
+	Dev, Ino            uint64
+	Mode                uint32
+	Nlink               uint32
+	UID, GID            uint32
+	Rdev                uint64
+	Size                int64
+	Blksize             int32
+	Blocks              int64
+	Atime, Mtime, Ctime int64 // ns
+}
+
+type fileBase struct{}
+
+func (fileBase) Read(*Thread, *File, []byte) (int, error)  { return 0, EINVAL }
+func (fileBase) Write(*Thread, *File, []byte) (int, error) { return 0, EINVAL }
+func (fileBase) Pread(*Thread, *File, []byte, int64) (int, error) {
+	return 0, ESPIPE
+}
+func (fileBase) Pwrite(*Thread, *File, []byte, int64) (int, error) {
+	return 0, ESPIPE
+}
+func (fileBase) Seek(*File, int64, int) (int64, error) { return 0, ESPIPE }
+func (fileBase) Stat(*File) (Stat, error) {
+	return Stat{Mode: S_IFIFO | 0o600, Nlink: 1, Blksize: 4096}, nil
+}
+func (fileBase) Ioctl(*Thread, *File, uint64, uint64) (uint64, error) { return 0, ENOTTY }
+func (fileBase) Readiness(mask uint32) uint32                         { return mask & (POLLIN | POLLOUT) }
+func (fileBase) Queue() *WaitQueue                                    { return nil }
+func (fileBase) Release()                                             {}
+
+// File is an open file description.
+type File struct {
+	Ops   FileOps
+	Inode *vfs.Inode // may be nil for anonymous files
+	Path  string     // for /proc/self/fd
+	flags atomic.Uint32
+	mu    sync.Mutex
+	Off   int64
+	refs  atomic.Int32
+	// Directory iteration state.
+	dirNames []string
+	// Locks.
+	lockOwner any
+}
+
+func NewFile(ops FileOps, ino *vfs.Inode, flags int, path string) *File {
+	f := &File{Ops: ops, Inode: ino, Path: path}
+	f.flags.Store(uint32(flags &^ O_CLOEXEC))
+	f.refs.Store(1)
+	return f
+}
+
+func (f *File) Flags() int     { return int(f.flags.Load()) }
+func (f *File) SetFlags(v int) { f.flags.Store(uint32(v)) }
+func (f *File) NonBlock() bool { return f.Flags()&O_NONBLOCK != 0 }
+func (f *File) Readable() bool { a := f.Flags() & O_ACCMODE; return a == O_RDONLY || a == O_RDWR }
+func (f *File) Writable() bool { a := f.Flags() & O_ACCMODE; return a == O_WRONLY || a == O_RDWR }
+func (f *File) IncRef() *File  { f.refs.Add(1); return f }
+func (f *File) DecRef() {
+	if f.refs.Add(-1) == 0 {
+		f.Ops.Release()
+	}
+}
+
+type fdEntry struct {
+	f       *File
+	cloexec bool
+}
+
+// FDTable is a process's descriptor table (shared with CLONE_FILES).
+type FDTable struct {
+	mu   sync.Mutex
+	fds  map[int]fdEntry
+	refs atomic.Int32
+}
+
+func NewFDTable() *FDTable {
+	t := &FDTable{fds: map[int]fdEntry{}}
+	t.refs.Store(1)
+	return t
+}
+
+func (t *FDTable) Get(fd int) (*File, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.fds[fd]
+	if !ok {
+		return nil, EBADF
+	}
+	return e.f.IncRef(), nil
+}
+
+// Install puts f at the lowest free fd >= min. It takes over the caller's ref.
+func (t *FDTable) Install(f *File, min int, cloexec bool, limit int) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for fd := min; fd < limit; fd++ {
+		if _, ok := t.fds[fd]; !ok {
+			t.fds[fd] = fdEntry{f, cloexec}
+			return fd, nil
+		}
+	}
+	f.DecRef()
+	return -1, EMFILE
+}
+
+// InstallAt replaces fd (dup2 semantics). Takes over the caller's ref.
+func (t *FDTable) InstallAt(fd int, f *File, cloexec bool) {
+	t.mu.Lock()
+	old, ok := t.fds[fd]
+	t.fds[fd] = fdEntry{f, cloexec}
+	t.mu.Unlock()
+	if ok {
+		old.f.DecRef()
+	}
+}
+
+func (t *FDTable) Close(fd int) error {
+	t.mu.Lock()
+	e, ok := t.fds[fd]
+	delete(t.fds, fd)
+	t.mu.Unlock()
+	if !ok {
+		return EBADF
+	}
+	e.f.DecRef()
+	return nil
+}
+
+func (t *FDTable) CloseRange(lo, hi int, cloexecOnly bool) {
+	t.mu.Lock()
+	var drop []*File
+	for fd, e := range t.fds {
+		if fd >= lo && fd <= hi {
+			if cloexecOnly {
+				e.cloexec = true
+				t.fds[fd] = e
+				continue
+			}
+			drop = append(drop, e.f)
+			delete(t.fds, fd)
+		}
+	}
+	t.mu.Unlock()
+	for _, f := range drop {
+		f.DecRef()
+	}
+}
+
+func (t *FDTable) CloExec(fd int) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.fds[fd]
+	if !ok {
+		return false, EBADF
+	}
+	return e.cloexec, nil
+}
+
+func (t *FDTable) SetCloExec(fd int, v bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.fds[fd]
+	if !ok {
+		return EBADF
+	}
+	e.cloexec = v
+	t.fds[fd] = e
+	return nil
+}
+
+// Fork duplicates the table.
+func (t *FDTable) Fork() *FDTable {
+	n := NewFDTable()
+	t.mu.Lock()
+	for fd, e := range t.fds {
+		n.fds[fd] = fdEntry{e.f.IncRef(), e.cloexec}
+	}
+	t.mu.Unlock()
+	return n
+}
+
+// Exec closes close-on-exec descriptors.
+func (t *FDTable) Exec() {
+	t.mu.Lock()
+	var drop []*File
+	for fd, e := range t.fds {
+		if e.cloexec {
+			drop = append(drop, e.f)
+			delete(t.fds, fd)
+		}
+	}
+	t.mu.Unlock()
+	for _, f := range drop {
+		f.DecRef()
+	}
+}
+
+// Release drops one table reference, closing everything on the last one.
+func (t *FDTable) Release() {
+	if t.refs.Add(-1) != 0 {
+		return
+	}
+	t.mu.Lock()
+	fds := t.fds
+	t.fds = map[int]fdEntry{}
+	t.mu.Unlock()
+	for _, e := range fds {
+		e.f.DecRef()
+	}
+}
+
+// List returns open fds (for /proc/self/fd).
+func (t *FDTable) List() map[int]*File {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	m := make(map[int]*File, len(t.fds))
+	for fd, e := range t.fds {
+		m[fd] = e.f
+	}
+	return m
+}

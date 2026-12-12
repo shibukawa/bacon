@@ -1,0 +1,1824 @@
+//go:build windows && arm64
+
+package kernel
+
+import (
+	"encoding/binary"
+	"path"
+	"strings"
+	"time"
+
+	. "github.com/yoshi/tct/internal/linux"
+	"github.com/yoshi/tct/internal/vfs"
+)
+
+func (t *Thread) walker() vfs.Walker {
+	w := t.P.walker()
+	w.Self = t.P.PID
+	return w
+}
+
+func (t *Thread) str(addr uint64) (string, error) {
+	s, err := t.P.MM.CopyInString(addr, 4096)
+	if err != nil {
+		if err.Error() == "ENAMETOOLONG" {
+			return "", ENAMETOOLONG
+		}
+		return "", EFAULT
+	}
+	return s, nil
+}
+
+// startDir returns the directory relative paths resolve from.
+func (t *Thread) startDir(dirfd int, p string) (*vfs.Inode, error) {
+	if strings.HasPrefix(p, "/") || dirfd == AT_FDCWD {
+		return t.P.cwd(), nil
+	}
+	f, err := t.P.FDs.Get(dirfd)
+	if err != nil {
+		return nil, err
+	}
+	defer f.DecRef()
+	if f.Inode == nil || !f.Inode.IsDir() {
+		return nil, ENOTDIR
+	}
+	return f.Inode, nil
+}
+
+func (t *Thread) lookupAt(dirfd int, p string, follow bool, flags int) (*vfs.Inode, error) {
+	if p == "" {
+		if flags&AT_EMPTY_PATH == 0 {
+			return nil, ENOENT
+		}
+		if dirfd == AT_FDCWD {
+			return t.P.cwd(), nil
+		}
+		f, err := t.P.FDs.Get(dirfd)
+		if err != nil {
+			return nil, err
+		}
+		defer f.DecRef()
+		if f.Inode == nil {
+			// Anonymous file: synthesize an inode for stat.
+			return nil, EBADF
+		}
+		return f.Inode, nil
+	}
+	start, err := t.startDir(dirfd, p)
+	if err != nil {
+		return nil, err
+	}
+	return t.walker().Lookup(start, p, follow)
+}
+
+func (t *Thread) parentAt(dirfd int, p string) (*vfs.Inode, string, *vfs.Inode, error) {
+	if p == "" {
+		return nil, "", nil, ENOENT
+	}
+	start, err := t.startDir(dirfd, p)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return t.walker().LookupParent(start, p)
+}
+
+func (t *Thread) absPath(dirfd int, p string) string {
+	if strings.HasPrefix(p, "/") {
+		return path.Clean(p)
+	}
+	base := ""
+	if dirfd == AT_FDCWD {
+		base = t.walker().Path(t.P.cwd())
+	} else if f, err := t.P.FDs.Get(dirfd); err == nil {
+		base = f.Path
+		f.DecRef()
+	}
+	return path.Join(base, p)
+}
+
+// openInode creates an open file for an inode.
+func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
+	if ref, ok := n.FileRef.(*File); ok && ref != nil {
+		// Magic link to an open file (/proc/self/fd/N): reopen it.
+		if ref.Inode != nil && ref.Inode.FileRef == nil && ref.Inode != n {
+			return t.openInode(ref.Inode, flags, ref.Path)
+		}
+		return ref.IncRef(), nil
+	}
+	if flags&O_PATH != 0 {
+		return NewFile(&pathFile{ino: n}, n, flags, p), nil
+	}
+	switch n.Mode & S_IFMT {
+	case S_IFDIR:
+		if flags&O_ACCMODE != O_RDONLY {
+			return nil, EISDIR
+		}
+		if n.GenDir != nil {
+			n.Names() // refresh
+		}
+		return NewFile(&dirFile{ino: n}, n, flags, p), nil
+	case S_IFREG:
+		if n.Gen != nil {
+			return NewFile(&genFile{ino: n, data: n.Gen()}, n, flags, p), nil
+		}
+		if n.Data == nil {
+			return nil, ENXIO
+		}
+		if flags&O_TRUNC != 0 && flags&O_ACCMODE != O_RDONLY {
+			w, err := n.Writable()
+			if err != nil {
+				return nil, err
+			}
+			w.Truncate(0)
+			n.Mtime = time.Now()
+		} else if flags&O_ACCMODE != O_RDONLY {
+			if _, err := n.Writable(); err != nil {
+				return nil, err
+			}
+		}
+		return NewFile(&regFile{ino: n}, n, flags, p), nil
+	case S_IFCHR:
+		ops, err := t.openDevice(n, flags)
+		if err != nil {
+			return nil, err
+		}
+		return NewFile(ops, n, flags, p), nil
+	case S_IFIFO:
+		return openFifo(t, n, flags, p)
+	case S_IFSOCK:
+		return nil, ENXIO
+	case S_IFLNK:
+		return nil, ELOOP
+	}
+	return nil, ENXIO
+}
+
+func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
+	if n.Dev != nil {
+		ops, err := n.Dev.Open(flags)
+		if err != nil {
+			return nil, err
+		}
+		return devFile{ops.(FileOps), n}, nil
+	}
+	major, minor := devMajorMinor(n.Rdev)
+	switch {
+	case major == 1 && minor == 3:
+		return devFile{devNull{}, n}, nil
+	case major == 1 && minor == 5:
+		return devFile{devZero{}, n}, nil
+	case major == 1 && minor == 7:
+		return devFile{devFull{}, n}, nil
+	case major == 1 && (minor == 8 || minor == 9):
+		return devFile{devRandom{}, n}, nil
+	case major == 5 && (minor == 0 || minor == 1):
+		if tty := t.P.ctty; tty != nil {
+			return devFile{&ttyFile{tty: tty}, n}, nil
+		}
+		if major == 5 && minor == 1 {
+			return devFile{devNull{}, n}, nil
+		}
+		return nil, ENXIO
+	}
+	t.P.k.Unsupported("device " + itoa(int(major)) + ":" + itoa(int(minor)))
+	return nil, ENXIO
+}
+
+type pathFile struct {
+	fileBase
+	ino *vfs.Inode
+}
+
+func (p *pathFile) Read(*Thread, *File, []byte) (int, error)  { return 0, EBADF }
+func (p *pathFile) Write(*Thread, *File, []byte) (int, error) { return 0, EBADF }
+func (p *pathFile) Stat(*File) (Stat, error)                  { return inodeStat(p.ino), nil }
+
+func (t *Thread) creds() (uint32, uint32) { return t.P.Creds.FSUID, t.P.Creds.FSGID }
+
+// access checks permission bits (root bypasses except exec).
+func (t *Thread) access(n *vfs.Inode, want uint32) error {
+	uid, gid := t.creds()
+	if uid == 0 {
+		if want&1 != 0 && !n.IsDir() && n.Mode&0o111 == 0 {
+			return EACCES
+		}
+		return nil
+	}
+	mode := n.Mode
+	var bits uint32
+	switch {
+	case n.UID == uid:
+		bits = mode >> 6 & 7
+	case n.GID == gid || t.inGroup(n.GID):
+		bits = mode >> 3 & 7
+	default:
+		bits = mode & 7
+	}
+	if bits&want != want {
+		return EACCES
+	}
+	return nil
+}
+
+func (t *Thread) inGroup(g uint32) bool {
+	for _, x := range t.P.Creds.Groups {
+		if x == g {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Thread) sysOpenat(dirfd int, pathname uint64, flags int, mode uint32) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	f, err := t.openAt(dirfd, p, flags, mode)
+	if err != nil {
+		return errno(err)
+	}
+	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
+	if err != nil {
+		return errno(err)
+	}
+	return uint64(fd)
+}
+
+func (t *Thread) openAt(dirfd int, p string, flags int, mode uint32) (*File, error) {
+	if p == "" {
+		return nil, ENOENT
+	}
+	abs := t.absPath(dirfd, p)
+	if flags&O_TMPFILE == O_TMPFILE {
+		dir, err := t.lookupAt(dirfd, p, true, 0)
+		if err != nil {
+			return nil, err
+		}
+		uid, gid := t.creds()
+		n := vfs.NewInode(dir.FS, S_IFREG|mode&0o7777&^t.P.FS.Umask)
+		n.UID, n.GID = uid, gid
+		n.Data = &vfs.MemData{}
+		n.Nlink = 0
+		return NewFile(&regFile{ino: n}, n, flags, abs+"/#tmpfile"), nil
+	}
+	if flags&O_CREAT != 0 {
+		dir, name, child, err := t.parentAt(dirfd, p)
+		if err != nil {
+			return nil, err
+		}
+		if child != nil && child.IsSymlink() && flags&O_EXCL == 0 && flags&O_NOFOLLOW == 0 {
+			// Follow the link for creation.
+			target, err := t.walker().Lookup(dir, child.Link(), true)
+			if err == nil {
+				child = target
+			} else if err == ENOENT {
+				tp := child.Link()
+				if !strings.HasPrefix(tp, "/") {
+					tp = path.Join(t.walker().Path(dir), tp)
+				}
+				return t.openAt(AT_FDCWD, tp, flags, mode)
+			} else {
+				return nil, err
+			}
+		}
+		if child != nil {
+			if flags&O_EXCL != 0 {
+				return nil, EEXIST
+			}
+			if child.IsDir() {
+				return nil, EISDIR
+			}
+			if err := t.checkOpenPerm(child, flags); err != nil {
+				return nil, err
+			}
+			return t.openInode(child, flags, abs)
+		}
+		if strings.HasSuffix(p, "/") {
+			return nil, EISDIR
+		}
+		if err := t.access(dir, 2|1); err != nil {
+			return nil, err
+		}
+		uid, gid := t.creds()
+		if dir.Mode&0o2000 != 0 {
+			gid = dir.GID
+		}
+		n, err := dir.Create(name, S_IFREG|mode&0o7777&^t.P.FS.Umask, uid, gid)
+		if err != nil {
+			return nil, err
+		}
+		return t.openInode(n, flags&^O_TRUNC, abs)
+	}
+	n, err := t.lookupAt(dirfd, p, flags&O_NOFOLLOW == 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	if n.IsSymlink() {
+		if flags&O_PATH != 0 {
+			return NewFile(&pathFile{ino: n}, n, flags, abs), nil
+		}
+		return nil, ELOOP
+	}
+	if flags&O_DIRECTORY != 0 && !n.IsDir() {
+		return nil, ENOTDIR
+	}
+	if flags&O_PATH == 0 {
+		if err := t.checkOpenPerm(n, flags); err != nil {
+			return nil, err
+		}
+	}
+	return t.openInode(n, flags, abs)
+}
+
+func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
+	var want uint32
+	switch flags & O_ACCMODE {
+	case O_RDONLY:
+		want = 4
+	case O_WRONLY:
+		want = 2
+	default:
+		want = 6
+	}
+	if flags&O_TRUNC != 0 {
+		want |= 2
+	}
+	if n.IsDir() {
+		want &= 4
+	}
+	uid, _ := t.creds()
+	if uid == 0 {
+		return nil
+	}
+	return t.access(n, want)
+}
+
+func (t *Thread) sysClose(fd int) uint64 {
+	return errno(t.P.FDs.Close(fd))
+}
+
+func (t *Thread) getFile(fd int) (*File, error) { return t.P.FDs.Get(fd) }
+
+const maxIO = 1 << 30
+
+func (t *Thread) sysRead(fd int, buf, count uint64) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	if !f.Readable() {
+		return errno(EBADF)
+	}
+	if count > maxIO {
+		count = maxIO
+	}
+	b := make([]byte, min(count, 1<<20))
+	total := uint64(0)
+	for {
+		n, err := f.Ops.Read(t, f, b[:min(uint64(len(b)), count-total)])
+		if n > 0 {
+			if e := t.P.MM.CopyOut(buf+total, b[:n]); e != nil {
+				return errno(EFAULT)
+			}
+			total += uint64(n)
+		}
+		if err != nil {
+			if total > 0 {
+				return total
+			}
+			return errno(err)
+		}
+		// Only regular files are worth looping on (pipes return what they have).
+		if n == 0 || total >= count || !isRegular(f) || n < len(b) {
+			return total
+		}
+	}
+}
+
+func isRegular(f *File) bool {
+	_, ok := f.Ops.(*regFile)
+	return ok
+}
+
+func (t *Thread) sysWrite(fd int, buf, count uint64) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	if !f.Writable() {
+		return errno(EBADF)
+	}
+	if count > maxIO {
+		count = maxIO
+	}
+	total := uint64(0)
+	for total < count {
+		chunk := min(count-total, 1<<20)
+		b := make([]byte, chunk)
+		if err := t.P.MM.CopyIn(buf+total, b); err != nil {
+			if total > 0 {
+				return total
+			}
+			return errno(EFAULT)
+		}
+		n, err := f.Ops.Write(t, f, b)
+		total += uint64(n)
+		if err != nil {
+			if total > 0 {
+				return total
+			}
+			return errno(err)
+		}
+		if n < len(b) {
+			break
+		}
+	}
+	return total
+}
+
+func (t *Thread) readIovec(iov uint64, cnt int) ([][2]uint64, error) {
+	if cnt < 0 || cnt > 1024 {
+		return nil, EINVAL
+	}
+	b := make([]byte, 16*cnt)
+	if err := t.P.MM.CopyIn(iov, b); err != nil {
+		return nil, EFAULT
+	}
+	v := make([][2]uint64, cnt)
+	for i := range v {
+		v[i] = [2]uint64{binary.LittleEndian.Uint64(b[16*i:]), binary.LittleEndian.Uint64(b[16*i+8:])}
+	}
+	return v, nil
+}
+
+func (t *Thread) sysReadv(fd int, iov uint64, cnt int, off int64, positioned bool) uint64 {
+	vec, err := t.readIovec(iov, cnt)
+	if err != nil {
+		return errno(err)
+	}
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	if !f.Readable() {
+		return errno(EBADF)
+	}
+	var total uint64
+	for _, v := range vec {
+		if v[1] == 0 {
+			continue
+		}
+		b := make([]byte, min(v[1], maxIO))
+		var n int
+		if positioned {
+			n, err = f.Ops.Pread(t, f, b, off+int64(total))
+		} else {
+			n, err = f.Ops.Read(t, f, b)
+		}
+		if n > 0 {
+			if e := t.P.MM.CopyOut(v[0], b[:n]); e != nil {
+				return errno(EFAULT)
+			}
+			total += uint64(n)
+		}
+		if err != nil {
+			if total > 0 {
+				return total
+			}
+			return errno(err)
+		}
+		if n < len(b) {
+			break
+		}
+	}
+	return total
+}
+
+func (t *Thread) sysWritev(fd int, iov uint64, cnt int, off int64, positioned bool) uint64 {
+	vec, err := t.readIovec(iov, cnt)
+	if err != nil {
+		return errno(err)
+	}
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	if !f.Writable() {
+		return errno(EBADF)
+	}
+	// Gather into one buffer so pipe/tty writes stay atomic.
+	var all []byte
+	for _, v := range vec {
+		if v[1] == 0 {
+			continue
+		}
+		b := make([]byte, v[1])
+		if err := t.P.MM.CopyIn(v[0], b); err != nil {
+			return errno(EFAULT)
+		}
+		all = append(all, b...)
+	}
+	var n int
+	if positioned {
+		n, err = f.Ops.Pwrite(t, f, all, off)
+	} else {
+		n, err = f.Ops.Write(t, f, all)
+	}
+	if err != nil && n == 0 {
+		return errno(err)
+	}
+	return uint64(n)
+}
+
+func (t *Thread) sysPread(fd int, buf, count uint64, off int64) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	if !f.Readable() {
+		return errno(EBADF)
+	}
+	b := make([]byte, min(count, maxIO))
+	n, err := f.Ops.Pread(t, f, b, off)
+	if err != nil {
+		return errno(err)
+	}
+	if err := t.P.MM.CopyOut(buf, b[:n]); err != nil {
+		return errno(EFAULT)
+	}
+	return uint64(n)
+}
+
+func (t *Thread) sysPwrite(fd int, buf, count uint64, off int64) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	if !f.Writable() {
+		return errno(EBADF)
+	}
+	b := make([]byte, min(count, maxIO))
+	if err := t.P.MM.CopyIn(buf, b); err != nil {
+		return errno(EFAULT)
+	}
+	n, err := f.Ops.Pwrite(t, f, b, off)
+	if err != nil {
+		return errno(err)
+	}
+	return uint64(n)
+}
+
+func (t *Thread) sysLseek(fd int, off int64, whence int) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	n, err := f.Ops.Seek(f, off, whence)
+	if err != nil {
+		return errno(err)
+	}
+	return uint64(n)
+}
+
+func encodeStat(s Stat) []byte {
+	b := make([]byte, 128)
+	le := binary.LittleEndian
+	le.PutUint64(b[0:], s.Dev)
+	le.PutUint64(b[8:], s.Ino)
+	le.PutUint32(b[16:], s.Mode)
+	le.PutUint32(b[20:], s.Nlink)
+	le.PutUint32(b[24:], s.UID)
+	le.PutUint32(b[28:], s.GID)
+	le.PutUint64(b[32:], s.Rdev)
+	le.PutUint64(b[48:], uint64(s.Size))
+	le.PutUint32(b[56:], uint32(s.Blksize))
+	le.PutUint64(b[64:], uint64(s.Blocks))
+	le.PutUint64(b[72:], uint64(s.Atime/1e9))
+	le.PutUint64(b[80:], uint64(s.Atime%1e9))
+	le.PutUint64(b[88:], uint64(s.Mtime/1e9))
+	le.PutUint64(b[96:], uint64(s.Mtime%1e9))
+	le.PutUint64(b[104:], uint64(s.Ctime/1e9))
+	le.PutUint64(b[112:], uint64(s.Ctime%1e9))
+	return b
+}
+
+func (t *Thread) statAt(dirfd int, p string, flags int) (Stat, error) {
+	if p == "" && flags&AT_EMPTY_PATH != 0 && dirfd != AT_FDCWD {
+		f, err := t.getFile(dirfd)
+		if err != nil {
+			return Stat{}, err
+		}
+		defer f.DecRef()
+		return f.Ops.Stat(f)
+	}
+	n, err := t.lookupAt(dirfd, p, flags&AT_SYMLINK_NOFOLLOW == 0, flags)
+	if err != nil {
+		return Stat{}, err
+	}
+	if ref, ok := n.FileRef.(*File); ok && ref != nil {
+		return ref.Ops.Stat(ref)
+	}
+	return inodeStat(n), nil
+}
+
+func (t *Thread) sysFstat(fd int, buf uint64) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	s, err := f.Ops.Stat(f)
+	if err != nil {
+		return errno(err)
+	}
+	return errno(t.P.MM.CopyOut(buf, encodeStat(s)))
+}
+
+func (t *Thread) sysNewfstatat(dirfd int, pathname, buf uint64, flags int) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	s, err := t.statAt(dirfd, p, flags)
+	if err != nil {
+		return errno(err)
+	}
+	return errno(t.P.MM.CopyOut(buf, encodeStat(s)))
+}
+
+func (t *Thread) sysStatx(dirfd int, pathname uint64, flags int, mask uint32, buf uint64) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	s, err := t.statAt(dirfd, p, flags)
+	if err != nil {
+		return errno(err)
+	}
+	b := make([]byte, 256)
+	le := binary.LittleEndian
+	le.PutUint32(b[0:], 0x7FF) // STATX_BASIC_STATS | BTIME
+	le.PutUint32(b[4:], uint32(s.Blksize))
+	le.PutUint32(b[16:], s.Nlink)
+	le.PutUint32(b[20:], s.UID)
+	le.PutUint32(b[24:], s.GID)
+	le.PutUint16(b[28:], uint16(s.Mode))
+	le.PutUint64(b[32:], s.Ino)
+	le.PutUint64(b[40:], uint64(s.Size))
+	le.PutUint64(b[48:], uint64(s.Blocks))
+	ts := func(off int, ns int64) {
+		le.PutUint64(b[off:], uint64(ns/1e9))
+		le.PutUint32(b[off+8:], uint32(ns%1e9))
+	}
+	ts(64, s.Atime)
+	ts(80, s.Mtime)
+	ts(96, s.Ctime)
+	ts(112, s.Mtime)
+	rmaj, rmin := devMajorMinor(s.Rdev)
+	dmaj, dmin := devMajorMinor(s.Dev)
+	le.PutUint32(b[128:], rmaj)
+	le.PutUint32(b[132:], rmin)
+	le.PutUint32(b[136:], dmaj)
+	le.PutUint32(b[140:], dmin)
+	return errno(t.P.MM.CopyOut(buf, b))
+}
+
+func direntType(mode uint32) byte {
+	switch mode & S_IFMT {
+	case S_IFDIR:
+		return 4
+	case S_IFREG:
+		return 8
+	case S_IFLNK:
+		return 10
+	case S_IFCHR:
+		return 2
+	case S_IFBLK:
+		return 6
+	case S_IFIFO:
+		return 1
+	case S_IFSOCK:
+		return 12
+	}
+	return 0
+}
+
+func (t *Thread) sysGetdents64(fd int, buf uint64, count uint64) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	d, ok := f.Ops.(*dirFile)
+	if !ok {
+		return errno(ENOTDIR)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dirNames == nil || f.Off == 0 {
+		f.dirNames = append([]string{".", ".."}, d.ino.Names()...)
+	}
+	ents := d.ino.Entries()
+	out := make([]byte, 0, count)
+	for int(f.Off) < len(f.dirNames) {
+		name := f.dirNames[f.Off]
+		var ino uint64
+		var typ byte
+		switch name {
+		case ".":
+			ino, typ = d.ino.Ino, 4
+		case "..":
+			ino, typ = d.ino.Ino, 4
+			if d.ino.Parent != nil {
+				ino = d.ino.Parent.Ino
+			}
+		default:
+			c := ents[name]
+			if c == nil {
+				f.Off++
+				continue
+			}
+			ino, typ = c.Ino, direntType(c.Mode)
+		}
+		reclen := (19 + len(name) + 1 + 7) &^ 7
+		if len(out)+reclen > int(count) {
+			if len(out) == 0 {
+				return errno(EINVAL)
+			}
+			break
+		}
+		rec := make([]byte, reclen)
+		binary.LittleEndian.PutUint64(rec[0:], ino)
+		binary.LittleEndian.PutUint64(rec[8:], uint64(f.Off+1))
+		binary.LittleEndian.PutUint16(rec[16:], uint16(reclen))
+		rec[18] = typ
+		copy(rec[19:], name)
+		out = append(out, rec...)
+		f.Off++
+	}
+	if err := t.P.MM.CopyOut(buf, out); err != nil {
+		return errno(EFAULT)
+	}
+	return uint64(len(out))
+}
+
+func (t *Thread) sysGetcwd(buf, size uint64) uint64 {
+	p := t.walker().Path(t.P.cwd())
+	if uint64(len(p)+1) > size {
+		return errno(ERANGE)
+	}
+	if err := t.P.MM.CopyOut(buf, append([]byte(p), 0)); err != nil {
+		return errno(EFAULT)
+	}
+	return uint64(len(p) + 1)
+}
+
+func (t *Thread) sysChdir(pathname uint64) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	n, err := t.lookupAt(AT_FDCWD, p, true, 0)
+	if err != nil {
+		return errno(err)
+	}
+	if !n.IsDir() {
+		return errno(ENOTDIR)
+	}
+	if err := t.access(n, 1); err != nil {
+		return errno(err)
+	}
+	t.P.FS.mu.Lock()
+	t.P.FS.Cwd = n
+	t.P.FS.mu.Unlock()
+	return 0
+}
+
+func (t *Thread) sysFchdir(fd int) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	if f.Inode == nil || !f.Inode.IsDir() {
+		return errno(ENOTDIR)
+	}
+	t.P.FS.mu.Lock()
+	t.P.FS.Cwd = f.Inode
+	t.P.FS.mu.Unlock()
+	return 0
+}
+
+func (t *Thread) sysChroot(pathname uint64) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	n, err := t.lookupAt(AT_FDCWD, p, true, 0)
+	if err != nil {
+		return errno(err)
+	}
+	if !n.IsDir() {
+		return errno(ENOTDIR)
+	}
+	t.P.FS.mu.Lock()
+	t.P.FS.Root = n
+	t.P.FS.mu.Unlock()
+	return 0
+}
+
+func (t *Thread) sysMkdirat(dirfd int, pathname uint64, mode uint32) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	dir, name, child, err := t.parentAt(dirfd, p)
+	if err != nil {
+		return errno(err)
+	}
+	if child != nil {
+		return errno(EEXIST)
+	}
+	if err := t.access(dir, 3); err != nil {
+		return errno(err)
+	}
+	uid, gid := t.creds()
+	m := mode & 0o7777 &^ t.P.FS.Umask
+	if dir.Mode&0o2000 != 0 {
+		gid = dir.GID
+		m |= 0o2000
+	}
+	_, err = dir.Create(name, S_IFDIR|m, uid, gid)
+	return errno(err)
+}
+
+func (t *Thread) sysMknodat(dirfd int, pathname uint64, mode uint32, dev uint64) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	dir, name, child, err := t.parentAt(dirfd, p)
+	if err != nil {
+		return errno(err)
+	}
+	if child != nil {
+		return errno(EEXIST)
+	}
+	typ := mode & S_IFMT
+	if typ == 0 {
+		typ = S_IFREG
+	}
+	uid, gid := t.creds()
+	switch typ {
+	case S_IFREG, S_IFIFO, S_IFSOCK:
+	case S_IFCHR, S_IFBLK:
+		if uid != 0 {
+			return errno(EPERM)
+		}
+	default:
+		return errno(EINVAL)
+	}
+	n, err := dir.Create(name, typ|mode&0o7777&^t.P.FS.Umask, uid, gid)
+	if err != nil {
+		return errno(err)
+	}
+	n.Rdev = dev
+	return 0
+}
+
+func (t *Thread) sysUnlinkat(dirfd int, pathname uint64, flags int) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	dir, name, child, err := t.parentAt(dirfd, p)
+	if err != nil {
+		return errno(err)
+	}
+	if child == nil {
+		return errno(ENOENT)
+	}
+	if name == "." || name == ".." {
+		return errno(EINVAL)
+	}
+	if err := t.access(dir, 3); err != nil {
+		return errno(err)
+	}
+	if dir.Mode&0o1000 != 0 { // sticky
+		uid, _ := t.creds()
+		if uid != 0 && child.UID != uid && dir.UID != uid {
+			return errno(EPERM)
+		}
+	}
+	if flags&AT_REMOVEDIR != 0 {
+		return errno(dir.Rmdir(name))
+	}
+	if child.IsDir() && dir.Child(name) == child {
+		return errno(EISDIR)
+	}
+	return errno(dir.Unlink(name))
+}
+
+func (t *Thread) sysSymlinkat(target uint64, dirfd int, linkpath uint64) uint64 {
+	tg, err := t.str(target)
+	if err != nil {
+		return errno(err)
+	}
+	p, err := t.str(linkpath)
+	if err != nil {
+		return errno(err)
+	}
+	dir, name, child, err := t.parentAt(dirfd, p)
+	if err != nil {
+		return errno(err)
+	}
+	if child != nil || dir.Child(name) != nil {
+		return errno(EEXIST)
+	}
+	uid, gid := t.creds()
+	if dir.Host != "" {
+		t.P.k.Unsupported("symlink on bind mount")
+	}
+	n := vfs.NewInode(dir.FS, S_IFLNK|0o777)
+	n.Target = tg
+	n.UID, n.GID = uid, gid
+	dir.SetChild(name, n)
+	return 0
+}
+
+func (t *Thread) sysLinkat(olddirfd int, oldpath uint64, newdirfd int, newpath uint64, flags int) uint64 {
+	op, err := t.str(oldpath)
+	if err != nil {
+		return errno(err)
+	}
+	np, err := t.str(newpath)
+	if err != nil {
+		return errno(err)
+	}
+	src, err := t.lookupAt(olddirfd, op, flags&AT_SYMLINK_FOLLOW != 0, flags)
+	if err != nil {
+		return errno(err)
+	}
+	if src.IsDir() {
+		return errno(EPERM)
+	}
+	dir, name, child, err := t.parentAt(newdirfd, np)
+	if err != nil {
+		return errno(err)
+	}
+	if child != nil || dir.Child(name) != nil {
+		return errno(EEXIST)
+	}
+	if dir.FS != src.FS {
+		return errno(EXDEV)
+	}
+	src.Nlink++
+	src.Ctime = time.Now()
+	dir.SetChild(name, src)
+	return 0
+}
+
+func (t *Thread) sysRenameat2(olddirfd int, oldpath uint64, newdirfd int, newpath uint64, flags int) uint64 {
+	const (
+		RENAME_NOREPLACE = 1
+		RENAME_EXCHANGE  = 2
+	)
+	op, err := t.str(oldpath)
+	if err != nil {
+		return errno(err)
+	}
+	np, err := t.str(newpath)
+	if err != nil {
+		return errno(err)
+	}
+	sdir, sname, schild, err := t.parentAt(olddirfd, op)
+	if err != nil {
+		return errno(err)
+	}
+	if schild == nil {
+		return errno(ENOENT)
+	}
+	ddir, dname, dchild, err := t.parentAt(newdirfd, np)
+	if err != nil {
+		return errno(err)
+	}
+	if sname == "." || sname == ".." || dname == "." || dname == ".." {
+		return errno(EBUSY)
+	}
+	if flags&RENAME_NOREPLACE != 0 && dchild != nil {
+		return errno(EEXIST)
+	}
+	if flags&RENAME_EXCHANGE != 0 {
+		if dchild == nil {
+			return errno(ENOENT)
+		}
+		a := sdir.Child(sname)
+		b := ddir.Child(dname)
+		sdir.RemoveChild(sname)
+		ddir.RemoveChild(dname)
+		sdir.SetChild(sname, b)
+		ddir.SetChild(dname, a)
+		return 0
+	}
+	return errno(vfs.Rename(sdir, sname, ddir, dname))
+}
+
+func (t *Thread) sysReadlinkat(dirfd int, pathname, buf, size uint64) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	n, err := t.lookupAt(dirfd, p, false, AT_EMPTY_PATH)
+	if err != nil {
+		return errno(err)
+	}
+	if !n.IsSymlink() {
+		return errno(EINVAL)
+	}
+	target := t.walker().Readlink(n)
+	if int(size) <= 0 {
+		return errno(EINVAL)
+	}
+	b := []byte(target)
+	if uint64(len(b)) > size {
+		b = b[:size]
+	}
+	if err := t.P.MM.CopyOut(buf, b); err != nil {
+		return errno(EFAULT)
+	}
+	return uint64(len(b))
+}
+
+func (t *Thread) sysFaccessat(dirfd int, pathname uint64, mode int, flags int) uint64 {
+	p, err := t.str(pathname)
+	if err != nil {
+		return errno(err)
+	}
+	n, err := t.lookupAt(dirfd, p, flags&AT_SYMLINK_NOFOLLOW == 0, flags)
+	if err != nil {
+		return errno(err)
+	}
+	if mode == 0 {
+		return 0
+	}
+	return errno(t.access(n, uint32(mode&7)))
+}
+
+func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
+	uid, _ := t.creds()
+	if uid != 0 && uid != n.UID {
+		return errno(EPERM)
+	}
+	n.Mode = n.Mode&S_IFMT | mode&0o7777
+	n.Ctime = time.Now()
+	return 0
+}
+
+func (t *Thread) chown(n *vfs.Inode, uid, gid uint32) uint64 {
+	cu, _ := t.creds()
+	if cu != 0 {
+		if uid != 0xFFFFFFFF && uid != n.UID {
+			return errno(EPERM)
+		}
+	}
+	if uid != 0xFFFFFFFF {
+		n.UID = uid
+	}
+	if gid != 0xFFFFFFFF {
+		n.GID = gid
+	}
+	if !n.IsDir() {
+		n.Mode &^= 0o6000 & (n.Mode >> 0) // clear setuid/setgid on chown
+	}
+	n.Ctime = time.Now()
+	return 0
+}
+
+func (t *Thread) fileInode(fd int) (*vfs.Inode, error) {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return nil, err
+	}
+	defer f.DecRef()
+	if f.Inode == nil {
+		return nil, EINVAL
+	}
+	return f.Inode, nil
+}
+
+func (t *Thread) sysUtimensat(dirfd int, pathname, times uint64, flags int) uint64 {
+	var n *vfs.Inode
+	var err error
+	if pathname == 0 {
+		n, err = t.fileInode(dirfd)
+	} else {
+		var p string
+		p, err = t.str(pathname)
+		if err != nil {
+			return errno(err)
+		}
+		n, err = t.lookupAt(dirfd, p, flags&AT_SYMLINK_NOFOLLOW == 0, flags)
+	}
+	if err != nil {
+		return errno(err)
+	}
+	now := time.Now()
+	at, mt := now, now
+	if times != 0 {
+		var b [32]byte
+		if err := t.P.MM.CopyIn(times, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+		le := binary.LittleEndian
+		conv := func(off int, cur time.Time) time.Time {
+			sec, nsec := int64(le.Uint64(b[off:])), int64(le.Uint64(b[off+8:]))
+			switch nsec {
+			case (1 << 30) - 1: // UTIME_NOW
+				return now
+			case (1 << 30) - 2: // UTIME_OMIT
+				return cur
+			}
+			return time.Unix(sec, nsec)
+		}
+		at = conv(0, n.Atime)
+		mt = conv(16, n.Mtime)
+	}
+	n.Atime, n.Mtime, n.Ctime = at, mt, now
+	if h, ok := n.Data.(*vfs.HostData); ok && n.Host != "" {
+		_ = h
+	}
+	return 0
+}
+
+func (t *Thread) truncate(n *vfs.Inode, size int64) uint64 {
+	if n.IsDir() {
+		return errno(EISDIR)
+	}
+	if !n.IsReg() {
+		return errno(EINVAL)
+	}
+	if size < 0 {
+		return errno(EINVAL)
+	}
+	w, err := n.Writable()
+	if err != nil {
+		return errno(err)
+	}
+	if err := w.Truncate(size); err != nil {
+		return errno(err)
+	}
+	n.Mtime = time.Now()
+	n.Ctime = n.Mtime
+	return 0
+}
+
+func (t *Thread) sysDup3(oldfd, newfd int, flags int) uint64 {
+	if oldfd == newfd {
+		return errno(EINVAL)
+	}
+	f, err := t.getFile(oldfd)
+	if err != nil {
+		return errno(err)
+	}
+	if newfd < 0 || newfd >= t.P.fdLimit() {
+		f.DecRef()
+		return errno(EBADF)
+	}
+	t.P.FDs.InstallAt(newfd, f, flags&O_CLOEXEC != 0)
+	return uint64(newfd)
+}
+
+const (
+	F_DUPFD         = 0
+	F_GETFD         = 1
+	F_SETFD         = 2
+	F_GETFL         = 3
+	F_SETFL         = 4
+	F_GETLK         = 5
+	F_SETLK         = 6
+	F_SETLKW        = 7
+	F_SETOWN        = 8
+	F_GETOWN        = 9
+	F_SETSIG        = 10
+	F_GETSIG        = 11
+	F_OFD_GETLK     = 36
+	F_OFD_SETLK     = 37
+	F_OFD_SETLKW    = 38
+	F_DUPFD_CLOEXEC = 1030
+	F_SETPIPE_SZ    = 1031
+	F_GETPIPE_SZ    = 1032
+	F_ADD_SEALS     = 1033
+	F_GET_SEALS     = 1034
+	FD_CLOEXEC      = 1
+)
+
+func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
+	p := t.P
+	switch cmd {
+	case F_DUPFD, F_DUPFD_CLOEXEC:
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		nfd, err := p.FDs.Install(f, int(arg), cmd == F_DUPFD_CLOEXEC, p.fdLimit())
+		if err != nil {
+			return errno(err)
+		}
+		return uint64(nfd)
+	case F_GETFD:
+		c, err := p.FDs.CloExec(fd)
+		if err != nil {
+			return errno(err)
+		}
+		if c {
+			return FD_CLOEXEC
+		}
+		return 0
+	case F_SETFD:
+		return errno(p.FDs.SetCloExec(fd, arg&FD_CLOEXEC != 0))
+	case F_GETFL:
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		return uint64(f.Flags())
+	case F_SETFL:
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		const settable = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME | 0o20000 /*O_ASYNC*/
+		f.SetFlags(f.Flags()&^settable | int(arg)&settable)
+		if s, ok := f.Ops.(interface{ SetNonblock(bool) }); ok {
+			s.SetNonblock(int(arg)&O_NONBLOCK != 0)
+		}
+		return 0
+	case F_GETLK, F_OFD_GETLK:
+		// Report "no conflicting lock": l_type = F_UNLCK (2).
+		b := make([]byte, 32)
+		if err := p.MM.CopyIn(arg, b); err != nil {
+			return errno(EFAULT)
+		}
+		binary.LittleEndian.PutUint16(b[0:], 2)
+		return errno(p.MM.CopyOut(arg, b))
+	case F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW:
+		if _, err := p.FDs.CloExec(fd); err != nil {
+			return errno(err)
+		}
+		return 0 // advisory locks always succeed (single-container scope)
+	case F_SETOWN, F_SETSIG:
+		return 0
+	case F_GETOWN, F_GETSIG:
+		return 0
+	case F_GETPIPE_SZ:
+		return pipeBuf
+	case F_SETPIPE_SZ:
+		return pipeBuf
+	case F_ADD_SEALS:
+		return 0
+	case F_GET_SEALS:
+		return 0
+	}
+	p.k.Unsupported("fcntl " + itoa(cmd))
+	return errno(EINVAL)
+}
+
+func (t *Thread) sysIoctl(fd int, cmd, arg uint64) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	const (
+		FIONBIO  = 0x5421
+		FIOCLEX  = 0x5451
+		FIONCLEX = 0x5450
+		FIOASYNC = 0x5452
+	)
+	switch cmd {
+	case FIONBIO:
+		var b [4]byte
+		if err := t.P.MM.CopyIn(arg, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+		if binary.LittleEndian.Uint32(b[:]) != 0 {
+			f.SetFlags(f.Flags() | O_NONBLOCK)
+		} else {
+			f.SetFlags(f.Flags() &^ O_NONBLOCK)
+		}
+		return 0
+	case FIOCLEX:
+		return errno(t.P.FDs.SetCloExec(fd, true))
+	case FIONCLEX:
+		return errno(t.P.FDs.SetCloExec(fd, false))
+	case FIOASYNC:
+		return 0
+	}
+	r, err := f.Ops.Ioctl(t, f, cmd, arg)
+	if err != nil {
+		if err == ENOTTY && cmd != 0x5401 && cmd != 0x5413 {
+			t.P.k.Unsupported("ioctl " + itoa(int(cmd)))
+		}
+		return errno(err)
+	}
+	return r
+}
+
+func (t *Thread) sysPipe2(fds uint64, flags int) uint64 {
+	if flags&^(O_CLOEXEC|O_NONBLOCK|O_DIRECT) != 0 {
+		return errno(EINVAL)
+	}
+	r, w := newPipeFiles()
+	if flags&O_NONBLOCK != 0 {
+		r.SetFlags(r.Flags() | O_NONBLOCK)
+		w.SetFlags(w.Flags() | O_NONBLOCK)
+	}
+	cloexec := flags&O_CLOEXEC != 0
+	rfd, err := t.P.FDs.Install(r, 0, cloexec, t.P.fdLimit())
+	if err != nil {
+		w.DecRef()
+		return errno(err)
+	}
+	wfd, err := t.P.FDs.Install(w, 0, cloexec, t.P.fdLimit())
+	if err != nil {
+		t.P.FDs.Close(rfd)
+		return errno(err)
+	}
+	var b [8]byte
+	binary.LittleEndian.PutUint32(b[0:], uint32(rfd))
+	binary.LittleEndian.PutUint32(b[4:], uint32(wfd))
+	if err := t.P.MM.CopyOut(fds, b[:]); err != nil {
+		t.P.FDs.Close(rfd)
+		t.P.FDs.Close(wfd)
+		return errno(EFAULT)
+	}
+	return 0
+}
+
+// sysSendfile copies between files through the kernel.
+func (t *Thread) sysSendfile(outfd, infd int, offp, count uint64) uint64 {
+	in, err := t.getFile(infd)
+	if err != nil {
+		return errno(err)
+	}
+	defer in.DecRef()
+	out, err := t.getFile(outfd)
+	if err != nil {
+		return errno(err)
+	}
+	defer out.DecRef()
+	var off int64
+	usingOff := offp != 0
+	if usingOff {
+		var b [8]byte
+		if err := t.P.MM.CopyIn(offp, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+		off = int64(binary.LittleEndian.Uint64(b[:]))
+	}
+	buf := make([]byte, min(count, 1<<20))
+	var total uint64
+	for total < count {
+		chunk := buf[:min(uint64(len(buf)), count-total)]
+		var n int
+		if usingOff {
+			n, err = in.Ops.Pread(t, in, chunk, off)
+			off += int64(n)
+		} else {
+			n, err = in.Ops.Read(t, in, chunk)
+		}
+		if n == 0 || err != nil {
+			break
+		}
+		w, werr := out.Ops.Write(t, out, chunk[:n])
+		total += uint64(w)
+		if werr != nil {
+			if total == 0 {
+				return errno(werr)
+			}
+			break
+		}
+	}
+	if usingOff {
+		var b [8]byte
+		binary.LittleEndian.PutUint64(b[:], uint64(off))
+		t.P.MM.CopyOut(offp, b[:])
+	}
+	if err != nil && total == 0 {
+		return errno(err)
+	}
+	return total
+}
+
+func (t *Thread) sysStatfs(buf uint64) uint64 {
+	b := make([]byte, 120)
+	le := binary.LittleEndian
+	le.PutUint64(b[0:], 0x794c7630) // overlayfs magic
+	le.PutUint64(b[8:], 4096)
+	le.PutUint64(b[16:], 1<<26)
+	le.PutUint64(b[24:], 1<<25)
+	le.PutUint64(b[32:], 1<<25)
+	le.PutUint64(b[40:], 1<<20)
+	le.PutUint64(b[48:], 1<<19)
+	le.PutUint64(b[64:], 255)
+	le.PutUint64(b[72:], 4096)
+	return errno(t.P.MM.CopyOut(buf, b))
+}
+
+func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
+	switch nr {
+	case SYS_GETXATTR, SYS_LGETXATTR, SYS_FGETXATTR:
+		var n *vfs.Inode
+		var err error
+		if nr == SYS_FGETXATTR {
+			n, err = t.fileInode(int(int32(a0)))
+		} else {
+			var p string
+			p, err = t.str(a0)
+			if err == nil {
+				n, err = t.lookupAt(AT_FDCWD, p, nr == SYS_GETXATTR, 0)
+			}
+		}
+		if err != nil {
+			return errno(err)
+		}
+		name, err := t.str(a1)
+		if err != nil {
+			return errno(err)
+		}
+		v, ok := n.Xattr[name]
+		if !ok {
+			return errno(ENODATA)
+		}
+		if a3 == 0 {
+			return uint64(len(v))
+		}
+		if uint64(len(v)) > a3 {
+			return errno(ERANGE)
+		}
+		return errno2(uint64(len(v)), t.P.MM.CopyOut(a2, v))
+	case SYS_SETXATTR, SYS_LSETXATTR, SYS_FSETXATTR:
+		var n *vfs.Inode
+		var err error
+		if nr == SYS_FSETXATTR {
+			n, err = t.fileInode(int(int32(a0)))
+		} else {
+			var p string
+			p, err = t.str(a0)
+			if err == nil {
+				n, err = t.lookupAt(AT_FDCWD, p, nr == SYS_SETXATTR, 0)
+			}
+		}
+		if err != nil {
+			return errno(err)
+		}
+		name, err := t.str(a1)
+		if err != nil {
+			return errno(err)
+		}
+		v := make([]byte, a3)
+		if err := t.P.MM.CopyIn(a2, v); err != nil {
+			return errno(EFAULT)
+		}
+		if n.Xattr == nil {
+			n.Xattr = map[string][]byte{}
+		}
+		n.Xattr[name] = v
+		return 0
+	case SYS_LISTXATTR, SYS_LLISTXATTR, SYS_FLISTXATTR:
+		var n *vfs.Inode
+		var err error
+		if nr == SYS_FLISTXATTR {
+			n, err = t.fileInode(int(int32(a0)))
+		} else {
+			var p string
+			p, err = t.str(a0)
+			if err == nil {
+				n, err = t.lookupAt(AT_FDCWD, p, nr == SYS_LISTXATTR, 0)
+			}
+		}
+		if err != nil {
+			return errno(err)
+		}
+		var out []byte
+		for k := range n.Xattr {
+			out = append(out, k...)
+			out = append(out, 0)
+		}
+		if a2 == 0 {
+			return uint64(len(out))
+		}
+		if uint64(len(out)) > a2 {
+			return errno(ERANGE)
+		}
+		return errno2(uint64(len(out)), t.P.MM.CopyOut(a1, out))
+	}
+	return errno(EOPNOTSUPP)
+}
+
+func errno2(ok uint64, err error) uint64 {
+	if err != nil {
+		return errno(EFAULT)
+	}
+	return ok
+}
+
+func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
+	i := func(v uint64) int { return int(int32(v)) }
+	switch nr {
+	case SYS_OPENAT:
+		return t.sysOpenat(i(a0), a1, i(a2), uint32(a3)), true
+	case SYS_OPENAT2:
+		var b [24]byte
+		if err := t.P.MM.CopyIn(a2, b[:]); err != nil {
+			return errno(EFAULT), true
+		}
+		return t.sysOpenat(i(a0), a1, int(binary.LittleEndian.Uint64(b[0:])), uint32(binary.LittleEndian.Uint64(b[8:]))), true
+	case SYS_CLOSE:
+		return t.sysClose(i(a0)), true
+	case SYS_CLOSE_RANGE:
+		hi := a1
+		if hi > 1<<20 {
+			hi = 1 << 20
+		}
+		t.P.FDs.CloseRange(int(a0), int(hi), a2&4 != 0)
+		return 0, true
+	case SYS_READ:
+		return t.sysRead(i(a0), a1, a2), true
+	case SYS_WRITE:
+		return t.sysWrite(i(a0), a1, a2), true
+	case SYS_READV:
+		return t.sysReadv(i(a0), a1, i(a2), 0, false), true
+	case SYS_WRITEV:
+		return t.sysWritev(i(a0), a1, i(a2), 0, false), true
+	case SYS_PREAD64:
+		return t.sysPread(i(a0), a1, a2, int64(a3)), true
+	case SYS_PWRITE64:
+		return t.sysPwrite(i(a0), a1, a2, int64(a3)), true
+	case SYS_PREADV, SYS_PREADV2:
+		if int64(a3) == -1 {
+			return t.sysReadv(i(a0), a1, i(a2), 0, false), true
+		}
+		return t.sysReadv(i(a0), a1, i(a2), int64(a3), true), true
+	case SYS_PWRITEV, SYS_PWRITEV2:
+		if int64(a3) == -1 {
+			return t.sysWritev(i(a0), a1, i(a2), 0, false), true
+		}
+		return t.sysWritev(i(a0), a1, i(a2), int64(a3), true), true
+	case SYS_LSEEK:
+		return t.sysLseek(i(a0), int64(a1), i(a2)), true
+	case SYS_FSTAT:
+		return t.sysFstat(i(a0), a1), true
+	case SYS_NEWFSTATAT:
+		return t.sysNewfstatat(i(a0), a1, a2, i(a3)), true
+	case SYS_STATX:
+		return t.sysStatx(i(a0), a1, i(a2), uint32(a3), a4), true
+	case SYS_GETDENTS64:
+		return t.sysGetdents64(i(a0), a1, a2), true
+	case SYS_GETCWD:
+		return t.sysGetcwd(a0, a1), true
+	case SYS_CHDIR:
+		return t.sysChdir(a0), true
+	case SYS_FCHDIR:
+		return t.sysFchdir(i(a0)), true
+	case SYS_CHROOT:
+		return t.sysChroot(a0), true
+	case SYS_MKDIRAT:
+		return t.sysMkdirat(i(a0), a1, uint32(a2)), true
+	case SYS_MKNODAT:
+		return t.sysMknodat(i(a0), a1, uint32(a2), a3), true
+	case SYS_UNLINKAT:
+		return t.sysUnlinkat(i(a0), a1, i(a2)), true
+	case SYS_SYMLINKAT:
+		return t.sysSymlinkat(a0, i(a1), a2), true
+	case SYS_LINKAT:
+		return t.sysLinkat(i(a0), a1, i(a2), a3, i(a4)), true
+	case SYS_RENAMEAT:
+		return t.sysRenameat2(i(a0), a1, i(a2), a3, 0), true
+	case SYS_RENAMEAT2:
+		return t.sysRenameat2(i(a0), a1, i(a2), a3, i(a4)), true
+	case SYS_READLINKAT:
+		return t.sysReadlinkat(i(a0), a1, a2, a3), true
+	case SYS_FACCESSAT:
+		return t.sysFaccessat(i(a0), a1, i(a2), 0), true
+	case SYS_FACCESSAT2:
+		return t.sysFaccessat(i(a0), a1, i(a2), i(a3)), true
+	case SYS_FCHMOD:
+		n, err := t.fileInode(i(a0))
+		if err != nil {
+			return errno(err), true
+		}
+		return t.chmod(n, uint32(a1)), true
+	case SYS_FCHMODAT:
+		p, err := t.str(a1)
+		if err != nil {
+			return errno(err), true
+		}
+		n, err := t.lookupAt(i(a0), p, true, 0)
+		if err != nil {
+			return errno(err), true
+		}
+		return t.chmod(n, uint32(a2)), true
+	case SYS_FCHOWN:
+		n, err := t.fileInode(i(a0))
+		if err != nil {
+			return errno(err), true
+		}
+		return t.chown(n, uint32(a1), uint32(a2)), true
+	case SYS_FCHOWNAT:
+		p, err := t.str(a1)
+		if err != nil {
+			return errno(err), true
+		}
+		n, err := t.lookupAt(i(a0), p, i(a4)&AT_SYMLINK_NOFOLLOW == 0, i(a4))
+		if err != nil {
+			return errno(err), true
+		}
+		return t.chown(n, uint32(a2), uint32(a3)), true
+	case SYS_UTIMENSAT:
+		return t.sysUtimensat(i(a0), a1, a2, i(a3)), true
+	case SYS_TRUNCATE:
+		p, err := t.str(a0)
+		if err != nil {
+			return errno(err), true
+		}
+		n, err := t.lookupAt(AT_FDCWD, p, true, 0)
+		if err != nil {
+			return errno(err), true
+		}
+		return t.truncate(n, int64(a1)), true
+	case SYS_FTRUNCATE:
+		f, err := t.getFile(i(a0))
+		if err != nil {
+			return errno(err), true
+		}
+		defer f.DecRef()
+		if f.Inode == nil || !f.Writable() {
+			return errno(EINVAL), true
+		}
+		return t.truncate(f.Inode, int64(a1)), true
+	case SYS_FALLOCATE:
+		f, err := t.getFile(i(a0))
+		if err != nil {
+			return errno(err), true
+		}
+		defer f.DecRef()
+		if f.Inode == nil || !f.Inode.IsReg() {
+			return errno(ENODEV), true
+		}
+		end := int64(a2 + a3)
+		if a1&1 == 0 && end > f.Inode.Size() { // not KEEP_SIZE
+			return t.truncate(f.Inode, end), true
+		}
+		return 0, true
+	case SYS_FSYNC, SYS_FDATASYNC, SYS_SYNC, SYS_SYNCFS:
+		return 0, true
+	case SYS_DUP:
+		f, err := t.getFile(i(a0))
+		if err != nil {
+			return errno(err), true
+		}
+		fd, err := t.P.FDs.Install(f, 0, false, t.P.fdLimit())
+		if err != nil {
+			return errno(err), true
+		}
+		return uint64(fd), true
+	case SYS_DUP3:
+		return t.sysDup3(i(a0), i(a1), i(a2)), true
+	case SYS_FCNTL:
+		return t.sysFcntl(i(a0), i(a1), a2), true
+	case SYS_IOCTL:
+		return t.sysIoctl(i(a0), a1, a2), true
+	case SYS_PIPE2:
+		return t.sysPipe2(a0, i(a1)), true
+	case SYS_SENDFILE:
+		return t.sysSendfile(i(a0), i(a1), a2, a3), true
+	case SYS_COPY_FILE_RANGE:
+		return t.sysCopyFileRange(i(a0), a1, i(a2), a3, a4), true
+	case SYS_SPLICE:
+		return errno(EINVAL), true
+	case SYS_STATFS:
+		return t.sysStatfs(a1), true
+	case SYS_FSTATFS:
+		return t.sysStatfs(a1), true
+	case SYS_FLOCK:
+		return 0, true
+	case SYS_MOUNT:
+		t.P.k.Unsupported("mount")
+		return errno(EPERM), true
+	case SYS_UMOUNT2:
+		return errno(EPERM), true
+	case SYS_GETXATTR, SYS_LGETXATTR, SYS_FGETXATTR, SYS_SETXATTR, SYS_LSETXATTR, SYS_FSETXATTR,
+		SYS_LISTXATTR, SYS_LLISTXATTR, SYS_FLISTXATTR:
+		return t.sysXattr(nr, a0, a1, a2, a3), true
+	case 14, 15, 16: // removexattr
+		return 0, true
+	case SYS_PPOLL:
+		return t.sysPpoll(a0, a1, a2, a3), true
+	case SYS_PSELECT6:
+		return t.sysPselect(i(a0), a1, a2, a3, a4, a5), true
+	case SYS_EPOLL_CREATE1:
+		return t.sysEpollCreate(i(a0)), true
+	case SYS_EPOLL_CTL:
+		return t.sysEpollCtl(i(a0), i(a1), i(a2), a3), true
+	case SYS_EPOLL_PWAIT:
+		return t.sysEpollWait(i(a0), a1, i(a2), i(a3), a4, -2), true
+	case SYS_EPOLL_PWAIT2:
+		d, err := t.readTimeout(a3)
+		if err != nil {
+			return errno(err), true
+		}
+		return t.sysEpollWait(i(a0), a1, i(a2), -1, a4, d), true
+	case SYS_EVENTFD2:
+		return t.sysEventfd(uint32(a0), i(a1)), true
+	case SYS_TIMERFD_CREATE:
+		return t.sysTimerfdCreate(i(a0), i(a1)), true
+	case SYS_TIMERFD_SETTIME:
+		return t.sysTimerfdSettime(i(a0), i(a1), a2, a3), true
+	case SYS_TIMERFD_GETTIME:
+		return t.sysTimerfdGettime(i(a0), a1), true
+	case SYS_SIGNALFD4:
+		return t.sysSignalfd(i(a0), a1, a2, i(a3)), true
+	case SYS_MEMFD_CREATE:
+		name, err := t.str(a0)
+		if err != nil {
+			return errno(err), true
+		}
+		n := vfs.NewInode(nil, S_IFREG|0o777)
+		n.Data = &vfs.MemData{}
+		f := NewFile(&regFile{ino: n}, n, O_RDWR, "/memfd:"+name+" (deleted)")
+		fd, err := t.P.FDs.Install(f, 0, a1&1 != 0, t.P.fdLimit())
+		if err != nil {
+			return errno(err), true
+		}
+		return uint64(fd), true
+	case SYS_INOTIFY_INIT1:
+		return t.sysInotifyInit(i(a0)), true
+	case SYS_INOTIFY_ADD_WATCH:
+		return 1, true
+	case SYS_INOTIFY_RM_WATCH:
+		return 0, true
+	}
+	return 0, false
+}
+
+func (t *Thread) sysCopyFileRange(infd int, offIn uint64, outfd int, offOut uint64, count uint64) uint64 {
+	in, err := t.getFile(infd)
+	if err != nil {
+		return errno(err)
+	}
+	defer in.DecRef()
+	out, err := t.getFile(outfd)
+	if err != nil {
+		return errno(err)
+	}
+	defer out.DecRef()
+	readOff := func(addr uint64, f *File) int64 {
+		if addr == 0 {
+			return f.Off
+		}
+		var b [8]byte
+		t.P.MM.CopyIn(addr, b[:])
+		return int64(binary.LittleEndian.Uint64(b[:]))
+	}
+	ro, wo := readOff(offIn, in), readOff(offOut, out)
+	buf := make([]byte, min(count, 1<<20))
+	var total uint64
+	for total < count {
+		n, _ := in.Ops.Pread(t, in, buf[:min(uint64(len(buf)), count-total)], ro)
+		if n == 0 {
+			break
+		}
+		w, err := out.Ops.Pwrite(t, out, buf[:n], wo)
+		ro += int64(w)
+		wo += int64(w)
+		total += uint64(w)
+		if err != nil || w < n {
+			break
+		}
+	}
+	writeOff := func(addr uint64, f *File, v int64) {
+		if addr == 0 {
+			f.mu.Lock()
+			f.Off = v
+			f.mu.Unlock()
+			return
+		}
+		var b [8]byte
+		binary.LittleEndian.PutUint64(b[:], uint64(v))
+		t.P.MM.CopyOut(addr, b[:])
+	}
+	writeOff(offIn, in, ro)
+	writeOff(offOut, out, wo)
+	return total
+}

@@ -1,0 +1,646 @@
+// Package vfs is the container file system: an in-memory inode tree whose
+// file contents come from image layer tar blobs (read-only, never
+// extracted), host files (copy-up store, bind mounts) or memory (tmpfs).
+// Linux metadata (mode, owner, symlinks, devices) lives in the tree, so the
+// host file system's limitations (case folding, reserved names) don't leak.
+package vfs
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	. "github.com/yoshi/tct/internal/linux"
+)
+
+// Data is the contents of a regular file.
+type Data interface {
+	ReadAt(p []byte, off int64) (int, error)
+	Size() int64
+}
+
+// WritableData can be modified in place.
+type WritableData interface {
+	Data
+	WriteAt(p []byte, off int64) (int, error)
+	Truncate(size int64) error
+}
+
+// Device is a character device implementation.
+type Device interface {
+	Open(flags int) (any, error) // returns a kernel file implementation
+}
+
+var inoCounter atomic.Uint64
+
+func nextIno() uint64 { return inoCounter.Add(1) }
+
+type Inode struct {
+	mu sync.Mutex
+
+	Ino   uint64
+	Mode  uint32
+	UID   uint32
+	GID   uint32
+	Rdev  uint64
+	Nlink uint32
+	Atime time.Time
+	Mtime time.Time
+	Ctime time.Time
+
+	Parent   *Inode            // directories
+	children map[string]*Inode // directories
+	loaded   bool
+	Mounted  *Inode // root of a file system mounted here
+
+	Target string // symlinks
+	Data   Data   // regular files
+	Dev    Device // character devices
+	Xattr  map[string][]byte
+
+	Host string // backing host path (bind mounts); "" for virtual nodes
+	FS   *FS
+	// Proc nodes generate their content and children dynamically.
+	Gen     func() []byte
+	GenDir  func() map[string]*Inode
+	GenLink func() string
+	Pipe    any // FIFO state, owned by the kernel
+	Socket  any // bound unix socket
+
+	// SelfLink makes a symlink point at the calling process (/proc/self).
+	SelfLink bool
+	// Magic resolves a "magic" symlink (/proc/pid/fd/N, exe, cwd) to the
+	// object itself rather than its textual target.
+	Magic func() *Inode
+	// FileRef is an open file this inode stands for (magic fd links).
+	FileRef any
+}
+
+func (n *Inode) IsDir() bool     { return n.Mode&S_IFMT == S_IFDIR }
+func (n *Inode) IsSymlink() bool { return n.Mode&S_IFMT == S_IFLNK }
+func (n *Inode) IsReg() bool     { return n.Mode&S_IFMT == S_IFREG }
+
+// FS holds per-file-system state: where copied-up files go.
+type FS struct {
+	Upper string // host directory for new/copied-up files ("" = memory)
+	seq   atomic.Uint64
+	Dev   uint64
+}
+
+var devCounter atomic.Uint64
+
+func NewFS(upper string) *FS {
+	return &FS{Upper: upper, Dev: 0x800 + devCounter.Add(1)}
+}
+
+// newData allocates storage for a new regular file.
+func (fs *FS) newData() (WritableData, error) {
+	if fs == nil || fs.Upper == "" {
+		return &MemData{}, nil
+	}
+	id := fs.seq.Add(1)
+	p := filepath.Join(fs.Upper, "f"+strings.ToLower(strconvU(id)))
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, EIO
+	}
+	return &HostData{f: f, Path: p}, nil
+}
+
+func strconvU(v uint64) string {
+	const digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+	if v == 0 {
+		return "0"
+	}
+	var b [16]byte
+	i := len(b)
+	for v > 0 {
+		i--
+		b[i] = digits[v%36]
+		v /= 36
+	}
+	return string(b[i:])
+}
+
+func NewInode(fs *FS, mode uint32) *Inode {
+	now := time.Now()
+	n := &Inode{Ino: nextIno(), Mode: mode, Nlink: 1, Atime: now, Mtime: now, Ctime: now, FS: fs}
+	if n.IsDir() {
+		n.children = map[string]*Inode{}
+		n.loaded = true
+		n.Nlink = 2
+	}
+	return n
+}
+
+// NewDir creates a root directory for a new file system.
+func NewDir(fs *FS, perm uint32) *Inode {
+	d := NewInode(fs, S_IFDIR|perm)
+	d.Parent = d
+	return d
+}
+
+func (n *Inode) load() {
+	if n.GenDir != nil {
+		// Regenerated on every access.
+		n.children = n.GenDir()
+		for _, c := range n.children {
+			if c.Parent == nil {
+				c.Parent = n
+			}
+		}
+		return
+	}
+	if n.loaded {
+		return
+	}
+	n.loaded = true
+	if n.children == nil {
+		n.children = map[string]*Inode{}
+	}
+	if n.Host == "" {
+		return
+	}
+	ents, err := os.ReadDir(n.Host)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		c := hostInode(filepath.Join(n.Host, e.Name()), n.FS)
+		if c == nil {
+			continue
+		}
+		if c.IsDir() {
+			c.Parent = n
+		}
+		n.children[e.Name()] = c
+	}
+}
+
+// hostInode creates a node mirroring a host path.
+func hostInode(path string, fs *FS) *Inode {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil
+	}
+	var n *Inode
+	switch {
+	case fi.Mode()&os.ModeSymlink != 0:
+		t, err := os.Readlink(path)
+		if err != nil {
+			return nil
+		}
+		n = NewInode(fs, S_IFLNK|0o777)
+		n.Target = filepath.ToSlash(t)
+	case fi.IsDir():
+		n = NewInode(fs, S_IFDIR|0o755)
+		n.loaded = false
+	default:
+		n = NewInode(fs, S_IFREG|0o755)
+		n.Data = &HostData{Path: path, size: fi.Size(), lazy: true}
+	}
+	n.Host = path
+	n.Mtime, n.Atime, n.Ctime = fi.ModTime(), fi.ModTime(), fi.ModTime()
+	return n
+}
+
+// NewHostDir returns a directory node mirroring a host directory (bind mount).
+func NewHostDir(path string) (*Inode, error) {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.IsDir() {
+		return nil, ENOENT
+	}
+	n := hostInode(path, NewFS(""))
+	n.Parent = n
+	return n, nil
+}
+
+// Child looks up one name in a directory (no mount crossing).
+func (n *Inode) Child(name string) *Inode {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.load()
+	return n.children[name]
+}
+
+// Names returns sorted child names.
+func (n *Inode) Names() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.load()
+	out := make([]string, 0, len(n.children))
+	for k := range n.children {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Entries returns a snapshot of children.
+func (n *Inode) Entries() map[string]*Inode {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.load()
+	m := make(map[string]*Inode, len(n.children))
+	for k, v := range n.children {
+		m[k] = v
+	}
+	return m
+}
+
+// SetChild inserts or replaces a child (used by image import and mknod).
+func (n *Inode) SetChild(name string, c *Inode) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.load()
+	if old := n.children[name]; old != nil && old.IsDir() {
+		n.Nlink--
+	}
+	n.children[name] = c
+	if c.IsDir() {
+		c.Parent = n
+		n.Nlink++
+	}
+	n.Mtime = time.Now()
+	n.Ctime = n.Mtime
+}
+
+// RemoveChild deletes a child entry.
+func (n *Inode) RemoveChild(name string) *Inode {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.load()
+	c := n.children[name]
+	if c == nil {
+		return nil
+	}
+	delete(n.children, name)
+	if c.IsDir() {
+		n.Nlink--
+	}
+	n.Mtime = time.Now()
+	n.Ctime = n.Mtime
+	return c
+}
+
+// Size returns the file size.
+func (n *Inode) Size() int64 {
+	switch {
+	case n.Data != nil:
+		return n.Data.Size()
+	case n.IsSymlink():
+		return int64(len(n.Link()))
+	case n.Gen != nil:
+		return 0
+	case n.IsDir():
+		return 4096
+	}
+	return 0
+}
+
+// Link returns a symlink target.
+func (n *Inode) Link() string {
+	if n.GenLink != nil {
+		return n.GenLink()
+	}
+	return n.Target
+}
+
+// Writable makes the file's data writable, copying it up if needed.
+func (n *Inode) Writable() (WritableData, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if w, ok := n.Data.(WritableData); ok {
+		if h, ok := w.(*HostData); !ok || !h.ro {
+			return w, nil
+		}
+	}
+	if n.Data == nil {
+		return nil, EINVAL
+	}
+	fs := n.FS
+	w, err := fs.newData()
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 1<<20)
+	var off int64
+	for {
+		k, err := n.Data.ReadAt(buf, off)
+		if k > 0 {
+			w.WriteAt(buf[:k], off)
+			off += int64(k)
+		}
+		if err != nil || k == 0 {
+			break
+		}
+	}
+	n.Data = w
+	return w, nil
+}
+
+// Create makes a new child of type mode in directory n.
+func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error) {
+	if !n.IsDir() {
+		return nil, ENOTDIR
+	}
+	if n.GenDir != nil || n.Gen != nil {
+		return nil, EACCES
+	}
+	if n.Child(name) != nil {
+		return nil, EEXIST
+	}
+	c := NewInode(n.FS, mode)
+	c.UID, c.GID = uid, gid
+	switch mode & S_IFMT {
+	case S_IFREG:
+		if n.Host != "" {
+			p := filepath.Join(n.Host, name)
+			f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+			if err != nil {
+				return nil, hostErr(err)
+			}
+			c.Data = &HostData{f: f, Path: p}
+			c.Host = p
+		} else {
+			d, err := n.FS.newData()
+			if err != nil {
+				return nil, err
+			}
+			c.Data = d
+		}
+	case S_IFDIR:
+		if n.Host != "" {
+			p := filepath.Join(n.Host, name)
+			if err := os.Mkdir(p, 0o755); err != nil {
+				return nil, hostErr(err)
+			}
+			c.Host = p
+		}
+	}
+	n.SetChild(name, c)
+	return c, nil
+}
+
+// Unlink removes a non-directory child.
+func (n *Inode) Unlink(name string) error {
+	c := n.Child(name)
+	if c == nil {
+		return ENOENT
+	}
+	if c.IsDir() {
+		return EISDIR
+	}
+	if c.Host != "" && n.Host != "" {
+		if err := os.Remove(c.Host); err != nil {
+			return hostErr(err)
+		}
+	}
+	n.RemoveChild(name)
+	c.mu.Lock()
+	c.Nlink--
+	c.Ctime = time.Now()
+	c.mu.Unlock()
+	return nil
+}
+
+// Rmdir removes an empty directory child.
+func (n *Inode) Rmdir(name string) error {
+	c := n.Child(name)
+	if c == nil {
+		return ENOENT
+	}
+	if !c.IsDir() {
+		return ENOTDIR
+	}
+	if len(c.Names()) != 0 {
+		return ENOTEMPTY
+	}
+	if c.Mounted != nil {
+		return EBUSY
+	}
+	if c.Host != "" && n.Host != "" {
+		if err := os.Remove(c.Host); err != nil {
+			return hostErr(err)
+		}
+	}
+	n.RemoveChild(name)
+	return nil
+}
+
+// Rename moves src/oldName to dst/newName.
+func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
+	c := src.Child(oldName)
+	if c == nil {
+		return ENOENT
+	}
+	if (src.Host != "") != (dst.Host != "") || (src.Host == "" && src.FS != dst.FS) {
+		return EXDEV
+	}
+	if old := dst.Child(newName); old != nil {
+		if old == c {
+			return nil
+		}
+		if old.IsDir() {
+			if !c.IsDir() {
+				return EISDIR
+			}
+			if len(old.Names()) != 0 {
+				return ENOTEMPTY
+			}
+		} else if c.IsDir() {
+			return ENOTDIR
+		}
+	}
+	// Refuse moving a directory into itself.
+	if c.IsDir() {
+		for p := dst; ; p = p.Parent {
+			if p == c {
+				return EINVAL
+			}
+			if p.Parent == p || p.Parent == nil {
+				break
+			}
+		}
+	}
+	if src.Host != "" {
+		np := filepath.Join(dst.Host, newName)
+		os.RemoveAll(np)
+		if err := os.Rename(c.Host, np); err != nil {
+			return hostErr(err)
+		}
+		c.Host = np
+		if h, ok := c.Data.(*HostData); ok {
+			h.Path = np
+		}
+	}
+	src.RemoveChild(oldName)
+	dst.SetChild(newName, c)
+	return nil
+}
+
+func hostErr(err error) error {
+	switch {
+	case os.IsNotExist(err):
+		return ENOENT
+	case os.IsExist(err):
+		return EEXIST
+	case os.IsPermission(err):
+		return EACCES
+	}
+	return EIO
+}
+
+// ---- Data implementations ----
+
+// MemData is an in-memory file (tmpfs).
+type MemData struct {
+	mu  sync.RWMutex
+	buf []byte
+}
+
+func (m *MemData) ReadAt(p []byte, off int64) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if off >= int64(len(m.buf)) {
+		return 0, io.EOF
+	}
+	n := copy(p, m.buf[off:])
+	return n, nil
+}
+
+func (m *MemData) WriteAt(p []byte, off int64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if end := off + int64(len(p)); end > int64(len(m.buf)) {
+		if end > int64(cap(m.buf)) {
+			nb := make([]byte, end, max(end, 2*int64(cap(m.buf))))
+			copy(nb, m.buf)
+			m.buf = nb
+		} else {
+			m.buf = m.buf[:end]
+		}
+	}
+	copy(m.buf[off:], p)
+	return len(p), nil
+}
+
+func (m *MemData) Size() int64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return int64(len(m.buf))
+}
+
+func (m *MemData) Truncate(size int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if size <= int64(len(m.buf)) {
+		m.buf = m.buf[:size]
+	} else {
+		nb := make([]byte, size)
+		copy(nb, m.buf)
+		m.buf = nb
+	}
+	return nil
+}
+
+// HostData is a host file.
+type HostData struct {
+	mu   sync.Mutex
+	f    *os.File
+	Path string
+	size int64
+	lazy bool
+	ro   bool
+}
+
+func (h *HostData) file() (*os.File, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.f != nil {
+		return h.f, nil
+	}
+	f, err := os.OpenFile(h.Path, os.O_RDWR, 0)
+	if err != nil {
+		f, err = os.Open(h.Path)
+		if err != nil {
+			return nil, hostErr(err)
+		}
+		h.ro = true
+	}
+	h.f = f
+	h.lazy = false
+	return f, nil
+}
+
+func (h *HostData) ReadAt(p []byte, off int64) (int, error) {
+	f, err := h.file()
+	if err != nil {
+		return 0, err
+	}
+	return f.ReadAt(p, off)
+}
+
+func (h *HostData) WriteAt(p []byte, off int64) (int, error) {
+	f, err := h.file()
+	if err != nil {
+		return 0, err
+	}
+	if h.ro {
+		return 0, EACCES
+	}
+	return f.WriteAt(p, off)
+}
+
+func (h *HostData) Size() int64 {
+	h.mu.Lock()
+	if h.lazy {
+		h.mu.Unlock()
+		return h.size
+	}
+	f := h.f
+	h.mu.Unlock()
+	if f == nil {
+		return 0
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+func (h *HostData) Truncate(size int64) error {
+	f, err := h.file()
+	if err != nil {
+		return err
+	}
+	if err := f.Truncate(size); err != nil {
+		return EIO
+	}
+	return nil
+}
+
+// BlobData is a byte range of a shared read-only blob (a layer tar).
+type BlobData struct {
+	R   io.ReaderAt
+	Off int64
+	N   int64
+}
+
+func (b *BlobData) ReadAt(p []byte, off int64) (int, error) {
+	if off >= b.N {
+		return 0, io.EOF
+	}
+	if rem := b.N - off; int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	return b.R.ReadAt(p, b.Off+off)
+}
+
+func (b *BlobData) Size() int64 { return b.N }

@@ -1,0 +1,666 @@
+//go:build windows && arm64
+
+package kernel
+
+import (
+	"bytes"
+	"encoding/binary"
+	"io"
+	"path"
+	"strings"
+	"time"
+
+	. "github.com/yoshi/tct/internal/linux"
+	"github.com/yoshi/tct/internal/loader"
+	"github.com/yoshi/tct/internal/mm"
+	"github.com/yoshi/tct/internal/vfs"
+	"github.com/yoshi/tct/internal/vm"
+	"github.com/yoshi/tct/internal/whp"
+)
+
+// HWCAP bits advertised to the guest (conservative baseline ARMv8.2).
+const (
+	hwcapFP       = 1 << 0
+	hwcapASIMD    = 1 << 1
+	hwcapEVTSTRM  = 1 << 2
+	hwcapAES      = 1 << 3
+	hwcapPMULL    = 1 << 4
+	hwcapSHA1     = 1 << 5
+	hwcapSHA2     = 1 << 6
+	hwcapCRC32    = 1 << 7
+	hwcapATOMICS  = 1 << 8
+	hwcapFPHP     = 1 << 9
+	hwcapASIMDHP  = 1 << 10
+	hwcapCPUID    = 1 << 11
+	hwcapASIMDRDM = 1 << 12
+	hwcapLRCPC    = 1 << 15
+	hwcapDCPOP    = 1 << 16
+	hwcapASIMDDP  = 1 << 20
+)
+
+const defaultHWCap = hwcapFP | hwcapASIMD | hwcapAES | hwcapPMULL | hwcapSHA1 | hwcapSHA2 |
+	hwcapCRC32 | hwcapATOMICS | hwcapFPHP | hwcapASIMDHP | hwcapASIMDRDM | hwcapLRCPC | hwcapDCPOP | hwcapASIMDDP
+
+type inodeReader struct{ d vfs.Data }
+
+func (r inodeReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.d.ReadAt(p, off)
+	if n == len(p) {
+		return n, nil
+	}
+	if err == nil {
+		err = io.EOF
+	}
+	return n, err
+}
+
+func (p *Process) walker() vfs.Walker {
+	p.FS.mu.Lock()
+	defer p.FS.mu.Unlock()
+	return vfs.Walker{Root: p.FS.Root}
+}
+
+func (p *Process) cwd() *vfs.Inode {
+	p.FS.mu.Lock()
+	defer p.FS.mu.Unlock()
+	return p.FS.Cwd
+}
+
+// openExec resolves an executable.
+func (p *Process) openExec(name string) (*vfs.Inode, error) {
+	n, err := p.walker().Lookup(p.cwd(), name, true)
+	if err != nil {
+		return nil, err
+	}
+	if n.IsDir() {
+		return nil, EACCES
+	}
+	if !n.IsReg() || n.Data == nil {
+		return nil, EACCES
+	}
+	if n.Mode&0o111 == 0 {
+		return nil, EACCES
+	}
+	return n, nil
+}
+
+// execve replaces the process image. On success the thread context is set
+// to the new entry point.
+func (t *Thread) execve(name string, argv, envp []string) error {
+	p := t.P
+	var ino *vfs.Inode
+	var err error
+	execPath := name
+	for depth := 0; ; depth++ {
+		ino, err = p.openExec(name)
+		if err != nil {
+			return err
+		}
+		var hdr [256]byte
+		n, _ := ino.Data.ReadAt(hdr[:], 0)
+		if n >= 2 && hdr[0] == '#' && hdr[1] == '!' {
+			if depth > 4 {
+				return ELOOP
+			}
+			line := string(hdr[2:n])
+			if i := strings.IndexByte(line, '\n'); i >= 0 {
+				line = line[:i]
+			}
+			line = strings.TrimSpace(line)
+			if line == "" {
+				return ENOEXEC
+			}
+			interp, arg := line, ""
+			if i := strings.IndexAny(line, " \t"); i >= 0 {
+				interp, arg = line[:i], strings.TrimSpace(line[i+1:])
+			}
+			nargv := []string{interp}
+			if arg != "" {
+				nargv = append(nargv, arg)
+			}
+			nargv = append(nargv, name)
+			if len(argv) > 1 {
+				nargv = append(nargv, argv[1:]...)
+			}
+			argv = nargv
+			name = interp
+			continue
+		}
+		break
+	}
+	asid, err := p.k.allocASID()
+	if err != nil {
+		return err
+	}
+	as, err := mm.New(p.k.M.Mem, asid)
+	if err != nil {
+		p.k.freeASID(asid)
+		return ENOMEM
+	}
+	fail := func(e error) error {
+		as.Release()
+		p.k.freeASID(asid)
+		return e
+	}
+	open := func(path string) (io.ReaderAt, error) {
+		n, err := p.openExec(path)
+		if err != nil {
+			return nil, err
+		}
+		return inodeReader{n.Data}, nil
+	}
+	img, err := loader.Load(as, inodeReader{ino.Data}, open)
+	if err != nil {
+		if err == loader.ErrNotELF {
+			return fail(ENOEXEC)
+		}
+		if e, ok := err.(Errno); ok {
+			return fail(e)
+		}
+		return fail(ENOEXEC)
+	}
+	top, err := as.SetupStack()
+	if err != nil {
+		return fail(ENOMEM)
+	}
+	if err := as.MapFixedPage(SigtrampVA, p.k.sigtramp, mm.PROT_READ|mm.PROT_EXEC, "[vdso]"); err != nil {
+		return fail(ENOMEM)
+	}
+	sp, err := loader.BuildStack(as, top, img, argv, envp, loader.StackOptions{
+		UID: p.Creds.UID, GID: p.Creds.GID, HWCap: defaultHWCap, ExecFn: execPath,
+	})
+	if err != nil {
+		return fail(E2BIG)
+	}
+
+	// Point of no return.
+	p.mu.Lock()
+	others := make([]*Thread, 0)
+	for _, o := range p.threads {
+		if o != t {
+			others = append(others, o)
+		}
+	}
+	p.mu.Unlock()
+	for _, o := range others {
+		o.kill.Store(true)
+		o.interrupt()
+	}
+	for _, o := range others {
+		for !o.exited.Load() {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	old := p.MM
+	sharedOld := p.mmShared
+	p.MM = as
+	p.mmShared = false
+	if old != nil && !sharedOld {
+		old.Release()
+		p.k.freeASID(old.ASID)
+	}
+	p.FDs.Exec()
+	p.Sig.mu.Lock()
+	for i := range p.Sig.act {
+		if p.Sig.act[i].Handler != sigIgn {
+			p.Sig.act[i] = SigAction{}
+		}
+		p.Sig.act[i].Flags = 0
+	}
+	p.Sig.mu.Unlock()
+	t.altSP, t.altSize, t.altFlags = 0, 0, SS_DISABLE
+	t.clearTID = 0
+	p.Exe = vfs.Walker{Root: p.FS.Root}.Path(ino)
+	if p.Exe == "/" {
+		p.Exe = execPath
+	}
+	p.Exe = resolvedExePath(p, execPath)
+	p.Argv = argv
+	p.Envp = envp
+	p.Comm = path.Base(execPath)
+	if len(p.Comm) > 15 {
+		p.Comm = p.Comm[:15]
+	}
+	if p.vforkDone != nil {
+		close(p.vforkDone)
+		p.vforkDone = nil
+	}
+	r := vm.Regs{SP: sp, PC: img.Entry}
+	if t.vcpu == nil {
+		t.start = r
+	} else {
+		if err := t.vcpu.SetRegs(&r); err != nil {
+			return EIO
+		}
+		t.exc.ELR, t.exc.SPSR = r.PC, 0
+		t.regsSet = true
+	}
+	return nil
+}
+
+func resolvedExePath(p *Process, name string) string {
+	if strings.HasPrefix(name, "/") {
+		return path.Clean(name)
+	}
+	cwd := p.walker().Path(p.cwd())
+	return path.Join(cwd, name)
+}
+
+func (t *Thread) readStrings(addr uint64) ([]string, error) {
+	var out []string
+	as := t.P.MM
+	for i := 0; addr != 0; i++ {
+		if i > 1<<16 {
+			return nil, E2BIG
+		}
+		var b [8]byte
+		if err := as.CopyIn(addr+uint64(8*i), b[:]); err != nil {
+			return nil, EFAULT
+		}
+		ptr := binary.LittleEndian.Uint64(b[:])
+		if ptr == 0 {
+			break
+		}
+		s, err := as.CopyInString(ptr, 1<<17)
+		if err != nil {
+			return nil, EFAULT
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func (t *Thread) sysExecve(pathname, argvp, envpp uint64) uint64 {
+	name, err := t.P.MM.CopyInString(pathname, 4096)
+	if err != nil {
+		return errno(EFAULT)
+	}
+	argv, err := t.readStrings(argvp)
+	if err != nil {
+		return errno(err)
+	}
+	envp, err := t.readStrings(envpp)
+	if err != nil {
+		return errno(err)
+	}
+	if err := t.execve(name, argv, envp); err != nil {
+		return errno(err)
+	}
+	return 0
+}
+
+func (t *Thread) sysExecveat(dirfd int, pathname, argvp, envpp uint64, flags int) uint64 {
+	name, err := t.P.MM.CopyInString(pathname, 4096)
+	if err != nil {
+		return errno(EFAULT)
+	}
+	if name == "" && flags&AT_EMPTY_PATH != 0 {
+		f, err := t.P.FDs.Get(dirfd)
+		if err != nil {
+			return errno(err)
+		}
+		name = f.Path
+		f.DecRef()
+	} else if !strings.HasPrefix(name, "/") && dirfd != AT_FDCWD {
+		f, err := t.P.FDs.Get(dirfd)
+		if err != nil {
+			return errno(err)
+		}
+		name = path.Join(f.Path, name)
+		f.DecRef()
+	}
+	argv, err := t.readStrings(argvp)
+	if err != nil {
+		return errno(err)
+	}
+	envp, err := t.readStrings(envpp)
+	if err != nil {
+		return errno(err)
+	}
+	if err := t.execve(name, argv, envp); err != nil {
+		return errno(err)
+	}
+	return 0
+}
+
+type cloneArgs struct {
+	flags      uint64
+	pidfd      uint64
+	childTID   uint64
+	parentTID  uint64
+	exitSignal uint64
+	stack      uint64
+	stackSize  uint64
+	tls        uint64
+}
+
+func (t *Thread) sysClone(flags, newsp, ptid, tls, ctid uint64) uint64 {
+	return t.doClone(cloneArgs{
+		flags: flags &^ CSIGNAL, exitSignal: flags & CSIGNAL,
+		stack: newsp, parentTID: ptid, tls: tls, childTID: ctid,
+	})
+}
+
+func (t *Thread) sysClone3(uargs, size uint64) uint64 {
+	if size < 64 {
+		return errno(EINVAL)
+	}
+	var b [64]byte
+	if err := t.P.MM.CopyIn(uargs, b[:]); err != nil {
+		return errno(EFAULT)
+	}
+	le := binary.LittleEndian
+	a := cloneArgs{
+		flags: le.Uint64(b[0:]), pidfd: le.Uint64(b[8:]), childTID: le.Uint64(b[16:]),
+		parentTID: le.Uint64(b[24:]), exitSignal: le.Uint64(b[32:]), stack: le.Uint64(b[40:]),
+		stackSize: le.Uint64(b[48:]), tls: le.Uint64(b[56:]),
+	}
+	if a.stack != 0 {
+		a.stack += a.stackSize
+	}
+	return t.doClone(a)
+}
+
+func (t *Thread) doClone(a cloneArgs) uint64 {
+	p := t.P
+	k := p.k
+	if a.flags&0x7E020000 != 0 {
+		k.Unsupported("clone namespaces")
+		return errno(EPERM)
+	}
+	var regs vm.Regs
+	if err := t.vcpu.GetRegs(&regs); err != nil {
+		return errno(EIO)
+	}
+	regs.X[0] = 0
+	if a.stack != 0 {
+		regs.SP = a.stack
+	}
+	if a.flags&CLONE_SETTLS != 0 {
+		regs.TPIDR = a.tls
+	}
+	tid := k.allocID()
+	nt := &Thread{TID: tid, wake: make(chan struct{}, 1), start: regs}
+	nt.sigmask.Store(t.sigmask.Load())
+	if a.flags&CLONE_CHILD_CLEARTID != 0 {
+		nt.clearTID = a.childTID
+	}
+
+	if a.flags&CLONE_THREAD != 0 {
+		if a.flags&CLONE_VM == 0 || a.flags&CLONE_SIGHAND == 0 {
+			return errno(EINVAL)
+		}
+		nt.P = p
+		p.mu.Lock()
+		if p.exiting {
+			p.mu.Unlock()
+			return errno(EAGAIN)
+		}
+		p.threads[tid] = nt
+		p.mu.Unlock()
+	} else {
+		np := &Process{
+			k: k, PID: tid, PGID: p.PGID, SID: p.SID, parent: p,
+			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
+			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
+			rlimits: map[int][2]uint64{}, start: time.Now(), ctty: p.ctty,
+		}
+		for k, v := range p.rlimits {
+			np.rlimits[k] = v
+		}
+		if a.flags&CLONE_PARENT != 0 && p.parent != nil {
+			np.parent = p.parent
+		}
+		if a.flags&CLONE_VM != 0 {
+			np.MM = p.MM
+			np.mmShared = true
+		} else {
+			asid, err := k.allocASID()
+			if err != nil {
+				return errno(EAGAIN)
+			}
+			child, err := p.MM.Fork(asid)
+			if err != nil {
+				k.freeASID(asid)
+				return errno(ENOMEM)
+			}
+			np.MM = child
+		}
+		if a.flags&CLONE_FILES != 0 {
+			p.FDs.refs.Add(1)
+			np.FDs = p.FDs
+		} else {
+			np.FDs = p.FDs.Fork()
+		}
+		if a.flags&CLONE_FS != 0 {
+			np.FS = p.FS
+		} else {
+			np.FS = p.FS.clone()
+		}
+		if a.flags&CLONE_SIGHAND != 0 {
+			np.Sig = p.Sig
+		} else {
+			np.Sig = p.Sig.clone()
+		}
+		np.exitSignal = int(a.exitSignal)
+		nt.P = np
+		if a.flags&CLONE_VFORK != 0 {
+			np.vforkDone = make(chan struct{})
+		}
+		parent := np.parent
+		parent.mu.Lock()
+		parent.children[tid] = np
+		parent.mu.Unlock()
+		k.mu.Lock()
+		k.procs[tid] = np
+		k.mu.Unlock()
+	}
+	k.mu.Lock()
+	k.threads[tid] = nt
+	k.mu.Unlock()
+	var tb [4]byte
+	binary.LittleEndian.PutUint32(tb[:], uint32(tid))
+	if a.flags&CLONE_PARENT_SETTID != 0 {
+		p.MM.CopyOut(a.parentTID, tb[:])
+	}
+	if a.flags&CLONE_CHILD_SETTID != 0 {
+		nt.P.MM.CopyOut(a.childTID, tb[:])
+	}
+	if a.flags&CLONE_PIDFD != 0 {
+		k.Unsupported("CLONE_PIDFD")
+	}
+	vforkDone := nt.P.vforkDone
+	k.running.Add(1)
+	go nt.run()
+	if vforkDone != nil {
+		<-vforkDone
+	}
+	return uint64(tid)
+}
+
+// Wait options.
+const (
+	WNOHANG    = 0x1
+	WUNTRACED  = 0x2
+	WEXITED    = 0x4
+	WCONTINUED = 0x8
+	WNOWAIT    = 0x01000000
+	WALL       = 0x40000000
+	WCLONE     = 0x80000000
+
+	P_ALL   = 0
+	P_PID   = 1
+	P_PGID  = 2
+	P_PIDFD = 3
+)
+
+// findZombie looks for a matching exited child.
+func (p *Process) findZombie(match func(*Process) bool) (*Process, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	any := false
+	for _, c := range p.children {
+		if !match(c) {
+			continue
+		}
+		any = true
+		c.mu.Lock()
+		z := c.zombie && !c.reaped
+		c.mu.Unlock()
+		if z {
+			return c, true
+		}
+	}
+	return nil, any
+}
+
+func (t *Thread) waitChild(match func(*Process) bool, options int) (*Process, error) {
+	p := t.P
+	ch := make(chan struct{}, 1)
+	p.childEv.Subscribe(ch)
+	defer p.childEv.Unsubscribe(ch)
+	for {
+		c, any := p.findZombie(match)
+		if c != nil {
+			return c, nil
+		}
+		if !any {
+			return nil, ECHILD
+		}
+		if options&WNOHANG != 0 {
+			return nil, nil
+		}
+		if err := t.Block(ch, -1); err == EINTR {
+			return nil, ERESTARTSYS
+		}
+	}
+}
+
+func (t *Thread) sysWait4(pid int, wstatus uint64, options int, rusage uint64) uint64 {
+	p := t.P
+	match := func(c *Process) bool {
+		switch {
+		case pid > 0:
+			return c.PID == pid
+		case pid == 0:
+			return c.PGID == p.PGID
+		case pid < -1:
+			return c.PGID == -pid
+		}
+		return true
+	}
+	c, err := t.waitChild(match, options)
+	if err != nil {
+		return errno(err)
+	}
+	if c == nil {
+		return 0
+	}
+	if wstatus != 0 {
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], uint32(c.status))
+		if err := p.MM.CopyOut(wstatus, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+	}
+	if rusage != 0 {
+		p.MM.CopyOut(rusage, make([]byte, 144))
+	}
+	c.reap()
+	return uint64(c.PID)
+}
+
+func (t *Thread) sysWaitid(idtype, id int, infop uint64, options int, rusage uint64) uint64 {
+	p := t.P
+	match := func(c *Process) bool {
+		switch idtype {
+		case P_PID:
+			return c.PID == id
+		case P_PGID:
+			return c.PGID == id
+		}
+		return true
+	}
+	c, err := t.waitChild(match, options)
+	if err != nil {
+		return errno(err)
+	}
+	if c == nil {
+		if infop != 0 {
+			p.MM.CopyOut(infop, make([]byte, 128))
+		}
+		return 0
+	}
+	if infop != 0 {
+		code := int32(1)
+		st := int32(c.status >> 8 & 0xff)
+		if c.status&0x7f != 0 {
+			code, st = 2, int32(c.status&0x7f)
+		}
+		si := SigInfo{Signo: SIGCHLD, Code: code, PID: int32(c.PID), UID: c.Creds.UID, Status: st}
+		p.MM.CopyOut(infop, si.bytes())
+	}
+	if options&WNOWAIT == 0 {
+		c.reap()
+	}
+	return 0
+}
+
+func (t *Thread) sysExit(code int) {
+	t.exitThread(code & 0xff)
+}
+
+func (t *Thread) sysExitGroup(code int) {
+	t.P.exitGroup(code&0xff, false)
+	t.exitThread(code & 0xff)
+}
+
+// Small helpers used across syscalls.
+func (t *Thread) readTimeout(ts uint64) (time.Duration, error) {
+	if ts == 0 {
+		return -1, nil
+	}
+	var b [16]byte
+	if err := t.P.MM.CopyIn(ts, b[:]); err != nil {
+		return 0, EFAULT
+	}
+	sec := int64(binary.LittleEndian.Uint64(b[0:]))
+	nsec := int64(binary.LittleEndian.Uint64(b[8:]))
+	if sec < 0 || nsec < 0 || nsec >= 1e9 {
+		return 0, EINVAL
+	}
+	return time.Duration(sec)*time.Second + time.Duration(nsec), nil
+}
+
+type deadline struct {
+	forever bool
+	at      time.Time
+}
+
+func deadlineFrom(d time.Duration) deadline {
+	if d < 0 {
+		return deadline{forever: true}
+	}
+	return deadline{at: time.Now().Add(d)}
+}
+
+// remaining returns -1 for forever, 0 when expired.
+func (d deadline) remaining() time.Duration {
+	if d.forever {
+		return -1
+	}
+	r := time.Until(d.at)
+	if r <= 0 {
+		return 0
+	}
+	return r
+}
+
+func cstring(b []byte) string {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		return string(b[:i])
+	}
+	return string(b)
+}
+
+var _ = whp.X0

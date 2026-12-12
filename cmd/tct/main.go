@@ -1,0 +1,84 @@
+//go:build windows && arm64
+
+// Command tct runs Linux arm64 containers on Windows without a Linux kernel.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"github.com/yoshi/tct/internal/kernel"
+	"github.com/yoshi/tct/internal/vfs"
+	"github.com/yoshi/tct/internal/vm"
+)
+
+func usage() {
+	fmt.Fprintf(os.Stderr, `usage:
+  tct rootfs [-strace] HOSTDIR CMD [ARGS...]   run CMD with a host directory as /
+`)
+	os.Exit(2)
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	switch os.Args[1] {
+	case "rootfs":
+		os.Exit(cmdRootfs(os.Args[2:]))
+	default:
+		usage()
+	}
+}
+
+func cmdRootfs(args []string) int {
+	fs := flag.NewFlagSet("rootfs", flag.ExitOnError)
+	strace := fs.Bool("strace", false, "trace system calls")
+	fs.Parse(args)
+	if fs.NArg() < 2 {
+		usage()
+	}
+	root, err := vfs.NewHostDir(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tct:", err)
+		return 1
+	}
+	return runContainer(root, fs.Args()[1:], *strace)
+}
+
+func runContainer(root *vfs.Inode, argv []string, strace bool) int {
+	m, err := vm.NewMachine(vm.Config{RAM: 2 << 30, VCPU: 32})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tct:", err)
+		return 1
+	}
+	defer m.Close()
+	k, err := kernel.NewKernel(m, root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tct:", err)
+		return 1
+	}
+	if strace {
+		k.Trace = os.Stderr
+		k.TraceFaults = os.Getenv("TCT_TRACE_FAULTS") != ""
+	}
+	k.SetupMounts()
+	_, err = k.Spawn(kernel.SpawnOptions{
+		Path:   argv[0],
+		Argv:   argv,
+		Envp:   []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=xterm"},
+		Stdin:  kernel.NewHostInput(os.Stdin),
+		Stdout: kernel.NewHostOutput(os.Stdout),
+		Stderr: kernel.NewHostOutput(os.Stderr),
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tct: exec %s: %v\n", argv[0], err)
+		return 127
+	}
+	code := k.Wait()
+	if os.Getenv("TCT_DEBUG") != "" {
+		fmt.Fprintln(os.Stderr, "container exit", code)
+	}
+	return code
+}

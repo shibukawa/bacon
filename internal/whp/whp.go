@@ -12,20 +12,20 @@ import (
 )
 
 var (
-	dll           = syscall.NewLazyDLL("WinHvPlatform.dll")
-	pGetCap       = dll.NewProc("WHvGetCapability")
-	pCreate       = dll.NewProc("WHvCreatePartition")
-	pSetProp      = dll.NewProc("WHvSetPartitionProperty")
-	pSetup        = dll.NewProc("WHvSetupPartition")
-	pDelete       = dll.NewProc("WHvDeletePartition")
-	pCreateVp     = dll.NewProc("WHvCreateVirtualProcessor")
-	pDeleteVp     = dll.NewProc("WHvDeleteVirtualProcessor")
-	pSetRegs      = dll.NewProc("WHvSetVirtualProcessorRegisters")
-	pGetRegs      = dll.NewProc("WHvGetVirtualProcessorRegisters")
-	pMap          = dll.NewProc("WHvMapGpaRange")
-	pUnmap        = dll.NewProc("WHvUnmapGpaRange")
-	pRun          = dll.NewProc("WHvRunVirtualProcessor")
-	pCancel       = dll.NewProc("WHvCancelRunVirtualProcessor")
+	dll       = syscall.NewLazyDLL("WinHvPlatform.dll")
+	pGetCap   = dll.NewProc("WHvGetCapability")
+	pCreate   = dll.NewProc("WHvCreatePartition")
+	pSetProp  = dll.NewProc("WHvSetPartitionProperty")
+	pSetup    = dll.NewProc("WHvSetupPartition")
+	pDelete   = dll.NewProc("WHvDeletePartition")
+	pCreateVp = dll.NewProc("WHvCreateVirtualProcessor")
+	pDeleteVp = dll.NewProc("WHvDeleteVirtualProcessor")
+	pSetRegs  = dll.NewProc("WHvSetVirtualProcessorRegisters")
+	pGetRegs  = dll.NewProc("WHvGetVirtualProcessorRegisters")
+	pMap      = dll.NewProc("WHvMapGpaRange")
+	pUnmap    = dll.NewProc("WHvUnmapGpaRange")
+	pRun      = dll.NewProc("WHvRunVirtualProcessor")
+	pCancel   = dll.NewProc("WHvCancelRunVirtualProcessor")
 )
 
 // Error is a failing HRESULT.
@@ -109,6 +109,7 @@ const (
 	CntkctlEl1  Reg = 0x00058008
 	CntvctEl0   Reg = 0x00058011
 	GicrBaseGpa Reg = 0x00063000
+	InternalActivityState Reg = 0x00000004
 
 	IdAa64Pfr0El1  Reg = 0x22020
 	IdAa64Isar0El1 Reg = 0x22030
@@ -180,8 +181,8 @@ func IPABits() int {
 }
 
 type Partition struct {
-	h    uintptr
-	nvp  uint32
+	h   uintptr
+	nvp uint32
 }
 
 // NewPartition creates and sets up a partition with nvp processors and

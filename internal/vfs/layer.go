@@ -1,0 +1,178 @@
+package vfs
+
+import (
+	"archive/tar"
+	"io"
+	"path"
+	"strings"
+	"time"
+
+	. "github.com/yoshi/tct/internal/linux"
+)
+
+// countingReader tracks the offset of a sequential reader that can also seek,
+// so tar entries can be referenced by byte range without extraction.
+type countingReader struct {
+	r   io.ReadSeeker
+	off int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.off += int64(n)
+	return n, err
+}
+
+func (c *countingReader) Seek(off int64, whence int) (int64, error) {
+	n, err := c.r.Seek(off, whence)
+	if err == nil {
+		c.off = n
+	}
+	return n, err
+}
+
+// LayerBlob is an uncompressed layer tar.
+type LayerBlob interface {
+	io.ReaderAt
+	io.ReadSeeker
+}
+
+// ApplyLayer merges an uncompressed OCI layer tar into root, honoring
+// whiteouts (.wh.name) and opaque directories (.wh..wh..opq).
+func ApplyLayer(root *Inode, blob LayerBlob) error {
+	if _, err := blob.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	cr := &countingReader{r: blob}
+	tr := tar.NewReader(cr)
+	w := Walker{Root: root}
+	type hardlink struct {
+		name, target string
+	}
+	var links []hardlink
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		name := path.Clean("/" + h.Name)
+		if name == "/" {
+			applyMeta(root, h)
+			continue
+		}
+		dirPath, base := path.Split(name)
+		dir := mkdirAll(w, root, dirPath)
+		if dir == nil {
+			continue
+		}
+		if base == ".wh..wh..opq" {
+			for _, k := range dir.Names() {
+				dir.RemoveChild(k)
+			}
+			continue
+		}
+		if strings.HasPrefix(base, ".wh.") {
+			dir.RemoveChild(strings.TrimPrefix(base, ".wh."))
+			continue
+		}
+		var n *Inode
+		perm := uint32(h.Mode) & 0o7777
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if old := dir.Child(base); old != nil && old.IsDir() {
+				applyMeta(old, h)
+				continue
+			}
+			n = NewInode(root.FS, S_IFDIR|perm)
+		case tar.TypeReg, tar.TypeRegA:
+			n = NewInode(root.FS, S_IFREG|perm)
+			n.Data = &BlobData{R: blob, Off: cr.off, N: h.Size}
+		case tar.TypeSymlink:
+			n = NewInode(root.FS, S_IFLNK|0o777)
+			n.Target = h.Linkname
+		case tar.TypeLink:
+			links = append(links, hardlink{name, path.Clean("/" + h.Linkname)})
+			continue
+		case tar.TypeChar:
+			n = NewInode(root.FS, S_IFCHR|perm)
+			n.Rdev = mkdev(h.Devmajor, h.Devminor)
+		case tar.TypeBlock:
+			n = NewInode(root.FS, S_IFBLK|perm)
+			n.Rdev = mkdev(h.Devmajor, h.Devminor)
+		case tar.TypeFifo:
+			n = NewInode(root.FS, S_IFIFO|perm)
+		default:
+			continue
+		}
+		applyMeta(n, h)
+		dir.SetChild(base, n)
+	}
+	for _, l := range links {
+		t, err := w.Lookup(root, l.target, false)
+		if err != nil {
+			continue
+		}
+		dirPath, base := path.Split(l.name)
+		dir := mkdirAll(w, root, dirPath)
+		if dir == nil {
+			continue
+		}
+		t.mu.Lock()
+		t.Nlink++
+		t.mu.Unlock()
+		dir.SetChild(base, t)
+	}
+	return nil
+}
+
+func mkdev(major, minor int64) uint64 {
+	return uint64(minor&0xff) | uint64(major&0xfff)<<8 | uint64(minor&^0xff)<<12 | uint64(major&^0xfff)<<32
+}
+
+func applyMeta(n *Inode, h *tar.Header) {
+	n.UID, n.GID = uint32(h.Uid), uint32(h.Gid)
+	if !h.ModTime.IsZero() {
+		n.Mtime = h.ModTime
+		n.Atime = h.ModTime
+		n.Ctime = h.ModTime
+	}
+	if n.IsDir() {
+		n.Mode = S_IFDIR | uint32(h.Mode)&0o7777
+	}
+	for k, v := range h.PAXRecords {
+		if strings.HasPrefix(k, "SCHILY.xattr.") {
+			if n.Xattr == nil {
+				n.Xattr = map[string][]byte{}
+			}
+			n.Xattr[strings.TrimPrefix(k, "SCHILY.xattr.")] = []byte(v)
+		}
+	}
+}
+
+func mkdirAll(w Walker, root *Inode, dirPath string) *Inode {
+	cur := root
+	for _, p := range strings.Split(dirPath, "/") {
+		if p == "" {
+			continue
+		}
+		c := cur.Child(p)
+		if c == nil {
+			c = NewInode(root.FS, S_IFDIR|0o755)
+			c.Mtime = time.Unix(0, 0)
+			cur.SetChild(p, c)
+		} else if c.IsSymlink() {
+			t, err := w.Lookup(cur, c.Target, true)
+			if err != nil || !t.IsDir() {
+				return nil
+			}
+			c = t
+		} else if !c.IsDir() {
+			return nil
+		}
+		cur = c
+	}
+	return cur
+}

@@ -9,6 +9,8 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"sync/atomic"
+	"unsafe"
 
 	"github.com/yoshi/tct/internal/arm64"
 )
@@ -125,7 +127,7 @@ type AddressSpace struct {
 
 	// TLBGen is bumped whenever a mapping is removed or restricted; vCPUs
 	// running this address space must invalidate their TLB when it changes.
-	TLBGen uint64
+	TLBGen atomic.Uint64
 }
 
 func New(phys Phys, asid uint16) (*AddressSpace, error) {
@@ -258,7 +260,7 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 		removed = true
 	})
 	if removed {
-		as.TLBGen++
+		as.TLBGen.Add(1)
 	}
 }
 
@@ -371,7 +373,7 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 		sw := d & (arm64.SwCOW | arm64.SwShared)
 		as.tables.Set(va, arm64.PTE(arm64.OA(d), p)|sw)
 	})
-	as.TLBGen++
+	as.TLBGen.Add(1)
 	return nil
 }
 
@@ -483,11 +485,11 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 		} else {
 			as.tables.Set(page, arm64.PTE(old, prot)|d&arm64.SwShared)
 		}
-		as.TLBGen++
+		as.TLBGen.Add(1)
 		return FaultHandled
 	}
 	// Spurious (stale TLB): ask for invalidation.
-	as.TLBGen++
+	as.TLBGen.Add(1)
 	return FaultHandled
 }
 
@@ -522,7 +524,7 @@ func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
 				copy(as.phys.Page(pa), as.phys.Page(old))
 				as.phys.FreePage(old)
 				as.tables.Set(page, arm64.PTE(pa, toArmProt(v.Prot)))
-				as.TLBGen++
+				as.TLBGen.Add(1)
 				return as.phys.Page(pa)[va-page:], nil
 			}
 			return as.phys.Page(old)[va-page:], nil
@@ -613,7 +615,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 		}
 		ferr = child.tables.Set(va, d)
 	})
-	as.TLBGen++
+	as.TLBGen.Add(1)
 	return child, ferr
 }
 
@@ -623,4 +625,119 @@ func (as *AddressSpace) Release() {
 	defer as.mu.Unlock()
 	as.unmapLocked(0, UserTop)
 	as.tables.Free()
+}
+
+// MapFixedPage maps one existing physical page (shared, e.g. the signal
+// trampoline) at va.
+func (as *AddressSpace) MapFixedPage(va, pa uint64, prot int, name string) error {
+	obj := NewSharedObject(as.phys, nil)
+	as.phys.Ref(pa)
+	obj.pages[0] = pa
+	_, err := as.Mmap(va, PageSize, prot, MAP_SHARED|MAP_FIXED, nil, 0, obj, name)
+	return err
+}
+
+// Uint32 returns a host pointer to the aligned guest word at va, faulting it
+// in (and breaking COW if write). The pointer stays valid while the page
+// stays mapped; use it only for short atomic operations.
+func (as *AddressSpace) Uint32(va uint64, write bool) (*uint32, error) {
+	if va&3 != 0 {
+		return nil, ErrInval
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	h, err := as.resolve(va, write, true)
+	if err != nil {
+		return nil, err
+	}
+	return (*uint32)(unsafe.Pointer(&h[0])), nil
+}
+
+// PhysAddr returns the guest physical address backing va (0 if unmapped).
+func (as *AddressSpace) PhysAddr(va uint64) uint64 {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	h, err := as.resolve(va, false, true)
+	if err != nil || h == nil {
+		return 0
+	}
+	d := as.tables.Lookup(va)
+	return arm64.OA(d) | va&pageMask
+}
+
+// DiscardPages drops the pages in a range (MADV_DONTNEED); they are
+// refilled on the next fault (zero or from the backing file/object).
+func (as *AddressSpace) DiscardPages(addr, length uint64) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	end := addr + pageUp(length)
+	removed := false
+	as.tables.Range(pageDown(addr), end, func(va, d uint64) {
+		as.tables.Unmap(va)
+		as.phys.FreePage(arm64.OA(d))
+		removed = true
+	})
+	if removed {
+		as.TLBGen.Add(1)
+	}
+}
+
+// MergeAdjacent merges the VMA containing va with its successor if they are
+// compatible anonymous mappings.
+func (as *AddressSpace) MergeAdjacent(va uint64) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	for i := 0; i+1 < len(as.vmas); i++ {
+		a, b := as.vmas[i], as.vmas[i+1]
+		if a.Start <= va && va < a.End && a.End == b.Start && a.Prot == b.Prot &&
+			a.File == nil && b.File == nil && a.Shared == nil && b.Shared == nil {
+			a.End = b.End
+			as.vmas = append(as.vmas[:i+1], as.vmas[i+2:]...)
+			return
+		}
+	}
+}
+
+// Mremap moves [old, old+oldSize) to a new location of newSize bytes.
+func (as *AddressSpace) Mremap(old, oldSize, newSize, newAddr uint64, flags int) (uint64, error) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	v := as.find(old)
+	if v == nil || old+oldSize > v.End {
+		return 0, ErrFault
+	}
+	tmpl := *v
+	if flags&MAP_FIXED != 0 {
+		if newAddr&pageMask != 0 {
+			return 0, ErrInval
+		}
+		as.unmapLocked(newAddr, newAddr+newSize)
+	} else {
+		var ok bool
+		newAddr, ok = as.findGap(newSize, MmapTop)
+		if !ok {
+			return 0, ErrNoMem
+		}
+	}
+	nv := tmpl
+	nv.Start, nv.End = newAddr, newAddr+newSize
+	nv.Off = tmpl.Off + (old - tmpl.Start)
+	// Move PTEs.
+	type mv struct{ va, d uint64 }
+	var moves []mv
+	as.tables.Range(old, old+oldSize, func(va, d uint64) {
+		if va-old < newSize {
+			moves = append(moves, mv{va, d})
+		}
+	})
+	for _, m := range moves {
+		as.tables.Unmap(m.va)
+	}
+	as.unmapLocked(old, old+oldSize)
+	for _, m := range moves {
+		as.tables.Set(newAddr+(m.va-old), m.d)
+	}
+	as.insert(&nv)
+	as.TLBGen.Add(1)
+	return newAddr, nil
 }
