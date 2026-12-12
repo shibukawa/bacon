@@ -27,6 +27,7 @@ type HostData struct {
 	users    int   // open guest files
 	unlinked bool  // Path no longer names this file
 	private  bool  // in the container's writable layer; stays open
+	fs       *FS   // of a private file, for FS.CloseFiles
 
 	mapped atomic.Bool // a mapping may read the file without a user
 	used   atomic.Bool // used since the idle timer last looked
@@ -115,6 +116,9 @@ func (h *HostData) open(write bool) error {
 		h.f.Close()
 	}
 	h.f, h.writable = f, write
+	if h.fs != nil {
+		h.fs.track(h)
+	}
 	return nil
 }
 

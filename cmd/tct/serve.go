@@ -18,7 +18,11 @@ func cmdServe(args []string) int {
 	host := fs.String("H", "tcp://127.0.0.1:2375", "listen address (tcp://HOST:PORT)")
 	trace := fs.Bool("trace", false, "log API requests")
 	fs.Parse(args)
-	d := api.NewDaemon(openStore())
+	d, err := api.NewDaemon(openStore())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tct:", err)
+		return 1
+	}
 	if *trace {
 		d.Trace = os.Stderr
 	}

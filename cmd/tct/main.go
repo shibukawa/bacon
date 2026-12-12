@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/shibukawa/tct/internal/build"
 	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
@@ -17,6 +18,7 @@ import (
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
   tct run [-it] [--rm] [-e K=V] [-v HOST:/path] [-w DIR] [-u USER] IMAGE [CMD...]
+  tct build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] PATH
   tct serve [-H tcp://127.0.0.1:2375]           Docker Engine API server
   tct pull IMAGE
   tct images
@@ -34,6 +36,10 @@ func main() {
 		os.Exit(cmdRootfs(os.Args[2:]))
 	case "run":
 		os.Exit(cmdRun(os.Args[2:]))
+	case "build":
+		os.Exit(cmdBuild(os.Args[2:]))
+	case "build-step": // started by builds, not by users
+		os.Exit(build.ServeStep())
 	case "pull":
 		os.Exit(cmdPull(os.Args[2:]))
 	case "serve":

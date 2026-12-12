@@ -6,4 +6,17 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 This product depends on the following third-party Go modules, which are
 distributed under their own licenses:
   - github.com/klauspost/compress (BSD-3-Clause / Apache-2.0 / MIT for parts)
-  - golang.org/x/term, golang.org/x/sys (BSD-3-Clause)
+  - golang.org/x/{crypto,net,sync,sys,term,text}, google.golang.org/protobuf (BSD-3-Clause)
+  - github.com/moby/{buildkit,docker-image-spec,go-archive,locker,patternmatcher,sys},
+    github.com/containerd/*, github.com/opencontainers/*, github.com/distribution/reference,
+    github.com/docker/go-units, github.com/in-toto/*, github.com/shibumi/go-pathspec,
+    github.com/agext/levenshtein, github.com/go-logr/*, github.com/google/shlex,
+    go.opentelemetry.io/*, google.golang.org/grpc, google.golang.org/genproto (Apache-2.0)
+  - github.com/tonistiigi/{fsutil,go-csvvalue}, github.com/Microsoft/{go-winio,hcsshim},
+    github.com/cespare/xxhash, github.com/felixge/httpsnoop, github.com/gohugoio/hashstructure,
+    github.com/secure-systems-lab/go-securesystemslib, github.com/sirupsen/logrus,
+    go.etcd.io/bbolt (MIT)
+  - github.com/ulikunitz/xz, github.com/gofrs/flock, github.com/google/uuid,
+    github.com/grpc-ecosystem/grpc-gateway, github.com/pkg/errors,
+    github.com/planetscale/vtprotobuf, github.com/tonistiigi/dchapes-mode,
+    github.com/vbatts/tar-split (BSD-2-Clause / BSD-3-Clause)

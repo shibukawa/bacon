@@ -93,6 +93,30 @@ type FS struct {
 	// ReadOnly rejects changes with EROFS (read-only bind mounts). Set it
 	// before the file system is mounted.
 	ReadOnly bool
+
+	mu   sync.Mutex
+	open map[*HostData]struct{} // open files in Upper
+}
+
+// CloseFiles closes the host files backing fs. They are reopened on use, so
+// the tree stays valid until the Upper directory is deleted.
+func (fs *FS) CloseFiles() {
+	fs.mu.Lock()
+	open := fs.open
+	fs.open = nil
+	fs.mu.Unlock()
+	for h := range open {
+		h.Close()
+	}
+}
+
+func (fs *FS) track(h *HostData) {
+	fs.mu.Lock()
+	if fs.open == nil {
+		fs.open = map[*HostData]struct{}{}
+	}
+	fs.open[h] = struct{}{}
+	fs.mu.Unlock()
 }
 
 // ReadOnly reports whether n is on a read-only file system.
@@ -115,7 +139,9 @@ func (fs *FS) newData() (WritableData, error) {
 	if err != nil {
 		return nil, EIO
 	}
-	return &HostData{f: f, Path: p, writable: true, private: true}, nil
+	h := &HostData{f: f, Path: p, writable: true, private: true, fs: fs}
+	fs.track(h)
+	return h, nil
 }
 
 func strconvU(v uint64) string {

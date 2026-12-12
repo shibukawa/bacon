@@ -114,6 +114,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /volumes/create", s.volumeCreate)
 	m.HandleFunc("GET /volumes/{name}", s.volumeInspect)
 	m.HandleFunc("DELETE /volumes/{name}", s.volumeDelete)
+	s.buildRoutes()
 	m.HandleFunc("GET /networks", s.networksList)
 	m.HandleFunc("GET /networks/{id}", s.networkInspect)
 	m.HandleFunc("POST /networks/create", s.networkCreate)
@@ -127,7 +128,7 @@ func (s *Server) routes() {
 
 func (s *Server) ping(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	w.Header().Set("Builder-Version", "1")
+	w.Header().Set("Builder-Version", "2")
 	w.Header().Set("Docker-Experimental", "false")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	if r.Method == "HEAD" {
@@ -168,7 +169,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		}
 		c.mu.Unlock()
 	}
-	ims, _ := s.D.Store.Images()
+	ims, _ := s.D.Store.Visible()
 	host, _ := os.Hostname()
 	writeJSON(w, 200, map[string]any{
 		"ID": "tct", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": 0,
@@ -245,7 +246,7 @@ func imageSummary(im *image.Image) map[string]any {
 }
 
 func (s *Server) imagesList(w http.ResponseWriter, r *http.Request) {
-	ims, err := s.D.Store.Images()
+	ims, err := s.D.Store.Visible()
 	if err != nil {
 		writeErr(w, err)
 		return

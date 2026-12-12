@@ -3,14 +3,18 @@
 package image
 
 import (
+	"bufio"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -77,7 +81,10 @@ type Image struct {
 	RawConfig json.RawMessage `json:"raw_config"`
 	Size      int64           `json:"size"`
 	Created   time.Time       `json:"pulled"`
-	Digest    string          `json:"digest"` // manifest digest
+	Digest    string          `json:"digest"` // manifest digest; the ID for locally built images
+	// Hidden images were only fetched as a base for a build and are left out
+	// of listings until they are pulled by name.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // LayerPath returns the uncompressed tar for a diff ID.
@@ -97,6 +104,9 @@ func (s *Store) Images() ([]*Image, error) {
 	}
 	var out []*Image
 	for _, e := range ents {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue // being written
+		}
 		b, err := os.ReadFile(filepath.Join(s.Root, "images", e.Name()))
 		if err != nil {
 			continue
@@ -131,7 +141,26 @@ func (s *Store) Lookup(ref string) (*Image, error) {
 			}
 		}
 	}
+	if i := strings.Index(ref, "@"); i >= 0 {
+		for _, im := range ims {
+			if d := ref[i+1:]; im.Digest == d || im.ID == d {
+				return im, nil
+			}
+		}
+	}
 	return nil, fmt.Errorf("image %q not found", ref)
+}
+
+// Visible returns the images to show to users.
+func (s *Store) Visible() ([]*Image, error) {
+	ims, err := s.Images()
+	var out []*Image
+	for _, im := range ims {
+		if !im.Hidden {
+			out = append(out, im)
+		}
+	}
+	return out, err
 }
 
 func (s *Store) Save(im *Image) error {
@@ -161,6 +190,9 @@ func (s *Store) Save(im *Image) error {
 	if old, err := os.ReadFile(s.imagePath(im.ID)); err == nil {
 		var o Image
 		if json.Unmarshal(old, &o) == nil {
+			if !o.Hidden {
+				im.Hidden = false
+			}
 			for _, n := range o.Names {
 				if !contains(im.Names, n) {
 					im.Names = append(im.Names, n)
@@ -172,7 +204,7 @@ func (s *Store) Save(im *Image) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.imagePath(im.ID), b)
+	return WriteFile(s.imagePath(im.ID), b)
 }
 
 func (s *Store) Remove(id string) error {
@@ -249,9 +281,19 @@ func ShortName(n string) string {
 // ---- registry client ----
 
 type client struct {
+	ctx   context.Context
 	http  *http.Client
 	ref   Ref
-	token string
+	auth  string // Authorization header
+	creds Credentials
+}
+
+// Credentials returns the login for a registry host, or empty strings. An
+// empty user with a secret means an OAuth identity token.
+type Credentials func(host string) (user, secret string, err error)
+
+func newClient(ctx context.Context, ref Ref, creds Credentials) *client {
+	return &client{ctx: ctx, http: &http.Client{}, ref: ref, creds: creds}
 }
 
 const (
@@ -274,43 +316,78 @@ func (c *client) url(kind, ref string) string {
 }
 
 func (c *client) do(req *http.Request) (*http.Response, error) {
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	req = req.WithContext(c.ctx)
+	if c.auth != "" {
+		req.Header.Set("Authorization", c.auth)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized && c.token == "" {
+	if resp.StatusCode == http.StatusUnauthorized && c.auth == "" {
 		auth := resp.Header.Get("Www-Authenticate")
 		resp.Body.Close()
 		if err := c.authenticate(auth); err != nil {
 			return nil, err
 		}
 		r2 := req.Clone(req.Context())
-		r2.Header.Set("Authorization", "Bearer "+c.token)
+		r2.Header.Set("Authorization", c.auth)
 		return c.http.Do(r2)
 	}
 	return resp, nil
 }
 
 func (c *client) authenticate(hdr string) error {
-	if !strings.HasPrefix(hdr, "Bearer ") {
-		return fmt.Errorf("unsupported auth: %q", hdr)
+	var user, secret string
+	if c.creds != nil {
+		var err error
+		if user, secret, err = c.creds(c.ref.Registry); err != nil {
+			return fmt.Errorf("credentials for %s: %w", c.ref.Registry, err)
+		}
+	}
+	scheme, rest, _ := strings.Cut(hdr, " ")
+	if strings.EqualFold(scheme, "Basic") && user != "" {
+		c.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+secret))
+		return nil
+	}
+	if !strings.EqualFold(scheme, "Bearer") {
+		return fmt.Errorf("authentication required (%q)", hdr)
 	}
 	params := map[string]string{}
-	for _, kv := range splitParams(hdr[len("Bearer "):]) {
+	for _, kv := range splitParams(rest) {
 		if i := strings.Index(kv, "="); i > 0 {
 			params[kv[:i]] = strings.Trim(kv[i+1:], `"`)
 		}
 	}
-	u := params["realm"] + "?service=" + params["service"]
-	if sc := params["scope"]; sc != "" {
-		u += "&scope=" + sc
-	} else {
-		u += "&scope=repository:" + c.ref.Repo + ":pull"
+	scope := params["scope"]
+	if scope == "" {
+		scope = "repository:" + c.ref.Repo + ":pull"
 	}
-	resp, err := c.http.Get(u)
+	q := url.Values{"service": {params["service"]}, "scope": {scope}}
+	var req *http.Request
+	var err error
+	if user == "" && secret != "" {
+		q.Set("grant_type", "refresh_token")
+		q.Set("client_id", "tct")
+		q.Set("refresh_token", secret)
+		req, err = http.NewRequestWithContext(c.ctx, "POST", params["realm"], strings.NewReader(q.Encode()))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	} else {
+		sep := "?"
+		if strings.Contains(params["realm"], "?") {
+			sep = "&"
+		}
+		req, err = http.NewRequestWithContext(c.ctx, "GET", params["realm"]+sep+q.Encode(), nil)
+		if err == nil && user != "" {
+			req.SetBasicAuth(user, secret)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
 	}
@@ -325,10 +402,10 @@ func (c *client) authenticate(hdr string) error {
 	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil {
 		return err
 	}
-	c.token = tok.Token
-	if c.token == "" {
-		c.token = tok.AccessToken
+	if tok.Token == "" {
+		tok.Token = tok.AccessToken
 	}
+	c.auth = "Bearer " + tok.Token
 	return nil
 }
 
@@ -419,20 +496,28 @@ func (c *client) blob(digest string) (io.ReadCloser, error) {
 // Progress receives pull progress messages.
 type Progress func(id, status string, current, total int64)
 
+// PullOptions adjusts PullWith.
+type PullOptions struct {
+	Progress Progress
+	Creds    Credentials
+	Hidden   bool // see Image.Hidden
+}
+
 // Pull downloads the linux image for the host architecture (Arch) and stores it.
 func (s *Store) Pull(refStr string, progress Progress) (*Image, error) {
-	if progress == nil {
-		progress = func(string, string, int64, int64) {}
+	return s.PullWith(context.Background(), refStr, PullOptions{Progress: progress})
+}
+
+// resolve fetches the manifest and config for Arch. The digest is the one
+// the reference points at (the index for multi-platform images).
+func (c *client) resolve() (m *manifest, digest string, rawCfg []byte, cfg Config, err error) {
+	tag := c.ref.Tag
+	if c.ref.Digest != "" {
+		tag = c.ref.Digest
 	}
-	ref := ParseRef(refStr)
-	c := &client{http: &http.Client{Timeout: 0}, ref: ref}
-	tag := ref.Tag
-	if ref.Digest != "" {
-		tag = ref.Digest
-	}
-	m, digest, _, err := c.getManifest(tag)
+	m, digest, _, err = c.getManifest(tag)
 	if err != nil {
-		return nil, err
+		return
 	}
 	if len(m.Manifests) > 0 {
 		var pick string
@@ -444,31 +529,52 @@ func (s *Store) Pull(refStr string, progress Progress) (*Image, error) {
 			}
 		}
 		if pick == "" {
-			return nil, fmt.Errorf("%s: no linux/%s image in manifest list", refStr, Arch)
+			err = fmt.Errorf("%s: no linux/%s image in manifest list", c.ref, Arch)
+			return
 		}
-		m, _, _, err = c.getManifest(pick)
-		if err != nil {
-			return nil, err
+		if m, _, _, err = c.getManifest(pick); err != nil {
+			return
 		}
 	}
 	cfgRC, err := c.blob(m.Config.Digest)
 	if err != nil {
-		return nil, err
+		return
 	}
-	rawCfg, err := io.ReadAll(io.LimitReader(cfgRC, 16<<20))
+	rawCfg, err = io.ReadAll(io.LimitReader(cfgRC, 16<<20))
 	cfgRC.Close()
 	if err != nil {
-		return nil, err
+		return
 	}
 	if sum := sha256.Sum256(rawCfg); "sha256:"+hex.EncodeToString(sum[:]) != m.Config.Digest {
-		return nil, errors.New("config digest mismatch")
+		err = errors.New("config digest mismatch")
+		return
 	}
-	var cfg Config
-	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
-		return nil, err
+	if err = json.Unmarshal(rawCfg, &cfg); err != nil {
+		return
 	}
 	if cfg.Architecture != "" && cfg.Architecture != Arch {
-		return nil, fmt.Errorf("%s: image architecture %s is not supported (%s only)", refStr, cfg.Architecture, Arch)
+		err = fmt.Errorf("%s: image architecture %s is not supported (%s only)", c.ref, cfg.Architecture, Arch)
+	}
+	return
+}
+
+// Resolve looks an image up in its registry without downloading layers.
+func (s *Store) Resolve(ctx context.Context, refStr string, creds Credentials) (digest string, rawConfig []byte, err error) {
+	_, digest, rawConfig, _, err = newClient(ctx, ParseRef(refStr), creds).resolve()
+	return
+}
+
+// PullWith is Pull with options.
+func (s *Store) PullWith(ctx context.Context, refStr string, opt PullOptions) (*Image, error) {
+	progress := opt.Progress
+	if progress == nil {
+		progress = func(string, string, int64, int64) {}
+	}
+	ref := ParseRef(refStr)
+	c := newClient(ctx, ref, opt.Creds)
+	m, digest, rawCfg, cfg, err := c.resolve()
+	if err != nil {
+		return nil, err
 	}
 	if len(cfg.RootFS.DiffIDs) != len(m.Layers) {
 		return nil, errors.New("layer count mismatch between manifest and config")
@@ -496,9 +602,9 @@ func (s *Store) Pull(refStr string, progress Progress) (*Image, error) {
 	}
 	im := &Image{
 		ID: m.Config.Digest, Names: []string{ref.String()}, Config: cfg,
-		RawConfig: rawCfg, Size: total, Created: time.Now(), Digest: digest,
+		RawConfig: rawCfg, Size: total, Created: time.Now(), Digest: digest, Hidden: opt.Hidden,
 	}
-	if ref.Digest != "" {
+	if ref.Digest != "" || opt.Hidden {
 		im.Names = nil
 	}
 	if err := s.Save(im); err != nil {
@@ -589,7 +695,41 @@ func (s *Store) fetchLayer(c *client, l descriptor, diffID string, cb func(int64
 	if err := tmp.Close(); err != nil {
 		return 0, err
 	}
-	return n, os.Rename(tmp.Name(), s.LayerPath(diffID))
+	return n, replaceLayer(tmp.Name(), s.LayerPath(diffID))
+}
+
+// AddLayer stores the tar produced by write and returns its diff ID.
+func (s *Store) AddLayer(write func(w io.Writer) error) (diffID string, size int64, err error) {
+	tmp, err := os.CreateTemp(filepath.Join(s.Root, "tmp"), "layer-*")
+	if err != nil {
+		return "", 0, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	h := sha256.New()
+	bw := bufio.NewWriterSize(io.MultiWriter(tmp, h), 1<<20)
+	if err := write(bw); err != nil {
+		return "", 0, err
+	}
+	if err := bw.Flush(); err != nil {
+		return "", 0, err
+	}
+	fi, err := tmp.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	if err := tmp.Sync(); err != nil {
+		return "", 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, err
+	}
+	diffID = "sha256:" + hex.EncodeToString(h.Sum(nil))
+	p := s.LayerPath(diffID)
+	if old, err := os.Stat(p); err == nil && old.Size() == fi.Size() {
+		return diffID, fi.Size(), nil // possibly open, so it could not be replaced
+	}
+	return diffID, fi.Size(), replaceLayer(tmp.Name(), p)
 }
 
 // verifyFile checks a file's sha256 against "sha256:<hex>".
@@ -615,26 +755,4 @@ func (s *Store) VerifyImage(im *Image) []string {
 		}
 	}
 	return bad
-}
-
-// writeFileAtomic writes via a synced temp file and rename, so a crash
-// leaves either the old or the new content.
-func writeFileAtomic(path string, b []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

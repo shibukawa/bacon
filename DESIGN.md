@@ -33,6 +33,7 @@ internal/kernel    Linux syscall 実装 (プロセス、スレッド、シグナ
 internal/vfs       オーバーレイ (レイヤ + upper)、/proc, /dev, tmpfs
 internal/net       ソケット → Winsock 変換、epoll
 internal/image     OCI レジストリ pull、レイヤ展開・索引
+internal/build     イメージビルド (BuildKit の LLB を tct コンテナで実行)
 internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
 ```
 
@@ -43,10 +44,20 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
 3. **M2**: OCI イメージ pull (alpine, debian)、オーバーレイ FS、動的リンク (ld-musl / ld-linux)、fork/execve/wait。`tct run alpine sh`。
 4. **M3**: TTY、ネットワーク (socket→Winsock)、epoll、ポート公開。
 5. **M4**: Docker Engine API サーバ。docker CLI / compose が使える。
-6. 以降: build、volume、amd64 イメージ (FEX 等の JIT) 、互換性テスト。
+6. **build**: `tct build`、`docker build` (BuildKit / 旧ビルダ)、`docker compose build`。
+7. 以降: volume、amd64 イメージ (FEX 等の JIT) 、互換性テスト。
+
+## ビルド
+
+- BuildKit からは Dockerfile フロントエンド、LLB の定義、セッション (ファイル転送・認証・シークレット)、gRPC API だけを使う。buildkitd、runc、マウントは使わず、LLB は `internal/build` が実行する。
+- 中間結果はレイヤ (diff ID) の列。COPY/ADD は `internal/vfs` の inode 木の上で行い、差分を tar レイヤとして保存する。
+- キャッシュキーは「操作 + 入力のキー」のハッシュ。コピー元のファイルは mtime を除いた内容でハッシュする。記録は `<TCT_HOME>/buildcache`。
+- RUN はステップごとに子プロセス (`tct build-step`) で実行する。WHP では 1 プロセスが同時にゲストメモリを割り当てられるパーティションは 1 つだけで、2 つ目の `WHvMapGpaRange` は 0xc0370008 で失敗する (Windows 11 26300 x64 で確認)。子の stdin を閉じると中断になるので、親が落ちても残らない。
+- キャッシュマウントはどの sharing 指定でも排他 (`locked` 相当)。ロックはファイルで行い、別プロセスのビルドとも競合しない。
 
 ## 既知の論点
 
+- `tct serve` はコンテナをサーバのプロセス内で動かすため、上記の WHP の制約で同時に動かせるコンテナは 1 つだけ。ビルドと同じくコンテナごとのプロセスに分ける必要がある。
 - ARM64 WHP の資料が少ない。定義値は Windows SDK の WinHvPlatformDefs.h と QEMU の WHPX arm64 実装を参照する。
 - ファイルの Linux メタデータ (uid/gid/mode/デバイス/シンボリックリンク) は NTFS 上にそのまま表せないので、索引 DB で持つ。
 - 大文字小文字の区別: upper ディレクトリはディレクトリ単位の case-sensitive 属性を立てるか、ファイル名をエンコードする。

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shibukawa/tct/internal/build"
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
@@ -23,8 +24,9 @@ import (
 
 // Daemon owns all containers.
 type Daemon struct {
-	Store *image.Store
-	Trace io.Writer
+	Store   *image.Store
+	Trace   io.Writer
+	Builder *build.Engine
 
 	mu         sync.Mutex
 	containers map[string]*Ctr
@@ -32,8 +34,9 @@ type Daemon struct {
 	events     *broadcaster
 }
 
-func NewDaemon(store *image.Store) *Daemon {
-	return &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, events: newBroadcaster()}
+func NewDaemon(store *image.Store) (*Daemon, error) {
+	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, events: newBroadcaster()}
+	return d, d.newBuilder()
 }
 
 // Ctr is a container as tracked by the daemon.
