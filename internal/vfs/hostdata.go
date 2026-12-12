@@ -147,6 +147,15 @@ func (h *HostData) Close() {
 	h.close()
 }
 
+// remove deletes the host file and closes it.
+func (h *HostData) remove() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	os.Remove(h.Path)
+	h.unlinked = true
+	h.close()
+}
+
 // acquire returns the open file with h.mu read-locked.
 func (h *HostData) acquire(write bool) (*os.File, error) {
 	for {
