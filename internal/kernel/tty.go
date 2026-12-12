@@ -93,6 +93,9 @@ type TTY struct {
 
 // NewTTY creates a terminal reading from in and writing to out.
 func NewTTY(in io.Reader, out io.Writer, rows, cols uint16) *TTY {
+	if rows == 0 || cols == 0 {
+		rows, cols = 24, 80
+	}
 	t := &TTY{out: out, tio: defaultTermios(), rows: rows, cols: cols}
 	go t.pump(in)
 	return t

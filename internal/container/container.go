@@ -53,13 +53,15 @@ type Container struct {
 	ID     string
 	Spec   Spec
 	Dir    string
+	Root   *vfs.Inode
 	K      *kernel.Kernel
 	M      *vm.Machine
 	TTY    *kernel.TTY
+	Init   *kernel.Process
 	layers []*os.File
 }
 
-// Create builds the root file system.
+// Create builds the root file system from the image layers.
 func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 	dir := filepath.Join(store.Root, "containers", id)
 	upper := filepath.Join(dir, "upper")
@@ -80,23 +82,29 @@ func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 			return nil, fmt.Errorf("apply layer %s: %w", diff, err)
 		}
 	}
+	c.Root = root
+	return c, nil
+}
+
+// boot creates the VM and kernel on the container's root.
+func (c *Container) boot() error {
+	spec := &c.Spec
 	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: defaultVCPUs()})
 	if err != nil {
-		c.closeLayers()
-		return nil, err
+		return err
 	}
 	c.M = m
-	k, err := kernel.NewKernel(m, root)
+	k, err := kernel.NewKernel(m, c.Root)
 	if err != nil {
-		c.Close()
-		return nil, err
+		c.shutdownVM()
+		return err
 	}
 	c.K = k
 	k.Trace = spec.Trace
 	if spec.Hostname != "" {
 		k.Hostname = spec.Hostname
 	} else {
-		k.Hostname = id[:12]
+		k.Hostname = c.ID[:12]
 	}
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
@@ -104,12 +112,12 @@ func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 	}
 	for _, b := range spec.Binds {
 		if err := c.bind(b); err != nil {
-			c.Close()
-			return nil, err
+			c.shutdownVM()
+			return err
 		}
 	}
 	c.writeEtc()
-	return c, nil
+	return nil
 }
 
 func (c *Container) closeLayers() {
@@ -119,10 +127,25 @@ func (c *Container) closeLayers() {
 	c.layers = nil
 }
 
-func (c *Container) Close() {
+func (c *Container) shutdownVM() {
 	if c.M != nil {
 		c.M.Close()
+		c.M = nil
 	}
+}
+
+// Stop kills all processes and tears down the VM (the file system stays).
+func (c *Container) Stop() {
+	if c.K != nil && c.K.Running() {
+		c.K.Kill()
+		c.K.Wait()
+	}
+	c.shutdownVM()
+}
+
+// Close releases everything.
+func (c *Container) Close() {
+	c.Stop()
 	c.closeLayers()
 }
 
@@ -224,7 +247,7 @@ func (c *Container) Argv() []string {
 	return append(append([]string{}, ep...), cmd...)
 }
 
-func (c *Container) env() []string {
+func (c *Container) env(extra []string, tty bool) []string {
 	env := map[string]string{}
 	var order []string
 	set := func(kv string) {
@@ -246,10 +269,13 @@ func (c *Container) env() []string {
 		set(kv)
 	}
 	set("HOSTNAME=" + c.K.Hostname)
-	if c.Spec.TTY {
+	if tty {
 		set("TERM=xterm")
 	}
 	for _, kv := range c.Spec.Env {
+		set(kv)
+	}
+	for _, kv := range extra {
 		set(kv)
 	}
 	if _, ok := env["HOME"]; !ok {
@@ -323,17 +349,58 @@ func (c *Container) readEtc(p string, fn func([]string)) {
 	}
 }
 
-// Start launches the container's init process.
+// Start boots the VM and launches the container's init process.
 func (c *Container) Start() error {
 	argv := c.Argv()
 	if len(argv) == 0 {
 		return fmt.Errorf("no command specified")
 	}
-	uid, gid, home, err := c.resolveUser(c.Spec.User)
-	if err != nil {
+	if err := c.boot(); err != nil {
 		return err
 	}
-	env := c.env()
+	wd := c.Spec.WorkingDir
+	if wd == "" {
+		wd = c.Spec.Image.Config.Config.WorkingDir
+	}
+	p, tty, err := c.spawn(ExecSpec{
+		Argv: argv, Env: c.Spec.Env, WorkingDir: wd, User: c.Spec.User, TTY: c.Spec.TTY,
+		Stdin: c.Spec.Stdin, Stdout: c.Spec.Stdout, Stderr: c.Spec.Stderr, Rows: c.Spec.Rows, Cols: c.Spec.Cols,
+	})
+	if err != nil {
+		c.shutdownVM()
+		return err
+	}
+	c.Init, c.TTY = p, tty
+	return nil
+}
+
+// ExecSpec describes a process to start in a running container.
+type ExecSpec struct {
+	Argv       []string
+	Env        []string
+	WorkingDir string
+	User       string
+	TTY        bool
+	Stdin      io.Reader
+	Stdout     io.Writer
+	Stderr     io.Writer
+	Rows, Cols uint16
+}
+
+// Exec starts an additional process (docker exec).
+func (c *Container) Exec(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
+	if c.K == nil || !c.K.Running() {
+		return nil, nil, fmt.Errorf("container %s is not running", c.ID[:12])
+	}
+	return c.spawn(e)
+}
+
+func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
+	uid, gid, home, err := c.resolveUser(e.User)
+	if err != nil {
+		return nil, nil, err
+	}
+	env := c.env(e.Env, e.TTY)
 	hasHome := false
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "HOME=") {
@@ -343,39 +410,48 @@ func (c *Container) Start() error {
 	if !hasHome || (uid != 0 && containsKV(env, "HOME=/root")) {
 		env = replaceKV(env, "HOME", home)
 	}
-	wd := c.Spec.WorkingDir
-	if wd == "" {
-		wd = c.Spec.Image.Config.Config.WorkingDir
-	}
+	wd := e.WorkingDir
 	if wd == "" {
 		wd = "/"
 	} else {
 		c.mkdirAll(wd)
 	}
+	argv := e.Argv
 	exe := argv[0]
 	if !strings.Contains(exe, "/") {
 		exe = c.lookPath(exe, env)
 	}
 	o := kernel.SpawnOptions{Path: exe, Argv: argv, Envp: env, Cwd: wd, UID: uid, GID: gid}
-	if c.Spec.TTY {
-		c.TTY = kernel.NewTTY(c.Spec.Stdin, c.Spec.Stdout, c.Spec.Rows, c.Spec.Cols)
-		f := c.K.NewTTYFile(c.TTY)
+	var tty *kernel.TTY
+	if e.TTY {
+		in := e.Stdin
+		if in == nil {
+			in = blockingReader{}
+		}
+		tty = kernel.NewTTY(in, e.Stdout, e.Rows, e.Cols)
+		f := c.K.NewTTYFile(tty)
 		o.Stdin, o.Stdout, o.Stderr = f, f.IncRef(), f.IncRef()
-		o.TTY = c.TTY
+		o.TTY = tty
 	} else {
-		if c.Spec.Stdin != nil {
-			o.Stdin = kernel.NewHostInput(c.Spec.Stdin)
+		if e.Stdin != nil {
+			o.Stdin = kernel.NewHostInput(e.Stdin)
 		} else {
 			o.Stdin = kernel.NewHostInput(strings.NewReader(""))
 		}
-		o.Stdout = kernel.NewHostOutput(c.Spec.Stdout)
-		o.Stderr = kernel.NewHostOutput(c.Spec.Stderr)
+		o.Stdout = kernel.NewHostOutput(e.Stdout)
+		o.Stderr = kernel.NewHostOutput(e.Stderr)
 	}
-	if _, err := c.K.Spawn(o); err != nil {
-		return fmt.Errorf("exec %s: %w", argv[0], err)
+	p, err := c.K.Spawn(o)
+	if err != nil {
+		return nil, nil, fmt.Errorf("exec %s: %w", argv[0], err)
 	}
-	return nil
+	return p, tty, nil
 }
+
+// blockingReader never returns (a terminal with nothing attached).
+type blockingReader struct{}
+
+func (blockingReader) Read([]byte) (int, error) { select {} }
 
 func containsKV(env []string, kv string) bool {
 	for _, e := range env {

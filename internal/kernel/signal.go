@@ -4,6 +4,8 @@ package kernel
 
 import (
 	"encoding/binary"
+	"strconv"
+	"strings"
 	"sync"
 
 	. "github.com/yoshi/tct/internal/linux"
@@ -671,8 +673,43 @@ func (t *Thread) sysTgkill(tgid, tid, sig int) uint64 {
 }
 
 // Signal delivers a signal from outside the container (docker kill).
+// Like Linux for a namespace's init, signals with default disposition are
+// ignored by PID 1 unless the signal is SIGKILL.
 func (k *Kernel) Signal(pid int, sig int) {
-	if p := k.Process(pid); p != nil {
-		p.signal(SigInfo{Signo: sig, Code: SI_USER})
+	p := k.Process(pid)
+	if p == nil || sig <= 0 || sig > NSIG {
+		return
 	}
+	if sig == SIGKILL {
+		p.exitGroup(SIGKILL, true)
+		return
+	}
+	if p == k.init {
+		p.Sig.mu.Lock()
+		h := p.Sig.act[sig-1].Handler
+		p.Sig.mu.Unlock()
+		if h == sigDfl {
+			return
+		}
+	}
+	p.signal(SigInfo{Signo: sig, Code: SI_USER})
+}
+
+var signalNames = map[string]int{
+	"HUP": SIGHUP, "INT": SIGINT, "QUIT": SIGQUIT, "ILL": SIGILL, "TRAP": SIGTRAP, "ABRT": SIGABRT,
+	"BUS": SIGBUS, "FPE": SIGFPE, "KILL": SIGKILL, "USR1": SIGUSR1, "SEGV": SIGSEGV, "USR2": SIGUSR2,
+	"PIPE": SIGPIPE, "ALRM": SIGALRM, "TERM": SIGTERM, "CHLD": SIGCHLD, "CONT": SIGCONT, "STOP": SIGSTOP,
+	"TSTP": SIGTSTP, "TTIN": SIGTTIN, "TTOU": SIGTTOU, "URG": SIGURG, "XCPU": SIGXCPU, "XFSZ": SIGXFSZ,
+	"VTALRM": SIGVTALRM, "PROF": SIGPROF, "WINCH": SIGWINCH, "IO": SIGIO, "PWR": SIGPWR, "SYS": SIGSYS,
+}
+
+// SignalNumber parses "SIGTERM", "TERM" or "15" (0 if empty/unknown).
+func SignalNumber(s string) int {
+	if s == "" {
+		return 0
+	}
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	return signalNames[strings.TrimPrefix(strings.ToUpper(s), "SIG")]
 }

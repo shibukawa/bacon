@@ -188,6 +188,7 @@ func cmdRun(args []string) int {
 		defer c.Remove()
 	}
 	if err := c.Start(); err != nil {
+		c.Remove()
 		if restore != nil {
 			restore()
 		}

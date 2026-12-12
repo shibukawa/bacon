@@ -16,6 +16,7 @@ import (
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
   tct run [-it] [--rm] [-e K=V] [-v HOST:/path] [-w DIR] [-u USER] IMAGE [CMD...]
+  tct serve [-H tcp://127.0.0.1:2375]           Docker Engine API server
   tct pull IMAGE
   tct images
   tct rootfs [-strace] HOSTDIR CMD [ARGS...]   run CMD with a host directory as /
@@ -34,6 +35,8 @@ func main() {
 		os.Exit(cmdRun(os.Args[2:]))
 	case "pull":
 		os.Exit(cmdPull(os.Args[2:]))
+	case "serve":
+		os.Exit(cmdServe(os.Args[2:]))
 	case "images":
 		os.Exit(cmdImages(os.Args[2:]))
 	default:

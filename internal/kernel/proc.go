@@ -400,7 +400,8 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		p.mu.Unlock()
 	} else {
 		np := &Process{
-			k: k, PID: tid, PGID: p.PGID, SID: p.SID, parent: p,
+			Done: make(chan struct{}),
+			k:    k, PID: tid, PGID: p.PGID, SID: p.SID, parent: p,
 			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
 			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
 			rlimits: map[int][2]uint64{}, start: time.Now(), ctty: p.ctty,

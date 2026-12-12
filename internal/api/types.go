@@ -1,0 +1,75 @@
+//go:build windows && arm64
+
+package api
+
+type ContainerConfig struct {
+	Hostname     string              `json:"Hostname"`
+	Domainname   string              `json:"Domainname"`
+	User         string              `json:"User"`
+	AttachStdin  bool                `json:"AttachStdin"`
+	AttachStdout bool                `json:"AttachStdout"`
+	AttachStderr bool                `json:"AttachStderr"`
+	ExposedPorts map[string]struct{} `json:"ExposedPorts,omitempty"`
+	Tty          bool                `json:"Tty"`
+	OpenStdin    bool                `json:"OpenStdin"`
+	StdinOnce    bool                `json:"StdinOnce"`
+	Env          []string            `json:"Env"`
+	Cmd          []string            `json:"Cmd"`
+	Image        string              `json:"Image"`
+	Volumes      map[string]struct{} `json:"Volumes,omitempty"`
+	WorkingDir   string              `json:"WorkingDir"`
+	Entrypoint   []string            `json:"Entrypoint"`
+	Labels       map[string]string   `json:"Labels"`
+	StopSignal   string              `json:"StopSignal,omitempty"`
+	StopTimeout  *int                `json:"StopTimeout,omitempty"`
+	Healthcheck  any                 `json:"Healthcheck,omitempty"`
+}
+
+type PortBinding struct {
+	HostIP   string `json:"HostIp"`
+	HostPort string `json:"HostPort"`
+}
+
+type Mount struct {
+	Type     string `json:"Type"`
+	Source   string `json:"Source"`
+	Target   string `json:"Target"`
+	ReadOnly bool   `json:"ReadOnly"`
+}
+
+type HostConfig struct {
+	Binds         []string                 `json:"Binds"`
+	NetworkMode   string                   `json:"NetworkMode"`
+	PortBindings  map[string][]PortBinding `json:"PortBindings"`
+	RestartPolicy struct {
+		Name              string `json:"Name"`
+		MaximumRetryCount int    `json:"MaximumRetryCount"`
+	} `json:"RestartPolicy"`
+	AutoRemove  bool     `json:"AutoRemove"`
+	ExtraHosts  []string `json:"ExtraHosts"`
+	Memory      int64    `json:"Memory"`
+	Init        *bool    `json:"Init,omitempty"`
+	Privileged  bool     `json:"Privileged"`
+	Mounts      []Mount  `json:"Mounts"`
+	ConsoleSize [2]uint  `json:"ConsoleSize"`
+}
+
+type CreateRequest struct {
+	ContainerConfig
+	HostConfig       HostConfig `json:"HostConfig"`
+	NetworkingConfig any        `json:"NetworkingConfig"`
+}
+
+type ExecConfig struct {
+	AttachStdin  bool     `json:"AttachStdin"`
+	AttachStdout bool     `json:"AttachStdout"`
+	AttachStderr bool     `json:"AttachStderr"`
+	Tty          bool     `json:"Tty"`
+	Env          []string `json:"Env"`
+	Cmd          []string `json:"Cmd"`
+	WorkingDir   string   `json:"WorkingDir"`
+	User         string   `json:"User"`
+	Privileged   bool     `json:"Privileged"`
+	DetachKeys   string   `json:"DetachKeys"`
+	ConsoleSize  *[2]uint `json:"ConsoleSize,omitempty"`
+}

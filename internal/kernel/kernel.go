@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -176,7 +177,8 @@ type Process struct {
 	start         time.Time
 	ctty          *TTY
 	cpuNs         atomic.Int64
-	mmShared      bool // vfork child borrowing the parent's address space
+	Done          chan struct{} // closed when the process exits
+	mmShared      bool          // vfork child borrowing the parent's address space
 	exitSignal    int
 }
 
@@ -280,6 +282,7 @@ type SpawnOptions struct {
 // Spawn creates the init process.
 func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 	p := &Process{
+		Done:       make(chan struct{}),
 		exitSignal: SIGCHLD,
 		k:          k, threads: map[int]*Thread{}, children: map[int]*Process{},
 		FDs: NewFDTable(), Sig: newSigHand(), rlimits: map[int][2]uint64{}, start: time.Now(),
@@ -638,6 +641,7 @@ func (p *Process) exit() {
 	parent := p.parent
 	status := p.status
 	p.mu.Unlock()
+	close(p.Done)
 	if p == initp {
 		// Container ends: kill everything else.
 		k.mu.Lock()
@@ -773,4 +777,61 @@ func (p *Process) kickOthers(self *Thread, as *mm.AddressSpace) {
 			t.vcpu.Cancel()
 		}
 	}
+}
+
+// ExitCode returns the shell-style exit code of an exited process.
+func (p *Process) ExitCode() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.status&0x7f != 0 {
+		return 128 + p.status&0x7f
+	}
+	return p.status >> 8 & 0xff
+}
+
+// Running reports whether the container's init is still alive.
+func (k *Kernel) Running() bool {
+	select {
+	case <-k.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// Done is closed when the container's init exits.
+func (k *Kernel) Done() <-chan struct{} { return k.done }
+
+// Kill terminates every process (container stop).
+func (k *Kernel) Kill() {
+	k.mu.Lock()
+	ps := make([]*Process, 0, len(k.procs))
+	for _, p := range k.procs {
+		ps = append(ps, p)
+	}
+	k.mu.Unlock()
+	for _, p := range ps {
+		p.exitGroup(SIGKILL, true)
+	}
+}
+
+// Processes returns a snapshot for docker top/ps.
+func (k *Kernel) Processes() []ProcInfo {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var out []ProcInfo
+	for _, p := range k.procs {
+		ppid := 0
+		if p.parent != nil {
+			ppid = p.parent.PID
+		}
+		out = append(out, ProcInfo{PID: p.PID, PPID: ppid, UID: p.Creds.UID, Cmd: strings.Join(p.Argv, " ")})
+	}
+	return out
+}
+
+type ProcInfo struct {
+	PID, PPID int
+	UID       uint32
+	Cmd       string
 }
