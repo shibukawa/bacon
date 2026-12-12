@@ -859,3 +859,47 @@ func (as *AddressSpace) PageStats(start, end uint64) (rss, shared int) {
 	})
 	return
 }
+
+// NewHostObject returns a shared object whose pages are the n guest physical
+// pages starting at pa (a window onto host memory). The caller passes in one
+// reference per page.
+func NewHostObject(phys Phys, pa uint64, n uint64) *SharedObject {
+	o := NewSharedObject(phys, nil)
+	for i := uint64(0); i < n; i++ {
+		o.pages[i] = pa + i*PageSize
+	}
+	return o
+}
+
+// ReplaceWithShared copies [va, va+length) into obj and maps obj there
+// instead, keeping the protection. The range must lie in one VMA.
+//
+// Writes by other threads during the copy can be lost.
+func (as *AddressSpace) ReplaceWithShared(va, length uint64, obj *SharedObject) error {
+	as.mu.Lock()
+	v := as.find(va)
+	if v == nil || va&pageMask != 0 || va+length > v.End {
+		as.mu.Unlock()
+		return ErrFault
+	}
+	prot, name := v.Prot, v.Name
+	for off := uint64(0); off < length; off += PageSize {
+		if v.Shared == nil && v.File == nil && !pt.Present(as.tables.Lookup(va+off)) {
+			continue // still zero
+		}
+		h, err := as.resolve(va+off, false, false)
+		if err != nil {
+			as.mu.Unlock()
+			return err
+		}
+		pa, err := obj.page(off / PageSize)
+		if err != nil {
+			as.mu.Unlock()
+			return err
+		}
+		copy(as.phys.Page(pa), h[:PageSize])
+	}
+	as.mu.Unlock()
+	_, err := as.Mmap(va, length, prot, MAP_SHARED|MAP_FIXED, nil, 0, obj, name)
+	return err
+}

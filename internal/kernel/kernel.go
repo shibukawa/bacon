@@ -28,6 +28,7 @@ type Kernel struct {
 	Hostname    string
 	Trace       io.Writer // strace-like output when non-nil
 	TraceFaults bool
+	GPU         bool // provide /dev/dxg; set before SetupMounts
 	Boot        time.Time
 
 	mu      sync.Mutex
