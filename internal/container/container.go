@@ -363,7 +363,7 @@ func (c *Container) Start() error {
 		wd = c.Spec.Image.Config.Config.WorkingDir
 	}
 	p, tty, err := c.spawn(ExecSpec{
-		Argv: argv, Env: c.Spec.Env, WorkingDir: wd, User: c.Spec.User, TTY: c.Spec.TTY,
+		Argv: argv, Env: c.Spec.Env, WorkingDir: wd, User: c.defaultUser(), TTY: c.Spec.TTY,
 		Stdin: c.Spec.Stdin, Stdout: c.Spec.Stdout, Stderr: c.Spec.Stderr, Rows: c.Spec.Rows, Cols: c.Spec.Cols,
 	})
 	if err != nil {
@@ -392,7 +392,24 @@ func (c *Container) Exec(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 	if c.K == nil || !c.K.Running() {
 		return nil, nil, fmt.Errorf("container %s is not running", c.ID[:12])
 	}
+	if e.User == "" {
+		e.User = c.defaultUser()
+	}
+	if e.WorkingDir == "" {
+		e.WorkingDir = c.Spec.WorkingDir
+		if e.WorkingDir == "" {
+			e.WorkingDir = c.Spec.Image.Config.Config.WorkingDir
+		}
+	}
 	return c.spawn(e)
+}
+
+// defaultUser is the -u option, else the image's USER.
+func (c *Container) defaultUser() string {
+	if c.Spec.User != "" {
+		return c.Spec.User
+	}
+	return c.Spec.Image.Config.Config.User
 }
 
 func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {

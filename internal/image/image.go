@@ -168,7 +168,7 @@ func (s *Store) Save(im *Image) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.imagePath(im.ID), b, 0o644)
+	return writeFileAtomic(s.imagePath(im.ID), b)
 }
 
 func (s *Store) Remove(id string) error {
@@ -474,9 +474,13 @@ func (s *Store) Pull(refStr string, progress Progress) (*Image, error) {
 		diffID := cfg.RootFS.DiffIDs[i]
 		short := shortID(l.Digest)
 		if fi, err := os.Stat(s.LayerPath(diffID)); err == nil {
-			total += fi.Size()
-			progress(short, "Already exists", 0, 0)
-			continue
+			if verifyFile(s.LayerPath(diffID), diffID) {
+				total += fi.Size()
+				progress(short, "Already exists", 0, 0)
+				continue
+			}
+			// Corrupted (e.g. lost writes after a host crash): fetch again.
+			os.Remove(s.LayerPath(diffID))
 		}
 		progress(short, "Pulling fs layer", 0, l.Size)
 		n, err := s.fetchLayer(c, l, diffID, func(cur int64) { progress(short, "Downloading", cur, l.Size) })
@@ -575,8 +579,58 @@ func (s *Store) fetchLayer(c *client, l descriptor, diffID string, cb func(int64
 	if "sha256:"+hex.EncodeToString(diffHash.Sum(nil)) != diffID {
 		return 0, errors.New("layer diff ID mismatch")
 	}
+	if err := tmp.Sync(); err != nil {
+		return 0, err
+	}
 	if err := tmp.Close(); err != nil {
 		return 0, err
 	}
 	return n, os.Rename(tmp.Name(), s.LayerPath(diffID))
+}
+
+// verifyFile checks a file's sha256 against "sha256:<hex>".
+func verifyFile(path, digest string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	return "sha256:"+hex.EncodeToString(h.Sum(nil)) == digest
+}
+
+// VerifyImage reports layers of im that are missing or corrupted.
+func (s *Store) VerifyImage(im *Image) []string {
+	var bad []string
+	for _, d := range im.Config.RootFS.DiffIDs {
+		if !verifyFile(s.LayerPath(d), d) {
+			bad = append(bad, d)
+		}
+	}
+	return bad
+}
+
+// writeFileAtomic writes via a synced temp file and rename, so a crash
+// leaves either the old or the new content.
+func writeFileAtomic(path string, b []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
