@@ -10,9 +10,6 @@ import (
 	"github.com/shibukawa/tct/internal/vm"
 )
 
-// SigtrampVA is where the shared rt_sigreturn trampoline is mapped.
-const SigtrampVA = 0x0000_FFFF_FFFF_8000
-
 // sigtrampCode is "mov x8, #__NR_rt_sigreturn; svc #0".
 func sigtrampCode() []byte {
 	return arm64.Words(arm64.MOVZ(8, SYS_RT_SIGRETURN, 0), arm64.SVC(0))
@@ -94,7 +91,7 @@ func (t *Thread) setupFrame(si SigInfo, act SigAction) error {
 	if err := as.CopyOut(record, rec[:]); err != nil {
 		return err
 	}
-	restorer := uint64(SigtrampVA)
+	restorer := t.P.MM.TrampolineVA()
 	if act.Flags&SA_RESTORER != 0 && act.Restorer != 0 {
 		restorer = act.Restorer
 	}

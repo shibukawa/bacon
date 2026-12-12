@@ -21,9 +21,7 @@ const (
 	pageMask = pt.PageMask
 
 	UserTop   = pt.UserTop
-	StackTop  = pt.StackTop
 	StackSize = 8 << 20
-	MmapTop   = pt.MmapTop
 	MmapMin   = 0x0000_0000_1000_0000
 )
 
@@ -241,6 +239,7 @@ type AddressSpace struct {
 	vmas   []*VMA // sorted, non overlapping
 	ASID   uint16
 
+	layout        Layout
 	brkStart, brk uint64
 
 	// TLBGen is bumped whenever a mapping is removed or restricted; vCPUs
@@ -254,7 +253,7 @@ func New(phys Phys, asid uint16) (*AddressSpace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &AddressSpace{phys: phys, tables: t, ASID: asid}, nil
+	return &AddressSpace{phys: phys, tables: t, ASID: asid, layout: fixedLayout}, nil
 }
 
 // TTBR0 returns the TTBR0_EL1 value for this address space.
@@ -448,9 +447,9 @@ func (as *AddressSpace) Mmap(addr, length uint64, prot, flags int, file Backing,
 		as.unmapLocked(addr, addr+length)
 	} else {
 		addr = pageDown(addr)
-		if addr == 0 || addr < MmapMin || addr+length > MmapTop || !as.free(addr, addr+length) {
+		if addr == 0 || addr < MmapMin || addr+length > as.layout.MmapTop || !as.free(addr, addr+length) {
 			var ok bool
-			addr, ok = as.findGap(length, MmapTop)
+			addr, ok = as.findGap(length, as.layout.MmapTop)
 			if !ok {
 				return 0, ErrNoMem
 			}
@@ -533,10 +532,10 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 	return nil
 }
 
-// SetBrk sets the initial break (loader).
+// SetBrk sets the initial break (loader): start plus the layout's offset.
 func (as *AddressSpace) SetBrk(start uint64) {
 	as.mu.Lock()
-	as.brkStart = pageUp(start)
+	as.brkStart = pageUp(start) + as.layout.BrkOffset
 	as.brk = as.brkStart
 	as.mu.Unlock()
 }
@@ -566,10 +565,10 @@ func (as *AddressSpace) Brk(newBrk uint64) uint64 {
 	return as.brk
 }
 
-// SetupStack maps the main thread stack and returns its top.
+// SetupStack maps the main thread stack and returns the initial stack pointer.
 func (as *AddressSpace) SetupStack() (uint64, error) {
-	_, err := as.Mmap(StackTop-StackSize, StackSize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED|MAP_GROWSDOWN, nil, 0, nil, "[stack]")
-	return StackTop, err
+	_, err := as.Mmap(as.layout.StackTop-StackSize, StackSize, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED|MAP_GROWSDOWN, nil, 0, nil, "[stack]")
+	return as.layout.StackTop - as.layout.StackOffset, err
 }
 
 // FaultResult tells the vCPU loop what happened.
@@ -762,6 +761,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 	if err != nil {
 		return nil, err
 	}
+	child.layout = as.layout
 	child.brkStart, child.brk = as.brkStart, as.brk
 	for _, v := range as.vmas {
 		c := *v
@@ -898,7 +898,7 @@ func (as *AddressSpace) Mremap(old, oldSize, newSize, newAddr uint64, flags int)
 		as.unmapLocked(newAddr, newAddr+newSize)
 	} else {
 		var ok bool
-		newAddr, ok = as.findGap(newSize, MmapTop)
+		newAddr, ok = as.findGap(newSize, as.layout.MmapTop)
 		if !ok {
 			return 0, ErrNoMem
 		}

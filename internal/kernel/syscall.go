@@ -151,7 +151,13 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_PRCTL:
 		return t.sysPrctl(i(a0), a1, a2, a3, a4)
 	case SYS_PERSONALITY:
-		return 0
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		old := p.personality
+		if uint32(a0) != 0xFFFFFFFF { // query only
+			p.personality = uint32(a0)
+		}
+		return uint64(old)
 	case SYS_RSEQ:
 		return errno(ENOSYS)
 	case SYS_MEMBARRIER:
