@@ -116,6 +116,19 @@ func (fs *FS) CloseFiles() {
 	}
 }
 
+// RemoveFiles deletes the open host files backing fs; the tree must not be
+// in use anymore. A file is deleted before it is closed, because closing a
+// written file that still exists takes longer.
+func (fs *FS) RemoveFiles() {
+	fs.mu.Lock()
+	open := fs.open
+	fs.open = nil
+	fs.mu.Unlock()
+	for h := range open {
+		h.remove()
+	}
+}
+
 func (fs *FS) track(h *HostData) {
 	fs.mu.Lock()
 	if fs.open == nil {

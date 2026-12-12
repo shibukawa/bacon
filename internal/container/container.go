@@ -216,7 +216,7 @@ func (c *Container) Close() {
 // Remove deletes the container's writable layer.
 func (c *Container) Remove() {
 	if c.Root != nil {
-		c.Root.FS.CloseFiles() // Windows cannot delete open files
+		c.Root.FS.RemoveFiles()
 	}
 	os.RemoveAll(c.Dir)
 }
