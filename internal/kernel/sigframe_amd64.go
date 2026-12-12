@@ -105,7 +105,7 @@ func (t *Thread) setupFrame(si SigInfo, act SigAction) error {
 	fp := make([]byte, fpSize)
 	putFxsave(fp, &r)
 	frame := make([]byte, frameSize)
-	restorer := t.P.MM.TrampolineVA()
+	restorer := t.P.k.sigreturnVA(t.P.MM)
 	if act.Flags&SA_RESTORER != 0 && act.Restorer != 0 {
 		restorer = act.Restorer
 	}

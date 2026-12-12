@@ -168,11 +168,13 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return fail(ENOMEM)
 	}
-	if err := as.MapFixedPage(as.TrampolineVA(), p.k.sigtramp, mm.PROT_READ|mm.PROT_EXEC, "[vdso]"); err != nil {
+	vdsoBase, err := p.k.mapSpecialPages(as)
+	if err != nil {
 		return fail(ENOMEM)
 	}
 	sp, err := loader.BuildStack(as, top, img, argv, envp, loader.StackOptions{
 		UID: p.Creds.UID, GID: p.Creds.GID, HWCap: defaultHWCap, Platform: elfPlatform, ExecFn: execPath,
+		VDSO: vdsoBase,
 	})
 	if err != nil {
 		return fail(E2BIG)

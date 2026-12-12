@@ -161,6 +161,14 @@ func (v *VCPU) initMode() error {
 		[]uint64{arm64.SCTLR, m.tcr, arm64.MAIR, arm64.CPACR, m.ktabs.Root, VectorsVA, perVCPUVA(v.Index) + perVCPUSize, perVCPUVA(v.Index), 0x3})
 }
 
+// GuestCounter returns the partition's virtual counter (CNTVCT_EL0) as of
+// the vCPU's last exit. The vCPU must be stopped.
+func (v *VCPU) GuestCounter() (uint64, error) {
+	var c [1]uint64
+	err := v.m.Part.GetRegs(v.Index, []whp.Reg{whp.CntvctEl0}, c[:])
+	return c[0], err
+}
+
 // SetRoot switches the address space (TTBR0_EL1 value from mm).
 func (v *VCPU) SetRoot(ttbr0 uint64) error {
 	if v.root == ttbr0 {

@@ -45,7 +45,8 @@ type Kernel struct {
 	ptsInode    *vfs.Inode
 	ipcs        *ipcState
 	running     sync.WaitGroup // thread goroutines (each owns a vCPU)
-	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page
+	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page (amd64)
+	clock       kclock         // CLOCK_MONOTONIC/REALTIME, vDSO data
 	unsupported sync.Map
 	Net         *NetConfig
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
@@ -60,12 +61,9 @@ func NewKernel(m *vm.Machine, root *vfs.Inode) (*Kernel, error) {
 		nextID: 1, done: make(chan struct{}),
 	}
 	k.asids[0] = true
-	pa, err := m.Mem.AllocPage()
-	if err != nil {
+	if err := k.initArchPages(); err != nil {
 		return nil, err
 	}
-	copy(m.Mem.Page(pa), sigtrampCode())
-	k.sigtramp = pa
 	return k, nil
 }
 
@@ -433,6 +431,9 @@ func (t *Thread) run() {
 		t.P.cpuNs.Add(int64(time.Since(before)))
 		t.exits.Add(1)
 		t.inGuest.Store(false)
+		if !t.P.k.clock.calibrated() {
+			t.P.k.clock.sample(v)
+		}
 		flush = false
 		if errors.Is(err, vm.ErrCanceled) {
 			if dbg {

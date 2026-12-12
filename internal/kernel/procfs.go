@@ -73,7 +73,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 		m["cpuinfo"] = genText(cpuinfo)
 		m["stat"] = genText(k.procStat)
 		m["uptime"] = genText(func() string {
-			u := monotonicNow().Seconds() - 1000
+			u := k.monoNow().Seconds() - 1000
 			return fmt.Sprintf("%.2f %.2f\n", u, u)
 		})
 		m["loadavg"] = genText(func() string {

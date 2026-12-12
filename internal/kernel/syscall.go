@@ -256,11 +256,16 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		return 0
 	case SYS_GETTIMEOFDAY:
 		if a0 != 0 {
-			now := time.Now()
+			now := t.P.k.realNow()
 			var b [16]byte
-			binary.LittleEndian.PutUint64(b[0:], uint64(now.Unix()))
-			binary.LittleEndian.PutUint64(b[8:], uint64(now.Nanosecond()/1000))
-			return errno(p.MM.CopyOut(a0, b[:]))
+			binary.LittleEndian.PutUint64(b[0:], uint64(now/time.Second))
+			binary.LittleEndian.PutUint64(b[8:], uint64(now%time.Second/time.Microsecond))
+			if err := p.MM.CopyOut(a0, b[:]); err != nil {
+				return errno(err)
+			}
+		}
+		if a1 != 0 { // struct timezone: UTC
+			return errno(p.MM.CopyOut(a1, make([]byte, 8)))
 		}
 		return 0
 	case SYS_NANOSLEEP:
@@ -273,7 +278,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 			binary.LittleEndian.PutUint64(b[0:], uint64(p.cpuNs.Load()/1e7))
 			p.MM.CopyOut(a0, b)
 		}
-		return uint64(monotonicNow() / 1e7)
+		return uint64(t.P.k.monoNow() / 1e7)
 	case SYS_SETITIMER:
 		return t.sysSetitimer(i(a0), a1, a2)
 	case SYS_GETITIMER:
@@ -632,9 +637,9 @@ func (t *Thread) sysClockGettime(clock int, ts uint64) uint64 {
 	var d time.Duration
 	switch clock {
 	case 0, 5, 8, 11: // REALTIME, REALTIME_COARSE, REALTIME_ALARM, TAI
-		d = time.Duration(time.Now().UnixNano())
+		d = t.P.k.realNow()
 	case 1, 4, 6, 7, 9: // MONOTONIC, RAW, COARSE, BOOTTIME, BOOTTIME_ALARM
-		d = monotonicNow()
+		d = t.P.k.monoNow()
 	case 2, 3: // CPU time (approximated by host time spent in guest)
 		d = time.Duration(t.P.cpuNs.Load())
 	default:
@@ -683,12 +688,7 @@ func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
 		return errno(err)
 	}
 	if flags&1 != 0 { // TIMER_ABSTIME
-		var now time.Duration
-		if clock == 0 {
-			now = time.Duration(time.Now().UnixNano())
-		} else {
-			now = monotonicNow()
-		}
+		now := t.P.k.clockNow(clock)
 		d -= now
 		if d < 0 {
 			d = 0
@@ -820,7 +820,7 @@ func (t *Thread) sysUname(addr uint64) uint64 {
 func (t *Thread) sysSysinfo(addr uint64) uint64 {
 	b := make([]byte, 112)
 	le := binary.LittleEndian
-	le.PutUint64(b[0:], uint64(monotonicNow()/time.Second))
+	le.PutUint64(b[0:], uint64(t.P.k.monoNow()/time.Second))
 	mem := t.P.k.M.Mem
 	le.PutUint64(b[32:], mem.Size)
 	le.PutUint64(b[40:], mem.Size-uint64(mem.Used())*4096)

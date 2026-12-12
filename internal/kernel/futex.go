@@ -152,11 +152,9 @@ func (t *Thread) sysFutex(uaddr uint64, op int, val uint32, utime, uaddr2 uint64
 			d := time.Duration(int64(binary.LittleEndian.Uint64(b[0:])))*time.Second + time.Duration(int64(binary.LittleEndian.Uint64(b[8:])))
 			if cmd == FUTEX_WAIT_BITSET {
 				// Absolute time.
-				var now time.Duration
+				now := t.P.k.monoNow()
 				if op&FUTEX_CLOCK_REALTIME != 0 {
-					now = time.Duration(time.Now().UnixNano())
-				} else {
-					now = monotonicNow()
+					now = t.P.k.realNow()
 				}
 				d -= now
 				if d < 0 {

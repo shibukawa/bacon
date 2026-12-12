@@ -758,12 +758,7 @@ func (t *Thread) sysTimerfdSettime(fd, flags int, newv, oldv uint64) uint64 {
 	tf.interval = interval
 	if value > 0 {
 		if flags&1 != 0 { // TFD_TIMER_ABSTIME
-			var now time.Duration
-			if tf.clock == 0 {
-				now = time.Duration(time.Now().UnixNano())
-			} else {
-				now = monotonicNow()
-			}
+			now := t.P.k.clockNow(tf.clock)
 			value -= now
 			if value < 0 {
 				value = 0
