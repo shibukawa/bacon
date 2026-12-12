@@ -67,6 +67,9 @@ type HostConfig struct {
 	Memory      int64    `json:"Memory"`
 	Init        *bool    `json:"Init,omitempty"`
 	Privileged  bool     `json:"Privileged"`
+	CapAdd      []string `json:"CapAdd"`
+	CapDrop     []string `json:"CapDrop"`
+	SecurityOpt []string `json:"SecurityOpt"`
 	Mounts      []Mount  `json:"Mounts"`
 	ConsoleSize [2]uint  `json:"ConsoleSize"`
 	// Tmpfs maps mount points to options (docker run --tmpfs).

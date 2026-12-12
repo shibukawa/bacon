@@ -65,6 +65,7 @@ type Inode struct {
 
 	Host string // backing host path (bind mounts); "" for virtual nodes
 	FS   *FS
+	host hostState // of a regular file in a bind mount, as last seen
 	// Proc nodes generate their content and children dynamically.
 	Gen     func() []byte
 	GenDir  func() map[string]*Inode
@@ -77,6 +78,9 @@ type Inode struct {
 	// Magic resolves a "magic" symlink (/proc/pid/fd/N, exe, cwd) to the
 	// object itself rather than its textual target.
 	Magic func() *Inode
+	// Guard, if set, must allow the caller to follow or read a magic link,
+	// or to open a generated file.
+	Guard func(Caller) error
 	// FileRef is an open file this inode stands for (magic fd links).
 	FileRef any
 }
@@ -96,6 +100,8 @@ type FS struct {
 
 	mu   sync.Mutex
 	open map[*HostData]struct{} // open files in Upper
+
+	hostMu sync.Mutex // see lockHost
 }
 
 // CloseFiles closes the host files backing fs. They are reopened on use, so
@@ -235,6 +241,7 @@ func hostInode(path string, fs *FS) *Inode {
 	default:
 		n = NewInode(fs, S_IFREG|0o755)
 		n.Data = &HostData{Path: path, size: fi.Size()}
+		n.host = stateOf(fi)
 	}
 	n.Host = path
 	n.Mtime, n.Atime, n.Ctime = fi.ModTime(), fi.ModTime(), fi.ModTime()
@@ -389,6 +396,7 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 	if !n.IsDir() {
 		return nil, ENOTDIR
 	}
+	defer lockHost(n)()
 	if n.GenDir != nil || n.Gen != nil {
 		return nil, EACCES
 	}
@@ -432,6 +440,7 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 
 // Unlink removes a non-directory child.
 func (n *Inode) Unlink(name string) error {
+	defer lockHost(n)()
 	c := n.Child(name)
 	if c == nil {
 		return ENOENT
@@ -459,6 +468,7 @@ func (n *Inode) Unlink(name string) error {
 
 // Rmdir removes an empty directory child.
 func (n *Inode) Rmdir(name string) error {
+	defer lockHost(n)()
 	c := n.Child(name)
 	if c == nil {
 		return ENOENT
@@ -486,6 +496,7 @@ func (n *Inode) Rmdir(name string) error {
 
 // Rename moves src/oldName to dst/newName.
 func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
+	defer lockHost(src, dst)()
 	c := src.Child(oldName)
 	if c == nil {
 		return ENOENT

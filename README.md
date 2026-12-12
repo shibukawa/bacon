@@ -87,6 +87,16 @@ host (clients of published ports, connections out) are reset, standard input rea
 `docker exec` sessions are not carried over, and bind mounts are shared with the source.
 Containers using the GPU, sound or video codec devices cannot be forked.
 
+### Terminals and file watching
+
+Containers have pseudo-terminals (`/dev/ptmx`, `/dev/pts`), so `tmux`, `script` and programs
+using `openpty` work.
+
+inotify works, also for changes that Windows programs make in a bind mount: `node --watch`,
+`tail -F` and the like notice a file saved in a Windows editor. A file or directory renamed on
+Windows is reported as deleted and created. Network drives that cannot report changes are read
+once, as a message at the start says.
+
 ### Building images
 
 `tct build` builds a Dockerfile, and with `tct serve` so do `docker build` (BuildKit and the
@@ -105,6 +115,17 @@ work. `docker builder prune` empties the cache. Each RUN step may use 4 GB of me
 
 Not supported: other platforms than the host's, `--push`, `--ssh`, `--cache-from`/`--cache-to`
 with external caches, attestations, git submodules, custom frontends, and prune filters.
+
+## Users and capabilities
+
+Processes get Docker's default capabilities, and user changes, set-user-ID programs (`su`,
+`sudo`), file capabilities, `chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`,
+`--privileged` (capabilities only) and `--security-opt no-new-privileges` work through the Docker
+API. Set-user-ID bits and file capabilities on bind mounts have no effect.
+
+Files follow their owner, group and mode, and so do directories on the way to them. Files and
+directories of a bind mount belong to root with mode 755 until the container changes that, so a
+process of another user can read but not write there.
 
 ## Layout
 

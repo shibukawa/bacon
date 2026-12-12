@@ -44,7 +44,8 @@ type Kernel struct {
 	exit    int
 
 	futex       futexTable
-	ptsInode    *vfs.Inode
+	ptys        ptyTable
+	watches     fileWatches
 	ipcs        *ipcState
 	running     sync.WaitGroup // thread goroutines (each owns a vCPU)
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page (amd64)
@@ -134,6 +135,11 @@ type Creds struct {
 	UID, EUID, SUID, FSUID uint32
 	GID, EGID, SGID, FSGID uint32
 	Groups                 []uint32
+
+	permitted, effective, inheritable, bounding, ambient CapSet
+
+	secure     uint32 // PR_SET_SECUREBITS
+	noNewPrivs bool
 }
 
 // FSContext is root/cwd/umask (shared with CLONE_FS).
@@ -185,7 +191,7 @@ type Process struct {
 	itimerNext    time.Time     // when it fires next
 	itimerIval    time.Duration // its interval
 	start         time.Time
-	ctty          *TTY
+	ctty          atomic.Pointer[TTY] // controlling terminal
 	cpuNs         atomic.Int64
 	Done          chan struct{} // closed when the process exits
 	shmAtt        map[uint64]*shmSeg
@@ -205,6 +211,11 @@ type Thread struct {
 	TID  int
 	P    *Process
 	vcpu *vm.VCPU
+
+	at dirEntry // where lookupAt or fileInode last found its result
+
+	// as, if set, replaces the credentials in checks of files (access(2)).
+	as *Creds
 
 	sigmask        atomic.Uint64
 	savedMask      uint64 // restored after sigsuspend/ppoll
@@ -313,10 +324,13 @@ type SpawnOptions struct {
 	Envp     []string
 	Cwd      string
 	UID, GID uint32
-	Stdin    *File
-	Stdout   *File
-	Stderr   *File
-	TTY      *TTY
+	Caps     CapSet // the bounding set
+	// NoNewPrivs makes set-user-ID and file capabilities ineffective.
+	NoNewPrivs bool
+	Stdin      *File
+	Stdout     *File
+	Stderr     *File
+	TTY        *TTY
 }
 
 // Spawn creates the init process.
@@ -330,6 +344,10 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 		FDs: NewFDTable(), Sig: newSigHand(), rlimits: map[int][2]uint64{}, start: time.Now(),
 	}
 	p.Creds = Creds{UID: o.UID, EUID: o.UID, SUID: o.UID, FSUID: o.UID, GID: o.GID, EGID: o.GID, SGID: o.GID, FSGID: o.GID}
+	p.Creds.bounding, p.Creds.noNewPrivs = o.Caps, o.NoNewPrivs
+	if o.UID == 0 {
+		p.Creds.permitted, p.Creds.effective = o.Caps, o.Caps
+	}
 	p.FS = &FSContext{Root: k.Root, Cwd: k.Root, Umask: 0o022}
 	if o.Cwd != "" {
 		w := vfs.Walker{Root: k.Root}
@@ -339,8 +357,8 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 	}
 	p.PID = k.allocID()
 	p.PGID, p.SID = p.PID, p.PID
-	p.ctty = o.TTY
 	if o.TTY != nil {
+		p.ctty.Store(o.TTY)
 		o.TTY.setSession(p.SID, p.PGID)
 	}
 	for i, f := range []*File{o.Stdin, o.Stdout, o.Stderr} {
@@ -365,7 +383,17 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 			k.init = nil
 		}
 		k.mu.Unlock()
+		if o.TTY != nil {
+			k.ptys.unlink(o.TTY)
+			k.ptys.free(o.TTY)
+		}
 		return nil, err
+	}
+	if o.TTY != nil {
+		o.TTY.mu.Lock()
+		o.TTY.owner = p
+		o.TTY.mu.Unlock()
+		go k.ptys.release(o.TTY)
 	}
 	t.regsSet = false
 	k.startThread(t)
@@ -643,6 +671,7 @@ func (p *Process) exitGroup(status int, signaled bool) {
 func (p *Process) exit() {
 	k := p.k
 	p.FDs.Release()
+	p.leaveTTY(true)
 	p.detachAllShm()
 	p.stopTimers()
 	if !p.mmShared {

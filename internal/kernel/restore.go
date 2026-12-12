@@ -196,7 +196,11 @@ func (l *restorer) kernel() {
 	l.post = append(l.post, func() { k.restoreClock(img.Clock) })
 	k.Net = l.net(img.Net)
 	k.Root = l.ino(img.Root)
-	k.ptsInode = l.ino(img.Pts)
+	k.ptys.dir, k.ptys.ttys = l.ino(img.Pts), make(map[int]*TTY, len(img.Ptys))
+	for i, t := range img.Ptys {
+		k.ptys.ttys[i] = l.tty(t)
+	}
+	k.watches.cookie = img.Cookie
 	for i := range img.Threads {
 		t := l.thread(i + 1)
 		k.threads[t.TID] = t
@@ -277,7 +281,7 @@ func (l *restorer) proc(id int) *Process {
 	}
 	r := &l.img.Procs[id-1]
 	p := &Process{
-		k: l.k, PID: r.PID, PGID: r.PGID, SID: r.SID, Creds: r.Creds,
+		k: l.k, PID: r.PID, PGID: r.PGID, SID: r.SID, Creds: r.Creds.creds(),
 		Exe: r.Exe, Argv: r.Argv, Envp: r.Envp, Comm: r.Comm,
 		exiting: r.Exiting, zombie: r.Zombie, reaped: r.Reaped, status: r.Status,
 		rlimits: r.Rlimits, start: r.Start, Done: make(chan struct{}), mmShared: r.MMShared,
@@ -302,7 +306,7 @@ func (l *restorer) proc(id int) *Process {
 		p.stoppedFlag.Store(true)
 	}
 	p.parent = l.proc(r.Parent)
-	p.ctty = l.tty(r.Ctty)
+	p.ctty.Store(l.tty(r.Ctty))
 	for _, t := range r.Threads {
 		nt := l.thread(t)
 		p.threads[nt.TID] = nt
@@ -502,6 +506,9 @@ func (l *restorer) file(id int) *File {
 	f.flags.Store(r.Flags)
 	l.files[id-1] = f
 	f.Inode = l.ino(r.Inode)
+	if r.Notify {
+		f.k, f.at = l.k, dirEntry{l.ino(r.AtDir), r.AtName}
+	}
 	f.Ops = l.ops(f, &r.Ops)
 	return f
 }
@@ -535,7 +542,7 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 	case okRandom:
 		return devRandom{}
 	case okInotify:
-		return inotifyFD{}
+		return l.inotify(r.Inotify)
 	case okPipe:
 		p := l.pipe(r.Pipe)
 		if r.Write {
@@ -593,7 +600,11 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 		l.post = append(l.post, o.poll)
 		return o
 	case okTTY:
-		return &ttyFile{tty: l.tty(r.TTY)}
+		t := l.tty(r.TTY)
+		t.slaves++
+		return &ttyFile{tty: t}
+	case okPtmx:
+		return &ptmxFile{tty: l.tty(r.TTY)}
 	case okInput:
 		o := &hostInput{buf: r.Data, eof: r.EOF}
 		if !o.eof {
@@ -628,6 +639,17 @@ func (l *restorer) pipe(id int) *pipe {
 	return p
 }
 
+func (l *restorer) inotify(r *ckInotify) *inotifyFile {
+	in := &inotifyFile{k: l.k, watches: map[int32]*inotifyWatch{}, lastWD: r.LastWD}
+	for _, e := range r.Queue {
+		in.queue = append(in.queue, inotifyEvent{e.WD, e.Mask, e.Cookie, e.Name})
+	}
+	for _, w := range r.Watches {
+		l.k.watches.insert(&inotifyWatch{in: in, wd: w.WD, ino: l.ino(w.Ino), mask: w.Mask})
+	}
+	return in
+}
+
 func (l *restorer) tty(id int) *TTY {
 	if id == 0 {
 		return nil
@@ -637,11 +659,18 @@ func (l *restorer) tty(id int) *TTY {
 	}
 	r := l.img.TTYs[id-1]
 	t := &TTY{
-		k: l.k, out: l.out(r.Output),
+		k: l.k, index: r.Index, pty: r.Pty, locked: r.Locked, slaveClosed: r.SlaveClosed, outBuf: r.OutBuf, out: l.out(r.Output),
 		tio:    termios{iflag: r.Iflag, oflag: r.Oflag, cflag: r.Cflag, lflag: r.Lflag, line: r.Line, cc: r.CC},
-		cooked: r.Cooked, line: r.LineBuf, eof: r.EOF, hup: r.Hup, rows: r.Rows, cols: r.Cols, sid: r.SID, fg: r.FG,
+		cooked: r.Cooked, line: r.LineBuf, eofs: r.EOFs, hup: r.Hup, rows: r.Rows, cols: r.Cols, sid: r.SID, fg: r.FG,
 	}
 	l.ttys[id-1] = t
+	t.ino = l.ino(r.Ino)
+	if t.pty {
+		return t // its other end is in the container
+	}
+	if t.owner = l.proc(r.Owner); t.owner != nil {
+		l.post = append(l.post, func() { go l.k.ptys.release(t) })
+	}
 	l.post = append(l.post, func() { go t.pump(doneReader{l.k.done}) })
 	return t
 }

@@ -465,6 +465,15 @@ func (t *Thread) sysRtSigtimedwait(set, info, ts uint64) uint64 {
 	}
 }
 
+// mayKill reports whether t may send sig to p.
+func (t *Thread) mayKill(p *Process, sig int) bool {
+	if p == t.P || sig == SIGCONT && p.SID == t.P.SID {
+		return true
+	}
+	c, o := t.P.creds(), p.creds()
+	return c.mayKill(&o)
+}
+
 func (t *Thread) sysKill(pid int, sig int) uint64 {
 	if sig < 0 || sig > NSIG {
 		return errno(EINVAL)
@@ -499,7 +508,13 @@ func (t *Thread) sysKill(pid int, sig int) uint64 {
 	if len(targets) == 0 {
 		return errno(ESRCH)
 	}
+	// A group counts as signalled when one of its members was.
+	denied := 0
 	for _, p := range targets {
+		if !t.mayKill(p, sig) {
+			denied++
+			continue
+		}
 		p.mu.Lock()
 		z := p.zombie
 		p.mu.Unlock()
@@ -516,6 +531,9 @@ func (t *Thread) sysKill(pid int, sig int) uint64 {
 			p.signal(si)
 		}
 	}
+	if denied == len(targets) && pid != -1 {
+		return errno(EPERM)
+	}
 	return 0
 }
 
@@ -526,6 +544,9 @@ func (t *Thread) sysTgkill(tgid, tid, sig int) uint64 {
 	target := t.P.k.Thread(tid)
 	if target == nil || (tgid > 0 && target.P.PID != tgid) {
 		return errno(ESRCH)
+	}
+	if !t.mayKill(target.P, sig) {
+		return errno(EPERM)
 	}
 	if sig != 0 {
 		target.signalThread(SigInfo{Signo: sig, Code: SI_TKILL, PID: int32(t.P.PID), UID: t.P.Creds.UID})

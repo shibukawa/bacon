@@ -266,12 +266,14 @@ const (
 
 // StackOptions are the process credentials and features advertised in auxv.
 type StackOptions struct {
-	UID, GID uint32
-	HWCap    uint64
-	HWCap2   uint64
-	ExecFn   string
-	VDSO     uint64
-	Platform string // AT_PLATFORM ("aarch64", "x86_64")
+	UID, EUID uint32
+	GID, EGID uint32
+	Secure    bool // AT_SECURE: libc ignores LD_PRELOAD and the like
+	HWCap     uint64
+	HWCap2    uint64
+	ExecFn    string
+	VDSO      uint64
+	Platform  string // AT_PLATFORM ("aarch64", "x86_64")
 }
 
 // BuildStack writes argv/envp/auxv below top and returns the initial SP.
@@ -310,6 +312,10 @@ func BuildStack(as AddressSpace, top uint64, img *Image, argv, envp []string, o 
 		return 0, err
 	}
 
+	secure := uint64(0)
+	if o.Secure {
+		secure = 1
+	}
 	auxv := []uint64{
 		AT_PHDR, img.Phdr,
 		AT_PHENT, img.Phent,
@@ -319,14 +325,14 @@ func BuildStack(as AddressSpace, top uint64, img *Image, argv, envp []string, o 
 		AT_FLAGS, 0,
 		AT_ENTRY, img.ProgEntry,
 		AT_UID, uint64(o.UID),
-		AT_EUID, uint64(o.UID),
+		AT_EUID, uint64(o.EUID),
 		AT_GID, uint64(o.GID),
-		AT_EGID, uint64(o.GID),
+		AT_EGID, uint64(o.EGID),
 		AT_PLATFORM, strBase + platOff,
 		AT_HWCAP, o.HWCap,
 		AT_HWCAP2, o.HWCap2,
 		AT_CLKTCK, 100,
-		AT_SECURE, 0,
+		AT_SECURE, secure,
 		AT_RANDOM, strBase + randOff,
 		AT_EXECFN, strBase + execOff,
 		AT_MINSIGSTKSZ, 5120,

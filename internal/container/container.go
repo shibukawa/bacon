@@ -50,6 +50,8 @@ type Spec struct {
 	Audio         kernel.AudioMode  // set by AddDevice
 	Video         bool              // set by AddDevice
 	NoNetwork     bool              // only loopback
+	Caps          *kernel.CapSet    // nil = kernel.DefaultCaps
+	NoNewPrivs    bool
 	// Prepare runs after the file systems are mounted and before the first
 	// process starts (image builds add their mounts here). It is not
 	// passed to a shim process (see package shim).
@@ -72,6 +74,8 @@ type Container struct {
 	Init   *kernel.Process
 	layers []*os.File
 	store  string // image store root (selects the shared page cache)
+
+	unwatch []func() // stop following changes of bind mounts by Windows programs
 }
 
 // layerID is the store-wide id of a layer for the shared page cache: the
@@ -180,6 +184,10 @@ func (c *Container) closeLayers() {
 }
 
 func (c *Container) shutdownVM() {
+	for _, stop := range c.unwatch {
+		stop()
+	}
+	c.unwatch = nil
 	if c.M != nil {
 		if c.K != nil {
 			c.K.CloseAudio()
@@ -320,7 +328,31 @@ func Restore(store *image.Store, id string, spec Spec) (_ *Container, err error)
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
 	r.Start()
+	for _, b := range spec.Binds {
+		c.rewatch(b)
+	}
 	return c, nil
+}
+
+// rewatch follows the bind mount b of a restored container again.
+func (c *Container) rewatch(b Bind) {
+	w := vfs.Walker{Root: c.Root}
+	n, err := w.Lookup(c.Root, b.Guest, true)
+	if err != nil || n.Host == "" {
+		return // unmounted or covered
+	}
+	if n.IsDir() {
+		c.watch(n, "")
+		return
+	}
+	parent, err := vfs.NewHostDir(filepath.Dir(n.Host))
+	if err != nil {
+		return
+	}
+	parent.FS = n.FS
+	name := filepath.Base(n.Host)
+	parent.SetChild(name, n)
+	c.watch(parent, name)
 }
 
 // sameWriter compares two writers, also ones of types that are not
@@ -353,7 +385,20 @@ func (c *Container) bind(b Bind) error {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
 	}
 	vfs.Mount(mp, src)
+	c.watch(src, "")
 	return nil
+}
+
+// watch makes the container see changes by Windows programs in the bind mount
+// src, or of only one file in it.
+func (c *Container) watch(src *vfs.Inode, only string) {
+	stop, err := vfs.WatchHost(src, only, c.K.HostChanged)
+	if err != nil {
+		// Not every network file system can do it.
+		c.K.Unsupported("following changes of " + src.Host)
+		return
+	}
+	c.unwatch = append(c.unwatch, stop)
 }
 
 func (c *Container) bindFile(b Bind) error {
@@ -372,6 +417,7 @@ func (c *Container) bindFile(b Bind) error {
 		return fmt.Errorf("bind %s: not found", b.Host)
 	}
 	dir.SetChild(name, n)
+	c.watch(parent, filepath.Base(b.Host))
 	return nil
 }
 
@@ -626,7 +672,11 @@ func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 	if !strings.Contains(exe, "/") {
 		exe = c.lookPath(exe, env)
 	}
-	o := kernel.SpawnOptions{Path: exe, Argv: argv, Envp: env, Cwd: wd, UID: uid, GID: gid}
+	o := kernel.SpawnOptions{Path: exe, Argv: argv, Envp: env, Cwd: wd, UID: uid, GID: gid,
+		Caps: kernel.DefaultCaps, NoNewPrivs: c.Spec.NoNewPrivs}
+	if c.Spec.Caps != nil {
+		o.Caps = *c.Spec.Caps
+	}
 	var tty *kernel.TTY
 	if e.TTY {
 		in := e.Stdin
@@ -634,7 +684,10 @@ func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 			in = blockingReader{}
 		}
 		tty = kernel.NewTTY(in, e.Stdout, e.Rows, e.Cols)
-		f := c.K.NewTTYFile(tty)
+		f, err := c.K.NewTTYFile(tty, uid)
+		if err != nil {
+			return nil, nil, err
+		}
 		o.Stdin, o.Stdout, o.Stderr = f, f.IncRef(), f.IncRef()
 		o.TTY = tty
 	} else {

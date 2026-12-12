@@ -27,6 +27,35 @@ func cross(n *Inode) *Inode {
 type Walker struct {
 	Root *Inode
 	Self int // pid of the caller, for /proc/self
+	// Caller is asked for the permissions of a lookup; nil skips the checks.
+	Caller Caller
+}
+
+// Caller is who looks up a path.
+type Caller interface {
+	// Search reports whether dir may be searched (its x bit). It is not
+	// asked about directories that everyone may search.
+	Search(dir *Inode) error
+}
+
+func (w Walker) search(dir *Inode) error {
+	if w.Caller == nil || dir.Mode&0o111 == 0o111 {
+		return nil
+	}
+	return w.Caller.Search(dir)
+}
+
+// FollowMagic returns what the magic link n stands for.
+func (w Walker) FollowMagic(n *Inode) (*Inode, error) {
+	if n.Guard != nil && w.Caller != nil {
+		if err := n.Guard(w.Caller); err != nil {
+			return nil, err
+		}
+	}
+	if m := n.Magic(); m != nil {
+		return m, nil
+	}
+	return nil, ENOENT
 }
 
 // Readlink returns a symlink's target as seen by the walker's caller.
@@ -66,6 +95,12 @@ func (w Walker) Lookup(cwd *Inode, path string, follow bool) (*Inode, error) {
 	return n, err
 }
 
+// LookupEntry is Lookup that also returns the directory entry the result was
+// found at. dir is nil if there is none, as for ".." and /proc/self/fd/N.
+func (w Walker) LookupEntry(cwd *Inode, path string, follow bool) (n, dir *Inode, name string, err error) {
+	return w.walk(cwd, path, follow, 0)
+}
+
 // LookupParent resolves all but the last component and returns the parent
 // directory, the final name, and the existing child (nil if absent).
 func (w Walker) LookupParent(cwd *Inode, path string) (dir *Inode, name string, child *Inode, err error) {
@@ -92,6 +127,9 @@ func (w Walker) LookupParent(cwd *Inode, path string) (dir *Inode, name string, 
 	}
 	if !dir.IsDir() {
 		return nil, "", nil, ENOTDIR
+	}
+	if err := w.search(dir); err != nil {
+		return nil, "", nil, err
 	}
 	switch name {
 	case ".":
@@ -128,20 +166,30 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 	if path[0] == '/' {
 		cur = cross(w.Root)
 	}
+	var dir *Inode // cur is the entry name in it
+	var name string
 	parts := strings.Split(path, "/")
 	trailingSlash := strings.HasSuffix(path, "/")
 	for i, p := range parts {
 		if p == "" || p == "." {
-			if p == "." && !cur.IsDir() {
-				return nil, nil, "", ENOTDIR
+			if p == "." {
+				if !cur.IsDir() {
+					return nil, nil, "", ENOTDIR
+				}
+				if err := w.search(cur); err != nil {
+					return nil, nil, "", err
+				}
 			}
 			continue
 		}
 		if !cur.IsDir() {
 			return nil, nil, "", ENOTDIR
 		}
+		if err := w.search(cur); err != nil {
+			return nil, nil, "", err
+		}
 		if p == ".." {
-			cur = w.parent(cur)
+			cur, dir = w.parent(cur), nil
 			continue
 		}
 		if len(p) > 255 {
@@ -152,6 +200,7 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 			return nil, nil, "", ENOENT
 		}
 		next = cross(next)
+		at, atName := cur, p
 		last := true
 		for _, q := range parts[i+1:] {
 			if q != "" {
@@ -164,24 +213,25 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 				return nil, nil, "", ELOOP
 			}
 			if next.Magic != nil {
-				if m := next.Magic(); m != nil {
-					cur = m
-					continue
+				m, err := w.FollowMagic(next)
+				if err != nil {
+					return nil, nil, "", err
 				}
-				return nil, nil, "", ENOENT
+				cur, dir = m, nil
+				continue
 			}
-			t, _, _, err := w.walk(cur, w.Readlink(next), true, depth+1)
+			t, d, dn, err := w.walk(cur, w.Readlink(next), true, depth+1)
 			if err != nil {
 				return nil, nil, "", err
 			}
-			next = t
+			next, at, atName = t, d, dn
 		}
-		cur = next
+		cur, dir, name = next, at, atName
 	}
 	if trailingSlash && !cur.IsDir() {
 		return nil, nil, "", ENOTDIR
 	}
-	return cur, nil, "", nil
+	return cur, dir, name, nil
 }
 
 // Path returns the absolute path of a directory relative to the walker root.
