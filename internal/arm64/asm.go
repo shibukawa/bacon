@@ -44,17 +44,59 @@ const (
 	VecLowerA64SErr = 11
 )
 
-// VectorTable returns a 2KB EL1 vector table in which every entry executes
-// "hvc #index; eret". The host handles the exception during the hvc exit
-// and edits ELR_EL1/SPSR_EL1/X regs before the guest erets back to EL0.
+// Per-vCPU scratch page offsets (addressed via TPIDR_EL1). The lower-EL
+// synchronous vector stub fills these before the hvc so the host can read the
+// trap cause from guest memory instead of a WHvGetVirtualProcessorRegisters
+// round-trip.
+const (
+	ScratchESR  = 0
+	ScratchELR  = 8
+	ScratchSPSR = 16
+	ScratchFAR  = 32
+)
+
+// fastSyncStub stashes ESR/ELR/SPSR/FAR into the scratch page (TPIDR_EL1)
+// without disturbing the guest's X registers, then does hvc. The host sets
+// the EL0 return state via SetRegs as before, so the post-hvc path is unused.
+//
+//	stp x0, x1, [sp, #-16]!    ; save two temps on the per-vCPU EL1 stack
+//	mrs x0, tpidr_el1          ; x0 = scratch base
+//	mrs x1, esr_el1 ; str x1, [x0, #0]
+//	mrs x1, elr_el1 ; str x1, [x0, #8]
+//	mrs x1, spsr_el1; str x1, [x0, #16]
+//	mrs x1, far_el1 ; str x1, [x0, #32]
+//	ldp x0, x1, [sp], #16      ; restore temps so the exit context has the args
+//	hvc #8
+var fastSyncStub = []uint32{
+	0xA9BF07E0, // stp x0, x1, [sp, #-16]!
+	0xD538D080, // mrs x0, tpidr_el1
+	0xD5385201, // mrs x1, esr_el1
+	0xF9000001, // str x1, [x0, #0]
+	0xD5384021, // mrs x1, elr_el1
+	0xF9000401, // str x1, [x0, #8]
+	0xD5384001, // mrs x1, spsr_el1
+	0xF9000801, // str x1, [x0, #16]
+	0xD5386001, // mrs x1, far_el1
+	0xF9001001, // str x1, [x0, #32]
+	0xA8C107E0, // ldp x0, x1, [sp], #16
+	HVC(VecLowerA64Sync),
+}
+
+// VectorTable returns a 2KB EL1 vector table. The lower-EL synchronous entry
+// (syscalls and faults from EL0) uses fastSyncStub; every other entry executes
+// "hvc #index; eret".
 func VectorTable() []byte {
 	b := make([]byte, VectorEntries*VectorStride)
 	for i := 0; i < VectorEntries; i++ {
 		off := i * VectorStride
-		put32(b[off:], HVC(uint16(i)))
-		put32(b[off+4:], ERET)
-		for j := 8; j < VectorStride; j += 4 {
-			put32(b[off+j:], BRK0)
+		if i == VecLowerA64Sync {
+			copy(b[off:], Words(fastSyncStub...))
+		} else {
+			put32(b[off:], HVC(uint16(i)))
+			put32(b[off+4:], ERET)
+			for j := 8; j < VectorStride; j += 4 {
+				put32(b[off+j:], BRK0)
+			}
 		}
 	}
 	return b
