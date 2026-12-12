@@ -79,9 +79,9 @@ type NetConfig struct {
 	Gateway   netip.Addr        // host.docker.internal
 	Publish   map[uint16]string // container TCP port -> host listen address
 	mu        sync.Mutex
-	listeners map[uint16]*socket // TCP listeners by port (all local addresses)
-	udp       map[uint16]*socket // bound UDP sockets
-	unixAbs   map[string]*socket // abstract unix namespace
+	listeners map[uint16][]*socket // TCP listeners by port
+	udp       map[uint16]*socket   // bound UDP sockets
+	unixAbs   map[string]*socket   // abstract unix namespace
 	nextPort  uint16
 }
 
@@ -90,7 +90,7 @@ func NewNetConfig() *NetConfig {
 		IP:        netip.MustParseAddr("10.89.0.2"),
 		Gateway:   netip.MustParseAddr("10.89.255.254"),
 		Publish:   map[uint16]string{},
-		listeners: map[uint16]*socket{},
+		listeners: map[uint16][]*socket{},
 		udp:       map[uint16]*socket{},
 		unixAbs:   map[string]*socket{},
 		nextPort:  32768,
@@ -104,7 +104,7 @@ func (n *NetConfig) ephemeral() uint16 {
 		if n.nextPort >= 60999 {
 			n.nextPort = 32768
 		}
-		if n.listeners[p] == nil && n.udp[p] == nil {
+		if len(n.listeners[p]) == 0 && n.udp[p] == nil {
 			return p
 		}
 	}
@@ -379,9 +379,7 @@ func (s *socket) Release() {
 	n := s.k.net()
 	n.mu.Lock()
 	if st == ssListening && s.family != AF_UNIX {
-		if n.listeners[s.local.ap.Port()] == s {
-			delete(n.listeners, s.local.ap.Port())
-		}
+		n.removeListener(s)
 	}
 	if s.family != AF_UNIX && !s.stream() {
 		if n.udp[s.local.ap.Port()] == s {
@@ -701,7 +699,7 @@ func (t *Thread) sysBind(fd int, addr, alen uint64) uint64 {
 		n.mu.Lock()
 		if port == 0 {
 			port = n.ephemeral()
-		} else if s.stream() && n.listeners[port] != nil || !s.stream() && n.udp[port] != nil {
+		} else if s.stream() && n.conflicts(s, sa.ap.Addr(), port) || !s.stream() && n.udp[port] != nil {
 			n.mu.Unlock()
 			return errno(EADDRINUSE)
 		}
@@ -742,11 +740,11 @@ func (t *Thread) sysListen(fd, backlog int) uint64 {
 		}
 		port := s.local.ap.Port()
 		n.mu.Lock()
-		if o := n.listeners[port]; o != nil && o != s {
+		if n.conflicts(s, s.local.ap.Addr(), port) {
 			n.mu.Unlock()
 			return errno(EADDRINUSE)
 		}
-		n.listeners[port] = s
+		n.listeners[port] = append(n.listeners[port], s)
 		hostAddr, published := n.Publish[port]
 		n.mu.Unlock()
 		if published {
@@ -960,9 +958,7 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	s.mu.Unlock()
 	dst := sa.ap
 	if n.isLocal(dst.Addr()) {
-		n.mu.Lock()
-		l := n.listeners[dst.Port()]
-		n.mu.Unlock()
+		l := n.findListener(dst)
 		if l == nil {
 			return errno(ECONNREFUSED)
 		}
@@ -1855,4 +1851,76 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysGetsockopt(i(a0), i(a1), i(a2), a3, a4), true
 	}
 	return 0, false
+}
+
+func (s *socket) v6only() bool {
+	if s.family != AF_INET6 {
+		return false
+	}
+	b, ok := s.opts[[2]int{IPPROTO_IPV6, 26}]
+	return ok && len(b) >= 4 && binary.LittleEndian.Uint32(b) != 0
+}
+
+// conflicts reports whether s may not listen on addr:port. Called with n.mu held.
+func (n *NetConfig) conflicts(s *socket, addr netip.Addr, port uint16) bool {
+	for _, o := range n.listeners[port] {
+		if o == s {
+			continue
+		}
+		oa := o.local.ap.Addr()
+		sameFamily := o.family == s.family
+		if !sameFamily {
+			// Dual-stack v6 sockets also own the v4 port.
+			v6 := o
+			if s.family == AF_INET6 {
+				v6 = s
+			}
+			if v6.v6only() {
+				continue
+			}
+		}
+		if oa.IsUnspecified() || addr.IsUnspecified() || oa.Unmap() == addr.Unmap() {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *NetConfig) removeListener(s *socket) {
+	port := s.local.ap.Port()
+	ls := n.listeners[port]
+	for i, o := range ls {
+		if o == s {
+			ls = append(ls[:i:i], ls[i+1:]...)
+			break
+		}
+	}
+	if len(ls) == 0 {
+		delete(n.listeners, port)
+	} else {
+		n.listeners[port] = ls
+	}
+}
+
+// findListener picks the listener that accepts a connection to dst.
+func (n *NetConfig) findListener(dst netip.AddrPort) *socket {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	want := dst.Addr().Unmap()
+	var fallback *socket
+	for _, l := range n.listeners[dst.Port()] {
+		la := l.local.ap.Addr()
+		if !la.IsUnspecified() && la.Unmap() != want && !(la.IsLoopback() && want.IsLoopback()) {
+			continue
+		}
+		if want.Is4() == (l.family == AF_INET) {
+			return l
+		}
+		if l.family == AF_INET6 && !l.v6only() {
+			fallback = l
+		} else if fallback == nil {
+			fallback = l
+		}
+	}
+	return fallback
 }

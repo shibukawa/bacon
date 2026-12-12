@@ -332,6 +332,9 @@ func (t *Thread) openAt(dirfd int, p string, flags int, mode uint32) (*File, err
 }
 
 func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
+	if n.FileRef != nil {
+		return nil // magic link to an already open file (/proc/self/fd/N)
+	}
 	var want uint32
 	switch flags & O_ACCMODE {
 	case O_RDONLY:

@@ -43,6 +43,7 @@ type Kernel struct {
 
 	futex       futexTable
 	ptsInode    *vfs.Inode
+	ipcs        *ipcState
 	running     sync.WaitGroup // thread goroutines (each owns a vCPU)
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page
 	unsupported sync.Map
@@ -178,7 +179,8 @@ type Process struct {
 	ctty          *TTY
 	cpuNs         atomic.Int64
 	Done          chan struct{} // closed when the process exits
-	mmShared      bool          // vfork child borrowing the parent's address space
+	shmAtt        map[uint64]*shmSeg
+	mmShared      bool // vfork child borrowing the parent's address space
 	exitSignal    int
 }
 
@@ -608,6 +610,7 @@ func (p *Process) exitGroup(status int, signaled bool) {
 func (p *Process) exit() {
 	k := p.k
 	p.FDs.Release()
+	p.detachAllShm()
 	if !p.mmShared {
 		p.MM.Release()
 		k.freeASID(p.MM.ASID)

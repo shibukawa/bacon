@@ -119,7 +119,7 @@ func (k *Kernel) procSys() *vfs.Inode {
 			}),
 			"vm": dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{
-					"overcommit_memory": val("0"),
+					"overcommit_memory": val("1"),
 					"max_map_count":     val("65530"),
 				}
 			}),
@@ -182,7 +182,11 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"environ": genFileNode(func() []byte { return nulJoin(p.Envp) }),
 			"comm":    genText(func() string { return p.Comm + "\n" }),
 			"maps":    genText(p.mapsText),
-			"mounts":  genText(k.mountsText),
+			"smaps":   genText(p.smapsText),
+			"smaps_rollup": genText(func() string {
+				return "00000000-ffffffff ---p 00000000 00:00 0 [rollup]\nRss: 0 kB\nPss: 0 kB\nShared_Dirty: 0 kB\nPrivate_Dirty: 0 kB\n"
+			}),
+			"mounts": genText(k.mountsText),
 			"mountinfo": genText(func() string {
 				return "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n3 1 0:3 / /dev rw - tmpfs tmpfs rw\n"
 			}),
@@ -452,4 +456,19 @@ func (k *Kernel) sharedObjectFor(f *File) *mm.SharedObject {
 	o := mm.NewSharedObject(k.M.Mem, inodeReader{f.Inode.Data})
 	k.sharedObjs[f.Inode] = o
 	return o
+}
+
+func (p *Process) smapsText() string {
+	var sb strings.Builder
+	for _, line := range strings.Split(strings.TrimRight(p.mapsText(), NL), NL) {
+		var start, end uint64
+		fmt.Sscanf(line, "%x-%x", &start, &end)
+		kb := (end - start) / 1024
+		rss, shared := p.MM.PageStats(start, end)
+		priv := rss - shared
+		sb.WriteString(line + NL)
+		fmt.Fprintf(&sb, "Size:           %8d kB\nKernelPageSize:        4 kB\nMMUPageSize:           4 kB\nRss:            %8d kB\nPss:            %8d kB\nShared_Clean:          0 kB\nShared_Dirty:   %8d kB\nPrivate_Clean:         0 kB\nPrivate_Dirty:  %8d kB\nReferenced:     %8d kB\nAnonymous:      %8d kB\nAnonHugePages:         0 kB\nSwap:                  0 kB\nLocked:                0 kB\nVmFlags: rd wr mr mw me ac\n",
+			kb, rss*4, priv*4+shared*2, shared*4, priv*4, rss*4, rss*4)
+	}
+	return sb.String()
 }

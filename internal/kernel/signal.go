@@ -143,11 +143,7 @@ func (p *Process) signal(si SigInfo) {
 		p.exitGroup(SIGKILL, true)
 		return
 	}
-	if act.Handler == sigIgn || (act.Handler == sigDfl && defaultIgnored(si.Signo)) {
-		return
-	}
-	p.sharedPending.push(si)
-	// Wake a thread that doesn't block it.
+	// Find a thread that doesn't block it.
 	p.mu.Lock()
 	var target *Thread
 	for _, t := range p.threads {
@@ -161,6 +157,13 @@ func (p *Process) signal(si SigInfo) {
 		all = append(all, t)
 	}
 	p.mu.Unlock()
+	// Ignored signals are discarded only if not blocked: a blocked one stays
+	// pending (sigwait/signalfd consumers rely on that).
+	ignored := act.Handler == sigIgn || (act.Handler == sigDfl && defaultIgnored(si.Signo))
+	if ignored && (target != nil || len(all) == 0) {
+		return
+	}
+	p.sharedPending.push(si)
 	if target != nil {
 		target.interrupt()
 		return
@@ -184,7 +187,8 @@ func (t *Thread) signalThread(si SigInfo) {
 	p.Sig.mu.Lock()
 	act := p.Sig.act[si.Signo-1]
 	p.Sig.mu.Unlock()
-	if act.Handler == sigIgn || (act.Handler == sigDfl && defaultIgnored(si.Signo)) {
+	ignored := act.Handler == sigIgn || (act.Handler == sigDfl && defaultIgnored(si.Signo))
+	if ignored && t.sigmask.Load()&sigBit(si.Signo) == 0 {
 		return
 	}
 	t.pending.push(si)

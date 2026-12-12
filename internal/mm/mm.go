@@ -761,3 +761,16 @@ func (as *AddressSpace) Mremap(old, oldSize, newSize, newAddr uint64, flags int)
 	as.TLBGen.Add(1)
 	return newAddr, nil
 }
+
+// PageStats returns resident and shared (refcount > 1) page counts in a range.
+func (as *AddressSpace) PageStats(start, end uint64) (rss, shared int) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.tables.Range(start, end, func(va, d uint64) {
+		rss++
+		if as.phys.RefCount(arm64.OA(d)) > 1 {
+			shared++
+		}
+	})
+	return
+}

@@ -200,6 +200,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		p.k.freeASID(old.ASID)
 	}
 	p.FDs.Exec()
+	if !sharedOld {
+		p.detachAllShm()
+	}
 	p.Sig.mu.Lock()
 	for i := range p.Sig.act {
 		if p.Sig.act[i].Handler != sigIgn {
@@ -426,6 +429,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 				return errno(ENOMEM)
 			}
 			np.MM = child
+			p.forkShm(np)
 		}
 		if a.flags&CLONE_FILES != 0 {
 			p.FDs.refs.Add(1)
