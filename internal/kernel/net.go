@@ -695,6 +695,7 @@ func (t *Thread) sysBind(fd int, addr, alen uint64) uint64 {
 			}
 			ino.Socket = s
 			s.bound = ino
+			t.P.k.entryEvent(dir, name, ino, IN_CREATE)
 		}
 		s.local = sa
 	case AF_INET, AF_INET6:
@@ -1806,6 +1807,7 @@ func (t *Thread) sysGetsockopt(fd, level, name int, val, lenp uint64) uint64 {
 		binary.LittleEndian.PutUint32(out[0:], s.peerCred[0])
 		binary.LittleEndian.PutUint32(out[4:], s.peerCred[1])
 		binary.LittleEndian.PutUint32(out[8:], s.peerCred[2])
+	case level == 0 && name == 4: // IP_OPTIONS: none; sshd refuses connections with options
 	default:
 		if v, ok := s.opts[[2]int{level, name}]; ok {
 			out = v

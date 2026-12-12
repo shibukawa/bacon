@@ -32,15 +32,21 @@ type HostData struct {
 	mapped atomic.Bool // a mapping may read the file without a user
 	used   atomic.Bool // used since the idle timer last looked
 	dirty  atomic.Bool // written since the last Sync
+
+	touched atomic.Int64 // time after the last change by a guest (Unix ns)
 }
 
 // newHostData wraps a file that was just created.
 func newHostData(f *os.File, path string) *HostData {
 	h := &HostData{f: f, Path: path, writable: true}
 	h.dirty.Store(true) // the new directory entry
+	h.touch()
 	h.closeWhenIdle()
 	return h
 }
+
+// touch notes that a guest changed the file until now.
+func (h *HostData) touch() { h.touched.Store(time.Now().UnixNano()) }
 
 // Open registers a guest file using h. Release must be called for it.
 func (h *HostData) Open(write bool) error {
@@ -178,6 +184,7 @@ func (h *HostData) WriteAt(p []byte, off int64) (int, error) {
 	}
 	defer h.mu.RUnlock()
 	h.dirty.Store(true)
+	defer h.touch()
 	return f.WriteAt(p, off)
 }
 
@@ -188,6 +195,7 @@ func (h *HostData) Truncate(size int64) error {
 	}
 	defer h.mu.RUnlock()
 	h.dirty.Store(true)
+	defer h.touch()
 	if err := f.Truncate(size); err != nil {
 		return EIO
 	}
@@ -264,6 +272,7 @@ func (n *Inode) detach() func() {
 // LinkHost makes a hard link to the host file c as name in n. The new name
 // gets its own inode, because each one tracks a single host path.
 func (n *Inode) LinkHost(name string, c *Inode) error {
+	defer lockHost(n)()
 	p := filepath.Join(n.Host, name)
 	if err := os.Link(c.Host, p); err != nil {
 		return hostErr(err)

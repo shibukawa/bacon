@@ -37,6 +37,8 @@ type InodeImage struct {
 	Parent, Mounted     int
 	Data, FS            int
 	Children            map[string]int
+	HostMtime           time.Time // state of the host file last seen
+	HostSize            int64
 	// Ext > 0: the loader's Ext supplies the inode (kernel-generated).
 	Ext int
 }
@@ -58,6 +60,7 @@ type DataImage struct {
 	Size     int64
 	Private  bool // in the writable layer: copied, owned by the copy
 	Unlinked bool
+	Touched  int64 // see HostData.touched
 }
 
 // FSImage is a saved file system.
@@ -144,6 +147,7 @@ func (s *Saver) Inode(n *Inode) (int, error) {
 		Ino: n.Ino, Mode: n.Mode, UID: n.UID, GID: n.GID, Rdev: n.Rdev, Nlink: n.Nlink,
 		Atime: n.Atime, Mtime: n.Mtime, Ctime: n.Ctime,
 		Loaded: n.loaded, Target: n.Target, Host: n.Host, SelfLink: n.SelfLink,
+		HostMtime: n.host.mtime, HostSize: n.host.size,
 	}
 	if n.Xattr != nil {
 		r.Xattr = make(map[string][]byte, len(n.Xattr))
@@ -246,7 +250,7 @@ func (s *Saver) Data(d Data) (int, error) {
 // mounts) are shared with the host, so the copy refers to the same path.
 func (s *Saver) hostData(h *HostData) (DataImage, error) {
 	h.mu.RLock()
-	r := DataImage{Kind: DataHost, Path: h.Path, Size: h.size, Private: h.private, Unlinked: h.unlinked}
+	r := DataImage{Kind: DataHost, Path: h.Path, Size: h.size, Private: h.private, Unlinked: h.unlinked, Touched: h.touched.Load()}
 	h.mu.RUnlock()
 	if !h.private {
 		if !r.Unlinked {
@@ -347,6 +351,7 @@ func (l *Loader) Inode(id int) (*Inode, error) {
 		Ino: r.Ino, Mode: r.Mode, UID: r.UID, GID: r.GID, Rdev: r.Rdev, Nlink: r.Nlink,
 		Atime: r.Atime, Mtime: r.Mtime, Ctime: r.Ctime,
 		loaded: r.Loaded, Target: r.Target, Host: r.Host, Xattr: r.Xattr, SelfLink: r.SelfLink,
+		host: hostState{r.HostMtime, r.HostSize},
 	}
 	l.inodes[id-1] = n
 	n.FS = l.FS(r.FS)
@@ -397,6 +402,7 @@ func (l *Loader) Data(id int) (Data, error) {
 		d = &BlobData{R: f, Off: r.Off, N: r.N, Layer: r.LayerID}
 	case DataHost:
 		h := &HostData{Path: r.Path, size: r.Size, unlinked: r.Unlinked}
+		h.touched.Store(r.Touched)
 		if r.Private {
 			f, err := openHost(r.Path, os.O_RDWR)
 			if err != nil {

@@ -47,6 +47,7 @@ func (t *Thread) startDir(dirfd int, p string) (*vfs.Inode, error) {
 }
 
 func (t *Thread) lookupAt(dirfd int, p string, follow bool, flags int) (*vfs.Inode, error) {
+	t.at = dirEntry{}
 	if p == "" {
 		if flags&AT_EMPTY_PATH == 0 {
 			return nil, ENOENT
@@ -63,13 +64,16 @@ func (t *Thread) lookupAt(dirfd int, p string, follow bool, flags int) (*vfs.Ino
 			// Anonymous file: synthesize an inode for stat.
 			return nil, EBADF
 		}
+		t.at = f.at
 		return f.Inode, nil
 	}
 	start, err := t.startDir(dirfd, p)
 	if err != nil {
 		return nil, err
 	}
-	return t.walker().Lookup(start, p, follow)
+	n, dir, name, err := t.walker().LookupEntry(start, p, follow)
+	t.at = dirEntry{dir, name}
+	return n, err
 }
 
 func (t *Thread) parentAt(dirfd int, p string) (*vfs.Inode, string, *vfs.Inode, error) {
@@ -188,15 +192,35 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 			return nil, err
 		}
 		return devFile{ops, n}, nil
+	case major == 5 && minor == 2:
+		ops, err := t.openPtmx()
+		if err != nil {
+			return nil, err
+		}
+		return devFile{ops, n}, nil
 	case major == sndMajor && t.P.k.snd != nil:
 		ops, err := t.P.k.snd.openDevice(minor)
 		if err != nil {
 			return nil, err
 		}
 		return devFile{ops, n}, nil
-	case major == 5 && (minor == 0 || minor == 1), major == 136:
-		if tty := t.P.ctty; tty != nil {
-			return devFile{&ttyFile{tty: tty}, n}, nil
+	case major == ptsDev:
+		tty := t.P.k.ptys.get(int(minor))
+		if tty == nil {
+			return nil, EIO
+		}
+		ops, err := t.openTTY(tty, flags)
+		if err != nil {
+			return nil, err
+		}
+		return devFile{ops, n}, nil
+	case major == 5 && (minor == 0 || minor == 1):
+		if tty := t.P.ctty.Load(); tty != nil {
+			ops, err := t.openTTY(tty, flags|O_NOCTTY)
+			if err != nil {
+				return nil, err
+			}
+			return devFile{ops, n}, nil
 		}
 		if major == 5 && minor == 1 {
 			return devFile{devNull{}, n}, nil
@@ -218,39 +242,11 @@ func (p *pathFile) Stat(*File) (Stat, error)                  { return inodeStat
 
 func (t *Thread) creds() (uint32, uint32) { return t.P.Creds.FSUID, t.P.Creds.FSGID }
 
-// access checks permission bits (root bypasses except exec).
-func (t *Thread) access(n *vfs.Inode, want uint32) error {
-	uid, gid := t.creds()
-	if uid == 0 {
-		if want&1 != 0 && !n.IsDir() && n.Mode&0o111 == 0 {
-			return EACCES
-		}
-		return nil
-	}
-	mode := n.Mode
-	var bits uint32
-	switch {
-	case n.UID == uid:
-		bits = mode >> 6 & 7
-	case n.GID == gid || t.inGroup(n.GID):
-		bits = mode >> 3 & 7
-	default:
-		bits = mode & 7
-	}
-	if bits&want != want {
-		return EACCES
-	}
-	return nil
-}
+// access checks the permission bits of n.
+func (t *Thread) access(n *vfs.Inode, want uint32) error { return t.P.Creds.access(n, want) }
 
-func (t *Thread) inGroup(g uint32) bool {
-	for _, x := range t.P.Creds.Groups {
-		if x == g {
-			return true
-		}
-	}
-	return false
-}
+// capable reports whether the process has the capability c.
+func (t *Thread) capable(c int) bool { return t.P.Creds.effective.has(c) }
 
 func (t *Thread) sysOpenat(dirfd int, pathname uint64, flags int, mode uint32) uint64 {
 	p, err := t.str(pathname)
@@ -268,39 +264,60 @@ func (t *Thread) sysOpenat(dirfd int, pathname uint64, flags int, mode uint32) u
 	return uint64(fd)
 }
 
+// openAt opens or creates a file.
 func (t *Thread) openAt(dirfd int, p string, flags int, mode uint32) (*File, error) {
+	f, created, err := t.openPath(dirfd, p, flags, mode)
+	if err != nil || flags&O_PATH != 0 || f.Inode == nil || f.k != nil {
+		return f, err
+	}
+	f.k, f.at = t.P.k, t.at
+	if created {
+		f.k.entryEvent(f.at.dir, f.at.name, f.Inode, IN_CREATE)
+	} else if flags&O_TRUNC != 0 && f.Writable() && f.Inode.IsReg() {
+		f.k.fileEvent(f.Inode, f.at, IN_MODIFY)
+	}
+	f.k.fileEvent(f.Inode, f.at, IN_OPEN)
+	return f, nil
+}
+
+// openPath does the work of openAt. It leaves the entry of the file in t.at.
+func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File, created bool, err error) {
+	t.at = dirEntry{}
 	if p == "" {
-		return nil, ENOENT
+		return nil, false, ENOENT
 	}
 	abs := t.absPath(dirfd, p)
 	if flags&O_TMPFILE == O_TMPFILE {
 		dir, err := t.lookupAt(dirfd, p, true, 0)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		uid, gid := t.creds()
 		n := vfs.NewInode(dir.FS, S_IFREG|mode&0o7777&^t.P.FS.Umask)
 		n.UID, n.GID = uid, gid
 		n.Data = &vfs.MemData{}
 		n.Nlink = 0
-		return NewFile(&regFile{ino: n}, n, flags, abs+"/#tmpfile"), nil
+		t.at = dirEntry{}
+		return NewFile(&regFile{ino: n}, n, flags, abs+"/#tmpfile"), false, nil
 	}
 	if flags&O_CREAT != 0 {
 		dir, name, child, err := t.parentAt(dirfd, p)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		t.at = dirEntry{dir, name}
 		if child != nil && child.IsSymlink() && flags&O_EXCL == 0 && flags&O_NOFOLLOW == 0 {
 			// Follow the link for creation. The text of a magic link
 			// (/proc/self/fd/N, e.g. "pipe:[stdout]") is not a path.
 			var target *vfs.Inode
 			var err error
 			if child.Magic != nil {
+				t.at = dirEntry{}
 				if target = child.Magic(); target == nil {
-					return nil, ENOENT
+					return nil, false, ENOENT
 				}
 			} else {
-				target, err = t.walker().Lookup(dir, child.Link(), true)
+				target, t.at.dir, t.at.name, err = t.walker().LookupEntry(dir, child.Link(), true)
 			}
 			if err == nil {
 				child = target
@@ -309,58 +326,64 @@ func (t *Thread) openAt(dirfd int, p string, flags int, mode uint32) (*File, err
 				if !strings.HasPrefix(tp, "/") {
 					tp = path.Join(t.walker().Path(dir), tp)
 				}
-				return t.openAt(AT_FDCWD, tp, flags, mode)
+				return t.openPath(AT_FDCWD, tp, flags, mode)
 			} else {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		if child != nil {
 			if flags&O_EXCL != 0 {
-				return nil, EEXIST
+				return nil, false, EEXIST
 			}
 			if child.IsDir() {
-				return nil, EISDIR
+				return nil, false, EISDIR
 			}
 			if err := t.checkOpenPerm(child, flags); err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			return t.openInode(child, flags, abs)
+			f, err = t.openInode(child, flags, abs)
+			return f, false, err
 		}
 		if strings.HasSuffix(p, "/") {
-			return nil, EISDIR
+			return nil, false, EISDIR
 		}
 		if err := t.access(dir, 2|1); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		uid, gid := t.creds()
 		if dir.Mode&0o2000 != 0 {
 			gid = dir.GID
 		}
+		if mode&(S_ISGID|0o010) == S_ISGID|0o010 && !t.P.Creds.inGroup(gid) && !t.capable(capFSetID) {
+			mode &^= S_ISGID
+		}
 		n, err := dir.Create(name, S_IFREG|mode&0o7777&^t.P.FS.Umask, uid, gid)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return t.openInode(n, flags&^O_TRUNC, abs)
+		f, err = t.openInode(n, flags&^O_TRUNC, abs)
+		return f, true, err
 	}
 	n, err := t.lookupAt(dirfd, p, flags&O_NOFOLLOW == 0, 0)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if n.IsSymlink() {
 		if flags&O_PATH != 0 {
-			return NewFile(&pathFile{ino: n}, n, flags, abs), nil
+			return NewFile(&pathFile{ino: n}, n, flags, abs), false, nil
 		}
-		return nil, ELOOP
+		return nil, false, ELOOP
 	}
 	if flags&O_DIRECTORY != 0 && !n.IsDir() {
-		return nil, ENOTDIR
+		return nil, false, ENOTDIR
 	}
 	if flags&O_PATH == 0 {
 		if err := t.checkOpenPerm(n, flags); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return t.openInode(n, flags, abs)
+	f, err = t.openInode(n, flags, abs)
+	return f, false, err
 }
 
 func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
@@ -381,10 +404,6 @@ func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
 	}
 	if n.IsDir() {
 		want &= 4
-	}
-	uid, _ := t.creds()
-	if uid == 0 {
-		return nil
 	}
 	return t.access(n, want)
 }
@@ -856,6 +875,9 @@ func (t *Thread) sysChroot(pathname uint64) uint64 {
 	if !n.IsDir() {
 		return errno(ENOTDIR)
 	}
+	if !t.capable(capSysChroot) {
+		return errno(EPERM)
+	}
 	t.P.FS.mu.Lock()
 	t.P.FS.Root = n
 	t.P.FS.mu.Unlock()
@@ -883,8 +905,12 @@ func (t *Thread) sysMkdirat(dirfd int, pathname uint64, mode uint32) uint64 {
 		gid = dir.GID
 		m |= 0o2000
 	}
-	_, err = dir.Create(name, S_IFDIR|m, uid, gid)
-	return errno(err)
+	n, err := dir.Create(name, S_IFDIR|m, uid, gid)
+	if err != nil {
+		return errno(err)
+	}
+	t.P.k.entryEvent(dir, name, n, IN_CREATE)
+	return 0
 }
 
 func (t *Thread) sysMknodat(dirfd int, pathname uint64, mode uint32, dev uint64) uint64 {
@@ -907,7 +933,7 @@ func (t *Thread) sysMknodat(dirfd int, pathname uint64, mode uint32, dev uint64)
 	switch typ {
 	case S_IFREG, S_IFIFO, S_IFSOCK:
 	case S_IFCHR, S_IFBLK:
-		if uid != 0 {
+		if !t.capable(capMknod) {
 			return errno(EPERM)
 		}
 	default:
@@ -918,6 +944,7 @@ func (t *Thread) sysMknodat(dirfd int, pathname uint64, mode uint32, dev uint64)
 		return errno(err)
 	}
 	n.Rdev = dev
+	t.P.k.entryEvent(dir, name, n, IN_CREATE)
 	return 0
 }
 
@@ -941,17 +968,25 @@ func (t *Thread) sysUnlinkat(dirfd int, pathname uint64, flags int) uint64 {
 	}
 	if dir.Mode&0o1000 != 0 { // sticky
 		uid, _ := t.creds()
-		if uid != 0 && child.UID != uid && dir.UID != uid {
+		if child.UID != uid && dir.UID != uid && !t.capable(capFOwner) {
 			return errno(EPERM)
 		}
 	}
 	if flags&AT_REMOVEDIR != 0 {
-		return errno(dir.Rmdir(name))
+		if err := dir.Rmdir(name); err != nil {
+			return errno(err)
+		}
+		t.P.k.removed(dir, name, child)
+		return 0
 	}
 	if child.IsDir() && dir.Child(name) == child {
 		return errno(EISDIR)
 	}
-	return errno(dir.Unlink(name))
+	if err := dir.Unlink(name); err != nil {
+		return errno(err)
+	}
+	t.P.k.removed(dir, name, child)
+	return 0
 }
 
 func (t *Thread) sysSymlinkat(target uint64, dirfd int, linkpath uint64) uint64 {
@@ -981,6 +1016,7 @@ func (t *Thread) sysSymlinkat(target uint64, dirfd int, linkpath uint64) uint64 
 	n.Target = tg
 	n.UID, n.GID = uid, gid
 	dir.SetChild(name, n)
+	t.P.k.entryEvent(dir, name, n, IN_CREATE)
 	return 0
 }
 
@@ -1014,11 +1050,16 @@ func (t *Thread) sysLinkat(olddirfd int, oldpath uint64, newdirfd int, newpath u
 		return errno(EROFS)
 	}
 	if src.Host != "" {
-		return errno(dir.LinkHost(name, src))
+		if err := dir.LinkHost(name, src); err != nil {
+			return errno(err)
+		}
+	} else {
+		src.Nlink++
+		src.Ctime = time.Now()
+		dir.SetChild(name, src)
 	}
-	src.Nlink++
-	src.Ctime = time.Now()
-	dir.SetChild(name, src)
+	t.P.k.fileEvent(src, t.at, IN_ATTRIB)
+	t.P.k.entryEvent(dir, name, src, IN_CREATE)
 	return 0
 }
 
@@ -1065,9 +1106,21 @@ func (t *Thread) sysRenameat2(olddirfd int, oldpath uint64, newdirfd int, newpat
 		ddir.RemoveChild(dname)
 		sdir.SetChild(sname, b)
 		ddir.SetChild(dname, a)
+		t.P.k.renamed(dirEntry{sdir, sname}, dirEntry{ddir, dname}, a, nil)
+		t.P.k.renamed(dirEntry{ddir, dname}, dirEntry{sdir, sname}, b, nil)
 		return 0
 	}
-	return errno(vfs.Rename(sdir, sname, ddir, dname))
+	n, old := sdir.Child(sname), ddir.Child(dname)
+	if err := vfs.Rename(sdir, sname, ddir, dname); err != nil {
+		return errno(err)
+	}
+	if n != old {
+		if old != nil && !old.IsDir() {
+			old.Nlink--
+		}
+		t.P.k.renamed(dirEntry{sdir, sname}, dirEntry{ddir, dname}, n, old)
+	}
+	return 0
 }
 
 func (t *Thread) sysReadlinkat(dirfd int, pathname, buf, size uint64) uint64 {
@@ -1111,28 +1164,39 @@ func (t *Thread) sysFaccessat(dirfd int, pathname uint64, mode int, flags int) u
 	if mode&2 != 0 && n.ReadOnly() && (n.IsReg() || n.IsDir()) {
 		return errno(EROFS)
 	}
-	return errno(t.access(n, uint32(mode&7)))
+	c := t.P.creds()
+	if flags&AT_EACCESS == 0 {
+		// A set-user-ID program asks for the user who started it.
+		c.FSUID, c.FSGID = c.UID, c.GID
+		if c.secure&secNoFixup == 0 {
+			c.effective = 0
+			if c.UID == 0 {
+				c.effective = c.permitted
+			}
+		}
+	}
+	return errno(c.access(n, uint32(mode&7)))
 }
 
 func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
-	uid, _ := t.creds()
-	if uid != 0 && uid != n.UID {
+	if !t.P.Creds.owns(n) {
 		return errno(EPERM)
 	}
 	if n.ReadOnly() {
 		return errno(EROFS)
 	}
+	if !t.P.Creds.inGroup(n.GID) && !t.capable(capFSetID) {
+		mode &^= S_ISGID
+	}
 	n.Mode = n.Mode&S_IFMT | mode&0o7777
 	n.Ctime = time.Now()
+	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
 
 func (t *Thread) chown(n *vfs.Inode, uid, gid uint32) uint64 {
-	cu, _ := t.creds()
-	if cu != 0 {
-		if uid != 0xFFFFFFFF && uid != n.UID {
-			return errno(EPERM)
-		}
+	if !t.P.Creds.mayChown(n, uid, gid) {
+		return errno(EPERM)
 	}
 	if uid != 0xFFFFFFFF {
 		n.UID = uid
@@ -1141,13 +1205,15 @@ func (t *Thread) chown(n *vfs.Inode, uid, gid uint32) uint64 {
 		n.GID = gid
 	}
 	if !n.IsDir() {
-		n.Mode &^= 0o6000 & (n.Mode >> 0) // clear setuid/setgid on chown
+		dropPrivs(n)
 	}
 	n.Ctime = time.Now()
+	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
 
 func (t *Thread) fileInode(fd int) (*vfs.Inode, error) {
+	t.at = dirEntry{}
 	f, err := t.getFile(fd)
 	if err != nil {
 		return nil, err
@@ -1156,6 +1222,7 @@ func (t *Thread) fileInode(fd int) (*vfs.Inode, error) {
 	if f.Inode == nil {
 		return nil, EINVAL
 	}
+	t.at = f.at
 	return f.Inode, nil
 }
 
@@ -1200,6 +1267,7 @@ func (t *Thread) sysUtimensat(dirfd int, pathname, times uint64, flags int) uint
 	if h, ok := n.Data.(*vfs.HostData); ok && n.Host != "" {
 		_ = h
 	}
+	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
 
@@ -1221,8 +1289,10 @@ func (t *Thread) truncate(n *vfs.Inode, size int64) uint64 {
 		return errno(err)
 	}
 	t.P.k.fileTruncated(n, size)
+	t.written(n)
 	n.Mtime = time.Now()
 	n.Ctime = n.Mtime
+	t.P.k.fileEvent(n, t.at, IN_MODIFY)
 	return 0
 }
 
@@ -1340,6 +1410,7 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 }
 
 func (t *Thread) sysIoctl(fd int, cmd, arg uint64) uint64 {
+	cmd = uint64(uint32(cmd)) // musl passes a sign-extended int
 	f, err := t.getFile(fd)
 	if err != nil {
 		return errno(err)
@@ -1418,6 +1489,9 @@ func (t *Thread) sysSendfile(outfd, infd int, offp, count uint64) uint64 {
 		return errno(err)
 	}
 	defer in.DecRef()
+	if in.Inode == nil || !in.Inode.IsReg() {
+		return errno(EINVAL) // callers then fall back to read
+	}
 	out, err := t.getFile(outfd)
 	if err != nil {
 		return errno(err)
@@ -1505,10 +1579,16 @@ func (k *Kernel) syncAll() error {
 	return k.Root.SyncAll()
 }
 
-func (t *Thread) sysStatfs(buf uint64) uint64 {
+func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
+	if err != nil {
+		return errno(err)
+	}
 	b := make([]byte, 120)
 	le := binary.LittleEndian
 	le.PutUint64(b[0:], 0x794c7630) // overlayfs magic
+	if n != nil && n.FS == t.P.k.ptys.dir.FS {
+		le.PutUint64(b[0:], ptsMag) // older C libraries check for devpts
+	}
 	le.PutUint64(b[8:], 4096)
 	le.PutUint64(b[16:], 1<<26)
 	le.PutUint64(b[24:], 1<<25)
@@ -1571,14 +1651,24 @@ func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
 		if err != nil {
 			return errno(err)
 		}
+		if a3 > 65536 {
+			return errno(E2BIG)
+		}
+		if name == xattrCapability && !t.capable(capSetFCap) {
+			return errno(EPERM)
+		}
 		v := make([]byte, a3)
 		if err := t.P.MM.CopyIn(a2, v); err != nil {
 			return errno(EFAULT)
+		}
+		if _, ok := parseFileCaps(v); !ok && name == xattrCapability {
+			return errno(EINVAL)
 		}
 		if n.Xattr == nil {
 			n.Xattr = map[string][]byte{}
 		}
 		n.Xattr[name] = v
+		t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 		return 0
 	case SYS_LISTXATTR, SYS_LLISTXATTR, SYS_FLISTXATTR:
 		var n *vfs.Inode
@@ -1751,6 +1841,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if f.Inode == nil || !f.Writable() {
 			return errno(EINVAL), true
 		}
+		t.at = f.at
 		return t.truncate(f.Inode, int64(a1)), true
 	case SYS_FALLOCATE:
 		f, err := t.getFile(i(a0))
@@ -1763,6 +1854,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		}
 		end := int64(a2 + a3)
 		if a1&1 == 0 && end > f.Inode.Size() { // not KEEP_SIZE
+			t.at = f.at
 			return t.truncate(f.Inode, end), true
 		}
 		return 0, true
@@ -1803,9 +1895,19 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_SPLICE:
 		return errno(EINVAL), true
 	case SYS_STATFS:
-		return t.sysStatfs(a1), true
+		p, err := t.str(a0)
+		if err != nil {
+			return errno(err), true
+		}
+		n, err := t.lookupAt(AT_FDCWD, p, true, 0)
+		return t.sysStatfs(n, err, a1), true
 	case SYS_FSTATFS:
-		return t.sysStatfs(a1), true
+		f, err := t.getFile(i(a0))
+		if err != nil {
+			return errno(err), true
+		}
+		defer f.DecRef()
+		return t.sysStatfs(f.Inode, nil, a1), true
 	case SYS_FLOCK:
 		return 0, true
 	case SYS_MOUNT:
@@ -1860,9 +1962,9 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_INOTIFY_INIT1:
 		return t.sysInotifyInit(i(a0)), true
 	case SYS_INOTIFY_ADD_WATCH:
-		return 1, true
+		return t.sysInotifyAddWatch(i(a0), a1, uint32(a2)), true
 	case SYS_INOTIFY_RM_WATCH:
-		return 0, true
+		return t.sysInotifyRmWatch(i(a0), int32(a1)), true
 	}
 	return 0, false
 }

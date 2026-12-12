@@ -199,20 +199,33 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		if err := p.MM.CopyIn(info, raw); err != nil {
 			return errno(EFAULT)
 		}
+		if sig < 0 || sig > NSIG {
+			return errno(EINVAL)
+		}
 		si := SigInfo{Signo: sig, Raw: raw}
 		if nr == SYS_RT_TGSIGQUEUEINFO {
 			th := k.Thread(i(a1))
 			if th == nil {
 				return errno(ESRCH)
 			}
-			th.signalThread(si)
+			if !t.mayKill(th.P, sig) {
+				return errno(EPERM)
+			}
+			if sig != 0 {
+				th.signalThread(si)
+			}
 			return 0
 		}
 		target := k.Process(pid)
 		if target == nil {
 			return errno(ESRCH)
 		}
-		target.signal(si)
+		if !t.mayKill(target, sig) {
+			return errno(EPERM)
+		}
+		if sig != 0 {
+			target.signal(si)
+		}
 		return 0
 
 	// --- memory ---
@@ -311,6 +324,9 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		return t.sysSetid(nr, a0, a1, a2)
 	case SYS_GETGROUPS:
 		g := p.Creds.Groups
+		if int32(a0) < 0 {
+			return errno(EINVAL)
+		}
 		if a0 == 0 {
 			return uint64(len(g))
 		}
@@ -328,38 +344,11 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		}
 		return uint64(len(g))
 	case SYS_SETGROUPS:
-		if p.Creds.EUID != 0 {
-			return errno(EPERM)
-		}
-		n := int(a0)
-		if n > 65536 {
-			return errno(EINVAL)
-		}
-		b := make([]byte, 4*n)
-		if n > 0 {
-			if err := p.MM.CopyIn(a1, b); err != nil {
-				return errno(EFAULT)
-			}
-		}
-		g := make([]uint32, n)
-		for j := range g {
-			g[j] = binary.LittleEndian.Uint32(b[4*j:])
-		}
-		p.Creds.Groups = g
-		return 0
+		return t.sysSetgroups(a0, a1)
 	case SYS_CAPGET:
-		if a1 != 0 {
-			b := make([]byte, 24)
-			if p.Creds.EUID == 0 {
-				for j := 0; j < 24; j += 4 {
-					binary.LittleEndian.PutUint32(b[j:], 0xFFFFFFFF)
-				}
-			}
-			p.MM.CopyOut(a1, b)
-		}
-		return 0
+		return t.sysCapget(a0, a1)
 	case SYS_CAPSET:
-		return 0
+		return t.sysCapset(a0, a1)
 
 	// --- sessions ---
 	case SYS_SETPGID:
@@ -389,7 +378,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 			return errno(EPERM)
 		}
 		p.SID, p.PGID = p.PID, p.PID
-		p.ctty = nil
+		p.ctty.Store(nil)
 		return uint64(p.SID)
 
 	// --- system info ---
@@ -473,9 +462,6 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		PR_SET_NAME             = 15
 		PR_GET_NAME             = 16
 		PR_SET_SECCOMP          = 22
-		PR_CAPBSET_READ         = 23
-		PR_SET_NO_NEW_PRIVS     = 38
-		PR_GET_NO_NEW_PRIVS     = 39
 		PR_SET_CHILD_SUBREAPER  = 36
 		PR_SET_VMA              = 0x53564d41
 		PR_SET_TAGGED_ADDR_CTRL = 55
@@ -498,24 +484,23 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		b := make([]byte, 16)
 		copy(b, p.Comm)
 		return errno(p.MM.CopyOut(a1, b))
-	case PR_SET_PDEATHSIG, PR_SET_DUMPABLE, PR_SET_NO_NEW_PRIVS, PR_SET_CHILD_SUBREAPER, PR_SET_VMA:
+	case PR_SET_PDEATHSIG, PR_SET_DUMPABLE, PR_SET_CHILD_SUBREAPER, PR_SET_VMA:
 		return 0
 	case PR_GET_DUMPABLE:
 		return 1
 	case PR_GET_PDEATHSIG:
 		return errno(p.MM.CopyOut(a1, make([]byte, 4)))
-	case PR_CAPBSET_READ:
-		if a1 <= 40 {
-			return 1
-		}
-		return errno(EINVAL)
-	case PR_GET_NO_NEW_PRIVS:
-		return 0
 	case PR_SET_SECCOMP:
 		p.k.Unsupported("seccomp")
 		return 0
 	case PR_SET_TAGGED_ADDR_CTRL, PR_GET_TAGGED_ADDR_CTRL:
 		return errno(EINVAL)
+	}
+	p.mu.Lock()
+	ret, ok := p.Creds.prctl(op, a1, a2, a3, a4)
+	p.mu.Unlock()
+	if ok {
+		return ret
 	}
 	p.k.Unsupported("prctl " + itoa(op))
 	return errno(EINVAL)
@@ -757,57 +742,6 @@ func (p *Process) armItimerLocked(value, interval time.Duration) {
 		p.signal(SigInfo{Signo: SIGALRM, Code: SI_KERNEL})
 	}
 	p.itimer = time.AfterFunc(value, fire)
-}
-
-func (t *Thread) sysSetid(nr, a0, a1, a2 uint64) uint64 {
-	c := &t.P.Creds
-	root := c.EUID == 0
-	keep := func(v uint64) bool { return uint32(v) == 0xFFFFFFFF }
-	switch nr {
-	case SYS_SETUID:
-		if root {
-			c.UID, c.EUID, c.SUID, c.FSUID = uint32(a0), uint32(a0), uint32(a0), uint32(a0)
-		} else if uint32(a0) == c.UID || uint32(a0) == c.SUID {
-			c.EUID, c.FSUID = uint32(a0), uint32(a0)
-		} else {
-			return errno(EPERM)
-		}
-	case SYS_SETGID:
-		if root {
-			c.GID, c.EGID, c.SGID, c.FSGID = uint32(a0), uint32(a0), uint32(a0), uint32(a0)
-		} else {
-			c.EGID, c.FSGID = uint32(a0), uint32(a0)
-		}
-	case SYS_SETREUID, SYS_SETRESUID:
-		if !keep(a0) {
-			c.UID = uint32(a0)
-		}
-		if !keep(a1) {
-			c.EUID, c.FSUID = uint32(a1), uint32(a1)
-		}
-		if nr == SYS_SETRESUID && !keep(a2) {
-			c.SUID = uint32(a2)
-		}
-	case SYS_SETREGID, SYS_SETRESGID:
-		if !keep(a0) {
-			c.GID = uint32(a0)
-		}
-		if !keep(a1) {
-			c.EGID, c.FSGID = uint32(a1), uint32(a1)
-		}
-		if nr == SYS_SETRESGID && !keep(a2) {
-			c.SGID = uint32(a2)
-		}
-	case SYS_SETFSUID:
-		old := c.FSUID
-		c.FSUID = uint32(a0)
-		return uint64(old)
-	case SYS_SETFSGID:
-		old := c.FSGID
-		c.FSGID = uint32(a0)
-		return uint64(old)
-	}
-	return 0
 }
 
 func (t *Thread) sysSetpgid(pid, pgid int) uint64 {

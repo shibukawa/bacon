@@ -43,7 +43,7 @@ import (
 const ckMagic = "TCTCKPT1"
 
 // ckVersion changes whenever the records change incompatibly.
-const ckVersion = 1
+const ckVersion = 2
 
 // Output streams of checkpointed host output (ckOps.Output).
 const (
@@ -65,9 +65,11 @@ type ckImage struct {
 	NextID   int
 	ASIDs    [256]bool
 	Clock    ckClock
-	Root     int // inode
-	Pts      int // inode
-	Init     int // proc
+	Root     int         // inode
+	Pts      int         // inode
+	Ptys     map[int]int // N of /dev/pts/N -> TTY
+	Cookie   uint32      // of inotify
+	Init     int         // proc
 	MainTTY  int
 
 	Procs      []ckProc
@@ -121,7 +123,7 @@ type ckThread struct {
 type ckProc struct {
 	PID, PGID, SID   int
 	Parent           int
-	Creds            Creds
+	Creds            ckCreds
 	Exe              string
 	Argv, Envp       []string
 	Comm             string
@@ -147,6 +149,26 @@ type ckProc struct {
 	Stopped          bool
 	StopReport       int
 	ContReport       bool
+}
+
+// ckCreds adds what Creds does not export, which gob would leave out.
+type ckCreds struct {
+	IDs                                                  Creds
+	Permitted, Effective, Inheritable, Bounding, Ambient CapSet
+	Secure                                               uint32
+	NoNewPrivs                                           bool
+}
+
+func credsRec(c Creds) ckCreds {
+	c.Groups = append([]uint32(nil), c.Groups...)
+	return ckCreds{c, c.permitted, c.effective, c.inheritable, c.bounding, c.ambient, c.secure, c.noNewPrivs}
+}
+
+func (r ckCreds) creds() Creds {
+	c := r.IDs
+	c.permitted, c.effective, c.inheritable, c.bounding, c.ambient = r.Permitted, r.Effective, r.Inheritable, r.Bounding, r.Ambient
+	c.secure, c.noNewPrivs = r.Secure, r.NoNewPrivs
+	return c
 }
 
 type ckTimerTab struct {
@@ -189,6 +211,9 @@ type ckFile struct {
 	Flags    uint32
 	DirNames []string
 	Inode    int
+	Notify   bool // reports inotify events, as AtName in AtDir
+	AtDir    int
+	AtName   string
 	Refs     int32
 	Ops      ckOps
 }
@@ -216,6 +241,7 @@ const (
 	okTTY
 	okInput
 	okOutput
+	okPtmx
 )
 
 type ckOps struct {
@@ -237,6 +263,25 @@ type ckOps struct {
 	TTY     int
 	EOF     bool
 	Output  int
+	Inotify *ckInotify
+}
+
+type ckInotify struct {
+	LastWD  int32
+	Watches []ckWatch
+	Queue   []ckEvent
+}
+
+type ckWatch struct {
+	WD   int32
+	Ino  int
+	Mask uint32
+}
+
+type ckEvent struct {
+	WD           int32
+	Mask, Cookie uint32
+	Name         string
 }
 
 type ckNetlink struct {
@@ -311,11 +356,15 @@ type ckTTY struct {
 	Line                       byte
 	CC                         [19]byte
 	Cooked, LineBuf            []byte
-	EOF                        int
+	EOFs                       []int
 	Hup                        bool
 	Rows, Cols                 uint16
 	SID, FG                    int
 	Output                     int
+	Index, Ino                 int
+	Owner                      int // process whose exit ends a host terminal
+	Pty, Locked, SlaveClosed   bool
+	OutBuf                     []byte
 }
 
 type ckShm struct {
@@ -548,14 +597,17 @@ func (s *saver) kernel(mem *vm.MemImage) {
 	for _, t := range k.threads {
 		threads = append(threads, t)
 	}
-	initp, net, ipcs, pts := k.init, k.Net, k.ipcs, k.ptsInode
+	initp, net, ipcs := k.init, k.Net, k.ipcs
 	k.mu.Unlock()
 
 	if net != nil {
 		img.Net = s.net(net)
 	}
 	img.Root = s.ino(k.Root)
-	img.Pts = s.ino(pts)
+	s.ptys(&k.ptys)
+	k.watches.mu.Lock()
+	img.Cookie = k.watches.cookie
+	k.watches.mu.Unlock()
 	for _, t := range threads {
 		s.thread(t)
 	}
@@ -671,18 +723,17 @@ func (s *saver) proc(p *Process) int {
 	s.procs[p] = id
 	p.mu.Lock()
 	r := ckProc{
-		PID: p.PID, PGID: p.PGID, SID: p.SID, Creds: p.Creds,
+		PID: p.PID, PGID: p.PGID, SID: p.SID, Creds: credsRec(p.Creds),
 		Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
 		Exiting: p.exiting, Zombie: p.zombie, Reaped: p.reaped, Status: p.status,
 		ExitSignal: p.exitSignal, Personality: p.personality, MMShared: p.mmShared, Start: p.start,
 		Rlimits: make(map[int][2]uint64, len(p.rlimits)),
 		Vfork:   p.vforkDone != nil, Stopped: p.stoppedFlag.Load(), StopReport: p.stopReport, ContReport: p.contReport,
 	}
-	r.Creds.Groups = append([]uint32(nil), p.Creds.Groups...)
 	for k, v := range p.rlimits {
 		r.Rlimits[k] = v
 	}
-	parent, ctty := p.parent, p.ctty
+	parent, ctty := p.parent, p.ctty.Load()
 	threads := make([]*Thread, 0, len(p.threads))
 	for _, t := range p.threads {
 		threads = append(threads, t)
@@ -924,6 +975,9 @@ func (s *saver) file(f *File) int {
 	f.mu.Unlock()
 	r.Flags = f.flags.Load()
 	r.Inode = s.ino(f.Inode)
+	if f.k != nil {
+		r.Notify, r.AtDir, r.AtName = true, s.ino(f.at.dir), f.at.name
+	}
 	ops := s.ops(f, f.Ops)
 	refs := s.img.Files[id-1].Refs // counted while saving the ops
 	r.Ops, r.Refs = ops, refs
@@ -952,8 +1006,8 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 		return ckOps{Kind: okFull}
 	case devRandom:
 		return ckOps{Kind: okRandom}
-	case inotifyFD:
-		return ckOps{Kind: okInotify}
+	case *inotifyFile:
+		return ckOps{Kind: okInotify, Inotify: s.inotify(o)}
 	case *pipeEnd:
 		return ckOps{Kind: okPipe, Pipe: s.pipe(o.p), Write: o.write, Ino: s.ino(o.ino)}
 	case *rdwrFifo:
@@ -991,6 +1045,8 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 		return ckOps{Kind: okSignal, Mask: mask, P: s.proc(p)}
 	case *ttyFile:
 		return ckOps{Kind: okTTY, TTY: s.tty(o.tty)}
+	case *ptmxFile:
+		return ckOps{Kind: okPtmx, TTY: s.tty(o.tty)}
 	case *hostInput:
 		o.mu.Lock()
 		defer o.mu.Unlock()
@@ -1036,6 +1092,41 @@ func (s *saver) pipe(p *pipe) int {
 	return id
 }
 
+// inotify saves an inotify instance.
+func (s *saver) inotify(in *inotifyFile) *ckInotify {
+	fw := &in.k.watches
+	fw.mu.Lock()
+	r := &ckInotify{LastWD: in.lastWD}
+	for _, e := range in.queue {
+		r.Queue = append(r.Queue, ckEvent{e.wd, e.mask, e.cookie, e.name})
+	}
+	var inos []*vfs.Inode
+	for _, w := range in.watches {
+		r.Watches = append(r.Watches, ckWatch{WD: w.wd, Mask: w.mask})
+		inos = append(inos, w.ino)
+	}
+	fw.mu.Unlock()
+	for i, n := range inos {
+		r.Watches[i].Ino = s.ino(n)
+	}
+	return r
+}
+
+// ptys saves the terminals in /dev/pts.
+func (s *saver) ptys(pt *ptyTable) {
+	pt.mu.Lock()
+	ttys := make(map[int]*TTY, len(pt.ttys))
+	for i, t := range pt.ttys {
+		ttys[i] = t
+	}
+	pt.mu.Unlock()
+	s.img.Pts = s.ino(pt.dir)
+	s.img.Ptys = make(map[int]int, len(ttys))
+	for i, t := range ttys {
+		s.img.Ptys[i] = s.tty(t)
+	}
+}
+
 func (s *saver) tty(t *TTY) int {
 	if t == nil {
 		return 0
@@ -1047,14 +1138,18 @@ func (s *saver) tty(t *TTY) int {
 	r := ckTTY{
 		Iflag: t.tio.iflag, Oflag: t.tio.oflag, Cflag: t.tio.cflag, Lflag: t.tio.lflag, Line: t.tio.line, CC: t.tio.cc,
 		Cooked: append([]byte(nil), t.cooked...), LineBuf: append([]byte(nil), t.line...),
-		EOF: t.eof, Hup: t.hup, Rows: t.rows, Cols: t.cols, SID: t.sid, FG: t.fg,
+		EOFs: append([]int(nil), t.eofs...), Hup: t.hup, Rows: t.rows, Cols: t.cols, SID: t.sid, FG: t.fg,
+		Index: t.index, Pty: t.pty, Locked: t.locked, SlaveClosed: t.slaveClosed, OutBuf: append([]byte(nil), t.outBuf...),
 	}
-	out := t.out
+	out, ino, owner := t.out, t.ino, t.owner
 	t.mu.Unlock()
-	r.Output = s.output(out)
-	s.img.TTYs = append(s.img.TTYs, r)
+	s.img.TTYs = append(s.img.TTYs, ckTTY{})
 	id := len(s.img.TTYs)
 	s.ttys[t] = id
+	r.Output = s.output(out)
+	r.Ino = s.ino(ino)
+	r.Owner = s.proc(owner)
+	s.img.TTYs[id-1] = r
 	return id
 }
 

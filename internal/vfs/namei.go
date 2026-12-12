@@ -66,6 +66,12 @@ func (w Walker) Lookup(cwd *Inode, path string, follow bool) (*Inode, error) {
 	return n, err
 }
 
+// LookupEntry is Lookup that also returns the directory entry the result was
+// found at. dir is nil if there is none, as for ".." and /proc/self/fd/N.
+func (w Walker) LookupEntry(cwd *Inode, path string, follow bool) (n, dir *Inode, name string, err error) {
+	return w.walk(cwd, path, follow, 0)
+}
+
 // LookupParent resolves all but the last component and returns the parent
 // directory, the final name, and the existing child (nil if absent).
 func (w Walker) LookupParent(cwd *Inode, path string) (dir *Inode, name string, child *Inode, err error) {
@@ -128,6 +134,8 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 	if path[0] == '/' {
 		cur = cross(w.Root)
 	}
+	var dir *Inode // cur is the entry name in it
+	var name string
 	parts := strings.Split(path, "/")
 	trailingSlash := strings.HasSuffix(path, "/")
 	for i, p := range parts {
@@ -141,7 +149,7 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 			return nil, nil, "", ENOTDIR
 		}
 		if p == ".." {
-			cur = w.parent(cur)
+			cur, dir = w.parent(cur), nil
 			continue
 		}
 		if len(p) > 255 {
@@ -152,6 +160,7 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 			return nil, nil, "", ENOENT
 		}
 		next = cross(next)
+		at, atName := cur, p
 		last := true
 		for _, q := range parts[i+1:] {
 			if q != "" {
@@ -165,23 +174,23 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 			}
 			if next.Magic != nil {
 				if m := next.Magic(); m != nil {
-					cur = m
+					cur, dir = m, nil
 					continue
 				}
 				return nil, nil, "", ENOENT
 			}
-			t, _, _, err := w.walk(cur, w.Readlink(next), true, depth+1)
+			t, d, dn, err := w.walk(cur, w.Readlink(next), true, depth+1)
 			if err != nil {
 				return nil, nil, "", err
 			}
-			next = t
+			next, at, atName = t, d, dn
 		}
-		cur = next
+		cur, dir, name = next, at, atName
 	}
 	if trailingSlash && !cur.IsDir() {
 		return nil, nil, "", ENOTDIR
 	}
-	return cur, nil, "", nil
+	return cur, dir, name, nil
 }
 
 // Path returns the absolute path of a directory relative to the walker root.

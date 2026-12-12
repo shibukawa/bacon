@@ -196,6 +196,9 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	if err != nil {
 		return nil, notFound("No such image: " + cfg.Image)
 	}
+	if _, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop); err != nil {
+		return nil, badRequest(err.Error())
+	}
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
 	mounts, err := d.resolveMountsLocked(host)
@@ -234,6 +237,17 @@ func (c *Ctr) spec() (container.Spec, error) {
 		User: cfg.User, Hostname: cfg.Hostname, TTY: cfg.Tty, ExtraHosts: host.ExtraHosts,
 		RAM: 2 << 30, Trace: c.d.Trace, Publish: map[uint16]string{},
 		Rows: c.rows, Cols: c.cols,
+	}
+	caps, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop)
+	if err != nil {
+		return spec, badRequest(err.Error())
+	}
+	spec.Caps = &caps
+	for _, o := range host.SecurityOpt {
+		switch o {
+		case "no-new-privileges", "no-new-privileges:true", "no-new-privileges=true":
+			spec.NoNewPrivs = true
+		}
 	}
 	if host.Memory > 0 {
 		spec.RAM = uint64(host.Memory)

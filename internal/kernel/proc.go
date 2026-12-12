@@ -95,8 +95,8 @@ func (p *Process) openExec(name string) (*vfs.Inode, error) {
 	if !n.IsReg() || n.Data == nil {
 		return nil, EACCES
 	}
-	if n.Mode&0o111 == 0 {
-		return nil, EACCES
+	if err := p.Creds.access(n, 1); err != nil {
+		return nil, err
 	}
 	n.SetMapped()
 	return n, nil
@@ -146,6 +146,11 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		}
 		break
 	}
+	creds := p.creds()
+	secure, err := creds.exec(ino)
+	if err != nil {
+		return err
+	}
 	asid, err := p.k.allocASID()
 	if err != nil {
 		return err
@@ -189,7 +194,8 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		return fail(ENOMEM)
 	}
 	sp, err := loader.BuildStack(as, top, img, argv, envp, loader.StackOptions{
-		UID: p.Creds.UID, GID: p.Creds.GID, HWCap: defaultHWCap, Platform: elfPlatform, ExecFn: execPath,
+		UID: creds.UID, EUID: creds.EUID, GID: creds.GID, EGID: creds.EGID, Secure: secure,
+		HWCap: defaultHWCap, Platform: elfPlatform, ExecFn: execPath,
 		VDSO: vdsoBase,
 	})
 	if err != nil {
@@ -222,6 +228,19 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		old.Release()
 		p.k.freeASID(old.ASID)
 	}
+	if secure {
+		// Whoever shares these could still change them under the program.
+		p.FS = p.FS.clone()
+		p.Sig = p.Sig.clone()
+		if p.FDs.refs.Load() > 1 {
+			old := p.FDs
+			p.FDs = old.Fork()
+			old.Release()
+		}
+	}
+	p.mu.Lock()
+	p.Creds = creds
+	p.mu.Unlock()
 	p.FDs.Exec()
 	p.stopTimers()
 	if !sharedOld {
@@ -431,9 +450,10 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			k:    k, PID: tid, PGID: p.PGID, SID: p.SID, parent: p,
 			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
 			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
-			rlimits: map[int][2]uint64{}, start: time.Now(), ctty: p.ctty,
+			rlimits: map[int][2]uint64{}, start: time.Now(),
 			personality: p.personality,
 		}
+		np.ctty.Store(p.ctty.Load())
 		for k, v := range p.rlimits {
 			np.rlimits[k] = v
 		}

@@ -5,9 +5,11 @@ package kernel
 import (
 	"encoding/binary"
 	"io"
+	"strconv"
 	"sync"
 
 	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/vfs"
 )
 
 // termios flag bits.
@@ -40,6 +42,9 @@ const (
 	vSUSP   = 10
 	vWERASE = 14
 )
+
+// maxLine is the longest line canonical mode takes, without its newline.
+const maxLine = 4095
 
 type termios struct {
 	iflag, oflag, cflag, lflag uint32
@@ -77,7 +82,8 @@ func decodeTermios(b []byte) termios {
 	return t
 }
 
-// TTY is a terminal backed by a host stream (console or API attach).
+// TTY is a terminal backed by a host stream (console or API attach) or, if pty
+// is set, by a master side that the guest holds (pty.go).
 type TTY struct {
 	mu         sync.Mutex
 	k          *Kernel
@@ -85,11 +91,22 @@ type TTY struct {
 	tio        termios
 	cooked     []byte // ready for read()
 	line       []byte // canonical line being edited
-	eof        int    // pending EOF markers
+	eofs       []int  // offsets in cooked where ^D was typed
 	hup        bool
 	q          WaitQueue
 	rows, cols uint16
 	sid, fg    int
+
+	index  int        // N of /dev/pts/N
+	ino    *vfs.Inode // its node
+	slaves int        // opens of the slave side
+	owner  *Process   // of a host terminal: the process it was made for
+
+	// Guest pseudo-terminals only.
+	pty         bool
+	locked      bool   // until TIOCSPTLCK the slave cannot be opened
+	slaveClosed bool   // the last open of the slave side was closed
+	outBuf      []byte // output the master has not read
 }
 
 // NewTTY creates a terminal reading from in and writing to out.
@@ -158,7 +175,7 @@ func (t *TTY) pump(in io.Reader) {
 
 func (t *TTY) echo(b []byte) {
 	if len(b) > 0 {
-		t.out.Write(t.postProcess(b))
+		t.emit(t.postProcess(b))
 	}
 }
 
@@ -247,9 +264,7 @@ func (t *TTY) input(data []byte) {
 		case c == tio.cc[vEOF]:
 			t.cooked = append(t.cooked, t.line...)
 			t.line = t.line[:0]
-			if len(t.cooked) == 0 {
-				t.eof++
-			}
+			t.eofs = append(t.eofs, len(t.cooked))
 		case c == '\n':
 			t.line = append(t.line, c)
 			t.cooked = append(t.cooked, t.line...)
@@ -258,6 +273,9 @@ func (t *TTY) input(data []byte) {
 				t.echo([]byte{'\n'})
 			}
 		default:
+			if len(t.line) >= maxLine {
+				continue
+			}
 			t.line = append(t.line, c)
 			if tio.lflag&tECHO != 0 {
 				if c < 0x20 && c != '\t' && tio.lflag&tECHOCTL != 0 {
@@ -286,9 +304,12 @@ func (f *ttyFile) Readiness(mask uint32) uint32 {
 	t := f.tty
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	r := uint32(POLLOUT)
-	if len(t.cooked) > 0 || t.eof > 0 {
-		r |= POLLIN
+	var r uint32
+	if len(t.outBuf) < ptyBuf {
+		r |= POLLOUT | POLLWRNORM
+	}
+	if len(t.cooked) > 0 || len(t.eofs) > 0 {
+		r |= POLLIN | POLLRDNORM
 	}
 	if t.hup {
 		r |= POLLHUP | POLLIN
@@ -306,22 +327,36 @@ func (f *ttyFile) Read(th *Thread, file *File, p []byte) (int, error) {
 	defer t.q.Unsubscribe(ch)
 	for {
 		t.mu.Lock()
+		if len(t.eofs) > 0 && t.eofs[0] == 0 {
+			t.eofs = t.eofs[1:]
+			t.mu.Unlock()
+			return 0, nil
+		}
 		if len(t.cooked) > 0 {
-			n := copy(p, t.cooked)
+			full := len(t.cooked) >= ptyBuf
+			avail := t.cooked
+			if len(t.eofs) > 0 {
+				avail = avail[:t.eofs[0]]
+			}
+			n := copy(p, avail)
 			if t.tio.lflag&tICANON != 0 {
 				// Canonical reads return at most one line.
 				if i := indexByte(t.cooked[:n], '\n'); i >= 0 {
 					n = i + 1
 				}
 			}
+			if len(t.eofs) > 0 && t.eofs[0] == n && n > 0 && t.cooked[n-1] != '\n' {
+				t.eofs = t.eofs[1:] // the ^D only ended this line early
+			}
+			for i := range t.eofs {
+				t.eofs[i] -= n
+			}
 			t.cooked = t.cooked[n:]
 			t.mu.Unlock()
+			if full {
+				t.q.Notify()
+			}
 			return n, nil
-		}
-		if t.eof > 0 {
-			t.eof--
-			t.mu.Unlock()
-			return 0, nil
 		}
 		if t.hup {
 			t.mu.Unlock()
@@ -360,6 +395,9 @@ func (f *ttyFile) Write(th *Thread, file *File, p []byte) (int, error) {
 			return 0, err
 		}
 	}
+	if t.pty {
+		return t.writePty(th, file, p)
+	}
 	t.mu.Lock()
 	out := t.postProcess(p)
 	t.mu.Unlock()
@@ -370,10 +408,7 @@ func (f *ttyFile) Write(th *Thread, file *File, p []byte) (int, error) {
 }
 
 func (f *ttyFile) Stat(*File) (Stat, error) {
-	if k := f.tty.k; k != nil && k.ptsInode != nil {
-		return inodeStat(k.ptsInode), nil
-	}
-	return Stat{Dev: 0x16, Ino: 3, Mode: S_IFCHR | 0o620, Nlink: 1, Rdev: mkdev(136, 0), Blksize: 1024}, nil
+	return inodeStat(f.tty.ino), nil
 }
 
 const (
@@ -416,12 +451,12 @@ func (f *ttyFile) Ioctl(th *Thread, file *File, cmd, arg uint64) (uint64, error)
 		old := t.tio.lflag
 		t.tio = decodeTermios(b)
 		if cmd == TCSETSF {
-			t.cooked = nil
+			t.cooked, t.line, t.eofs = nil, nil, nil
 		}
 		if old&tICANON != 0 && t.tio.lflag&tICANON == 0 {
 			// Switching to raw: make the pending line readable.
 			t.cooked = append(t.cooked, t.line...)
-			t.line = nil
+			t.line, t.eofs = nil, nil
 		}
 		t.mu.Unlock()
 		t.q.Notify()
@@ -441,6 +476,9 @@ func (f *ttyFile) Ioctl(th *Thread, file *File, cmd, arg uint64) (uint64, error)
 		t.Resize(binary.LittleEndian.Uint16(b[0:]), binary.LittleEndian.Uint16(b[2:]))
 		return 0, nil
 	case TIOCGPGRP:
+		if err := t.checkCtty(th.P); err != nil {
+			return 0, err
+		}
 		t.mu.Lock()
 		fg := t.fg
 		t.mu.Unlock()
@@ -448,6 +486,9 @@ func (f *ttyFile) Ioctl(th *Thread, file *File, cmd, arg uint64) (uint64, error)
 		binary.LittleEndian.PutUint32(b[:], uint32(fg))
 		return 0, mm.CopyOut(arg, b[:])
 	case TIOCSPGRP:
+		if err := t.checkCtty(th.P); err != nil {
+			return 0, err
+		}
 		var b [4]byte
 		if err := mm.CopyIn(arg, b[:]); err != nil {
 			return 0, EFAULT
@@ -460,15 +501,19 @@ func (f *ttyFile) Ioctl(th *Thread, file *File, cmd, arg uint64) (uint64, error)
 		t.mu.Lock()
 		sid := t.sid
 		t.mu.Unlock()
+		if sid == 0 {
+			return 0, ENOTTY
+		}
 		var b [4]byte
 		binary.LittleEndian.PutUint32(b[:], uint32(sid))
 		return 0, mm.CopyOut(arg, b[:])
 	case TIOCSCTTY:
-		th.P.ctty = t
-		t.setSession(th.P.SID, th.P.PGID)
-		return 0, nil
+		return 0, t.acquire(th.P)
 	case TIOCNOTTY:
-		th.P.ctty = nil
+		if err := t.checkCtty(th.P); err != nil {
+			return 0, err
+		}
+		th.P.leaveTTY(false)
 		return 0, nil
 	case FIONREAD:
 		t.mu.Lock()
@@ -482,22 +527,23 @@ func (f *ttyFile) Ioctl(th *Thread, file *File, cmd, arg uint64) (uint64, error)
 	case TCSBRK, TCXONC:
 		return 0, nil
 	case TCFLSH:
-		t.mu.Lock()
-		if arg == 0 || arg == 2 {
-			t.cooked, t.line = nil, nil
-		}
-		t.mu.Unlock()
-		return 0, nil
+		return 0, t.flush(arg)
 	}
 	return 0, ENOTTY
 }
 
-// NewTTYFile opens the terminal as a file (for the init process's stdio).
-func (k *Kernel) NewTTYFile(t *TTY) *File {
+// NewTTYFile opens the terminal as a file, for the stdio of a process that
+// Spawn starts as user uid with this TTY. The terminal leaves /dev/pts when
+// that process exits.
+func (k *Kernel) NewTTYFile(t *TTY, uid uint32) (*File, error) {
+	if err := k.ptys.add(t, uid); err != nil {
+		return nil, err
+	}
 	t.mu.Lock()
 	t.k = k
+	t.slaves++
 	t.mu.Unlock()
-	return NewFile(&ttyFile{tty: t}, nil, O_RDWR, "/dev/pts/0")
+	return NewFile(devFile{&ttyFile{tty: t}, t.ino}, t.ino, O_RDWR, "/dev/pts/"+strconv.Itoa(t.index)), nil
 }
 
 // ---- non-terminal host stdio ----

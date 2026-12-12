@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/vfs"
 )
 
@@ -188,5 +190,127 @@ func TestCheckpointRedis(t *testing.T) {
 	defer r.Close()
 	if got := run(t, r, "redis-cli", "get", "seed"); got != "hello" {
 		t.Fatalf("copy: get seed = %q", got)
+	}
+}
+
+// waitFor runs argv in c until its output contains want.
+func waitFor(t *testing.T, c *Container, want string, argv ...string) {
+	t.Helper()
+	var out string
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if out = run(t, c, argv...); strings.Contains(out, want) {
+			return
+		}
+	}
+	t.Fatalf("%v: no %q in %q", argv, want, out)
+}
+
+// terminalsAndWatches runs a process on a pseudo-terminal and one as another
+// user, writes lines from /tmp/in to the terminal, and logs inotify events.
+const terminalsAndWatches = `
+import ctypes, os, pty, select, struct
+libc = ctypes.CDLL(None)
+nobody = os.fork()
+if nobody == 0:
+    os.setresgid(65534, 65534, 65534); os.setresuid(65534, 65534, 65534)
+    os.execlp("sleep", "sleep", "1000")
+open("/tmp/nobody", "w").write(str(nobody))
+pid, master = pty.fork()
+if pid == 0:
+    os.execlp("sh", "sh", "-c", "while read l; do echo pty:$l:$(tty) >>/tmp/pty; done")
+os.mkfifo("/tmp/in")
+fifo = os.open("/tmp/in", os.O_RDWR)
+ino = libc.inotify_init1(0)
+names = {}
+for d in ("/data", "/single"):
+    names[libc.inotify_add_watch(ino, d.encode(), 0x100 | 0x2)] = d
+open("/tmp/ready", "w").close()
+while True:
+    for fd in select.select([fifo, master, ino], [], [])[0]:
+        b = os.read(fd, 4096)
+        if fd == fifo:
+            os.write(master, b)
+        elif fd == ino:
+            with open("/tmp/events", "a") as f:
+                while b:
+                    wd, mask, cookie, n = struct.unpack("iIII", b[:16])
+                    print(names[wd], b[16:16+n].rstrip(b"\0").decode(), file=f)
+                    b = b[16+n:]
+`
+
+// TestCheckpointTerminalsAndWatches checks that pseudo-terminals, inotify
+// watches (also of changes on the host) and credentials work in the copy.
+func TestCheckpointTerminalsAndWatches(t *testing.T) {
+	store, err := image.Open(image.DefaultRoot())
+	if err != nil {
+		t.Skip(err)
+	}
+	im, err := store.Lookup("python:3-alpine")
+	if err != nil {
+		t.Skip("needs the python:3-alpine image:", err)
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "old"), []byte("1"), 0o644)
+	single := filepath.Join(t.TempDir(), "single")
+	os.WriteFile(single, []byte("1"), 0o644)
+	caps := kernel.DefaultCaps &^ 1 // no chown
+	var out syncBuf
+	spec := Spec{
+		Image: im, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out, Caps: &caps,
+		Binds: []Bind{{Host: dir, Guest: "/data"}, {Host: single, Guest: "/single"}},
+		Cmd:   []string{"python3", "-u", "-c", terminalsAndWatches},
+	}
+	c, err := Create(store, testID(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Remove()
+	if err := c.Start(); err != nil {
+		c.Close()
+		t.Skip("cannot start a container here:", err)
+	}
+	status := []string{"sh", "-c", "grep -hE '^(Uid|Gid|Cap|NoNew)' /proc/1/status /proc/$(cat /tmp/nobody)/status"}
+	send := func(c *Container, s string) { run(t, c, "sh", "-c", "echo "+s+" >/tmp/in") }
+	write := func(p, s string) {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, c, "ready", "ls", "/tmp")
+	waitFor(t, c, "65534", status...)
+	send(c, "before")
+	waitFor(t, c, "pty:before", "cat", "/tmp/pty")
+	write(filepath.Join(dir, "first"), "x")
+	waitFor(t, c, "first", "cat", "/tmp/events")
+	creds := run(t, c, status...)
+	nid := testID()
+	if err := c.Checkpoint(store, nid); err != nil {
+		c.Close()
+		t.Fatal(err)
+	}
+	c.Close()
+	write(filepath.Join(dir, "meanwhile"), "x") // while nobody is watching
+
+	r, err := Restore(store, nid, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Remove()
+	defer r.Close()
+	if got := run(t, r, status...); got != creds {
+		t.Errorf("credentials changed from\n%s\nto\n%s", creds, got)
+	}
+	send(r, "after")
+	waitFor(t, r, "pty:after", "cat", "/tmp/pty")
+	waitFor(t, r, "meanwhile", "cat", "/tmp/events")
+	run(t, r, "sh", "-c", ": >/tmp/events")
+	write(filepath.Join(dir, "late"), "x")
+	waitFor(t, r, "late", "cat", "/tmp/events")
+	write(single, "changed")
+	waitFor(t, r, "single", "cat", "/tmp/events")
+	waitFor(t, r, "changed", "cat", "/single")
+	// A new terminal gets the next number, not the one in use.
+	if got := run(t, r, "python3", "-c", "import os; print(os.ttyname(os.openpty()[1]))"); !strings.Contains(got, "/dev/pts/1") {
+		t.Errorf("new terminal is %q, want /dev/pts/1", got)
 	}
 }

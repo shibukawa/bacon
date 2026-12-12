@@ -1,0 +1,138 @@
+package vfs
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// WatchHost keeps the bind mount root (from NewHostDir) in step with changes
+// by Windows programs and reports them to notify. If only is not empty, just
+// this file in root is watched. Nothing is reported after stop returned.
+func WatchHost(root *Inode, only string, notify HostNotify) (stop func(), err error) {
+	p, err := windows.UTF16PtrFromString(root.Host)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := windows.CreateFile(p, windows.FILE_LIST_DIRECTORY,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OVERLAPPED, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "watch", Path: root.Host, Err: err}
+	}
+	changed, err := windows.CreateEvent(nil, 0, 0, nil)
+	if err != nil {
+		windows.CloseHandle(dir)
+		return nil, err
+	}
+	quit, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		windows.CloseHandle(dir)
+		windows.CloseHandle(changed)
+		return nil, err
+	}
+	s := &hostSync{root: root, only: only, notify: notify}
+	started, done := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // pending I/O belongs to the thread
+		defer runtime.UnlockOSThread()
+		s.watch(dir, changed, quit, started)
+		windows.CloseHandle(dir)
+		windows.CloseHandle(changed)
+	}()
+	stop = func() {
+		windows.SetEvent(quit)
+		<-done
+		windows.CloseHandle(quit)
+	}
+	if err := <-started; err != nil {
+		stop()
+		return nil, &os.PathError{Op: "watch", Path: root.Host, Err: err}
+	}
+	return stop, nil
+}
+
+func (s *hostSync) watch(dir, changed, quit windows.Handle, started chan<- error) {
+	const size = 64 << 10 // the most that network shares support
+	buf := make([]uint32, size/4)
+	base := (*byte)(unsafe.Pointer(&buf[0]))
+	ov := &windows.Overlapped{HEvent: changed}
+	// Windows writes to buf and ov while a request is pending.
+	var pin runtime.Pinner
+	pin.Pin(base)
+	pin.Pin(ov)
+	defer pin.Unpin()
+	request := func() error {
+		return windows.ReadDirectoryChanges(dir, base, size, s.only == "",
+			windows.FILE_NOTIFY_CHANGE_FILE_NAME|windows.FILE_NOTIFY_CHANGE_DIR_NAME|
+				windows.FILE_NOTIFY_CHANGE_SIZE|windows.FILE_NOTIFY_CHANGE_LAST_WRITE, nil, ov, 0)
+	}
+	err := request()
+	started <- err
+	if err == nil {
+		s.all() // a tree from a checkpoint may be out of date
+	}
+	for err == nil {
+		if i, e := windows.WaitForMultipleObjects([]windows.Handle{quit, changed}, false, windows.INFINITE); e != nil || i == windows.WAIT_OBJECT_0 {
+			var n uint32
+			windows.CancelIoEx(dir, ov)
+			windows.GetOverlappedResult(dir, ov, &n, true)
+			return
+		}
+		var n uint32
+		if e := windows.GetOverlappedResult(dir, ov, &n, false); e != nil && e != windows.ERROR_NOTIFY_ENUM_DIR {
+			return // the directory is gone
+		}
+		names := changedNames(base, n)
+		err = request() // changes meanwhile are queued
+		if n == 0 {
+			s.all() // too many changes to list
+			continue
+		}
+		for _, name := range names {
+			if s.only == "" || name == s.only {
+				s.path(name)
+			}
+		}
+	}
+}
+
+// changedNames lists the paths in the n bytes of FILE_NOTIFY_INFORMATION at
+// p, each once.
+func changedNames(p *byte, n uint32) []string {
+	var names []string
+	seen := map[string]bool{}
+	for off := uint32(0); off < n; {
+		fi := (*windows.FileNotifyInformation)(unsafe.Add(unsafe.Pointer(p), off))
+		name := windows.UTF16ToString(unsafe.Slice(&fi.FileName, fi.FileNameLength/2))
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+		if fi.NextEntryOffset == 0 {
+			break
+		}
+		off += fi.NextEntryOffset
+	}
+	return names
+}
+
+// isHostName reports whether the existing file path is called name, not just
+// the same in another case.
+func isHostName(path, name string) bool {
+	p, err := windows.UTF16PtrFromString(filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	var d windows.Win32finddata
+	h, err := windows.FindFirstFile(p, &d)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	windows.FindClose(h)
+	return windows.UTF16ToString(d.FileName[:]) == name
+}

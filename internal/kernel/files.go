@@ -73,6 +73,9 @@ func (r *regFile) Pread(t *Thread, f *File, p []byte, off int64) (int, error) {
 		}
 		return 0, EIO
 	}
+	if n > 0 {
+		t.P.k.fileEvent(r.ino, f.at, IN_ACCESS)
+	}
 	return n, nil
 }
 
@@ -97,11 +100,15 @@ func (r *regFile) Pwrite(t *Thread, f *File, p []byte, off int64) (int, error) {
 	}
 	n, err := w.WriteAt(p, off)
 	t.P.k.fileWritten(r.ino, p[:n], off)
+	t.written(r.ino)
 	if err != nil {
 		return n, EIO
 	}
 	r.ino.Mtime = time.Now()
 	r.ino.Ctime = r.ino.Mtime
+	if n > 0 {
+		t.P.k.fileEvent(r.ino, f.at, IN_MODIFY)
+	}
 	if f.Flags()&O_DSYNC != 0 { // also set in O_SYNC
 		if err := r.ino.Sync(); err != nil {
 			return n, err

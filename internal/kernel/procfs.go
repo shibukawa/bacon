@@ -134,6 +134,13 @@ func (k *Kernel) procSys() *vfs.Inode {
 				return map[string]*vfs.Inode{
 					"file-max": val("9223372036854775807"),
 					"nr_open":  val("1048576"),
+					"inotify": dirNode(func() map[string]*vfs.Inode {
+						return map[string]*vfs.Inode{
+							"max_queued_events":  val("16384"),
+							"max_user_instances": val("8192"),
+							"max_user_watches":   val("1048576"),
+						}
+					}),
 				}
 			}),
 			"net": dirNode(func() map[string]*vfs.Inode {
@@ -252,7 +259,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 		})
 		return m
 	})
-	d.UID, d.GID = p.Creds.UID, p.Creds.GID
+	d.UID, d.GID = p.Creds.EUID, p.Creds.EGID
 	return d
 }
 
@@ -289,8 +296,14 @@ func (p *Process) statLine(tid int) string {
 	p.mu.Unlock()
 	start := p.start.Sub(bootTime) / (10 * time.Millisecond)
 	cpu := p.cpuNs.Load() / 1e7
-	return fmt.Sprintf("%d (%s) %c %d %d %d 34816 %d 4194560 0 0 0 0 %d 0 0 0 20 0 %d 0 %d 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-		tid, p.Comm, p.state(), ppid, p.PGID, p.SID, p.PGID, cpu, nthreads, start+100000)
+	ttyNr, tpgid := uint64(0), -1
+	if t := p.ctty.Load(); t != nil {
+		t.mu.Lock()
+		ttyNr, tpgid = t.ino.Rdev, t.fg
+		t.mu.Unlock()
+	}
+	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194560 0 0 0 0 %d 0 0 0 20 0 %d 0 %d 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+		tid, p.Comm, p.state(), ppid, p.PGID, p.SID, ttyNr, tpgid, cpu, nthreads, start+100000)
 }
 
 func (p *Process) statusText() string {
@@ -301,10 +314,19 @@ func (p *Process) statusText() string {
 	}
 	nthreads := len(p.threads)
 	p.mu.Unlock()
-	c := p.Creds
+	c := p.creds()
+	var groups strings.Builder
+	for _, g := range c.Groups {
+		fmt.Fprintf(&groups, "%d ", g)
+	}
+	nnp := 0
+	if c.noNewPrivs {
+		nnp = 1
+	}
 	st := p.state()
-	return fmt.Sprintf("Name:\t%s\nUmask:\t%04o\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nFDSize:\t64\nGroups:\t\nVmRSS:\t   0 kB\nThreads:\t%d\nSigQ:\t0/63508\nSigPnd:\t0000000000000000\nShdPnd:\t%016x\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t000001ffffffffff\nCapEff:\t000001ffffffffff\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nCpus_allowed_list:\t0-%d\n",
-		p.Comm, p.FS.Umask, st, stateNames[st], p.PID, p.PID, ppid, c.UID, c.EUID, c.SUID, c.FSUID, c.GID, c.EGID, c.SGID, c.FSGID, nthreads, p.sharedPending.pending(), runtime.NumCPU()-1)
+	return fmt.Sprintf("Name:\t%s\nUmask:\t%04o\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nFDSize:\t64\nGroups:\t%s\nVmRSS:\t   0 kB\nThreads:\t%d\nSigQ:\t0/63508\nSigPnd:\t0000000000000000\nShdPnd:\t%016x\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapInh:\t%016x\nCapPrm:\t%016x\nCapEff:\t%016x\nCapBnd:\t%016x\nCapAmb:\t%016x\nNoNewPrivs:\t%d\nSeccomp:\t0\nCpus_allowed_list:\t0-%d\n",
+		p.Comm, p.FS.Umask, st, stateNames[st], p.PID, p.PID, ppid, c.UID, c.EUID, c.SUID, c.FSUID, c.GID, c.EGID, c.SGID, c.FSGID, groups.String(), nthreads, p.sharedPending.pending(),
+		c.inheritable, c.permitted, c.effective, c.bounding, c.ambient, nnp, runtime.NumCPU()-1)
 }
 
 func (p *Process) mapsText() string {
@@ -399,11 +421,7 @@ func (k *Kernel) SetupMounts() {
 	dev.SetChild("shm", shm)
 	pts := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("pts", pts)
-	pts0 := vfs.NewInode(dev.FS, S_IFCHR|0o620)
-	pts0.Rdev = mkdev(136, 0)
-	pts0.GID = 5
-	pts.SetChild("0", pts0)
-	k.ptsInode = pts0
+	vfs.Mount(pts, k.ptys.init())
 	mq := vfs.NewInode(dev.FS, S_IFDIR|0o1777)
 	dev.SetChild("mqueue", mq)
 	vfs.Mount(devMount, dev)

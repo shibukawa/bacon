@@ -929,27 +929,3 @@ func (t *Thread) sysSignalfd(fd int, maskAddr, size uint64, flags int) uint64 {
 	}
 	return uint64(nfd)
 }
-
-// ---- inotify (accepted, never fires) ----
-
-type inotifyFD struct{ fileBase }
-
-func (inotifyFD) Readiness(uint32) uint32 { return 0 }
-func (inotifyFD) Read(t *Thread, f *File, p []byte) (int, error) {
-	if f.NonBlock() {
-		return 0, EAGAIN
-	}
-	for t.Block(nil, -1) == nil { // spurious wake
-	}
-	return 0, ERESTARTSYS
-}
-
-func (t *Thread) sysInotifyInit(flags int) uint64 {
-	t.P.k.Unsupported("inotify")
-	f := NewFile(inotifyFD{}, nil, O_RDONLY|flags&O_NONBLOCK, "anon_inode:inotify")
-	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(fd)
-}

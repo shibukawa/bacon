@@ -237,7 +237,7 @@ func (t *TTY) backgroundAccess(th *Thread, sig int) error {
 	t.mu.Lock()
 	fg, sid := t.fg, t.sid
 	t.mu.Unlock()
-	if p.ctty != t || fg == 0 || p.PGID == fg || p.SID != sid {
+	if p.ctty.Load() != t || fg == 0 || p.PGID == fg || p.SID != sid {
 		return nil
 	}
 	p.Sig.mu.Lock()

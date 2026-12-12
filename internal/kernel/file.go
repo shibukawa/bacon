@@ -106,6 +106,8 @@ type File struct {
 	Ops   FileOps
 	Inode *vfs.Inode // may be nil for anonymous files
 	Path  string     // for /proc/self/fd
+	k     *Kernel    // of files opened by path, for inotify; else nil
+	at    dirEntry
 	flags atomic.Uint32
 	mu    sync.Mutex
 	Off   int64
@@ -143,6 +145,13 @@ func (f *File) DecRef() {
 			e.forget(f)
 		}
 		f.Ops.Release()
+		if f.k != nil {
+			ev := uint32(IN_CLOSE_NOWRITE)
+			if f.Writable() {
+				ev = IN_CLOSE_WRITE
+			}
+			f.k.fileEvent(f.Inode, f.at, ev)
+		}
 	}
 }
 
