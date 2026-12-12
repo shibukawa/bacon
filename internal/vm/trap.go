@@ -25,6 +25,7 @@ type Trap struct {
 	Addr  uint64    // fault address
 	Write bool
 	Exec  bool
+	Code  int32  // si_code when the kind alone does not determine it, else 0
 	Info  string // architecture-specific description for tracing
 
 	arch archTrap

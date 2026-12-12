@@ -64,6 +64,7 @@ type SigInfo struct {
 	FD      int32
 	Band    int64
 	Raw     []byte // from rt_sigqueueinfo
+	Sync    bool   // raised by the trap in Thread.exc
 }
 
 const (
@@ -397,7 +398,7 @@ func (t *Thread) sysRtSigsuspend(set, size uint64) uint64 {
 	t.hasSaved = true
 	t.sigmask.Store(binary.LittleEndian.Uint64(b[:]) &^ unblockable)
 	for !t.Interrupted() {
-		<-t.wake
+		t.Block(nil, -1)
 	}
 	return errno(EINTR) // ERESTARTNOHAND semantics: never restarted
 }

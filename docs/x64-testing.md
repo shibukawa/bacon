@@ -1,15 +1,40 @@
 # Testing the x86-64 build
 
-The x86-64 port has been built and partially tested without a hypervisor
-(page tables, address space, ELF loader under x64 emulation on ARM64), but it
-has **not run on a real x86-64 hypervisor yet**. Follow these steps on an
-x64 Windows machine, in order.
+Follow these steps on an x64 Windows machine, in order.
+
+## Status
+
+| Date | Machine | Steps 1-3 | Step 4 (httpd) |
+|------|---------|-----------|----------------|
+| 2026-12-12 | AMD Ryzen 9 4900HS (Zen 2), Windows 11 build 26300.9711 | pass, after fixes | pass (see below) |
+
+Step 4: httpd alone served 100,207 requests from the host in 2.5 minutes. With
+memcached running at the same time, `ab -c 100` inside the httpd container
+completed 536,417 requests in 2.5 minutes (none failed) next to 533,548
+memcached operations. Every run completed.
+
+Load tests from Windows should reuse connections: on a machine with 42 days of
+uptime TIME_WAIT sockets never expired and the host ran out of ephemeral ports
+(also seen without tct; a reboot cleared it).
+
+Known limitation: with more threads *computing* than there are virtual
+processors (on Windows as many per container as the host has CPUs), threads
+take turns, and creating threads or changing mappings meanwhile is very slow
+(`threads.c` needs more than 150 s with `TCT_VCPUS=64`; 6 s with `TCT_VCPUS=8`).
+Blocked threads are not affected.
+
+Not tested yet: Intel CPUs, and the docker CLI (the Engine API was only
+exercised with curl: create, start, wait, logs, delete).
 
 ## Prerequisites
 
 - Windows 10/11 x64 with the optional feature **Windows Hypervisor Platform**
   (`Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform`)
 - Go 1.27+ (windows/amd64)
+- **Smart App Control** off. It blocks locally built, unsigned executables
+  ("An Application Control policy has blocked this file") and has no per-app
+  exception. Check with `(Get-MpComputerStatus).SmartAppControlState`. Turning
+  it off affects the whole machine and may not be easy to undo.
 
 ```
 git clone https://github.com/shibukawa/tct
@@ -46,6 +71,15 @@ bin\tct.exe run --rm node:alpine node -e "console.log(process.arch)"
 bin\tct.exe run --rm python:3-alpine python -c "import sqlite3; print(sqlite3.sqlite_version)"
 ```
 
+Stress and semantics checks (signals, TLB shootdown, FPU state, epoll):
+
+```
+bin\tct.exe run --rm -v %CD%\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/stress.c -o /tmp/s && gcc /t/epoll.c -o /tmp/e && /tmp/s && /tmp/e"
+```
+
+`threads.c` checks more threads than virtual processors. Set `TCT_VCPUS=2` to
+force sharing in any program.
+
 `--strace` prints every guest system call; set `TCT_TRACE_FAULTS=1` as well
 to log page faults.
 
@@ -62,7 +96,8 @@ running at the same time), each for a few minutes.
 ## Points to watch
 
 - **TLB invalidation**: the x64 port invalidates a vCPU's TLB by writing the
-  same CR3 value back through `WHvSetVirtualProcessorRegisters`. If
+  same CR3 value back through `WHvSetVirtualProcessorRegisters`. Confirmed on
+  Zen 2: `stress.c` passes, and fails when the CR3 write is removed. If
   multithreaded programs crash randomly after `munmap`/`mprotect` (bad
   pointers, SIGSEGV in libc), this assumption is the first suspect.
 - **#UD instruction bytes**: SYSCALL is recognized from the instruction bytes

@@ -170,7 +170,7 @@ func (t *Thread) archSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.doClone(cloneArgs{flags: CLONE_VM | CLONE_VFORK, exitSignal: SIGCHLD}), true
 	case SYS_PAUSE:
 		for !t.Interrupted() {
-			<-t.wake
+			t.Block(nil, -1)
 		}
 		return errno(EINTR), true
 	case SYS_ALARM:
