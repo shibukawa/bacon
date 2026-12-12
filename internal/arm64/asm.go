@@ -53,6 +53,19 @@ const (
 	ScratchELR  = 8
 	ScratchSPSR = 16
 	ScratchFAR  = 32
+
+	// Requests for the post-hvc path (see VCPUVectors), written by the host
+	// before it lets the stub continue.
+	ScratchFlags = 40 // ResumeRet | ResumeFlush | ResumeRoot
+	ScratchRet   = 48 // new X0
+	ScratchRoot  = 56 // new TTBR0_EL1
+)
+
+// ScratchFlags bits.
+const (
+	ResumeFlush = 1 << 0 // invalidate the TLB and I-cache
+	ResumeRet   = 1 << 1 // load X0 from ScratchRet
+	ResumeRoot  = 1 << 2 // load TTBR0_EL1 from ScratchRoot
 )
 
 // fastSyncStub stashes ESR/ELR/SPSR/FAR into the scratch page (TPIDR_EL1)
@@ -80,6 +93,89 @@ var fastSyncStub = []uint32{
 	0xF9001001, // str x1, [x0, #32]
 	0xA8C107E0, // ldp x0, x1, [sp], #16
 	HVC(VecLowerA64Sync),
+}
+
+// Per-vCPU vector page layout (VCPUVectors).
+const (
+	VCPUStubOff = 0x800              // lower-EL synchronous handler
+	VCPUSiteOff = VCPUStubOff + 11*4 // its hvc
+	VCPUPostOff = VCPUSiteOff + 4    // continues here once the hvc is patched
+	VCPUSiteJmp = 0x14000000 | 1     // "b VCPUPostOff", stored at the site
+	vcpuStubLen = 38
+)
+
+// VCPUVectors returns one vCPU's vector page: the table, whose lower-EL
+// synchronous entry branches to a stub that stashes the trap cause like
+// fastSyncStub and then does hvc at VCPUSiteOff.
+//
+// After the exit, WHP leaves PC at the hvc, so resuming normally takes a
+// register write (WHvSetVirtualProcessorRegisters, ~6 us). Instead the host
+// may store VCPUSiteJmp over the hvc (invalidating the I-cache line), put
+// its requests in the scratch page and run the vCPU: the stub then
+// continues after the hvc, restores the hvc for the next trap, applies
+// the requests (new TTBR0, TLB flush, X0) and erets to ELR/SPSR. The page
+// must be mapped writable and executable at EL1.
+//
+//	post: stp x1, x2, [sp, #-16]!
+//	      stp x3, x4, [sp, #-16]!
+//	      mrs x1, tpidr_el1
+//	      adr x3, site
+//	      ldr w2, hvcword
+//	      str w2, [x3]                 ; re-arm the hvc
+//	      dc cvau, x3 ; dsb ish ; ic ivau, x3 ; dsb ish
+//	      ldr x4, [x1, #ScratchFlags]
+//	      tbz w4, #2, 1f
+//	      ldr x2, [x1, #ScratchRoot] ; msr ttbr0_el1, x2
+//	1:    tbz w4, #0, 2f
+//	      dsb nsh ; tlbi vmalle1 ; ic iallu ; dsb nsh
+//	2:    isb
+//	      tbz w4, #1, 3f
+//	      ldr x0, [x1, #ScratchRet]
+//	3:    ldp x3, x4, [sp], #16
+//	      ldp x1, x2, [sp], #16
+//	      eret
+//	hvcword: hvc #8
+func VCPUVectors() []byte {
+	b := VectorTable()
+	b = append(b, make([]byte, 4096-len(b))...)
+	stub := append(append([]uint32{}, fastSyncStub...), // 0-11, hvc at 11
+		0xA9BF0BE1,              // 12 stp x1, x2, [sp, #-16]!
+		0xA9BF13E3,              // 13 stp x3, x4, [sp, #-16]!
+		0xD538D081,              // 14 mrs x1, tpidr_el1
+		ADR(3, -16),             // 15 adr x3, site
+		0x18000000|(37-16)<<5|2, // 16 ldr w2, hvcword
+		0xB9000062,              // 17 str w2, [x3]
+		0xD50B7B23,              // 18 dc cvau, x3
+		0xD5033B9F,              // 19 dsb ish
+		0xD50B7523,              // 20 ic ivau, x3
+		0xD5033B9F,              // 21 dsb ish
+		0xF9400000|ScratchFlags/8<<10|1<<5|4, // 22 ldr x4, [x1, #ScratchFlags]
+		0x36000000|2<<19|(26-23)<<5|4,        // 23 tbz w4, #2, 26
+		0xF9400000|ScratchRoot/8<<10|1<<5|2,  // 24 ldr x2, [x1, #ScratchRoot]
+		0xD5182002,                         // 25 msr ttbr0_el1, x2
+		0x36000000|0<<19|(31-26)<<5|4,      // 26 tbz w4, #0, 31
+		0xD503379F,                         // 27 dsb nsh
+		0xD508871F,                         // 28 tlbi vmalle1
+		0xD508751F,                         // 29 ic iallu
+		0xD503379F,                         // 30 dsb nsh
+		ISB,                                // 31
+		0x36000000|1<<19|(34-32)<<5|4,      // 32 tbz w4, #1, 34
+		0xF9400000|ScratchRet/8<<10|1<<5|0, // 33 ldr x0, [x1, #ScratchRet]
+		0xA8C113E3,                         // 34 ldp x3, x4, [sp], #16
+		0xA8C10BE1,                         // 35 ldp x1, x2, [sp], #16
+		ERET,                               // 36
+		HVC(VecLowerA64Sync),               // 37 hvcword
+	)
+	if len(stub) != vcpuStubLen {
+		panic("arm64: vcpu stub layout changed")
+	}
+	copy(b[VCPUStubOff:], Words(stub...))
+	entry := VecLowerA64Sync * VectorStride
+	copy(b[entry:], Words(B(VCPUStubOff-int32(entry))))
+	for j := entry + 4; j < entry+VectorStride; j += 4 {
+		put32(b[j:], BRK0)
+	}
+	return b
 }
 
 // VectorTable returns a 2KB EL1 vector table. The lower-EL synchronous entry
