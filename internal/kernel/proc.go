@@ -62,6 +62,7 @@ func (p *Process) openExec(name string) (*vfs.Inode, error) {
 	if n.Mode&0o111 == 0 {
 		return nil, EACCES
 	}
+	n.SetMapped()
 	return n, nil
 }
 

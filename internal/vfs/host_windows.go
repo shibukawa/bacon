@@ -1,14 +1,14 @@
 package vfs
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
 
 // openHost opens a regular host file. Unlike os.OpenFile it shares delete
-// access: HostData keeps its handle after the guest closes the file, and
-// without FILE_SHARE_DELETE Windows refuses to remove or rename a file that
-// is open. Guests also expect to unlink files they still use.
+// access: without FILE_SHARE_DELETE Windows refuses to remove or rename a
+// file that is open, which guests and other programs expect to work.
 //
 // flag is os.O_RDONLY or os.O_RDWR, optionally with os.O_CREATE|os.O_EXCL
 // (new file) or os.O_CREATE|os.O_TRUNC (new or emptied file).
@@ -35,4 +35,26 @@ func openHost(path string, flag int) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(h), path), nil
+}
+
+// isSharingViolation reports that another program has the file open without
+// sharing the access we need.
+func isSharingViolation(err error) bool {
+	return errors.Is(err, syscall.Errno(32)) // ERROR_SHARING_VIOLATION
+}
+
+// syncHostDir flushes a directory's entries.
+func syncHostDir(path string) {
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return
+	}
+	h, err := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE,
+		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|syscall.FILE_SHARE_DELETE,
+		nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return
+	}
+	syscall.FlushFileBuffers(h)
+	syscall.CloseHandle(h)
 }

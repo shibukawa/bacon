@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	. "github.com/shibukawa/tct/internal/linux"
 )
@@ -20,9 +22,13 @@ func TestHostFileOpenHandle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Release the handles of removed files before TempDir is cleaned up.
-	closeData := func(n *Inode) {
-		t.Cleanup(n.Data.(*HostData).Close)
+	open := func(n *Inode, write bool) {
+		t.Helper()
+		release, err := n.Open(write)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
 	}
 	read := func(n *Inode, want string) {
 		t.Helper()
@@ -43,7 +49,7 @@ func TestHostFileOpenHandle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		closeData(n)
+		open(n, true)
 		if _, err := n.Data.(*HostData).WriteAt([]byte(content), 0); err != nil {
 			t.Fatal(err)
 		}
@@ -61,12 +67,12 @@ func TestHostFileOpenHandle(t *testing.T) {
 
 	// Present before the mount and opened by a read.
 	e := dir.Child("existing")
-	read(e, "old")
-	closeData(e)
+	open(e, false)
 	if err := dir.Unlink("existing"); err != nil {
 		t.Fatalf("unlink existing file: %v", err)
 	}
 	gone("existing")
+	read(e, "old")
 
 	// Rename over another open file (the usual "write temp, rename" save).
 	c := create("c.tmp", "new")
@@ -140,7 +146,11 @@ func TestRenameDirOpenHandle(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := f.Data.(*HostData)
-	defer data.Close()
+	release, err := f.Open(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
 	if _, err := data.WriteAt([]byte("one"), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -194,5 +204,162 @@ func TestRenameDirOpenHandle(t *testing.T) {
 	b := make([]byte, 6)
 	if _, err := data.ReadAt(b, 0); err != nil || string(b) != "onetwo" {
 		t.Fatalf("read after unlink: %q, %v", b, err)
+	}
+}
+
+// openAs opens a file like another Windows program with the given share mode.
+func openAs(t *testing.T, path string, share uint32) error {
+	t.Helper()
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := syscall.CreateFile(p, syscall.GENERIC_READ, share, nil, syscall.OPEN_EXISTING, 0, 0)
+	if err == nil {
+		syscall.CloseHandle(h)
+	}
+	return err
+}
+
+// Other programs can use a file as soon as the guest has closed it.
+func TestHostFileReleased(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "f")
+	dir, err := NewHostDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := dir.Create("f", S_IFREG|0o644, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const exclusive, shareRead = 0, syscall.FILE_SHARE_READ
+	w, err := n.Open(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if openAs(t, path, shareRead) == nil {
+		t.Error("the file is not open while the guest writes")
+	}
+	w()
+	if err := openAs(t, path, exclusive); err != nil {
+		t.Errorf("after the guest closed the file: %v", err)
+	}
+
+	r1, err := n.Open(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := openAs(t, path, shareRead); err != nil {
+		t.Errorf("while the guest only reads: %v", err)
+	}
+	r2, _ := n.Open(false)
+	r1()
+	if openAs(t, path, exclusive) == nil {
+		t.Error("closed although the guest still has it open")
+	}
+	r2()
+	if err := openAs(t, path, exclusive); err != nil {
+		t.Errorf("after the last close: %v", err)
+	}
+
+	// Page faults of a mapping have no open file: closed after a while.
+	n.SetMapped()
+	if _, err := n.Data.(*HostData).WriteAt([]byte("x"), 0); err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); openAs(t, path, exclusive) != nil; time.Sleep(50 * time.Millisecond) {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("still open 5 s after the last use")
+		}
+	}
+
+	// A mapping keeps the contents of a removed file.
+	if err := dir.Unlink("f"); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 1)
+	if _, err := n.Data.ReadAt(b, 0); err != nil || b[0] != 'x' {
+		t.Errorf("mapped file after unlink: %q, %v", b, err)
+	}
+	n.Data.(*HostData).Close()
+}
+
+func TestHostFileBusy(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "f")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := NewHostDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := syscall.UTF16PtrFromString(path)
+	h, err := syscall.CreateFile(p, syscall.GENERIC_READ, 0, nil, syscall.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dir.Child("f").Open(false); err != EBUSY {
+		t.Errorf("got %v, want EBUSY", err)
+	}
+	syscall.CloseHandle(h)
+	release, err := dir.Child("f").Open(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+func TestHostSync(t *testing.T) {
+	dir, err := NewHostDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := dir.Create("f", S_IFREG|0o644, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := n.Data.(*HostData)
+	release, _ := n.Open(true)
+	h.WriteAt([]byte("data"), 0)
+	release()
+	// The data was written through a file that is closed by now.
+	if !h.dirty.Load() {
+		t.Fatal("not dirty after a write")
+	}
+	r, _ := n.Open(false)
+	if err := n.Sync(); err != nil || h.dirty.Load() {
+		t.Errorf("sync: %v, dirty %v", err, h.dirty.Load())
+	}
+	r()
+	h.WriteAt([]byte("more"), 0)
+	if err := dir.SyncAll(); err != nil || h.dirty.Load() {
+		t.Errorf("sync all: %v, dirty %v", err, h.dirty.Load())
+	}
+	h.Close()
+}
+
+// Removing one name of a hard link must leave the other on the host.
+func TestHostHardLink(t *testing.T) {
+	tmp := t.TempDir()
+	dir, err := NewHostDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := dir.Create("a", S_IFREG|0o644, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Data.(*HostData).WriteAt([]byte("text"), 0)
+	a.Data.(*HostData).Close()
+	if err := dir.LinkHost("b", a); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.Unlink("a"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(tmp, "b")); err != nil || string(b) != "text" {
+		t.Errorf("remaining name: %q, %v", b, err)
 	}
 }

@@ -223,7 +223,10 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_MADVISE:
 		return t.sysMadvise(a0, a1, i(a2))
 	case SYS_MSYNC:
-		p.MM.Sync(a0, a1)
+		const MS_SYNC = 4
+		if err := p.MM.Sync(a0, a1, a2&MS_SYNC != 0); err != nil {
+			return errno(EIO)
+		}
 		return 0
 	case SYS_MLOCK, SYS_MUNLOCK, SYS_FADVISE64:
 		return 0
@@ -545,6 +548,7 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 				return errno(EACCES)
 			}
 			name = f.Path
+			f.Inode.SetMapped()
 			if typ == mm.MAP_PRIVATE {
 				backing = inodeReader{d: f.Inode.Data, id: f.Inode.Ino}
 			} else {

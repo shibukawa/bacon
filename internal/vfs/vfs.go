@@ -115,7 +115,7 @@ func (fs *FS) newData() (WritableData, error) {
 	if err != nil {
 		return nil, EIO
 	}
-	return &HostData{f: f, Path: p}, nil
+	return &HostData{f: f, Path: p, writable: true, private: true}, nil
 }
 
 func strconvU(v uint64) string {
@@ -317,6 +317,13 @@ func (n *Inode) Link() string {
 	return n.Target
 }
 
+// Contents returns the file's current data, which Writable may replace.
+func (n *Inode) Contents() Data {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.Data
+}
+
 // Writable makes the file's data writable, copying it up if needed.
 func (n *Inode) Writable() (WritableData, error) {
 	if n.ReadOnly() {
@@ -325,9 +332,7 @@ func (n *Inode) Writable() (WritableData, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if w, ok := n.Data.(WritableData); ok {
-		if h, ok := w.(*HostData); !ok || !h.ro {
-			return w, nil
-		}
+		return w, nil
 	}
 	if n.Data == nil {
 		return nil, EINVAL
@@ -377,7 +382,7 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 			if err != nil {
 				return nil, hostErr(err)
 			}
-			c.Data = &HostData{f: f, Path: p}
+			c.Data = newHostData(f, p)
 			c.Host = p
 		} else {
 			d, err := n.FS.newData()
@@ -412,7 +417,9 @@ func (n *Inode) Unlink(name string) error {
 		return EROFS
 	}
 	if c.Host != "" && n.Host != "" {
+		undo := c.detach()
 		if err := os.Remove(c.Host); err != nil {
+			undo()
 			return hostErr(err)
 		}
 	}
@@ -493,8 +500,12 @@ func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
 		np := filepath.Join(dst.Host, newName)
 		// Only for a real target: when just the case of the name changes,
 		// np is the source itself.
-		if dst.Child(newName) != nil {
-			os.RemoveAll(np)
+		if old := dst.Child(newName); old != nil {
+			undo := old.detach()
+			if err := os.Remove(np); err != nil && !os.IsNotExist(err) {
+				undo()
+				return hostErr(err)
+			}
 		}
 		if err := moveHost(c, np); err != nil {
 			return hostErr(err)
@@ -543,9 +554,10 @@ func moveHost(n *Inode, path string) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if n.IsDir() && h.f != nil {
+			w := h.writable
 			h.close()
 			// On failure the next use tries again and reports the error.
-			defer h.open()
+			defer h.open(w)
 		}
 	}
 	if err := os.Rename(old, path); err != nil {
@@ -568,6 +580,8 @@ func hostErr(err error) error {
 		return EEXIST
 	case os.IsPermission(err):
 		return EACCES
+	case isSharingViolation(err):
+		return EBUSY
 	}
 	return EIO
 }
@@ -621,117 +635,6 @@ func (m *MemData) Truncate(size int64) error {
 		nb := make([]byte, size)
 		copy(nb, m.buf)
 		m.buf = nb
-	}
-	return nil
-}
-
-// HostData is a host file. The handle is opened on first use and then kept,
-// so that guests can go on using a file they unlinked.
-type HostData struct {
-	mu   sync.RWMutex // held for reading while f is in use
-	f    *os.File
-	Path string
-	size int64 // valid while f is nil
-	ro   bool
-}
-
-// acquire opens the file if necessary and returns it with h.mu read-locked.
-func (h *HostData) acquire() (*os.File, error) {
-	for {
-		h.mu.RLock()
-		if h.f != nil {
-			return h.f, nil
-		}
-		h.mu.RUnlock()
-		h.mu.Lock()
-		err := h.open()
-		h.mu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-	}
-}
-
-// open opens the file if necessary. The caller holds h.mu.
-func (h *HostData) open() error {
-	if h.f != nil {
-		return nil
-	}
-	f, err := openHost(h.Path, os.O_RDWR)
-	h.ro = false
-	if err != nil {
-		f, err = openHost(h.Path, os.O_RDONLY)
-		if err != nil {
-			return hostErr(err)
-		}
-		h.ro = true
-	}
-	h.f = f
-	return nil
-}
-
-// close closes the handle; the next use opens the file again. The caller
-// holds h.mu.
-func (h *HostData) close() {
-	if h.f == nil {
-		return
-	}
-	if fi, err := h.f.Stat(); err == nil {
-		h.size = fi.Size()
-	}
-	h.f.Close()
-	h.f = nil
-}
-
-// Close closes the host handle; the next use opens the file again.
-func (h *HostData) Close() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.close()
-}
-
-func (h *HostData) ReadAt(p []byte, off int64) (int, error) {
-	f, err := h.acquire()
-	if err != nil {
-		return 0, err
-	}
-	defer h.mu.RUnlock()
-	return f.ReadAt(p, off)
-}
-
-func (h *HostData) WriteAt(p []byte, off int64) (int, error) {
-	f, err := h.acquire()
-	if err != nil {
-		return 0, err
-	}
-	defer h.mu.RUnlock()
-	if h.ro {
-		return 0, EACCES
-	}
-	return f.WriteAt(p, off)
-}
-
-func (h *HostData) Size() int64 {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if h.f == nil {
-		return h.size
-	}
-	fi, err := h.f.Stat()
-	if err != nil {
-		return 0
-	}
-	return fi.Size()
-}
-
-func (h *HostData) Truncate(size int64) error {
-	f, err := h.acquire()
-	if err != nil {
-		return err
-	}
-	defer h.mu.RUnlock()
-	if err := f.Truncate(size); err != nil {
-		return EIO
 	}
 	return nil
 }

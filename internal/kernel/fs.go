@@ -9,6 +9,7 @@ import (
 	"time"
 
 	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vfs"
 )
 
@@ -124,19 +125,26 @@ func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
 		if n.Data == nil {
 			return nil, ENXIO
 		}
-		if flags&O_TRUNC != 0 && flags&O_ACCMODE != O_RDONLY {
-			w, err := n.Writable()
-			if err != nil {
-				return nil, err
-			}
-			w.Truncate(0)
-			n.Mtime = time.Now()
-		} else if flags&O_ACCMODE != O_RDONLY {
-			if _, err := n.Writable(); err != nil {
+		if flags&O_PATH != 0 {
+			return NewFile(&regFile{ino: n}, n, flags, p), nil
+		}
+		write := flags&O_ACCMODE != O_RDONLY
+		var w vfs.WritableData
+		if write {
+			var err error
+			if w, err = n.Writable(); err != nil {
 				return nil, err
 			}
 		}
-		return NewFile(&regFile{ino: n}, n, flags, p), nil
+		release, err := n.Open(write)
+		if err != nil {
+			return nil, err
+		}
+		if write && flags&O_TRUNC != 0 {
+			w.Truncate(0)
+			n.Mtime = time.Now()
+		}
+		return NewFile(&regFile{ino: n, release: release}, n, flags, p), nil
 	case S_IFCHR:
 		ops, err := t.openDevice(n, flags)
 		if err != nil {
@@ -992,6 +1000,9 @@ func (t *Thread) sysLinkat(olddirfd int, oldpath uint64, newdirfd int, newpath u
 	if dir.ReadOnly() {
 		return errno(EROFS)
 	}
+	if src.Host != "" {
+		return errno(dir.LinkHost(name, src))
+	}
 	src.Nlink++
 	src.Ctime = time.Now()
 	dir.SetChild(name, src)
@@ -1441,6 +1452,39 @@ func (t *Thread) sysSendfile(outfd, infd int, offp, count uint64) uint64 {
 	return total
 }
 
+// sysFsync implements fsync and fdatasync.
+func (t *Thread) sysFsync(fd int) error {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return err
+	}
+	defer f.DecRef()
+	if f.Flags()&O_PATH != 0 {
+		return EBADF
+	}
+	if f.Inode == nil || !f.Inode.IsReg() && !f.Inode.IsDir() {
+		return EINVAL
+	}
+	if o := t.P.k.sharedObject(f.Inode); o != nil {
+		o.WriteBack()
+	}
+	return f.Inode.Sync()
+}
+
+// syncAll writes all host files to disk (sync, syncfs).
+func (k *Kernel) syncAll() error {
+	k.mu.Lock()
+	objs := make([]*mm.SharedObject, 0, len(k.sharedObjs))
+	for _, o := range k.sharedObjs {
+		objs = append(objs, o)
+	}
+	k.mu.Unlock()
+	for _, o := range objs {
+		o.WriteBack()
+	}
+	return k.Root.SyncAll()
+}
+
 func (t *Thread) sysStatfs(buf uint64) uint64 {
 	b := make([]byte, 120)
 	le := binary.LittleEndian
@@ -1702,8 +1746,18 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 			return t.truncate(f.Inode, end), true
 		}
 		return 0, true
-	case SYS_FSYNC, SYS_FDATASYNC, SYS_SYNC, SYS_SYNCFS:
+	case SYS_FSYNC, SYS_FDATASYNC:
+		return errno(t.sysFsync(i(a0))), true
+	case SYS_SYNC:
+		t.P.k.syncAll()
 		return 0, true
+	case SYS_SYNCFS:
+		f, err := t.getFile(i(a0))
+		if err != nil {
+			return errno(err), true
+		}
+		f.DecRef()
+		return errno(t.P.k.syncAll()), true
 	case SYS_DUP:
 		f, err := t.getFile(i(a0))
 		if err != nil {
