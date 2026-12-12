@@ -640,6 +640,9 @@ func (s *Server) containerStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := c.Start(); err != nil {
+		if c.Host.AutoRemove {
+			c.d.Remove(c, false) // "docker run --rm" waits for this
+		}
 		writeErr(w, err)
 		return
 	}
