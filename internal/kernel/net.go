@@ -11,9 +11,11 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/shibukawa/tct/internal/guestguard"
 	. "github.com/shibukawa/tct/internal/linux"
 	"github.com/shibukawa/tct/internal/vfs"
 )
@@ -271,7 +273,8 @@ type socket struct {
 	udp    *net.UDPConn
 
 	opts     map[[2]int][]byte
-	cred     [3]uint32 // pid, uid, gid of creator
+	ino      atomic.Uint64 // its number; 0 until it has a descriptor
+	cred     [3]uint32     // pid, uid, gid of creator
 	peerCred [3]uint32
 	passCred bool
 	file     *File
@@ -299,10 +302,8 @@ func (t *Thread) newSocket(family, typ, proto int) *socket {
 func (s *socket) Queue() *WaitQueue { return &s.q }
 
 func (s *socket) Stat(*File) (Stat, error) {
-	return Stat{Dev: 0x8, Ino: uint64(uintptrOf(s)), Mode: S_IFSOCK | 0o777, Nlink: 1, Blksize: 4096}, nil
+	return Stat{Dev: 0x8, Ino: s.ino.Load(), Mode: S_IFSOCK | 0o777, Nlink: 1, Blksize: 4096}, nil
 }
-
-func uintptrOf(s *socket) uint64 { return uint64(len(s.opts)) + 0x10000 }
 
 func (s *socket) stream() bool { return s.typ == SOCK_STREAM || s.typ == SOCK_SEQPACKET }
 
@@ -455,6 +456,9 @@ func (s *socket) readLoop(c net.Conn) {
 		}
 		n, err := c.Read(buf)
 		if n > 0 {
+			if s.family != AF_UNIX {
+				s.k.traffic.rx(n)
+			}
 			s.rx.mu.Lock()
 			s.rx.data = append(s.rx.data, buf[:n]...)
 			s.rx.mu.Unlock()
@@ -477,7 +481,10 @@ func (s *socket) readLoop(c net.Conn) {
 
 func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
 	for b := range tx {
-		_, err := c.Write(b)
+		n, err := c.Write(b)
+		if s.family != AF_UNIX {
+			s.k.traffic.tx(n)
+		}
 		s.mu.Lock()
 		s.txLen -= len(b)
 		if err != nil && s.soErr == 0 {
@@ -532,7 +539,8 @@ func hostErrno(err error) Errno {
 // ---- syscalls ----
 
 func (t *Thread) installSocket(s *socket, flags int) uint64 {
-	f := NewFile(s, nil, O_RDWR|flags&O_NONBLOCK, "socket:["+strconv.Itoa(int(nextSockID()))+"]")
+	s.ino.Store(sockIDs.next())
+	f := NewFile(s, nil, O_RDWR|flags&O_NONBLOCK, "socket:["+strconv.FormatUint(s.ino.Load(), 10)+"]")
 	s.file = f
 	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
 	if err != nil {
@@ -541,16 +549,26 @@ func (t *Thread) installSocket(s *socket, flags int) uint64 {
 	return uint64(fd)
 }
 
-var sockIDs struct {
-	sync.Mutex
-	n uint64
+// sockCounter hands out the numbers of sockets.
+type sockCounter struct {
+	mu   sync.Mutex
+	last uint64
 }
 
-func nextSockID() uint64 {
-	sockIDs.Lock()
-	defer sockIDs.Unlock()
-	sockIDs.n++
-	return 20000 + sockIDs.n
+var sockIDs = sockCounter{last: 20000}
+
+func (c *sockCounter) next() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.last++
+	return c.last
+}
+
+// reserve keeps next from returning the number of a restored socket.
+func (c *sockCounter) reserve(n uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.last = max(c.last, n)
 }
 
 func (t *Thread) sysSocket(family, typ, proto int) uint64 {
@@ -817,7 +835,11 @@ func (s *socket) acceptLoop(ln net.Listener) {
 		}
 		ns := &socket{k: s.k, family: s.family, typ: s.typ, proto: s.proto, opts: map[[2]int][]byte{}}
 		ns.rx = &streamBuf{q: &ns.q}
+		ns.cred = s.cred
 		ns.local = s.local
+		if s.local.ap.Addr().IsUnspecified() {
+			ns.local.ap = netip.AddrPortFrom(s.k.net().IP, s.local.ap.Port())
+		}
 		if ra, ok := c.RemoteAddr().(*net.TCPAddr); ok {
 			ap := ra.AddrPort()
 			ns.remote = sockAddr{family: s.family, ap: netip.AddrPortFrom(s.k.net().Gateway, ap.Port())}
@@ -963,12 +985,22 @@ func (t *Thread) connectInKernel(s, target *socket, sa sockAddr) uint64 {
 	ns.rx = &streamBuf{q: &ns.q}
 	ns.local = target.local
 	ns.cred = target.cred
+	if a := sa.ap.Addr(); target.family != AF_UNIX && target.local.ap.Addr().IsUnspecified() {
+		// The connection has the address that it was made to.
+		if a.IsUnspecified() {
+			a = netip.MustParseAddr("127.0.0.1")
+		}
+		ns.local.ap = netip.AddrPortFrom(a, target.local.ap.Port())
+	}
 	s.mu.Lock()
-	if s.family != AF_UNIX && s.local.ap.Port() == 0 {
-		n := t.P.k.net()
-		n.mu.Lock()
-		port := n.ephemeral()
-		n.mu.Unlock()
+	if s.family != AF_UNIX && (s.local.ap.Port() == 0 || s.local.ap.Addr().IsUnspecified()) {
+		port := s.local.ap.Port() // bound to a port only
+		if port == 0 {
+			n := t.P.k.net()
+			n.mu.Lock()
+			port = n.ephemeral()
+			n.mu.Unlock()
+		}
 		src := sa.ap.Addr()
 		if src.IsUnspecified() {
 			src = netip.MustParseAddr("127.0.0.1")
@@ -1011,6 +1043,12 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	if n.Isolated {
 		return errno(ENETUNREACH)
 	}
+	// This is the only way for a guest to open a TCP connection on the host.
+	// The mark lets the Docker Engine API refuse it.
+	if err := guestguard.MarkProcess(); err != nil {
+		t.P.k.Unsupported("connect: " + err.Error())
+		return errno(EACCES)
+	}
 	hostDst := dst
 	if dst.Addr().Unmap() == n.Gateway {
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), dst.Port())
@@ -1018,10 +1056,12 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	s.mu.Lock()
 	s.state = ssConnecting
 	s.remote = sa
-	if s.local.ap.Port() == 0 {
-		n.mu.Lock()
-		port := n.ephemeral()
-		n.mu.Unlock()
+	if port := s.local.ap.Port(); port == 0 || s.local.ap.Addr().IsUnspecified() {
+		if port == 0 {
+			n.mu.Lock()
+			port = n.ephemeral()
+			n.mu.Unlock()
+		}
 		s.local = sockAddr{family: s.family, ap: netip.AddrPortFrom(n.IP, port)}
 		if s.family == AF_INET6 && n.IP.Is4() {
 			s.local.ap = netip.AddrPortFrom(netip.AddrFrom16(n.IP.As16()), port)
@@ -1106,6 +1146,7 @@ func (s *socket) openUDP() {
 			if err != nil {
 				return
 			}
+			s.k.traffic.rx(k)
 			d := datagram{data: append([]byte(nil), buf[:k]...), from: sockAddr{family: s.family, ap: from}}
 			s.mu.Lock()
 			if len(s.dgrams) < 1024 {
@@ -1304,6 +1345,7 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 	if err != nil {
 		return 0, hostErrno(err)
 	}
+	s.k.traffic.tx(k)
 	return k, nil
 }
 

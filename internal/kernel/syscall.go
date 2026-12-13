@@ -288,8 +288,13 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_TIMES:
 		if a0 != 0 {
 			b := make([]byte, 32)
-			binary.LittleEndian.PutUint64(b[0:], uint64(p.cpuNs.Load()/1e7))
-			p.MM.CopyOut(a0, b)
+			self, kids := p.cpuTimes(), p.childTimes()
+			for n, d := range []time.Duration{self.user, self.sys, kids.user, kids.sys} {
+				binary.LittleEndian.PutUint64(b[8*n:], ticks(d))
+			}
+			if err := p.MM.CopyOut(a0, b); err != nil {
+				return errno(err)
+			}
 		}
 		return uint64(t.P.k.monoNow() / 1e7)
 	case SYS_SETITIMER:
@@ -411,10 +416,17 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_PRLIMIT64:
 		return t.sysPrlimit(i(a0), i(a1), a2, a3)
 	case SYS_GETRUSAGE:
-		b := make([]byte, 144)
-		cpu := p.cpuNs.Load()
-		binary.LittleEndian.PutUint64(b[0:], uint64(cpu/1e9))
-		binary.LittleEndian.PutUint64(b[8:], uint64(cpu%1e9/1e3))
+		var b []byte
+		switch int32(a0) {
+		case 0: // RUSAGE_SELF
+			b = rusageBytes(p.cpuTimes(), p.faults.Load(), p.MM.PeakRSS())
+		case 1: // RUSAGE_THREAD
+			b = rusageBytes(t.cpu.read(), p.faults.Load(), p.MM.PeakRSS())
+		case -1: // RUSAGE_CHILDREN
+			b = rusageBytes(p.childTimes(), 0, 0)
+		default:
+			return errno(EINVAL)
+		}
 		return errno(p.MM.CopyOut(a1, b))
 	case SYS_UMASK:
 		p.FS.mu.Lock()
@@ -478,11 +490,17 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		if len(s) > 15 {
 			s = s[:15]
 		}
-		p.Comm = s
+		p.mu.Lock()
+		if t.TID == p.PID {
+			p.Comm = s
+		} else {
+			t.name = s
+		}
+		p.mu.Unlock()
 		return 0
 	case PR_GET_NAME:
 		b := make([]byte, 16)
-		copy(b, p.Comm)
+		copy(b, t.comm())
 		return errno(p.MM.CopyOut(a1, b))
 	case PR_SET_PDEATHSIG, PR_SET_DUMPABLE, PR_SET_CHILD_SUBREAPER, PR_SET_VMA:
 		return 0
@@ -624,19 +642,58 @@ func (t *Thread) sysClockGettime(clock int, ts uint64) uint64 {
 		d = t.P.k.realNow()
 	case 1, 4, 6, 7, 9: // MONOTONIC, RAW, COARSE, BOOTTIME, BOOTTIME_ALARM
 		d = t.P.k.monoNow()
-	case 2, 3: // CPU time (approximated by host time spent in guest)
-		d = time.Duration(t.P.cpuNs.Load())
+	case 2: // PROCESS_CPUTIME_ID
+		d = t.P.cpuTimes().total()
+	case 3: // THREAD_CPUTIME_ID
+		d = t.cpu.read().total()
 	default:
-		if clock < 0 {
-			d = time.Duration(t.P.cpuNs.Load())
-		} else {
+		// The clock of another process or thread: ~pid<<3 | 4 (thread) | kind.
+		if clock >= 0 {
 			return errno(EINVAL)
+		}
+		id := ^(clock >> 3)
+		if clock&4 != 0 {
+			o := t
+			if id != 0 {
+				o = t.P.k.Thread(id)
+			}
+			if o == nil || o.P != t.P {
+				return errno(EINVAL)
+			}
+			d = o.cpu.read().total()
+		} else {
+			o := t.P
+			if id != 0 {
+				o = t.P.k.Process(id)
+			}
+			if o == nil {
+				return errno(EINVAL)
+			}
+			d = o.cpuTimes().total()
 		}
 	}
 	var b [16]byte
 	binary.LittleEndian.PutUint64(b[0:], uint64(d/time.Second))
 	binary.LittleEndian.PutUint64(b[8:], uint64(d%time.Second))
 	return errno(t.P.MM.CopyOut(ts, b[:]))
+}
+
+// ticks converts to clock ticks (USER_HZ, 100 per second).
+func ticks(d time.Duration) uint64 { return uint64(max(d, 0) / (10 * time.Millisecond)) }
+
+// rusageBytes encodes a struct rusage. peak is in pages.
+func rusageBytes(cpu cpuTimes, faults uint64, peak int) []byte {
+	b := make([]byte, 144)
+	for i, v := range []uint64{
+		uint64(cpu.user / time.Second), uint64(cpu.user % time.Second / time.Microsecond),
+		uint64(cpu.sys / time.Second), uint64(cpu.sys % time.Second / time.Microsecond),
+		uint64(peak) * 4, // ru_maxrss, kB
+		0, 0, 0,
+		faults, // ru_minflt
+	} {
+		binary.LittleEndian.PutUint64(b[8*i:], v)
+	}
+	return b
 }
 
 func (t *Thread) sleep(d time.Duration, rem uint64) uint64 {
@@ -776,6 +833,9 @@ func (t *Thread) sysSysinfo(addr uint64) uint64 {
 	b := make([]byte, 112)
 	le := binary.LittleEndian
 	le.PutUint64(b[0:], uint64(t.P.k.monoNow()/time.Second))
+	for i, l := range t.P.k.loadAvg() {
+		le.PutUint64(b[8+8*i:], uint64(l*65536)) // SI_LOAD_SHIFT
+	}
 	mem := t.P.k.M.Mem
 	le.PutUint64(b[32:], mem.Size)
 	le.PutUint64(b[40:], mem.Size-uint64(mem.Used())*4096)

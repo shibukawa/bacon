@@ -20,6 +20,7 @@ import (
 	"github.com/shibukawa/tct/internal/pcache"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/winevent"
 )
 
 type Bind struct {
@@ -32,6 +33,8 @@ type Bind struct {
 // (package shim), except for the fields that only make sense in one process.
 type Spec struct {
 	Image         *image.Image
+	Name          string // for the event log; empty = the ID
+	ImageName     string // likewise, what the user called the image
 	Cmd           []string
 	Entrypoint    []string // nil = image default; empty slice = none
 	EntrypointSet bool
@@ -142,6 +145,7 @@ func (c *Container) boot() error {
 	}
 	c.K = k
 	k.Trace = spec.Trace
+	k.Events = c.events()
 	k.TraceFaults = os.Getenv("TCT_TRACE_FAULTS") != ""
 	if spec.Hostname != "" {
 		k.Hostname = spec.Hostname
@@ -174,6 +178,15 @@ func (c *Container) boot() error {
 		}
 	}
 	return nil
+}
+
+// events says how the event log names the container.
+func (c *Container) events() winevent.Container {
+	e := winevent.Container{Name: c.Spec.Name, ID: c.ID[:min(12, len(c.ID))], Image: c.Spec.ImageName}
+	if e.Name == "" {
+		e.Name = e.ID
+	}
+	return e
 }
 
 func (c *Container) closeLayers() {
@@ -322,6 +335,7 @@ func Restore(store *image.Store, id string, spec Spec) (_ *Container, err error)
 	outs := map[int]io.Writer{kernel.OutputStdout: spec.Stdout, kernel.OutputStderr: spec.Stderr}
 	r, err := cp.Restore(kernel.RestoreOptions{
 		Machine: m, Layers: layers, Publish: spec.Publish, Outputs: outs, Trace: spec.Trace,
+		Events: c.events(),
 	})
 	if err != nil {
 		return nil, err

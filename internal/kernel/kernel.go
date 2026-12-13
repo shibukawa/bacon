@@ -19,6 +19,7 @@ import (
 	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/winevent"
 )
 
 // Kernel is one container's kernel instance.
@@ -28,9 +29,10 @@ type Kernel struct {
 	Hostname    string
 	Trace       io.Writer // strace-like output when non-nil
 	TraceFaults bool
-	GPU         bool      // provide /dev/dxg; set before SetupMounts
-	Audio       AudioMode // provide /dev/snd; set before SetupMounts
-	Video       bool      // provide the codec devices; set before SetupMounts
+	Events      winevent.Container // who the events of processes are about
+	GPU         bool               // provide /dev/dxg; set before SetupMounts
+	Audio       AudioMode          // provide /dev/snd; set before SetupMounts
+	Video       bool               // provide the codec devices; set before SetupMounts
 	Boot        time.Time
 	bootID      string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
@@ -55,6 +57,12 @@ type Kernel struct {
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
 	procRoot    *vfs.Inode // mounted at /proc
+	cpuGone     cpuTimes   // of processes that are no more; under mu
+	idleSeen    time.Duration
+	load        loadAvg
+	bootOnce    sync.Once
+	booted      time.Time // see bootAt
+	traffic     traffic
 	fz          freezer
 	snd         *sndCard              // nil without audio
 	video       map[*vidFile]struct{} // open codec devices; nil without video
@@ -67,6 +75,7 @@ func NewKernel(m *vm.Machine, root *vfs.Inode) (*Kernel, error) {
 		procs: map[int]*Process{}, threads: map[int]*Thread{},
 		nextID: 1, done: make(chan struct{}),
 	}
+	k.load.at = k.Boot
 	k.fz.cond.L = &k.fz.mu
 	k.asids[0] = true
 	if err := k.initArchPages(); err != nil {
@@ -176,6 +185,7 @@ type Process struct {
 	Argv []string
 	Envp []string
 	Comm string
+	ran  bool // has run a program of its own since it was forked
 
 	// Exit state.
 	exiting       bool
@@ -192,8 +202,10 @@ type Process struct {
 	itimerIval    time.Duration // its interval
 	start         time.Time
 	ctty          atomic.Pointer[TTY] // controlling terminal
-	cpuNs         atomic.Int64
-	Done          chan struct{} // closed when the process exits
+	cpuGone       cpuTimes            // of ended threads
+	cpuKids       cpuTimes            // of children waited for
+	faults        atomic.Uint64       // page faults handled
+	Done          chan struct{}       // closed when the process exits
 	shmAtt        map[uint64]*shmSeg
 	timers        *timerTable
 	mmShared      bool // vfork child borrowing the parent's address space
@@ -211,6 +223,8 @@ type Thread struct {
 	TID  int
 	P    *Process
 	vcpu *vm.VCPU
+	cpu  cpuClock
+	name string // set with prctl; empty: the process's. Under P.mu
 
 	at dirEntry // where lookupAt or fileInode last found its result
 
@@ -415,7 +429,9 @@ func (t *Thread) run() {
 	defer runtime.UnlockOSThread()
 	defer t.P.k.running.Done()
 	defer t.P.k.leave()
+	t.cpu.enter(cpuReady)
 	v, err := t.P.k.M.AcquireVCPU()
+	t.cpu.enter(cpuSys)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tct: thread %d: %v\n", t.TID, err)
 		t.exitThread(128 + SIGKILL)
@@ -459,8 +475,7 @@ func (t *Thread) run() {
 				t.fatal(err)
 				return
 			}
-			if err := v.Unpark(); err != nil {
-				t.fatal(err)
+			if t.unpark(nil) != nil {
 				return
 			}
 		}
@@ -474,8 +489,7 @@ func (t *Thread) run() {
 		}
 		if t.P.k.fz.requested() {
 			t.freezePoint(freezeUser, nil)
-			if err := v.Unpark(); err != nil {
-				t.fatal(err)
+			if t.unpark(nil) != nil {
 				return
 			}
 			continue
@@ -494,9 +508,9 @@ func (t *Thread) run() {
 			t.inGuest.Store(false)
 			continue
 		}
-		before := time.Now()
+		t.cpu.enter(cpuUser)
 		err := v.Run(flush, &t.exc)
-		t.P.cpuNs.Add(int64(time.Since(before)))
+		t.cpu.enter(cpuSys)
 		t.exits.Add(1)
 		t.inGuest.Store(false)
 		if !t.P.k.clock.calibrated() {
@@ -571,6 +585,7 @@ func (t *Thread) handleException() bool {
 		}
 		switch r {
 		case mm.FaultHandled:
+			t.P.faults.Add(1)
 		case mm.FaultAccess:
 			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 2, Addr: e.Addr, Sync: true})
 		case mm.FaultOOM:
@@ -633,6 +648,7 @@ func (t *Thread) exitThread(code int) {
 	k.mu.Unlock()
 	p.mu.Lock()
 	delete(p.threads, t.TID)
+	p.cpuGone = p.cpuGone.add(t.cpu.read())
 	last := len(p.threads) == 0
 	if !p.exiting {
 		p.status = code << 8
@@ -711,6 +727,9 @@ func (p *Process) exit() {
 	parent := p.parent
 	status := p.status
 	p.mu.Unlock()
+	if p.ran { // subshells and the like would only add noise
+		winevent.ProcessExited(&k.Events, p.PID, p.Exe, status>>8&0xff, status&0x7f)
+	}
 	close(p.Done)
 	if p == initp {
 		// Container ends: kill everything else.
@@ -765,8 +784,12 @@ func (p *Process) reap() {
 		delete(parent.children, p.PID)
 		parent.mu.Unlock()
 	}
+	cpu := p.cpuTimes() // final: its threads are gone
 	k.mu.Lock()
-	delete(k.procs, p.PID)
+	if k.procs[p.PID] == p {
+		delete(k.procs, p.PID)
+		k.cpuGone = k.cpuGone.add(cpu)
+	}
 	k.mu.Unlock()
 }
 
@@ -804,6 +827,7 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 		tc = tm.C
 	}
 	want := t.P.k.M.VPWanted()
+	defer t.cpu.enter(t.cpu.enter(cpuIdle))
 	for {
 		select {
 		case <-ch:
@@ -834,6 +858,9 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 
 // unpark gets the thread a VP again after Block gave it up, and returns err.
 func (t *Thread) unpark(err error) error {
+	if t.vcpu.Parked() {
+		defer t.cpu.enter(t.cpu.enter(cpuReady))
+	}
 	if e := t.vcpu.Unpark(); e != nil {
 		t.fatal(e)
 		return EINTR
@@ -849,6 +876,7 @@ func (t *Thread) unpark(err error) error {
 // freezeVforkDone after it (a forked copy of a vfork parent, see run).
 func (t *Thread) blockOn(ch <-chan struct{}, child *Process, kind int) {
 	want := t.P.k.M.VPWanted()
+	defer t.cpu.enter(t.cpu.enter(cpuIdle))
 	for {
 		select {
 		case <-ch:
@@ -964,14 +992,23 @@ func (k *Kernel) Kill() {
 // Processes returns a snapshot for docker top/ps.
 func (k *Kernel) Processes() []ProcInfo {
 	k.mu.Lock()
-	defer k.mu.Unlock()
-	var out []ProcInfo
+	ps := make([]*Process, 0, len(k.procs))
 	for _, p := range k.procs {
+		ps = append(ps, p)
+	}
+	k.mu.Unlock()
+	var out []ProcInfo
+	for _, p := range ps {
 		ppid := 0
+		p.mu.Lock()
 		if p.parent != nil {
 			ppid = p.parent.PID
 		}
-		out = append(out, ProcInfo{PID: p.PID, PPID: ppid, UID: p.Creds.UID, Cmd: strings.Join(p.Argv, " ")})
+		p.mu.Unlock()
+		out = append(out, ProcInfo{
+			PID: p.PID, PPID: ppid, UID: p.Creds.UID, Cmd: strings.Join(p.Argv, " "),
+			Start: p.start, CPU: p.cpuTimes().total(),
+		})
 	}
 	return out
 }
@@ -980,6 +1017,8 @@ type ProcInfo struct {
 	PID, PPID int
 	UID       uint32
 	Cmd       string
+	Start     time.Time
+	CPU       time.Duration
 }
 
 var alwaysFlush = os.Getenv("TCT_ALWAYS_FLUSH") != ""

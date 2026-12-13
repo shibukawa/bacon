@@ -19,6 +19,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/procname"
 )
 
 // Command starts a process that calls Serve. Empty means this program with
@@ -61,16 +62,22 @@ type Process struct {
 	err  error
 }
 
+// Label says how the process of a container appears in process lists.
+type Label struct {
+	Exe  string   // see procname.Exe
+	Args []string // additional arguments, ignored by the process
+}
+
 // Launch starts the process for container id, whose files are in the image
 // store at root.
-func Launch(root, id string) (*Shim, error) {
+func Launch(root, id string, l Label) (*Shim, error) {
 	argv := Command
 	if len(argv) == 0 {
-		self, err := os.Executable()
+		exe, err := procname.Exe(root, l.Exe)
 		if err != nil {
 			return nil, err
 		}
-		argv = []string{self, "shim"}
+		argv = append([]string{exe, "shim"}, l.Args...)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	// Ctrl+C in a console must reach only the server.

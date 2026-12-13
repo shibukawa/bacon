@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/procname"
 )
 
 // Each RUN step has a process of its own. Windows lets a process map guest
@@ -99,11 +100,11 @@ func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
 
 	argv := j.e.StepCommand
 	if len(argv) == 0 {
-		self, err := os.Executable()
+		exe, err := procname.Exe(j.e.Store.Root, "build")
 		if err != nil {
 			return nil, err
 		}
-		argv = []string{self, "build-step"}
+		argv = []string{exe, "build-step"}
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	// Ctrl+C in a console must reach only the parent.

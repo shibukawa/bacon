@@ -76,12 +76,13 @@ func Import(phys Phys, img *ASImage, moved map[uint64]uint64, file func(int) Bac
 		}
 		as.vmas = append(as.vmas, v)
 	}
+	as.tables.Range(0, UserTop, func(va, d uint64) {
+		as.addRSS(1)
+		if pa, ok := moved[pt.OA(d)]; ok {
+			as.tables.Set(va, d-pt.OA(d)+pa)
+		}
+	})
 	if len(moved) > 0 {
-		as.tables.Range(0, UserTop, func(va, d uint64) {
-			if pa, ok := moved[pt.OA(d)]; ok {
-				as.tables.Set(va, d-pt.OA(d)+pa)
-			}
-		})
 		for i, pa := range as.pending {
 			if n, ok := moved[pa]; ok {
 				as.pending[i] = n

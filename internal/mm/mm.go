@@ -291,6 +291,8 @@ type AddressSpace struct {
 	layout        Layout
 	brkStart, brk uint64
 
+	rss, peakRSS int // present pages, and the most there have been
+
 	// TLBGen is bumped whenever a mapping is removed or restricted; vCPUs
 	// running this address space must invalidate their TLB when it changes.
 	TLBGen  atomic.Uint64
@@ -465,6 +467,7 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 	removed := false
 	as.tables.Range(start, end, func(va, d uint64) {
 		as.tables.Unmap(va)
+		as.rss--
 		as.deferFree(pt.OA(d))
 		removed = true
 	})
@@ -706,6 +709,7 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 			}
 		}
 		as.tables.Map(page, pa, prot, sw)
+		as.addRSS(1)
 		return FaultHandled
 	}
 	if write && !pt.Writable(d) && v.Prot&PROT_WRITE != 0 {
@@ -854,6 +858,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 			as.tables.Set(va, d)
 		}
 		ferr = child.tables.Set(va, d)
+		child.addRSS(1)
 	})
 	as.TLBGen.Add(1)
 	return child, ferr
@@ -934,6 +939,7 @@ func (as *AddressSpace) DiscardPages(addr, length uint64) {
 	removed := false
 	as.tables.Range(pageDown(addr), end, func(va, d uint64) {
 		as.tables.Unmap(va)
+		as.rss--
 		as.deferFree(pt.OA(d))
 		removed = true
 	})
@@ -1003,6 +1009,61 @@ func (as *AddressSpace) Mremap(old, oldSize, newSize, newAddr uint64, flags int)
 	as.insert(&nv)
 	as.TLBGen.Add(1)
 	return newAddr, nil
+}
+
+// addRSS counts n pages that have become present. Called with as.mu held.
+func (as *AddressSpace) addRSS(n int) {
+	as.rss += n
+	as.peakRSS = max(as.peakRSS, as.rss)
+}
+
+// Usage is how much memory an address space uses, in pages.
+type Usage struct {
+	Size int // mapped
+	RSS  int // present
+	Peak int // the most that have been present
+
+	// The present pages by kind: private memory, unmodified pages of files,
+	// and memory that mappings share.
+	Anon, File, Shmem int
+
+	Data, Stack, Text int // mapped: private writable, stack, code
+}
+
+// Usage returns the memory use. It looks at every present page.
+func (as *AddressSpace) Usage() Usage {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	u := Usage{RSS: as.rss, Peak: as.peakRSS}
+	for _, v := range as.vmas {
+		n := int((v.End - v.Start) / PageSize)
+		u.Size += n
+		switch {
+		case v.Name == "[stack]":
+			u.Stack += n
+		case v.Prot&PROT_EXEC != 0:
+			u.Text += n
+		case v.private() && v.Prot&PROT_WRITE != 0:
+			u.Data += n
+		}
+		as.tables.Range(v.Start, v.End, func(_, d uint64) {
+			switch {
+			case v.Shared != nil:
+				u.Shmem++
+			case v.File != nil && as.phys.RefCount(pt.OA(d)) > 1:
+				u.File++ // the cache's copy, not one of its own
+			}
+		})
+	}
+	u.Anon = max(u.RSS-u.File-u.Shmem, 0)
+	return u
+}
+
+// PeakRSS returns the most pages that have been present.
+func (as *AddressSpace) PeakRSS() int {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.peakRSS
 }
 
 // PageStats returns resident and shared (refcount > 1) page counts in a range.

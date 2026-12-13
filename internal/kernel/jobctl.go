@@ -109,6 +109,7 @@ func (p *Process) notifyParent(parent *Process, code, status int) {
 // meanwhile.
 func (t *Thread) waitWhileStopped(restart uint64) bool {
 	p := t.P
+	defer t.cpu.enter(t.cpu.enter(cpuIdle))
 	for {
 		p.mu.Lock()
 		ch := p.stopCh
@@ -149,11 +150,8 @@ func (t *Thread) waitWhileStopped(restart uint64) bool {
 				parked = true
 			}
 		}
-		if parked {
-			if err := t.vcpu.Unpark(); err != nil {
-				t.fatal(err)
-				return true
-			}
+		if parked && t.unpark(nil) != nil {
+			return true
 		}
 	}
 }

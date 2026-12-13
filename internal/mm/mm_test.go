@@ -274,3 +274,54 @@ func TestImportShared(t *testing.T) {
 		t.Errorf("%d pages released, want 1", n)
 	}
 }
+
+func TestUsage(t *testing.T) {
+	_, as := newAS(t)
+	file := &memFile{b: make([]byte, 4*4096)}
+	anon, err := as.Mmap(0, 8*4096, mm.PROT_READ|mm.PROT_WRITE, mm.MAP_PRIVATE|mm.MAP_ANONYMOUS, nil, 0, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm2 := make([]byte, 5*4096)
+	if err := as.CopyOut(anon, pm2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.Mmap(0, 4*4096, mm.PROT_READ, mm.MAP_PRIVATE, file, 0, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := func(what string, as *mm.AddressSpace, size, rss, peak int) {
+		t.Helper()
+		if u := as.Usage(); u.Size != size || u.RSS != rss || u.Peak != peak || u.Anon != rss || u.Data != min(size, 8) {
+			t.Errorf("%s: %+v, want size %d rss %d peak %d", what, u, size, rss, peak)
+		}
+	}
+	want("written", as, 12, 5, 5)
+	child, err := as.Fork(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.CopyOut(anon, pm2[:4096]); err != nil { // a copy, not one more
+		t.Fatal(err)
+	}
+	want("fork", child, 12, 5, 5)
+	child.Release()
+	as.DiscardPages(anon, 2*4096)
+	want("discard", as, 12, 3, 5)
+	if err := as.Munmap(anon+2*4096, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if u := as.Usage(); u.Size != 11 || u.RSS != 2 {
+		t.Errorf("unmap: %+v", u)
+	}
+	n, err := as.Mremap(anon+3*4096, 5*4096, 20*4096, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := as.Usage(); u.Size != 26 || u.RSS != 2 {
+		t.Errorf("mremap to %#x: %+v", n, u)
+	}
+	as.Release()
+	if u := as.Usage(); u != (mm.Usage{Peak: 5}) {
+		t.Errorf("released: %+v", u)
+	}
+}

@@ -315,7 +315,8 @@ func (g *realGuest) processes() []kernel.ProcInfo {
 func (g *realGuest) stats() (s Stats) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	if g.running() != nil {
+	if k := g.running(); k != nil {
+		s.Usage = k.Usage()
 		s.Used, s.Limit = uint64(g.c.M.Mem.Used())*4096, g.c.M.Mem.Size
 	}
 	return s

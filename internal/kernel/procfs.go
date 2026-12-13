@@ -60,6 +60,10 @@ func (k *Kernel) procDir() *vfs.Inode {
 		self := vfs.NewInode(procFS, S_IFLNK|0o777)
 		self.SelfLink = true
 		m["self"] = self
+		thread := vfs.NewInode(procFS, S_IFLNK|0o777)
+		thread.SelfLink, thread.Target = true, "task"
+		m["thread-self"] = thread
+		m["net"] = symNode(func() string { return "self/net" })
 		k.mu.Lock()
 		pids := make([]*Process, 0, len(k.procs))
 		for _, p := range k.procs {
@@ -71,16 +75,19 @@ func (k *Kernel) procDir() *vfs.Inode {
 		}
 		m["meminfo"] = genText(k.meminfo)
 		m["cpuinfo"] = genText(cpuinfo)
+		m["vmstat"] = genText(func() string {
+			free := k.M.Mem.Size/mm.PageSize - uint64(k.M.Mem.Used())
+			return fmt.Sprintf("nr_free_pages %d\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\n", free) // no disk, no swap
+		})
 		m["stat"] = genText(k.procStat)
 		m["uptime"] = genText(func() string {
-			u := k.monoNow().Seconds() - 1000
-			return fmt.Sprintf("%.2f %.2f\n", u, u)
+			_, idle := k.cpuStat()
+			return fmt.Sprintf("%.2f %.2f\n", k.monoNow().Seconds(), idle.Seconds())
 		})
 		m["loadavg"] = genText(func() string {
-			k.mu.Lock()
-			n := len(k.procs)
-			k.mu.Unlock()
-			return fmt.Sprintf("0.00 0.00 0.00 1/%d %d\n", n, k.nextID)
+			l := k.loadAvg()
+			run, all := k.taskCounts()
+			return fmt.Sprintf("%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], run, all, k.lastID())
 		})
 		m["version"] = genText(func() string {
 			return "Linux version 6.12.0-tct (tct@tct) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
@@ -170,14 +177,27 @@ func (k *Kernel) meminfo() string {
 	return fmt.Sprintf("MemTotal:       %8d kB\nMemFree:        %8d kB\nMemAvailable:   %8d kB\nBuffers:               0 kB\nCached:                0 kB\nSwapCached:            0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\nShmem:                 0 kB\n", total, free, free)
 }
 
+// procStat is /proc/stat. Which host processor ran what is not known, so each
+// is shown with an equal share.
 func (k *Kernel) procStat() string {
 	var sb strings.Builder
-	sb.WriteString("cpu  0 0 0 0 0 0 0 0 0 0\n")
-	for i := 0; i < runtime.NumCPU(); i++ {
-		fmt.Fprintf(&sb, "cpu%d 0 0 0 0 0 0 0 0 0 0\n", i)
+	cpu, idle := k.cpuStat()
+	n := runtime.NumCPU()
+	fmt.Fprintf(&sb, "cpu  %d 0 %d %d 0 0 0 0 0 0\n", ticks(cpu.user), ticks(cpu.sys), ticks(idle))
+	for i := range n {
+		d := time.Duration(n)
+		fmt.Fprintf(&sb, "cpu%d %d 0 %d %d 0 0 0 0 0 0\n", i, ticks(cpu.user/d), ticks(cpu.sys/d), ticks(idle/d))
 	}
-	fmt.Fprintf(&sb, "intr 0\nctxt 0\nbtime %d\nprocesses %d\nprocs_running 1\nprocs_blocked 0\n", bootTime.Unix(), k.nextID)
+	run, _ := k.taskCounts()
+	fmt.Fprintf(&sb, "intr 0\nctxt 0\nbtime %d\nprocesses %d\nprocs_running %d\nprocs_blocked 0\n", k.bootAt().Unix(), k.lastID(), run)
 	return sb.String()
+}
+
+// lastID returns the last process or thread id given out.
+func (k *Kernel) lastID() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.nextID - 1
 }
 
 func (k *Kernel) pidDir(p *Process) *vfs.Inode {
@@ -202,17 +222,16 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 	}
 	d := dirNode(func() map[string]*vfs.Inode {
 		m := map[string]*vfs.Inode{
-			"stat":    genText(func() string { return p.statLine(p.PID) }),
-			"status":  genText(p.statusText),
-			"cmdline": genFileNode(func() []byte { return nulJoin(p.Argv) }),
-			"environ": genFileNode(func() []byte { return nulJoin(p.Envp) }),
-			"comm":    genText(func() string { return p.Comm + "\n" }),
-			"maps":    genText(p.mapsText),
-			"smaps":   genText(p.smapsText),
-			"smaps_rollup": genText(func() string {
-				return "00000000-ffffffff ---p 00000000 00:00 0 [rollup]\nRss: 0 kB\nPss: 0 kB\nShared_Dirty: 0 kB\nPrivate_Dirty: 0 kB\n"
-			}),
-			"mounts": genText(k.mountsText),
+			"stat":         genText(func() string { return p.statLine(nil) }),
+			"status":       genText(func() string { return p.statusText(nil) }),
+			"cmdline":      genFileNode(func() []byte { return nulJoin(p.Argv) }),
+			"environ":      genFileNode(func() []byte { return nulJoin(p.Envp) }),
+			"comm":         genText(func() string { return p.Comm + "\n" }),
+			"maps":         genText(p.mapsText),
+			"smaps":        genText(p.smapsText),
+			"smaps_rollup": genText(p.smapsRollup),
+			"net":          k.procNet(),
+			"mounts":       genText(k.mountsText),
 			"mountinfo": genText(func() string {
 				return "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n3 1 0:3 / /dev rw - tmpfs tmpfs rw\n"
 			}),
@@ -221,7 +240,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"oom_score_adj": genText(func() string { return "0\n" }),
 			"oom_score":     genText(func() string { return "0\n" }),
 			"loginuid":      genText(func() string { return "4294967295\n" }),
-			"statm":         genText(func() string { return "0 0 0 0 0 0 0\n" }),
+			"statm":         genText(p.statmText),
 			"io":            genText(func() string { return "rchar: 0\nwchar: 0\n" }),
 		}
 		exe := symNode(func() string { return p.Exe })
@@ -263,13 +282,12 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 		m["task"] = dirNode(func() map[string]*vfs.Inode {
 			tm := map[string]*vfs.Inode{}
 			p.mu.Lock()
-			for tid := range p.threads {
-				tid := tid
+			for tid, t := range p.threads {
 				tm[itoa(tid)] = dirNode(func() map[string]*vfs.Inode {
 					return own(map[string]*vfs.Inode{
-						"stat":   genText(func() string { return p.statLine(tid) }),
-						"comm":   genText(func() string { return p.Comm + "\n" }),
-						"status": genText(p.statusText),
+						"stat":   genText(func() string { return p.statLine(t) }),
+						"comm":   genText(func() string { return t.comm() + "\n" }),
+						"status": genText(func() string { return p.statusText(t) }),
 					})
 				})
 			}
@@ -298,61 +316,181 @@ func nulJoin(ss []string) []byte {
 	return b
 }
 
-func (p *Process) state() byte {
+// comm returns the name of the thread.
+func (t *Thread) comm() string {
+	t.P.mu.Lock()
+	defer t.P.mu.Unlock()
+	if t.name != "" {
+		return t.name
+	}
+	return t.P.Comm
+}
+
+// leader returns the process's first thread, nil if it has ended.
+func (p *Process) leader() *Thread {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.zombie {
-		return 'Z'
+	return p.threads[p.PID]
+}
+
+// state returns the state letter of a thread; nil stands for the first one.
+func (p *Process) state(t *Thread) byte {
+	if t == nil {
+		t = p.leader()
 	}
-	if p.stoppedFlag.Load() {
+	p.mu.Lock()
+	zombie := p.zombie
+	p.mu.Unlock()
+	switch {
+	case zombie:
+		return 'Z'
+	case p.stoppedFlag.Load():
 		return 'T'
+	case t != nil && t.cpu.runnable():
+		return 'R'
 	}
 	return 'S'
 }
 
-var stateNames = map[byte]string{'S': "sleeping", 'Z': "zombie", 'T': "stopped"}
+var stateNames = map[byte]string{'R': "running", 'S': "sleeping", 'Z': "zombie", 'T': "stopped"}
 
-func (p *Process) statLine(tid int) string {
-	ppid := 0
+// usage returns the memory use, zero if the process has ended.
+func (p *Process) usage() mm.Usage {
+	p.mu.Lock()
+	as, zombie := p.MM, p.zombie
+	p.mu.Unlock()
+	if zombie || as == nil {
+		return mm.Usage{}
+	}
+	return as.Usage()
+}
+
+// statLine is /proc/<pid>/stat, or that of thread t.
+func (p *Process) statLine(t *Thread) string {
+	ppid, id, name := 0, p.PID, p.Comm
+	cpu, kids := p.cpuTimes(), p.childTimes()
+	if t != nil {
+		id, name, cpu = t.TID, t.comm(), t.cpu.read()
+	}
 	p.mu.Lock()
 	if p.parent != nil {
 		ppid = p.parent.PID
 	}
 	nthreads := len(p.threads)
 	p.mu.Unlock()
-	start := p.start.Sub(bootTime) / (10 * time.Millisecond)
-	cpu := p.cpuNs.Load() / 1e7
 	ttyNr, tpgid := uint64(0), -1
 	if t := p.ctty.Load(); t != nil {
 		t.mu.Lock()
 		ttyNr, tpgid = t.ino.Rdev, t.fg
 		t.mu.Unlock()
 	}
-	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194560 0 0 0 0 %d 0 0 0 20 0 %d 0 %d 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-		tid, p.Comm, p.state(), ppid, p.PGID, p.SID, ttyNr, tpgid, cpu, nthreads, start+100000)
+	u := p.usage()
+	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194560 %d 0 0 0 %d %d %d %d 20 0 %d 0 %d %d %d 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+		id, name, p.state(t), ppid, p.PGID, p.SID, ttyNr, tpgid, p.faults.Load(),
+		ticks(cpu.user), ticks(cpu.sys), ticks(kids.user), ticks(kids.sys),
+		nthreads, ticks(p.start.Sub(p.k.bootAt())), uint64(u.Size)*mm.PageSize, u.RSS)
 }
 
-func (p *Process) statusText() string {
-	ppid := 0
+// statmText is /proc/<pid>/statm, in pages.
+func (p *Process) statmText() string {
+	u := p.usage()
+	return fmt.Sprintf("%d %d %d %d 0 %d 0\n", u.Size, u.RSS, u.File+u.Shmem, u.Text, u.Data+u.Stack)
+}
+
+// statusText is /proc/<pid>/status, or that of thread t.
+func (p *Process) statusText(t *Thread) string {
+	ppid, id, name := 0, p.PID, p.Comm
+	if t != nil {
+		id, name = t.TID, t.comm()
+	} else {
+		t = p.leader()
+	}
 	p.mu.Lock()
 	if p.parent != nil {
 		ppid = p.parent.PID
 	}
-	nthreads := len(p.threads)
+	nthreads, zombie := len(p.threads), p.zombie
 	p.mu.Unlock()
 	c := p.creds()
-	var groups strings.Builder
+	var sb strings.Builder
+	line := func(name, format string, a ...any) { fmt.Fprintf(&sb, name+":\t"+format+"\n", a...) }
+	st := p.state(t)
+	line("Name", "%s", name)
+	line("Umask", "%04o", p.FS.Umask)
+	line("State", "%c (%s)", st, stateNames[st])
+	line("Tgid", "%d", p.PID)
+	line("Ngid", "0")
+	line("Pid", "%d", id)
+	line("PPid", "%d", ppid)
+	line("TracerPid", "0")
+	line("Uid", "%d\t%d\t%d\t%d", c.UID, c.EUID, c.SUID, c.FSUID)
+	line("Gid", "%d\t%d\t%d\t%d", c.GID, c.EGID, c.SGID, c.FSGID)
+	line("FDSize", "64")
+	sb.WriteString("Groups:\t")
 	for _, g := range c.Groups {
-		fmt.Fprintf(&groups, "%d ", g)
+		fmt.Fprintf(&sb, "%d ", g)
+	}
+	sb.WriteByte('\n')
+	if !zombie {
+		u := p.usage()
+		for _, f := range []struct {
+			name  string
+			pages int
+		}{
+			{"VmSize", u.Size}, {"VmHWM", u.Peak}, {"VmRSS", u.RSS},
+			{"RssAnon", u.Anon}, {"RssFile", u.File}, {"RssShmem", u.Shmem},
+			{"VmData", u.Data}, {"VmStk", u.Stack}, {"VmExe", u.Text}, {"VmSwap", 0},
+		} {
+			line(f.name, "%8d kB", f.pages*mm.PageSize/1024)
+		}
+	}
+	var pending, blocked, switches uint64
+	if t != nil {
+		pending, blocked, switches = t.pending.pending(), t.sigmask.Load(), t.cpu.switches()
+	}
+	ignored, caught := p.Sig.masks()
+	line("Threads", "%d", nthreads)
+	line("SigQ", "0/63508")
+	for _, f := range []struct {
+		name string
+		mask uint64
+	}{
+		{"SigPnd", pending}, {"ShdPnd", p.sharedPending.pending()},
+		{"SigBlk", blocked}, {"SigIgn", ignored}, {"SigCgt", caught},
+		{"CapInh", uint64(c.inheritable)}, {"CapPrm", uint64(c.permitted)}, {"CapEff", uint64(c.effective)},
+		{"CapBnd", uint64(c.bounding)}, {"CapAmb", uint64(c.ambient)},
+	} {
+		line(f.name, "%016x", f.mask)
 	}
 	nnp := 0
 	if c.noNewPrivs {
 		nnp = 1
 	}
-	st := p.state()
-	return fmt.Sprintf("Name:\t%s\nUmask:\t%04o\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nFDSize:\t64\nGroups:\t%s\nVmRSS:\t   0 kB\nThreads:\t%d\nSigQ:\t0/63508\nSigPnd:\t0000000000000000\nShdPnd:\t%016x\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapInh:\t%016x\nCapPrm:\t%016x\nCapEff:\t%016x\nCapBnd:\t%016x\nCapAmb:\t%016x\nNoNewPrivs:\t%d\nSeccomp:\t0\nCpus_allowed_list:\t0-%d\n",
-		p.Comm, p.FS.Umask, st, stateNames[st], p.PID, p.PID, ppid, c.UID, c.EUID, c.SUID, c.FSUID, c.GID, c.EGID, c.SGID, c.FSGID, groups.String(), nthreads, p.sharedPending.pending(),
-		c.inheritable, c.permitted, c.effective, c.bounding, c.ambient, nnp, runtime.NumCPU()-1)
+	line("NoNewPrivs", "%d", nnp)
+	line("Seccomp", "0")
+	line("Cpus_allowed_list", "0-%d", runtime.NumCPU()-1)
+	line("voluntary_ctxt_switches", "%d", switches)
+	line("nonvoluntary_ctxt_switches", "0")
+	return sb.String()
+}
+
+// masks returns which signals are ignored and which have a handler.
+func (s *SigHand) masks() (ignored, caught uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, a := range s.act {
+		if i >= 64 {
+			break
+		}
+		switch a.Handler {
+		case sigDfl:
+		case sigIgn:
+			ignored |= 1 << i
+		default:
+			caught |= 1 << i
+		}
+	}
+	return
 }
 
 func (p *Process) mapsText() string {
@@ -538,6 +676,23 @@ func (p *Process) smapsText() string {
 			kb, rss*4, priv*4+shared*2, shared*4, priv*4, rss*4, rss*4)
 	}
 	return sb.String()
+}
+
+// smapsRollup is /proc/<pid>/smaps_rollup: smaps added up.
+func (p *Process) smapsRollup() string {
+	var rss, shared int
+	lo, hi := ^uint64(0), uint64(0)
+	for _, v := range p.MM.VMAs() {
+		r, s := p.MM.PageStats(v.Start, v.End)
+		rss, shared = rss+r, shared+s
+		lo, hi = min(lo, v.Start), max(hi, v.End)
+	}
+	if hi == 0 {
+		return ""
+	}
+	priv := rss - shared
+	return fmt.Sprintf("%08x-%08x ---p 00000000 00:00 0                          [rollup]\nRss:            %8d kB\nPss:            %8d kB\nShared_Clean:          0 kB\nShared_Dirty:   %8d kB\nPrivate_Clean:         0 kB\nPrivate_Dirty:  %8d kB\nReferenced:     %8d kB\nAnonymous:      %8d kB\nSwap:                  0 kB\n",
+		lo, hi, rss*4, priv*4+shared*2, shared*4, priv*4, rss*4, rss*4)
 }
 
 // fileWritten makes mappings see data written to a file. Every path that

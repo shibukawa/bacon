@@ -38,3 +38,25 @@ func TestBootID(t *testing.T) {
 		t.Error("uuid repeated")
 	}
 }
+
+// A file of /proc read again from its start has the current contents.
+func TestGenFileReread(t *testing.T) {
+	n := 0
+	ino := genText(func() string { n++; return itoa(n) + "abc" })
+	g := &genFile{ino: ino, data: ino.Gen()}
+	f := NewFile(g, ino, 0, "")
+	read := func(want string) {
+		t.Helper()
+		b := make([]byte, 2)
+		k, err := g.Read(noThread, f, b)
+		if err != nil || string(b[:k]) != want {
+			t.Errorf("got %q %v, want %q", b[:k], err, want)
+		}
+	}
+	read("1a")
+	read("bc")
+	read("")
+	g.Seek(f, 0, 0)
+	read("2a")
+	read("bc")
+}

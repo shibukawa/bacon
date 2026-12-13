@@ -60,7 +60,7 @@ func TestRealContainers(t *testing.T) {
 	for i := range cs {
 		c := &cs[i]
 		id := strings.Repeat(string(rune('a'+i)), 64)
-		if c.s, err = Launch(store.Root, id); err != nil {
+		if c.s, err = Launch(store.Root, id, Label{}); err != nil {
 			t.Fatal(err)
 		}
 		defer c.s.Close()
