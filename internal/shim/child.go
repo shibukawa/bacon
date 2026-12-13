@@ -28,6 +28,8 @@ type guest interface {
 	stats() Stats
 	checkpoint(newID string) error
 	ports() map[uint16]string
+	peerAddr() string
+	setPeers([]kernel.Peer)
 	// end stops the container and, with remove or if it was not started
 	// with Keep, deletes its files.
 	end(remove bool)
@@ -122,6 +124,8 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			f = func() { g.signal(m.Signal) }
 		case opKill:
 			f = g.kill
+		case opPeers:
+			f = func() { g.setPeers(m.Peers) }
 		case opRemove:
 			remove = true
 		case opResize:
@@ -248,7 +252,11 @@ func (s *server) run(m message) {
 	s.mu.Lock()
 	p.proc = proc
 	s.mu.Unlock()
-	s.conn.send(message{Op: opReply, ID: m.ID, PID: proc.pid()})
+	r := message{Op: opReply, ID: m.ID, PID: proc.pid()}
+	if p.main {
+		r.Addr = s.g.peerAddr()
+	}
+	s.conn.send(r)
 	<-proc.done()
 	if p.main {
 		s.stopOutput(true) // all others are being killed
@@ -394,6 +402,23 @@ func (g *realGuest) ports() map[uint16]string {
 		return k.NetConfig().PublishedAddrs()
 	}
 	return nil
+}
+
+func (g *realGuest) peerAddr() string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		return k.NetConfig().PeerAddr()
+	}
+	return ""
+}
+
+func (g *realGuest) setPeers(peers []kernel.Peer) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		k.NetConfig().SetPeers(peers)
+	}
 }
 
 // save writes the tree of the stopped container if it ran since the last time.

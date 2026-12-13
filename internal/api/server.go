@@ -628,7 +628,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 		"Driver": "tct-layers", "Platform": "linux", "HostConfig": c.Host, "Config": cfgOut,
 		"Mounts": c.mountsInfo(), "LogPath": "",
 		"NetworkSettings": map[string]any{
-			"IPAddress": "10.89.0.2", "Gateway": "10.89.255.254", "Ports": portsOut,
+			"IPAddress": c.ipAddress(), "Gateway": gatewayIP, "Ports": portsOut,
 			"Networks": c.networksInfo(),
 		},
 	})
@@ -903,6 +903,7 @@ func (s *Server) containerRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.Name = name
+	s.D.updatePeersLocked()
 	s.D.mu.Unlock()
 	c.update()
 	w.WriteHeader(204)

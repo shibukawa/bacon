@@ -97,6 +97,9 @@ func (g *fakeGuest) start(r *startRequest) (process, error) {
 	return p, nil
 }
 
+func (g *fakeGuest) peerAddr() string         { return "" }
+func (g *fakeGuest) setPeers(p []kernel.Peer) {}
+
 func (g *fakeGuest) exec(e container.ExecSpec) (process, error) {
 	p, err := g.run(2, e.Argv, e.Stdin, e.Stdout, e.Stderr)
 	if err != nil {

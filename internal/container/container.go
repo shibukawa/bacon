@@ -53,13 +53,14 @@ type Spec struct {
 	ExtraHosts    []string
 	Trace         io.Writer `json:"-"`
 	RAM           uint64
-	GPU           bool              // expose the host GPUs through /dev/dxg
-	Publish       map[uint16]string // container TCP port -> host listen address
-	MemFS         bool              // keep the writable layer in memory; discard on stop
-	Audio         kernel.AudioMode  // set by AddDevice
-	Video         bool              // set by AddDevice
-	NoNetwork     bool              // only loopback
-	Caps          *kernel.CapSet    // nil = kernel.DefaultCaps
+	GPU           bool                // expose the host GPUs through /dev/dxg
+	Publish       map[uint16]string   // container TCP port -> host listen address
+	MemFS         bool                // keep the writable layer in memory; discard on stop
+	Audio         kernel.AudioMode    // set by AddDevice
+	Video         bool                // set by AddDevice
+	NoNetwork     bool                // only loopback
+	Network       *kernel.NetworkSpec // other containers; nil = none
+	Caps          *kernel.CapSet      // nil = kernel.DefaultCaps
 	NoNewPrivs    bool
 	// Prepare runs after the file systems are mounted and before the first
 	// process starts (image builds add their mounts here). It is not
@@ -233,6 +234,12 @@ func (c *Container) boot() error {
 		c.shutdownVM()
 		return fmt.Errorf("audio: %w", err)
 	}
+	if spec.Network != nil {
+		if err := k.JoinNetwork(spec.Network); err != nil {
+			c.shutdownVM()
+			return err
+		}
+	}
 	c.writeEtc()
 	k.NetConfig().Isolated = spec.NoNetwork
 	if spec.Prepare != nil {
@@ -270,6 +277,7 @@ func (c *Container) shutdownVM() {
 		if c.K != nil {
 			c.K.CloseAudio()
 			c.K.CloseVideo()
+			c.K.NetConfig().CloseNetwork()
 		}
 		c.M.Close()
 		c.M = nil
@@ -398,14 +406,24 @@ func Restore(store *image.Store, id string, spec Spec) (_ *Container, err error)
 	}
 	c.M = m
 	outs := map[int]io.Writer{kernel.OutputStdout: spec.Stdout, kernel.OutputStderr: spec.Stderr}
-	r, err := cp.Restore(kernel.RestoreOptions{
+	o := kernel.RestoreOptions{
 		Machine: m, Layers: layers, Publish: spec.Publish, Outputs: outs, Trace: spec.Trace,
 		Events: c.events(),
-	})
+	}
+	if spec.Network != nil {
+		o.IP = spec.Network.IP
+	}
+	r, err := cp.Restore(o)
 	if err != nil {
 		return nil, err
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
+	if spec.Network != nil {
+		if err := c.K.JoinNetwork(spec.Network); err != nil {
+			return nil, err
+		}
+		c.writeEtc() // the address is another one
+	}
 	r.Start()
 	for _, b := range spec.Binds {
 		c.rewatch(b)
@@ -565,17 +583,35 @@ func (c *Container) writeEtc() {
 	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" +
 		n.IP.String() + "\t" + k.Hostname + "\n" + n.Gateway.String() + "\thost.docker.internal\n"
 	for _, h := range c.Spec.ExtraHosts {
-		if i := strings.LastIndex(h, ":"); i > 0 {
-			hosts += h[i+1:] + "\t" + h[:i] + "\n"
+		hosts += extraHost(h, n.Gateway.String())
+	}
+	resolv := ""
+	if c.Spec.Network != nil {
+		resolv = "nameserver " + kernel.DNSAddr.String() + "\n"
+	} else {
+		for _, a := range kernel.DNSServers {
+			resolv += "nameserver " + a.String() + "\n"
 		}
 	}
-	k.WriteFile("/etc/hosts", []byte(hosts), 0o644)
-	k.WriteFile("/etc/hostname", []byte(k.Hostname+"\n"), 0o644)
-	k.WriteFile("/etc/resolv.conf", []byte(hostResolvConf()), 0o644)
+	for p, text := range map[string]string{"/etc/hosts": hosts, "/etc/hostname": k.Hostname + "\n", "/etc/resolv.conf": resolv} {
+		// A file of the user that is mounted there must not be overwritten.
+		if !slices.ContainsFunc(c.Spec.Binds, func(b Bind) bool { return path.Clean(b.Guest) == p }) {
+			k.WriteFile(p, []byte(text), 0o644)
+		}
+	}
 }
 
-func hostResolvConf() string {
-	return "nameserver 8.8.8.8\nnameserver 1.1.1.1\n"
+// extraHost is the line in /etc/hosts for NAME:IP (docker run --add-host). The
+// IP "host-gateway" is the address of the host.
+func extraHost(h, gateway string) string {
+	name, ip, ok := strings.Cut(h, ":")
+	if !ok || name == "" {
+		return ""
+	}
+	if ip == "host-gateway" {
+		ip = gateway
+	}
+	return strings.Trim(ip, "[]") + "\t" + name + "\n"
 }
 
 // Argv computes the command line from the spec and image.

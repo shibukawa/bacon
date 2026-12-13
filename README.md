@@ -85,8 +85,15 @@ has it open; `tct serve` keeps it open.
 ### Several containers
 
 `tct serve` runs each container in a process of its own, so any number can run together, for
-example with `docker compose up`. Containers reach each other through published ports at
-`host.docker.internal`; service names are not resolved.
+example with `docker compose up`. As in Docker, containers on the same network reach all TCP and
+UDP ports of each other, published or not, by container name, service name, alias or `links`
+name; a DNS server at `127.0.0.11` in each container resolves them. On the default network there
+are only the names given with `--link`, without the environment variables that Docker adds. The
+host is `host.docker.internal`, or `host-gateway` in `extra_hosts`.
+
+Each container has one address for all its networks. Subnets, fixed addresses (`ipv4_address`)
+and `internal` of networks are ignored, and `network_mode: service:...` is not supported.
+`tct run` containers are not on a network with others.
 
 Containers stay until `docker rm`, also when `tct serve` ends: the next one lists them as
 stopped, and `docker start` continues with their files. Containers that were running are killed

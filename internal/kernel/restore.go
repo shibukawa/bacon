@@ -68,6 +68,9 @@ type RestoreOptions struct {
 	Layers map[string]io.ReaderAt
 	// Publish maps container TCP ports to the host addresses to listen on.
 	Publish map[uint16]string
+	// IP is the address of the copy; invalid: that of the checkpoint. Its
+	// sockets change with it.
+	IP netip.Addr
 	// Outputs are the streams for OutputStdout and OutputStderr.
 	Outputs map[int]io.Writer
 	Trace   io.Writer
@@ -126,6 +129,7 @@ type restorer struct {
 	mem   *vm.PhysMem
 	fs    *vfs.Loader
 	moved map[uint64]uint64
+	oldIP netip.Addr // of the checkpoint, if the copy has another
 
 	procs   []*Process
 	threads []*Thread
@@ -694,6 +698,9 @@ func (l *restorer) net(r *ckNet) *NetConfig {
 	if a, err := netip.ParseAddr(r.Gateway); err == nil {
 		n.Gateway = a
 	}
+	if l.o.IP.IsValid() {
+		l.oldIP, n.IP = n.IP, l.o.IP
+	}
 	n.nextPort, n.Isolated = r.NextPort, r.Isolated
 	for p, ls := range r.Listeners {
 		for _, s := range ls {
@@ -709,6 +716,19 @@ func (l *restorer) net(r *ckNet) *NetConfig {
 	return n
 }
 
+// addr is an address of a socket, with the new address of the container.
+func (l *restorer) addr(r ckSockAddr) sockAddr {
+	a := r.addr()
+	if l.oldIP.IsValid() && a.ap.Addr().Unmap() == l.oldIP {
+		ip := l.o.IP
+		if a.ap.Addr().Is4In6() {
+			ip = netip.AddrFrom16(ip.As16())
+		}
+		a.ap = netip.AddrPortFrom(ip, a.ap.Port())
+	}
+	return a
+}
+
 func (l *restorer) sock(id int) *socket {
 	if id == 0 {
 		return nil
@@ -719,7 +739,7 @@ func (l *restorer) sock(id int) *socket {
 	r := &l.img.Sockets[id-1]
 	s := &socket{
 		k: l.k, family: r.Family, typ: r.Typ, proto: r.Proto, state: sockState(r.State),
-		local: r.Local.addr(), remote: r.Remote.addr(),
+		local: l.addr(r.Local), remote: l.addr(r.Remote),
 		connErr: Errno(r.ConnErr), soErr: Errno(r.SoErr), shutRd: r.ShutRd, shutWr: r.ShutWr,
 		opts: r.Opts, cred: r.Cred, peerCred: r.PeerCred, passCred: r.PassCred,
 	}
