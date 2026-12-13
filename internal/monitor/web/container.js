@@ -2,6 +2,7 @@ import { h, setText, bytes, rate, percent, duration, clock, dateTime } from "./u
 import { get, sleep, Locked } from "./api.js";
 import { Chart, thin } from "./chart.js";
 import { Logs } from "./logs.js";
+import { Health } from "./health.js";
 
 // table makes a table; columns ending in ":n" are numbers.
 const table = (columns, body) => h("div", { className: "scroll" }, h("table", {},
@@ -143,8 +144,6 @@ class Settings {
   close() { this.stop.abort(); }
 
   show(id, d) {
-    const health = d.Health && section("Health", h("p", {}, d.Health.Status + (d.Health.FailingStreak ? `, ${d.Health.FailingStreak} failures in a row` : "")),
-      list(d.Health.Log.slice().reverse().map(r => [dateTime(r.Start), h("span", {}, `exit code ${r.ExitCode} `, code(r.Output))])));
     this.el.replaceChildren(
       section("General", list([
         ["ID", code(id)], ["Command", h("span", {}, d.Command.flatMap(a => [code(a), " "]))],
@@ -155,7 +154,6 @@ class Settings {
       section("Environment", list(d.Env.map(k => [code(k), this.secret(id, k)]))),
       section("Mounts", list(d.Mounts.map(m => [code(m.Target), `${m.Type} ${m.Source}${m.ReadOnly ? " (read only)" : ""}`]))),
       section("Labels", list(Object.entries(d.Labels).sort().map(([k, v]) => [code(k), v]))),
-      ...(health ? [health] : []),
     );
   }
 
@@ -175,4 +173,4 @@ class Settings {
   }
 }
 
-export const tabs = { logs: ["Logs", Logs], processes: ["Processes", Processes], graphs: ["Graphs", Graphs], settings: ["Settings", Settings] };
+export const tabs = { logs: ["Logs", Logs], processes: ["Processes", Processes], graphs: ["Graphs", Graphs], health: ["Health", Health], settings: ["Settings", Settings] };

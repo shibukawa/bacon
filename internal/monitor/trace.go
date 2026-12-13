@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/shibukawa/tct/internal/api"
 	"github.com/shibukawa/tct/internal/otlp"
@@ -51,6 +52,10 @@ type trace struct {
 	first   int64  // version of traces when it came
 	changed int64  // and at the last change
 	seen    []road // nil after a change
+
+	came    time.Time
+	checked string // ID of the span that a HEALTHCHECK caused, see probed
+	hidden  bool   // it was a health check when summary was called before
 }
 
 // traces keeps the latest traces.
@@ -63,12 +68,13 @@ type traces struct {
 	dropped int
 	version int64 // changes with the content
 
-	roads map[road]bool // of traces that are gone
-	atlas string        // atlas.id that the roads of the traces are from
+	roads    map[road]bool        // of traces that are gone; false if only health checks used them
+	probings map[string][]probing // by container ID, the latest last
+	atlas    string               // atlas.id that the roads of the traces are from
 }
 
 func newTraces() *traces {
-	return &traces{byID: map[string]*list.Element{}, order: list.New(), roads: map[road]bool{}}
+	return &traces{byID: map[string]*list.Element{}, order: list.New(), roads: map[road]bool{}, probings: map[string][]probing{}}
 }
 
 func (t *traces) add(from origin, b otlp.Batch) {
@@ -79,7 +85,7 @@ func (t *traces) add(from origin, b otlp.Batch) {
 	for _, s := range b.Spans {
 		e := t.byID[s.Trace]
 		if e == nil {
-			e = t.order.PushBack(&trace{id: s.Trace, spans: map[string]*record{}, first: t.version})
+			e = t.order.PushBack(&trace{id: s.Trace, spans: map[string]*record{}, first: t.version, came: time.Now()})
 			t.byID[s.Trace] = e
 		}
 		tr := e.Value.(*trace)
@@ -91,7 +97,11 @@ func (t *traces) add(from origin, b otlp.Batch) {
 			continue
 		}
 		n := s.Size()
-		tr.spans[s.ID] = &record{s, from}
+		rec := &record{s, from}
+		tr.spans[s.ID] = rec
+		if t.ofCheck(rec) {
+			tr.checked = s.ID
+		}
 		tr.size += n
 		tr.sum, tr.seen, tr.changed = nil, nil, t.version
 		t.spans++
@@ -100,9 +110,10 @@ func (t *traces) add(from origin, b otlp.Batch) {
 	for t.spans > maxSpans || t.size > maxTraceBytes {
 		old := t.order.Remove(t.order.Front()).(*trace)
 		delete(t.byID, old.id)
+		real := len(old.seen) > 0 && !old.summary().Health
 		for _, r := range old.seen {
-			if len(t.roads) < maxRoads {
-				t.roads[r] = true
+			if _, ok := t.roads[r]; ok || len(t.roads) < maxRoads {
+				t.roads[r] = t.roads[r] || real
 			}
 		}
 		t.spans -= len(old.spans)
@@ -121,6 +132,8 @@ type Summary struct {
 	Errors   int      // spans with errors
 	Services []string // sorted
 	Missing  int      // parents that were not received
+	Health   bool     `json:",omitempty"` // a health check
+	Failed   bool     `json:",omitempty"` // and it did not succeed
 }
 
 // SpanView is a span of a trace as the page shows it.
@@ -253,6 +266,11 @@ func (t *trace) summary() *Summary {
 	slices.Sort(s.Services)
 	s.Services = slices.Compact(s.Services)
 	s.Missing = len(missing)
+	s.Health, s.Failed = t.health()
+	if t.hidden && !s.Health {
+		t.first = t.changed // the page may not know it
+	}
+	t.hidden = s.Health
 	t.sum = s
 	return s
 }
@@ -284,6 +302,7 @@ type traceFilter struct {
 	service, text string
 	minMs         float64
 	errors        bool
+	health        bool // also health checks
 	limit         int
 }
 
@@ -293,6 +312,7 @@ type traceList struct {
 	Total    int
 	Dropped  int      // spans over the limits
 	Services []string // of all traces
+	Left     leftOut  // of Found
 }
 
 func (t *traces) list(f traceFilter) traceList {
@@ -308,6 +328,10 @@ func (t *traces) list(f traceFilter) traceList {
 		}
 		if f.service != "" && !slices.Contains(s.Services, f.service) || s.Ms < f.minMs || f.errors && s.Errors == 0 ||
 			text != "" && !strings.Contains(strings.ToLower(s.Name), text) && !strings.HasPrefix(s.ID, text) {
+			continue
+		}
+		if s.Health && !f.health {
+			l.Left.add(s)
 			continue
 		}
 		if l.Found++; len(l.Traces) < f.limit {
@@ -392,7 +416,7 @@ func (t *traces) state() int64 {
 
 func (s *Server) listTraces(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
-	f := traceFilter{service: q.Get("service"), text: q.Get("q"), errors: q.Get("error") == "1"}
+	f := traceFilter{service: q.Get("service"), text: q.Get("q"), errors: q.Get("error") == "1", health: showHealth(r)}
 	f.minMs, _ = strconv.ParseFloat(q.Get("min_ms"), 64)
 	if f.limit, _ = strconv.Atoi(q.Get("limit")); f.limit <= 0 || f.limit > 1000 {
 		f.limit = 200

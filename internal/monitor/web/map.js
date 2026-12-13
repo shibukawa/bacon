@@ -4,6 +4,7 @@ import { Loader, Waterfall, help } from "./traces.js";
 import { layout } from "./layout.js";
 import { warp, glimpse } from "./warp.js";
 import { Scene, rgb } from "./scene.js";
+import { HealthBox, healthQuery } from "./health.js";
 
 // The colours have no meaning. They only let the eye follow a request.
 const COLORS = ["#ff5d5d", "#ff9f1c", "#ffd60a", "#8ac926", "#1fc98b", "#19c3e6", "#4d8dff", "#9b6bff", "#f45bd0", "#c98b5b"];
@@ -19,6 +20,7 @@ export class ServiceMap {
     this.plays = []; // on the map
     this.known = new Map(); // what is done with a trace, by ID
     this.waiting = new Map(); // for spans that are missing, by trace ID
+    this.left = new Set(); // IDs of health checks that are not shown
     this.missed = 0;
     this.no = 0;
     this.version = -1;
@@ -32,6 +34,7 @@ export class ServiceMap {
     this.speedText = h("output");
     this.solo = h("input", { type: "checkbox", onchange: () => this.kick() });
     this.reset = h("button", { hidden: !Object.keys(this.moved).length, onclick: () => this.moveBack() }, "Reset places");
+    this.health = new HealthBox("map", () => { this.left.clear(); this.loader.load(); this.traces.load(); });
     this.note = h("span", { className: "muted" });
     this.list = h("div", { className: "map-list" });
     this.none = h("div", { hidden: true });
@@ -49,7 +52,7 @@ export class ServiceMap {
       h("button", { ariaLabel: "Zoom out", onclick: () => { this.scene.zoom(.8); this.kick(); } }, "−"),
       h("button", { onclick: () => { this.scene.fit(); this.kick(); } }, "Fit")));
     this.el = h("div", {}, h("div", { className: "bar" }, this.pause, h("label", {}, "Speed ", this.speed, " ", this.speedText),
-      h("label", {}, this.solo, " Only the selected one"), this.reset, this.note),
+      h("label", {}, this.solo, " Only the selected one"), this.health.el, this.reset, this.note),
       h("div", { className: "map" }, this.stage, this.list), this.none, this.detail, this.falls.detail,
       h("details", {}, h("summary", {}, "Connections as a list"), this.roads));
     document.title = "Map – tct monitor";
@@ -62,8 +65,8 @@ export class ServiceMap {
     this.scheme = matchMedia("(prefers-color-scheme: dark)");
     this.redraw = () => this.kick();
     this.scheme.addEventListener("change", this.redraw);
-    this.loader = new Loader(() => "map?since=" + this.version, (v, err) => this.show(v, err));
-    this.traces = new Loader(() => "traces?limit=60", (v, err) => { if (!err) { this.latest = v.Traces; this.showList(); } });
+    this.loader = new Loader(() => `map?since=${this.version}&health=${healthQuery()}`, (v, err) => this.show(v, err));
+    this.traces = new Loader(() => "traces?limit=60&health=" + healthQuery(), (v, err) => { if (!err) { this.latest = v.Traces; this.only = v.Left.Count > 0; this.health.show(v.Left); this.showList(); } });
     if (id) this.select(id, true);
   }
 
@@ -100,6 +103,7 @@ export class ServiceMap {
     this.none.hidden = !!v.Nodes.length;
     if (!v.Nodes.length) this.none.replaceChildren(h("p", { className: "empty" }, "No containers are running."));
     this.missed += v.More;
+    this.leave(v.Left || []);
     for (const m of v.Moves) this.arrive(m);
     this.say();
     this.kick();
@@ -117,6 +121,13 @@ export class ServiceMap {
     this.reset.hidden = true;
     this.arrange();
     this.kick();
+  }
+
+  // leave takes away requests that were seen and turned out to be health checks.
+  leave(ids) {
+    if (this.left.size > 5000) this.left.clear();
+    for (const id of ids) { this.left.add(id); this.waiting.delete(id); }
+    this.plays = this.plays.filter(p => !p.early || p.id === this.selected || !this.left.has(p.id));
   }
 
   // arrive takes the moves of a trace that is new or got more spans.
@@ -150,7 +161,7 @@ export class ServiceMap {
     if (this.paused) return;
     for (const s of list) {
       let p = this.plays.find(p => p.id === s.Trace);
-      if (p && !p.early || !p && (this.known.has(s.Trace) || this.plays.length >= SHOWN)) continue;
+      if (p && !p.early || !p && (this.known.has(s.Trace) || this.left.has(s.Trace) || this.plays.length >= SHOWN)) continue;
       const all = [...(p?.early || []), s].sort((a, b) => a.At - b.At), m = glimpse(s.Trace, all);
       if (p) Object.assign(p, { m, w: warp(m, this.slow) }); else p = this.start(m);
       p.early = all;
@@ -260,13 +271,13 @@ export class ServiceMap {
     const rows = this.latest.map(t => {
       const dot = h("span", { className: "map-dot" }), play = this.plays.find(p => p.id === t.ID);
       const b = h("button", { ariaPressed: String(t.ID === this.selected), onclick: () => this.select(t.ID, true) }, dot,
-        h("span", { className: "map-name" }, t.Errors > 0 && h("span", { className: "state bad", title: "With errors" }, "✕"), t.Name || "(no name)", h("small", {}, clock(t.Start), " · ", t.Services.join(", "))),
+        h("span", { className: "map-name" }, (t.Errors > 0 || t.Failed) && h("span", { className: "state bad", title: "With errors" }, "✕"), t.Name || "(no name)", h("small", {}, clock(t.Start), " · ", t.Services.join(", "))),
         h("span", { className: "num" }, span(t.Ms)));
       b.dataset.trace = t.ID;
       if (play) dot.style.background = play.color;
       return b;
     });
-    this.list.replaceChildren(h("h2", {}, "Latest traces"), ...(rows.length ? rows : [help()]));
+    this.list.replaceChildren(h("h2", {}, "Latest traces"), ...(rows.length ? rows : [this.only ? h("p", { className: "empty" }, "Only health checks. They are left out.") : help()]));
     if (focus) this.list.querySelector(`[data-trace="${CSS.escape(focus)}"]`)?.focus();
   }
 

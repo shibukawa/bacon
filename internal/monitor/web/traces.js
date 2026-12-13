@@ -1,5 +1,6 @@
 import { h, setText, clock, count, span, bytes, percent } from "./util.js";
 import { get } from "./api.js";
+import { HealthBox, healthQuery } from "./health.js";
 
 // use says in short what a container did during a span, if that is much.
 function use(s) {
@@ -53,6 +54,7 @@ export class Traces {
     const change = () => this.loader.load();
     const set = (k, v) => { filter[k] = v; change(); };
     this.service = h("select", { ariaLabel: "Service", onchange: e => set("service", e.target.value) });
+    this.health = new HealthBox("traces", change);
     this.sum = h("span", { className: "muted" });
     this.body = h("tbody");
     this.table = h("section", { className: "card scroll", hidden: true }, h("table", { className: "traces" },
@@ -63,9 +65,9 @@ export class Traces {
       this.service,
       h("label", {}, "At least ", h("input", { type: "number", className: "short", min: 0, step: "any", value: filter.min_ms, oninput: e => set("min_ms", e.target.value) }), " ms"),
       h("label", {}, h("input", { type: "checkbox", checked: filter.error, onchange: e => set("error", e.target.checked) }), " Only with errors"),
-      this.sum), this.table, this.none);
+      this.health.el, this.sum), this.table, this.none);
     document.title = "Traces – tct monitor";
-    this.loader = new Loader(() => "traces?" + new URLSearchParams({ ...filter, error: filter.error ? 1 : 0 }), (v, err) => this.show(v, err));
+    this.loader = new Loader(() => "traces?" + new URLSearchParams({ ...filter, error: filter.error ? 1 : 0, health: healthQuery() }), (v, err) => this.show(v, err));
   }
 
   update(v) { this.loader.update(v.Traces); }
@@ -81,15 +83,16 @@ export class Traces {
     }
     setText(this.sum, (v.Traces.length < v.Found ? `latest ${v.Traces.length} of ${v.Found}` : `${v.Found} of ${v.Total}`) + " traces"
       + (v.Dropped ? ` · ${count(v.Dropped, "span")} over the limits left out` : ""));
+    this.health.show(v.Left);
     const max = Math.max(...v.Traces.map(t => t.Ms));
     this.table.hidden = !v.Traces.length;
     this.none.hidden = !!v.Traces.length;
-    this.none.replaceChildren(v.Total ? h("p", { className: "empty" }, "No trace matches.") : help());
+    this.none.replaceChildren(!v.Total ? help() : h("p", { className: "empty" }, v.Left.Count ? "Only health checks match. They are left out." : "No trace matches."));
     const focus = document.activeElement?.getAttribute("href"); // the rows are new
     this.body.replaceChildren(...v.Traces.map(t => h("tr", {},
       h("td", { className: "time", title: new Date(t.Start).toLocaleString() }, clock(t.Start, true)),
-      h("td", { className: "request" }, t.Errors > 0 && h("span", { className: "state bad", title: count(t.Errors, "span") + " with errors" }, "✕"),
-        h("a", { href: "#/traces/" + t.ID }, t.Name || "(no name)"), " ", h("span", { className: "muted" }, t.Service)),
+      h("td", { className: "request" }, (t.Errors > 0 || t.Failed) && h("span", { className: "state bad", title: t.Errors ? count(t.Errors, "span") + " with errors" : "Failed" }, "✕"),
+        h("a", { href: "#/traces/" + t.ID }, t.Name || "(no name)"), " ", h("span", { className: "muted" }, t.Service, t.Health && " · health check")),
       h("td", { className: "services" }, t.Services.join(", ")),
       h("td", { className: "num" }, t.Spans),
       h("td", { className: "num" }, h("span", { className: "track" }, bar(0, max ? t.Ms / max : 0)), span(t.Ms)))));
