@@ -45,7 +45,7 @@ func New(d *api.Daemon) *Server {
 	b := make([]byte, 32)
 	rand.Read(b)
 	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux(), relayed: make(chan relayed, 16)}
-	d.OnSpans, d.OnSightings = s.receive, s.sights.receive
+	d.OnSpans, d.OnSightings, d.OnCheck = s.receive, s.sights.receive, s.checked
 	web, _ := fs.Sub(webFiles, "web")
 	s.mux.Handle("GET /", http.FileServerFS(web))
 	data := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
@@ -77,6 +77,7 @@ func New(d *api.Daemon) *Server {
 	data("containers/{id}", ctr(s.container))
 	data("containers/{id}/processes", ctr(s.processes))
 	data("containers/{id}/logs", ctr(s.logs))
+	data("containers/{id}/health", ctr(s.health))
 	data("containers/{id}/env", ctr(s.env))
 	data("metrics", s.metrics)
 	data("stream", s.stream)

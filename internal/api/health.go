@@ -61,11 +61,7 @@ func (h *Health) record(r HealthResult, hc *image.HealthConfig, startedAt time.T
 	} else if h.Status != healthStarting || r.Start.Sub(startedAt) >= hc.StartPeriod {
 		// Failures during the start period do not count.
 		h.FailingStreak++
-		retries := hc.Retries
-		if retries == 0 {
-			retries = defaultProbeRetries
-		}
-		if h.FailingStreak >= retries {
+		if h.FailingStreak >= healthRetries(hc) {
 			h.Status = healthUnhealthy
 		}
 	}
@@ -137,8 +133,7 @@ func healthArgv(hc *image.HealthConfig, shell []string) []string {
 		}
 		return append(append([]string{}, shell...), args...)
 	}
-	fmt.Fprintf(os.Stderr, "tct: unknown healthcheck type %q (expected CMD, CMD-SHELL or NONE)\n", hc.Test[0])
-	return nil
+	return nil // unknown
 }
 
 func orDefault(d, def time.Duration) time.Duration {
@@ -166,8 +161,11 @@ func (c *Ctr) healthStatusLocked() string {
 // startHealthLocked begins probing the run that just started. The caller
 // holds c.mu.
 func (c *Ctr) startHealthLocked() {
-	argv := healthArgv(c.Config.Healthcheck, c.Image.Config.Config.Shell)
+	argv := c.healthArgv()
 	if argv == nil {
+		if hc := c.Config.Healthcheck; hc != nil && len(hc.Test) > 0 && hc.Test[0] != "NONE" {
+			fmt.Fprintf(os.Stderr, "tct: unknown healthcheck type %q (expected CMD, CMD-SHELL or NONE)\n", hc.Test[0])
+		}
 		return
 	}
 	if c.health == nil {
@@ -180,14 +178,17 @@ func (c *Ctr) startHealthLocked() {
 // monitorHealth probes the container until main, its main process, ends.
 func (c *Ctr) monitorHealth(sh *shim.Shim, main *shim.Process, argv []string, startedAt time.Time) {
 	hc := c.Config.Healthcheck
-	status := healthStarting
+	status, timeout := healthStarting, orDefault(hc.Timeout, defaultProbeTimeout)
 	for {
 		select {
 		case <-main.Ended():
 			return
 		case <-time.After(probeDelay(hc, status, time.Since(startedAt))):
 		}
-		r := runProbe(sh, argv, orDefault(hc.Timeout, defaultProbeTimeout))
+		r := runProbe(sh, argv, timeout)
+		if f := c.d.OnCheck; f != nil {
+			f(c, r.Start, r.End)
+		}
 		c.mu.Lock()
 		// The end of the container also ends a probe. That says nothing, and
 		// the container may even run again by now.
@@ -197,8 +198,14 @@ func (c *Ctr) monitorHealth(sh *shim.Shim, main *shim.Process, argv []string, st
 			return
 		default:
 		}
-		changed := c.health.record(r, hc, startedAt)
+		streak := c.health.FailingStreak
+		changed := c.health.record(r.HealthResult, hc, startedAt)
 		status = c.health.Status
+		news := ""
+		if changed {
+			news = status
+		}
+		c.checks.add(r.check(argv, timeout, news, r.ExitCode != 0 && c.health.FailingStreak == streak, startedAt))
 		c.mu.Unlock()
 		if changed {
 			c.event("health_status: "+status, nil)
@@ -207,12 +214,14 @@ func (c *Ctr) monitorHealth(sh *shim.Shim, main *shim.Process, argv []string, st
 }
 
 // runProbe runs one check.
-func runProbe(sh *shim.Shim, argv []string, timeout time.Duration) HealthResult {
+func runProbe(sh *shim.Shim, argv []string, timeout time.Duration) probe {
 	out := &limitedBuffer{}
-	r := HealthResult{Start: time.Now()}
+	r := probe{HealthResult: HealthResult{Start: time.Now()}, outcome: CheckOK}
 	p, err := sh.Exec(container.ExecSpec{Argv: argv, Stdout: out, Stderr: out})
 	if err != nil {
 		r.End, r.ExitCode, r.Output = time.Now(), -1, err.Error()
+		said, _ := startError(err)
+		r.outcome, r.output = CheckError, said.Error()
 		return r
 	}
 	tm := time.NewTimer(timeout)
@@ -221,13 +230,18 @@ func runProbe(sh *shim.Shim, argv []string, timeout time.Duration) HealthResult 
 	case <-p.Done():
 		r.ExitCode, _ = p.Result()
 		r.Output = out.String()
+		r.output = r.Output
+		if r.ExitCode != 0 {
+			r.outcome = CheckExit
+		}
 	case <-tm.C:
 		p.KillGroup()
 		<-p.Done()
 		r.ExitCode = -1
+		r.outcome, r.output = CheckTimeout, out.String()
 		r.Output = fmt.Sprintf("Health check exceeded timeout (%v)", timeout)
-		if s := out.String(); s != "" {
-			r.Output += ": " + s
+		if r.output != "" {
+			r.Output += ": " + r.output
 		}
 	}
 	r.End = time.Now()

@@ -78,9 +78,9 @@ class Overview {
         h("thead", {}, h("tr", {}, head.map((t, i) => h("th", { scope: "col", className: i >= 2 && i <= 5 ? "num" : "" }, t)))),
         h("tbody", {}, list.map(c => {
           const num = () => h("td", { className: "num" });
-          const e = { name: h("a", { href: `#/c/${c.ID.slice(0, 12)}/logs` }), status: h("td"), spark: newSpark(), cpu: h("span"), mem: num(), io: num(), net: num(), ports: h("td", { className: "ports" }) };
+          const e = { name: h("a", { href: `#/c/${c.ID.slice(0, 12)}/logs` }), status: h("span"), failing: h("a", { href: `#/c/${c.ID.slice(0, 12)}/health`, hidden: true }), spark: newSpark(), cpu: h("span"), mem: num(), io: num(), net: num(), ports: h("td", { className: "ports" }) };
           this.els.set(c.ID, e);
-          return h("tr", {}, h("td", {}, e.name, h("div", { className: "muted image", title: c.Image }, c.Image)), e.status,
+          return h("tr", {}, h("td", {}, e.name, h("div", { className: "muted image", title: c.Image }, c.Image)), h("td", {}, e.status, h("div", { className: "image" }, e.failing)),
             h("td", { className: "num" }, e.spark, e.cpu), e.mem, e.io, e.net, e.ports);
         })))));
   }
@@ -90,6 +90,9 @@ class Overview {
     setText(e.name, c.Project && c.Service ? c.Service : c.Name);
     e.name.title = c.Name;
     showStatus(e.status, c);
+    e.failing.hidden = !c.Failing;
+    setText(e.failing, c.Failing || "");
+    e.failing.title = "The last health check: " + c.Failing;
     setText(e.cpu, p ? percent(p.cpu) : "–");
     setText(e.mem, p ? bytes(p.mem) : "–");
     setText(e.io, p ? `${rate(p.r)} / ${rate(p.w)}` : "–");

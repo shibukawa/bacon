@@ -219,6 +219,18 @@ appears in `docker ps` and `docker inspect`, and `depends_on: condition: service
 `docker compose up --wait` work. A check that times out is killed with its process group.
 `tct run` does not run health checks.
 
+The [monitor](#monitor) says why a check fails: the Health tab of a container has the command, its
+settings and the latest runs with duration, exit code and output, and tells a timeout from a command
+that is not in the image. Equal results in a row are one line (`ok × 120`), and failures are kept for
+longer than successes.
+
+Traces of health checks are left out of the map and the list of traces unless you tick
+**Show health checks**. Next to it stands how many there are and which one failed last. These are
+requests that start a trace and ask for a path like `/healthz`, `/livez`, `/readyz`, `/health` or
+`/actuator/health`, or for `grpc.health.v1.Health`, and those that the container's own check sends
+to a URL in its command, such as `curl -f http://localhost:8080/up`, if the span has the address of
+the client. Others, like `/ping`, are shown as usual.
+
 ### Forking running containers
 
 `tct fork` copies a running container of `tct serve` into a new running container that
