@@ -401,6 +401,13 @@ func (t *traces) others(tr *trace, used map[string]*UsedView) {
 	}
 }
 
+// has reports whether there are spans of a trace.
+func (t *traces) has(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.byID[id] != nil
+}
+
 func (t *traces) state() int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()

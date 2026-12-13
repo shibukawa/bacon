@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/httptap"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/otlp"
@@ -577,6 +578,43 @@ func TestCollector(t *testing.T) {
 	used, err := s.UsedIn([][2]int64{{start.UnixNano(), end.UnixNano()}, {start.Add(-time.Hour).UnixNano(), end.UnixNano()}})
 	if err != nil || used[0] == nil || used[0].CPU <= 0 || used[0].CPU > int64(end.Sub(start))*int64(runtime.NumCPU()) || used[1] != nil {
 		t.Errorf("used %+v, %v", used, err)
+	}
+
+	// Files on their way to the container.
+	files := make(chan httptap.File, 10)
+	s.OnFile(func(f httptap.File) { files <- f })
+	send := func() string {
+		body := strings.Repeat(fmt.Sprintln(time.Now().UnixNano()), 10000) // more than a message has
+		q, _ := http.NewRequest("PUT", "http://"+ports[80]+"/dir/x.csv?key=1", strings.NewReader(body))
+		res, err := http.DefaultClient.Do(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		return body
+	}
+	send() // nobody wants it
+	s.KeepFiles(t.TempDir())
+	if _, err := s.Stats(); err != nil {
+		t.Fatal(err)
+	}
+	body := send()
+	select {
+	case f := <-files:
+		b, err := s.File(f.ID)
+		if f.Name != "x.csv" || f.Path != "/dir/x.csv" || f.Status != 200 || !f.Upload || f.Kind != "csv" || f.Size != int64(len(body)) || string(b) != body || err != nil {
+			t.Errorf("%+v, %d bytes, %v", f, len(b), err)
+		}
+		s.ForgetFiles()
+		if _, err := s.File(f.ID); err == nil {
+			t.Error("the file is still there")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the file was not seen")
+	}
+	if len(files) > 0 {
+		t.Errorf("%+v", <-files)
 	}
 	s.Kill()
 	<-p.Done()

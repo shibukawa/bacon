@@ -97,6 +97,37 @@ func (c *Ctr) Watch() {
 	}
 }
 
+// KeepFiles makes the container keep files that go through its HTTP
+// connections, see shim.Shim.KeepFiles.
+func (c *Ctr) KeepFiles(dir string) {
+	if sh, err := c.running(); err == nil {
+		sh.KeepFiles(dir)
+	}
+}
+
+// process returns the process of the container, which is there until the
+// container is removed, or nil.
+func (c *Ctr) process() *shim.Shim {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.shim
+}
+
+// ForgetFiles drops the files that the container keeps in memory.
+func (c *Ctr) ForgetFiles() {
+	if sh := c.process(); sh != nil {
+		sh.ForgetFiles()
+	}
+}
+
+// File returns a file that the container keeps in memory.
+func (c *Ctr) File(id uint64) ([]byte, error) {
+	if sh := c.process(); sh != nil {
+		return sh.File(id)
+	}
+	return nil, conflict("the container has no process")
+}
+
 // UsedIn returns what the container used in some times, see shim.Shim.UsedIn.
 func (c *Ctr) UsedIn(times [][2]int64) ([]*otlp.Used, error) {
 	sh, err := c.running()
@@ -230,3 +261,15 @@ func (c *Ctr) WatchLogs(ctx context.Context, tail int, follow bool, emit func(Lo
 }
 
 const watchPause = 20 * time.Millisecond
+
+// LogStart returns from when on the log of the container is complete: the zero
+// time if nothing was dropped yet.
+func (c *Ctr) LogStart() time.Time {
+	l := c.out
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.first == 0 || len(l.entries) == 0 {
+		return time.Time{}
+	}
+	return l.entries[0].at
+}

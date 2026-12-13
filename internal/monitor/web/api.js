@@ -10,8 +10,9 @@ if (given) {
 
 export class Locked extends Error {}
 
-async function request(path, signal) {
+async function request(path, signal, method) {
   const res = await fetch("/api/" + path, {
+    method: method || "GET",
     headers: { Authorization: "Bearer " + (sessionStorage.getItem(key) || "") }, signal,
   });
   if (res.ok) return res;
@@ -23,6 +24,11 @@ async function request(path, signal) {
 export async function get(path, signal) {
   return (await request(path, signal)).json();
 }
+
+// data returns the answer as "json" or "arrayBuffer".
+export const data = async (path, signal, as) => (await request(path, signal))[as]();
+
+export const remove = path => request(path, undefined, "DELETE");
 
 // lines calls f with each value of a stream of JSON lines until it ends.
 export async function lines(path, signal, f) {

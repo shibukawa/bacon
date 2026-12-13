@@ -102,6 +102,7 @@ func (s *series) after(t int64) []Point {
 type hub struct {
 	d       *api.Daemon
 	viewers atomic.Int32 // open pages
+	keep    func(*api.Ctr)
 
 	mu     sync.Mutex
 	series map[string]*series // by container ID
@@ -142,6 +143,7 @@ func (h *hub) sample() {
 			defer s.busy.Store(false)
 			if h.viewers.Load() > 0 {
 				c.Watch()
+				h.keep(c)
 			}
 			st, err := c.Stats()
 			if err != nil || st.Limit == 0 { // ending

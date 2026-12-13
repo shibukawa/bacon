@@ -20,7 +20,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/shibukawa/tct/internal/api"
+	"github.com/shibukawa/tct/internal/httptap"
 )
+
+//go:generate go run ./genbdf
 
 //go:embed web
 var webFiles embed.FS
@@ -34,9 +37,13 @@ type Server struct {
 	hub    *hub
 	traces *traces
 	sights sights
+	files  filestore
 	mux    *http.ServeMux
 
 	relayed chan relayed
+
+	converting chan struct{}
+	convertEnv []string // more for the process; for tests
 }
 
 // New returns a server for the containers of d, which must not run yet. Run has
@@ -44,12 +51,14 @@ type Server struct {
 func New(d *api.Daemon) *Server {
 	b := make([]byte, 32)
 	rand.Read(b)
-	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux(), relayed: make(chan relayed, 16)}
+	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux(), relayed: make(chan relayed, 16), converting: make(chan struct{}, 1)}
 	d.OnSpans, d.OnSightings, d.OnCheck = s.receive, s.sights.receive, s.checked
+	d.OnFile = func(c *api.Ctr, f httptap.File) { s.files.add(originOf(c), f) }
+	s.hub.keep = s.files.keep
 	web, _ := fs.Sub(webFiles, "web")
 	s.mux.Handle("GET /", http.FileServerFS(web))
-	data := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
-		s.mux.HandleFunc("GET /api/"+pattern, func(w http.ResponseWriter, r *http.Request) {
+	handle := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
+		s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !s.authorized(r) {
 				fail(w, 401, "the token is missing or of an earlier run of tct serve; open the monitor with: tct ui")
 				return
@@ -63,6 +72,7 @@ func New(d *api.Daemon) *Server {
 			}
 		})
 	}
+	data := func(pattern string, f func(http.ResponseWriter, *http.Request) error) { handle("GET /api/"+pattern, f) }
 	ctr := func(f func(http.ResponseWriter, *http.Request, *api.Ctr) error) func(http.ResponseWriter, *http.Request) error {
 		return func(w http.ResponseWriter, r *http.Request) error {
 			c, err := d.Lookup(r.PathValue("id"))
@@ -85,6 +95,10 @@ func New(d *api.Daemon) *Server {
 	data("traces", s.listTraces)
 	data("traces/{id}", s.trace)
 	data("traces/{id}/moves", s.moves)
+	data("files", s.listFiles)
+	data("files/{id}", s.file)
+	data("files/{id}/{as}", s.file)
+	handle("DELETE /api/files", s.clearFiles)
 	data("", func(w http.ResponseWriter, r *http.Request) error {
 		fail(w, 404, "no such resource")
 		return nil
@@ -95,8 +109,16 @@ func New(d *api.Daemon) *Server {
 // Run measures the containers until ctx is done.
 func (s *Server) Run(ctx context.Context) {
 	go s.sortRelayed(ctx)
+	go s.expireFiles(ctx)
 	s.hub.run(ctx)
 }
+
+// KeepFiles lets pages ask to keep files, in a new directory in temp. Close
+// deletes it.
+func (s *Server) KeepFiles(temp string) error { return s.files.open(temp) }
+
+// Close deletes the files that were kept.
+func (s *Server) Close() { s.files.close() }
 
 func (s *Server) authorized(r *http.Request) bool {
 	t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -118,7 +140,7 @@ func local(host string) bool {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -148,10 +170,11 @@ type overview struct {
 	CPUs       int
 	Containers []Row
 	Traces     int64 // changes when spans arrive
+	Files      int64 // changes when files are found or deleted
 }
 
 func (s *Server) overview() overview {
-	return overview{time.Now().UnixMilli(), runtime.NumCPU(), s.hub.rows(), s.traces.state()}
+	return overview{time.Now().UnixMilli(), runtime.NumCPU(), s.hub.rows(), s.traces.state(), s.files.state()}
 }
 
 func (s *Server) containers(w http.ResponseWriter, r *http.Request) error {
@@ -242,8 +265,13 @@ func (l *lines) flush() error {
 	return l.rc.Flush()
 }
 
-// stream sends the overview every second, and sightings at once.
+// stream sends the overview every second, and sightings at once. With ?files=1
+// files are kept meanwhile.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
+	if r.URL.Query().Get("files") == "1" {
+		s.files.wanted.Add(1)
+		defer s.files.wanted.Add(-1)
+	}
 	s.hub.viewers.Add(1)
 	defer s.hub.viewers.Add(-1)
 	l := startLines(w)

@@ -269,6 +269,7 @@ type socket struct {
 	hostServe func(net.Conn) // answered by the host (ServeUnix)
 	hostPeer  bool           // connected to host code by connectHostTCP: no network traffic
 	incoming  bool           // accepted from outside of the container
+	tap       atomic.Pointer[Tap]
 	bound     *vfs.Inode
 
 	// datagram
@@ -441,6 +442,12 @@ func (s *socket) attachConn(c net.Conn) {
 func (s *socket) readLoop(c net.Conn) {
 	buf := make([]byte, 64<<10)
 	watch := s.incoming && s.k.OnSighting != nil
+	tap := s.incoming && s.k.NewTap != nil
+	defer func() {
+		if t := s.tap.Load(); t != nil {
+			(*t).EndReceived()
+		}
+	}()
 	var sn sniffer
 	for {
 		// Back-pressure.
@@ -473,6 +480,9 @@ func (s *socket) readLoop(c net.Conn) {
 					sn.lose()
 				}
 			}
+			if tap {
+				s.tapReceived(buf[:n])
+			}
 			s.rx.mu.Lock()
 			s.rx.data = append(s.rx.data, buf[:n]...)
 			s.rx.mu.Unlock()
@@ -495,6 +505,7 @@ func (s *socket) readLoop(c net.Conn) {
 
 func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
 	for b := range tx {
+		s.tapSent(b)
 		n, err := c.Write(b)
 		if s.family != AF_UNIX && !s.hostPeer {
 			s.k.traffic.tx(n)
@@ -506,6 +517,9 @@ func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
 		}
 		s.mu.Unlock()
 		s.q.Notify()
+	}
+	if t := s.tap.Load(); t != nil {
+		(*t).EndSent()
 	}
 	if tc, ok := c.(*net.TCPConn); ok {
 		tc.CloseWrite()

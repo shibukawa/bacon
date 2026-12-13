@@ -97,6 +97,7 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
 - **トレース**: ゲストが自分のループバックの 4317 / 4318 に接続し、待ち受けるプロセスがなければ、カーネルが `Kernel.HostPorts` の返す関数に接続を渡す (`hostsvc.go`)。`internal/otlp` が shim の中で OTLP を受け、上限の中に切り詰めた span だけを `opSpans` で送る。溢れた分は捨て、ゲストは待たせない。ホストのポートは使わず、通信量にも数えない。
 - **地図**: `monitor/moves.go` が span の木を「場所から場所への移動」に直し、`map.go` がコンテナの名前、IP、公開ポートから相手を探す。並べ方 (`layout.js`)、時間の引き伸ばし (`warp.js`)、描画 (`scene.js`) は画面の側にある。
 - **目撃**: 画面を開いている間、カーネルは外から受けた HTTP の `traceparent` を読み (HTTP/1 は `sight.go` で 1 件約 0.3 µs、gRPC などの HTTP/2 は `sight2.go` で約 0.7 µs)、shim がすぐ `opSeen` で送る。頼む側は毎秒 `opWatch` を送り、途絶えれば 5 秒で止まる。溢れた分は捨てる。
+- **ファイル**: 画面で頼まれている間だけ、カーネルは外から受けた HTTP/1 の接続の写しを `Kernel.NewTap` の相手 (`internal/httptap`) に渡す。shim の中でファイルを取り出し、メモリに 30 秒置いてから一時フォルダに書く。超えた分は追うのをやめ、ゲストは待たせない。Office などは `tct convert` (サーバーが起こす子プロセス) が BDF に変換する。
 - **span の CPU とファイル I/O**: 同じ `opWatch` の間、カーネルは 10 ms ごとに累計を残す (`usagelog.go`)。shim は span の開始と終了の差を添える。ホストのファイルを扱う時間は `cpuFile` として分けて測り、`/proc` では従来どおり system time に含める。
 - **ファイル I/O の計測**: `ioCount` (`internal/kernel/iocount.go`) が、read / write、ページフォルト、共有マッピングの書き戻しで読み書きしたバイト数をプロセスとコンテナごとに数え、`/proc/<pid>/io`、`docker stats` の BLOCK I/O、モニターに出す。メモリ上のファイルとページキャッシュに当たった分は含まない。共有マッピングの書き戻しはどのプロセスの分か分からないので、コンテナの合計にだけ入る。
 
