@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -90,6 +91,8 @@ type Saver struct {
 	img    Image
 	inodes map[*Inode]int
 	datas  map[Data]int
+	cloned map[string]bool // writable layers copied as a whole, by directory
+	buf    []byte          // for copying files
 	fss    map[*FS]int
 }
 
@@ -264,12 +267,34 @@ func (s *Saver) hostData(h *HostData) (DataImage, error) {
 		return r, fmt.Errorf("vfs: no writable layer to copy %s into", h.Path)
 	}
 	r.Path = filepath.Join(dir, filepath.Base(h.Path))
+	// The container is stopped, and its files have everything written to
+	// them: where the system can, the first file of a writable layer copies
+	// all of it at once. Unlinked files are not in it.
+	src := filepath.Dir(h.Path)
+	cloned, tried := s.cloned[src]
+	if !tried {
+		err := cloneDir(src, dir)
+		if err != nil && !errors.Is(err, errors.ErrUnsupported) {
+			return r, err
+		}
+		cloned = err == nil
+		if s.cloned == nil {
+			s.cloned = map[string]bool{}
+		}
+		s.cloned[src] = cloned
+	}
+	if cloned && !r.Unlinked {
+		return r, nil
+	}
 	f, err := openHost(r.Path, os.O_RDWR|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return r, err
 	}
 	defer f.Close()
-	buf := make([]byte, 1<<20)
+	if s.buf == nil {
+		s.buf = make([]byte, 1<<20)
+	}
+	buf := s.buf
 	for off := int64(0); ; {
 		n, rerr := h.ReadAt(buf, off)
 		if n > 0 {
@@ -360,6 +385,12 @@ func (l *Loader) Inode(id int) (*Inode, error) {
 	if n.Data, err = l.Data(r.Data); err != nil {
 		return nil, err
 	}
+	if h, ok := n.Data.(*HostData); ok && h.private && h.fs == nil {
+		h.fs = n.FS
+		if h.f != nil {
+			n.FS.track(h)
+		}
+	}
 	if n.Parent, err = l.Inode(r.Parent); err != nil {
 		return nil, err
 	}
@@ -405,11 +436,17 @@ func (l *Loader) Data(id int) (Data, error) {
 		h := &HostData{Path: r.Path, size: r.Size, unlinked: r.Unlinked}
 		h.touched.Store(r.Touched)
 		if r.Private {
-			f, err := openHost(r.Path, os.O_RDWR)
-			if err != nil {
-				return nil, err
+			// Files of the writable layer are opened on first use, like
+			// those of a container that starts again; only unlinked ones,
+			// which have no name to the guest, must be open.
+			h.private = true
+			if r.Unlinked {
+				f, err := openHost(r.Path, os.O_RDWR)
+				if err != nil {
+					return nil, err
+				}
+				h.f, h.writable = f, true
 			}
-			h.f, h.writable, h.private = f, true, true
 		}
 		d = h
 	default:
