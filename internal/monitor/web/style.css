@@ -152,6 +152,12 @@ output { font-variant-numeric: tabular-nums; display: inline-block; min-width: 6
 .detail h2 { margin: 0; overflow-wrap: anywhere; }
 .detail h3 { margin-top: 16px; }
 
+.health > p:first-child { margin-top: 0; }
+.checks td { white-space: normal; }
+.checks td:first-child, .checks td:nth-child(3) { white-space: nowrap; }
+.checks .output { width: 60%; }
+.checks code { display: block; max-height: 12em; overflow: auto; }
+
 .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 14px; align-items: start; }
 .settings .card { margin: 0; min-width: 0; }
 dl { display: grid; grid-template-columns: minmax(90px, max-content) 1fr; gap: 5px 18px; margin: 10px 0 0; }

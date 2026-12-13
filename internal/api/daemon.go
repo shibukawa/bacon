@@ -55,6 +55,9 @@ type Daemon struct {
 	// OnFile gets files that went through HTTP connections of a container, see
 	// Ctr.KeepFiles. Like OnSpans it must be set early and must not block.
 	OnFile func(*Ctr, httptap.File)
+	// OnCheck gets the start and end of each run of a container's health check.
+	// The same rules apply.
+	OnCheck func(c *Ctr, start, end time.Time)
 	// ForwardTo is a URL that also gets the traces, see otlp.ForwardURL.
 	ForwardTo string
 
@@ -106,6 +109,7 @@ type Ctr struct {
 	removed    chan struct{}
 	restarts   int
 	health     *Health // nil without a health check
+	checks     checkLog
 
 	stdinW     *io.PipeWriter // while running
 	out        *logBuffer

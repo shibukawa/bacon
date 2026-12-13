@@ -1,6 +1,6 @@
 # 組み込みモニターの設計
 
-状態: 段階 0〜5 は実装済み (`internal/monitor`、`internal/otlp`、`cmd/tct/ui.go`)。段階 6 は HTTP/2 と gRPC の目撃まで、段階 7 はファイルの閲覧まで実装済みである。start / stop / restart は設計だけである。
+状態: 段階 0〜5 は実装済み (`internal/monitor`、`internal/otlp`、`cmd/tct/ui.go`)。段階 6 は HTTP/2 と gRPC の目撃まで、段階 7 はファイルの閲覧と GraphQL の表示まで実装済みである。start / stop / restart は設計だけである。
 地図は最初に試作で確かめた ([mockups/service-map.html](mockups/service-map.html)、データは模擬)。
 
 段階 2 以降は OpenTelemetry を中心にする。プロセスの外から通信を観測しても 1 対 1 の通信しか分からず、
@@ -246,6 +246,45 @@ CPU はファイル I/O を待つ時間を引いた値である。スレッド�
 - **変換**: Word、Excel、PowerPoint、PDF、CSV、Parquet は [bdf](https://github.com/shibukawa/bdf) でサーバー側で BDF に変換し、画面は描くだけにする。ファイルはどこから来たか分からないので、変換は 1 件ごとの子プロセスで行い、1 分か 2 GB で打ち切る。Markdown、JSON、HTML、CSS、テキスト、画像は変換せずに出す。
 - 描画の JavaScript は npm の `@bdfkit/*` から、使うファイルだけを `internal/monitor/genbdf` が写す (ハッシュを確かめる)。版は Go のモジュールと合わせる。
 
+## ヘルスチェック
+
+失敗の原因は知りたいが、毎回の成功は要らない。そこで、チェックの結果は畳んで見せ、チェックが起こしたリクエストは既定で隠す。
+
+### tct が動かすチェック
+
+コンテナの「Health」タブに、状態、コマンド、間隔、上限の時間、回数、開始の猶予と、最近の結果を出す。
+`docker inspect` に残るのは 5 回分だけで、時間切れも起動の失敗も終了コード -1 になるので、別に記録する (`internal/api/healthlog.go`)。
+
+- **原因を言葉にする**: 時間切れ、コマンドがない、実行できない、終了コード。シェルの 127 と 126 も「コマンドがない」「実行できない」と書く。直前のチェックが失敗していれば、概要の一覧にも原因を出し、タブへつなぐ。
+- **同じ結果は畳む** (`ok × 120`)。成功は出力が違っても畳み、最後の出力を残す。失敗は、出力の違いが時刻と時間の長さだけなら畳む。状態を変えた回、コンテナの起動、猶予の中か外かで区切る。
+- **残す順**: 1 コンテナ 60 行まで。あふれたら、成功、失敗、状態を変えた回の順に、それぞれ古いものから捨てる。捨てた回数は画面に出す。
+- `docker inspect` の形と件数は変えない。記録はメモリだけに置き、`tct serve` が終われば消える。
+
+### トレースの中のチェック
+
+チェックのトレースは、地図と一覧から既定で除く。チェックだけが通る道も地図に出さない。「Show health checks」に印を付けると出る (既定は外れている)。
+その横に、除いた件数と、失敗があれば件数と最後の 1 件へのリンクを出す。失敗が何件あっても 1 行だけなので、うるさくならない。
+失敗とは、どれかの span がエラーか、最初のリクエストへの応答が 400 以上のものを言う。
+
+何をチェックとみなすかは `internal/monitor/health.go` だけで決める。間違えると普通のリクエストが隠れるので、はっきりしたものに限る。
+
+1. **名前**: トレースの始まりの span が SERVER か CLIENT で、次のどれかに当たる。
+   - パスの区切りの 1 つが `healthz`、`livez`、`readyz`
+   - `/health`、`/api/health`、`/actuator/health` と、その下の `live`、`ready`、`startup`、`liveness`、`readiness`
+   - `/healthcheck`、`/health-check`、`/health_check`、`/_health`
+   - gRPC の `grpc.health.v1.Health`
+
+   HTTP は GET と HEAD だけ。`/ping`、`/status`、`/live`、`/ready` は別の用途にも使うので含めない。始まりが複数あれば、すべてが当たるときだけとする。
+2. **そのコンテナ自身のチェック**: `curl http://localhost:8080/up` のように、名前では分からないもの。コマンドに書かれた自分宛ての URL とパスが同じで、チェックが動いている間に始まり、相手がループバックで、親のない SERVER span だけを当てる。どれかが欠ければ当てない。
+
+普通のリクエストの途中で呼ばれた `/healthz` は、そのリクエストの一部として残す。
+
+限界:
+
+- 目撃 (上の「到着をすぐ知らせる」) にはパスがないので、`traceparent` の付いたチェックの箱は一度出て、span が届いたときに消える。`curl` や `wget` は `traceparent` を付けないので、箱は出ない。
+- チェックのコマンド自身が span を送っても、名前で分からなければ普通のトレースとして出る。送ったプロセスまでは見ていない。
+- gRPC の `NOT_SERVING` は応答の本体にあり、span からは分からない。
+
 ## そのほかの画面
 
 1. **概要**: コンテナごとの状態、ヘルス、CPU、メモリ、ファイル I/O、通信、公開ポート。compose のプロジェクトでまとめる。
@@ -269,10 +308,11 @@ CPU はファイル I/O を待つ時間を引いた値である。スレッド�
 /api/containers/{id}       詳細
 /api/containers/{id}/processes
 /api/containers/{id}/logs?tail=1000&follow=1
+/api/containers/{id}/health  チェックの設定と結果
 /api/containers/{id}/env?name=  環境変数 1 つの値
 /api/metrics?since=&container=  指標の履歴
-/api/map?since=            サービスと道 (並べるのは画面の側)、since の後に変わったトレースの移動 (20 件まで)
-/api/traces?service=&min_ms=&error=
+/api/map?since=&health=    サービスと道 (並べるのは画面の側)、since の後に変わったトレースの移動 (20 件まで)
+/api/traces?service=&min_ms=&error=&health=
 /api/traces/{id}
 /api/traces/{id}/moves     移動 (再生し直すとき)
 /api/files?q=&kind=&id=    残したファイルの一覧 (新しい順)。DELETE ですべて消す
@@ -320,6 +360,7 @@ Chromium 156 で、別オリジンのページからボリュームを作れる�
 | 同時に動かすリクエスト | 10 件 |
 | ファイル | 1 つ 100 MB、全体で 2 GB か 2,000 個。古いものから捨てる |
 | ファイルのためのメモリ | 1 コンテナ 200 MB (途中のものを含む) |
+| ヘルスチェックの結果 | 1 コンテナ 60 行、出力は 1 行 4 KB |
 
 ファイルのほかはすべてメモリに置く。どれも `tct serve` が終われば消える (ログと同じ)。
 

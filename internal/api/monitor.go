@@ -24,6 +24,7 @@ type Info struct {
 	State            string // created, running, exited, removing
 	Status           string // State in words, like docker ps
 	Health           string `json:",omitempty"`
+	Failing          string `json:",omitempty"` // why the last health check failed
 	Error            string `json:",omitempty"`
 	ExitCode         int
 	Created          time.Time
@@ -41,6 +42,7 @@ func (c *Ctr) Info() Info {
 	if h := c.healthStatusLocked(); h != healthNone {
 		i.Health = h
 	}
+	i.Failing = c.failingLocked()
 	return i
 }
 
@@ -158,7 +160,6 @@ type Details struct {
 	AutoRemove bool
 	Privileged bool
 	Devices    []string
-	Health     *Health `json:",omitempty"`
 }
 
 type MountInfo struct {
@@ -208,12 +209,6 @@ func (c *Ctr) Details() Details {
 	sort.Strings(d.Networks)
 	for _, v := range h.Devices {
 		d.Devices = append(d.Devices, v.PathOnHost)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.health != nil {
-		s := c.health.snapshot()
-		d.Health = &s
 	}
 	return d
 }
