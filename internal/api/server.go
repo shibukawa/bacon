@@ -109,6 +109,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /containers/{id}/logs", s.containerLogs)
 	m.HandleFunc("GET /containers/{id}/top", s.containerTop)
 	m.HandleFunc("GET /containers/{id}/stats", s.containerStats)
+	m.HandleFunc("HEAD /containers/{id}/archive", s.archiveStat)
+	m.HandleFunc("GET /containers/{id}/archive", s.archiveGet)
+	m.HandleFunc("PUT /containers/{id}/archive", s.archivePut)
 	m.HandleFunc("DELETE /containers/{id}", s.containerDelete)
 	m.HandleFunc("POST /containers/{id}/exec", s.execCreate)
 	m.HandleFunc("POST /containers/{id}/fork", s.containerFork)
@@ -484,10 +487,7 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 		if !matchFilters(c, state, filters) {
 			continue
 		}
-		labels := c.Config.Labels
-		if labels == nil {
-			labels = map[string]string{}
-		}
+		labels := merged(c.Image.Config.Config.Labels, c.Config.Labels)
 		out = append(out, map[string]any{
 			"Id": c.ID, "Names": []string{"/" + c.Name}, "Image": c.Config.Image, "ImageID": c.Image.ID,
 			"Command": cmdString(c), "Created": c.Created.Unix(), "Ports": c.ports(), "Labels": labels,
@@ -546,7 +546,7 @@ func matchFilters(c *Ctr, state string, f map[string][]string) bool {
 			case "id":
 				ok = ok || strings.HasPrefix(c.ID, v)
 			case "label":
-				ok = ok && hasLabel(c.Config.Labels, v)
+				ok = ok && hasLabel(merged(c.Image.Config.Config.Labels, c.Config.Labels), v)
 			default:
 				ok = true
 			}
@@ -595,15 +595,18 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	if len(argv) > 0 {
 		path, args = argv[0], argv[1:]
 	}
-	cfg := c.Config
+	cfg := c.effective()
 	cfgOut := map[string]any{
 		"Hostname": c.ID[:12], "User": cfg.User, "AttachStdin": cfg.AttachStdin, "AttachStdout": cfg.AttachStdout,
 		"AttachStderr": cfg.AttachStderr, "Tty": cfg.Tty, "OpenStdin": cfg.OpenStdin, "StdinOnce": cfg.StdinOnce,
-		"Env": append(append([]string{}, c.Image.Config.Config.Env...), cfg.Env...), "Cmd": cfg.Cmd,
+		"Env": cfg.Env, "Cmd": cfg.Cmd, "ExposedPorts": cfg.ExposedPorts, "Volumes": cfg.Volumes,
 		"Image": cfg.Image, "WorkingDir": cfg.WorkingDir, "Entrypoint": cfg.Entrypoint, "Labels": cfg.Labels,
 	}
 	if cfg.Hostname != "" {
 		cfgOut["Hostname"] = cfg.Hostname
+	}
+	if cfg.StopSignal != "" {
+		cfgOut["StopSignal"] = cfg.StopSignal
 	}
 	if cfg.Healthcheck != nil {
 		cfgOut["Healthcheck"] = cfg.Healthcheck

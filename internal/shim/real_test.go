@@ -246,3 +246,82 @@ func (w *readyWriter) Write(p []byte) (int, error) {
 	w.once.Do(func() { close(w.ready) })
 	return len(p), nil
 }
+
+// TestRealFiles copies files into and out of a container before its first
+// start, while it runs, and after its end.
+func TestRealFiles(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "keepfs", tar.Header{Typeflag: tar.TypeDir, Name: "img/", Mode: 0o755})
+	t.Setenv(roleEnv, "real")
+	host := t.TempDir()
+	s, err := Launch(store.Root, strings.Repeat("a", 64), true, Label{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	spec := container.Spec{Image: im, Cmd: []string{"/keepfs", "wait", "/img/late"}, RAM: 256 << 20, Binds: []container.Bind{{Host: host, Guest: "/img/bind"}}}
+	files := func(op, path string, in io.Reader) (string, string) {
+		t.Helper()
+		var out, errs bytes.Buffer
+		p, err := s.Files(spec, container.FilesRequest{Op: op, Path: path}, in, &out, &errs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result(t, p)
+		return out.String(), errs.String()
+	}
+	put := func(dir, name string) {
+		t.Helper()
+		var b bytes.Buffer
+		tw := tar.NewWriter(&b)
+		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o640, Size: int64(len(name))})
+		io.WriteString(tw, name)
+		tw.Close()
+		if _, e := files(container.FilesPut, dir, &b); e != "" {
+			t.Fatal(dir, name, e)
+		}
+	}
+	want := func(path string) {
+		t.Helper()
+		out, e := files(container.FilesGet, path, nil)
+		if e != "" {
+			t.Fatal(path, e)
+		}
+		tr := tar.NewReader(strings.NewReader(out))
+		h, err := tr.Next()
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		if b, _ := io.ReadAll(tr); string(b) != h.Name || !strings.HasSuffix(path, "/"+h.Name) {
+			t.Errorf("%s: %s contains %q", path, h.Name, b)
+		}
+	}
+
+	put("/img", "created")
+	put("/img/bind", "bound")
+	if b, _ := os.ReadFile(filepath.Join(host, "bound")); string(b) != "bound" {
+		t.Errorf("bind mount of a stopped container: %q", b)
+	}
+	out := &readyWriter{ready: make(chan struct{})}
+	spec.Stdout, spec.Stderr = out, out
+	p := start(t, s, spec)
+	waitFor(t, "the container", out.ready)
+	want("/img/created")
+	put("/img", "running")
+	want("/img/running")
+	want("/img/bind/bound")
+	s.Kill()
+	result(t, p)
+	put("/img", "stopped")
+	if _, e := files(container.FilesStat, "/img/none", nil); e != "ENOENT" {
+		t.Errorf("missing file: %q", e)
+	}
+	// All of them are there in a new process.
+	s.Leave()
+	if s, err = Launch(store.Root, strings.Repeat("a", 64), true, Label{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"created", "running", "stopped"} {
+		want("/img/" + f)
+	}
+}

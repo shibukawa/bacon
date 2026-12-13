@@ -18,38 +18,17 @@ import (
 // keeps 256.
 const eventLimit = 1000
 
-type event struct {
-	Type   string
-	Action string
-	Actor  eventActor
-
-	// For clients of older API versions.
-	Status string `json:"status"`
-	ID     string `json:"id"`
-
-	Scope    string `json:"scope"`
-	Time     int64  `json:"time"`
-	TimeNano int64  `json:"timeNano"`
-}
-
-type eventActor struct {
-	ID         string
-	Attributes map[string]string
-}
-
 type broadcaster struct {
 	mu   sync.Mutex
-	subs map[chan event]struct{}
-	past []event
+	subs map[chan map[string]any]struct{}
+	past []map[string]any
 }
 
-func newBroadcaster() *broadcaster { return &broadcaster{subs: map[chan event]struct{}{}} }
+func newBroadcaster() *broadcaster { return &broadcaster{subs: map[chan map[string]any]struct{}{}} }
 
-func (b *broadcaster) emit(ev event) {
+func (b *broadcaster) emit(ev map[string]any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := time.Now()
-	ev.Time, ev.TimeNano = now.Unix(), now.UnixNano()
 	if len(b.past) >= eventLimit {
 		b.past = slices.Delete(b.past, 0, len(b.past)-eventLimit+1)
 	}
@@ -63,35 +42,99 @@ func (b *broadcaster) emit(ev event) {
 }
 
 // subscribe returns the past events and a channel with those that follow.
-func (b *broadcaster) subscribe() ([]event, chan event) {
+func (b *broadcaster) subscribe() ([]map[string]any, chan map[string]any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	ch := make(chan event, 64)
+	ch := make(chan map[string]any, 64)
 	b.subs[ch] = struct{}{}
 	return slices.Clone(b.past), ch
 }
 
-func (b *broadcaster) unsubscribe(ch chan event) {
+func (b *broadcaster) unsubscribe(ch chan map[string]any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.subs, ch)
 }
 
 func (d *Daemon) event(typ, action, id string, attrs map[string]string) {
-	if attrs == nil {
-		attrs = map[string]string{}
+	now := time.Now()
+	ev := map[string]any{
+		"Type": typ, "Action": action, "status": action, "id": id,
+		"Actor": map[string]any{"ID": id, "Attributes": notNil(attrs)},
+		"scope": "local", "time": now.Unix(), "timeNano": now.UnixNano(),
 	}
-	d.events.emit(event{Type: typ, Action: action, Actor: eventActor{id, attrs}, Status: action, ID: id, Scope: "local"})
+	if typ == "container" {
+		ev["from"] = attrs["image"]
+	}
+	d.events.emit(ev)
 }
 
-// event reports an event of the container. Like in Docker, the attributes
-// include its labels: docker compose selects events by them.
+// event reports something about the container. Like Docker it adds the labels,
+// which clients use to find their containers.
 func (c *Ctr) event(action string, attrs map[string]string) {
-	all := map[string]string{}
-	maps.Copy(all, c.Config.Labels)
-	all["name"], all["image"] = c.Name, c.Config.Image
+	all := merged(c.Image.Config.Config.Labels, c.Config.Labels)
+	all["image"], all["name"] = c.Config.Image, c.Name
 	maps.Copy(all, attrs)
 	c.d.event("container", action, c.ID, all)
+}
+
+// eventFilters are the filters of docker events, and the type of object for
+// those that name one.
+var eventFilters = map[string]string{
+	"event": "", "type": "", "label": "", "scope": "",
+	"container": "container", "image": "image", "network": "network", "volume": "volume",
+	// Types that have no events here.
+	"config": "config", "daemon": "daemon", "node": "node", "plugin": "plugin", "secret": "secret", "service": "service",
+}
+
+func checkEventFilters(f map[string][]string) error {
+	for k := range f {
+		if _, ok := eventFilters[k]; !ok {
+			return badRequest(fmt.Sprintf("invalid filter '%s'", k))
+		}
+	}
+	return nil
+}
+
+// matchEvent applies the filters of docker events: all labels must match, and
+// one of the values of each other filter.
+func matchEvent(ev map[string]any, f map[string][]string) bool {
+	actor := ev["Actor"].(map[string]any)
+	typ, action, id := ev["Type"].(string), ev["Action"].(string), actor["ID"].(string)
+	attrs := actor["Attributes"].(map[string]string)
+	for k, vals := range f {
+		match := func(v string) bool {
+			switch k {
+			case "label":
+				return hasLabel(attrs, v)
+			case "event":
+				// "health_status" stands for "health_status: healthy".
+				return v == action || strings.HasPrefix(action, v+":")
+			case "type":
+				return v == typ
+			case "scope":
+				return v == ev["scope"]
+			case "image":
+				// Also finds the events of its containers.
+				name := attrs["name"]
+				if typ == "container" {
+					name = attrs["image"]
+				} else if typ != "image" {
+					return false
+				}
+				return v == id || v == name || v == strings.TrimSuffix(name, ":latest")
+			}
+			return typ == eventFilters[k] && (strings.HasPrefix(id, v) || attrs["name"] == strings.TrimPrefix(v, "/"))
+		}
+		if k == "label" {
+			if slices.ContainsFunc(vals, func(v string) bool { return !match(v) }) {
+				return false
+			}
+		} else if len(vals) > 0 && !slices.ContainsFunc(vals, match) {
+			return false
+		}
+	}
+	return true
 }
 
 // parseTime reads the time formats of the Engine API, seconds since 1970 with
@@ -129,55 +172,6 @@ func timeRange(r *http.Request) (since, until time.Time, err error) {
 	return since, until, nil
 }
 
-var eventFilters = []string{"config", "container", "daemon", "event", "image", "label", "network", "node", "plugin", "scope", "secret", "service", "type", "volume"}
-
-// match reports whether the event passes the filters of docker events. One
-// value of each filter must match, but all labels.
-func (ev event) match(filters map[string][]string) bool {
-	attrs := ev.Actor.Attributes
-	for k, vals := range filters {
-		if len(vals) == 0 {
-			continue
-		}
-		one := func(v string) bool {
-			switch k {
-			case "type":
-				return ev.Type == v
-			case "scope":
-				return ev.Scope == v
-			case "event": // health_status also selects "health_status: healthy"
-				return ev.Action == v || strings.HasPrefix(ev.Action, v+":")
-			case "label":
-				return hasLabel(attrs, v)
-			case "image":
-				name := attrs["image"]
-				if ev.Type == "image" {
-					name = attrs["name"]
-				}
-				return v == ev.Actor.ID || name != "" && (v == name || v == withoutTag(name))
-			default: // the kind of object; Docker accepts the start of the ID or name
-				return ev.Type == k && (strings.HasPrefix(ev.Actor.ID, v) || strings.HasPrefix(attrs["name"], v))
-			}
-		}
-		if k == "label" {
-			if slices.ContainsFunc(vals, func(v string) bool { return !one(v) }) {
-				return false
-			}
-		} else if !slices.ContainsFunc(vals, one) {
-			return false
-		}
-	}
-	return true
-}
-
-// withoutTag removes the tag, but not the port of a registry.
-func withoutTag(name string) string {
-	if i := strings.LastIndexByte(name, ':'); i > strings.LastIndexByte(name, '/') {
-		return name[:i]
-	}
-	return name
-}
-
 func (s *Server) eventsH(w http.ResponseWriter, r *http.Request) {
 	since, until, err := timeRange(r)
 	if err != nil {
@@ -189,11 +183,9 @@ func (s *Server) eventsH(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("invalid filters: "+err.Error()))
 		return
 	}
-	for k := range filters {
-		if !slices.Contains(eventFilters, k) {
-			writeErr(w, badRequest(fmt.Sprintf("invalid filter '%s'", k)))
-			return
-		}
+	if err := checkEventFilters(filters); err != nil {
+		writeErr(w, err)
+		return
 	}
 	past, ch := s.D.events.subscribe()
 	defer s.D.events.unsubscribe(ch)
@@ -212,9 +204,9 @@ func (s *Server) eventsH(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	enc := json.NewEncoder(w)
-	send := func(ev event) {
-		at := time.Unix(0, ev.TimeNano)
-		if !since.IsZero() && at.Before(since) || !until.IsZero() && at.After(until) || !ev.match(filters) {
+	send := func(ev map[string]any) {
+		at := time.Unix(0, ev["timeNano"].(int64))
+		if !since.IsZero() && at.Before(since) || !until.IsZero() && at.After(until) || !matchEvent(ev, filters) {
 			return
 		}
 		enc.Encode(ev)

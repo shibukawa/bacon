@@ -98,6 +98,9 @@ type FS struct {
 	// ReadOnly rejects changes with EROFS (read-only bind mounts). Set it
 	// before the file system is mounted.
 	ReadOnly bool
+	// HostPerm is the mode that files and directories of the host appear with
+	// until the container changes it; 0 means 0755. See ShareHost.
+	HostPerm uint32
 
 	mu   sync.Mutex
 	open map[*HostData]struct{} // open files in Upper
@@ -240,6 +243,10 @@ func hostInode(path string, fs *FS) *Inode {
 	if err != nil {
 		return nil
 	}
+	perm := uint32(0o755)
+	if fs.HostPerm != 0 {
+		perm = fs.HostPerm
+	}
 	var n *Inode
 	switch {
 	case fi.Mode()&os.ModeSymlink != 0:
@@ -250,10 +257,10 @@ func hostInode(path string, fs *FS) *Inode {
 		n = NewInode(fs, S_IFLNK|0o777)
 		n.Target = filepath.ToSlash(t)
 	case fi.IsDir():
-		n = NewInode(fs, S_IFDIR|0o755)
+		n = NewInode(fs, S_IFDIR|perm)
 		n.loaded = false
 	default:
-		n = NewInode(fs, S_IFREG|0o755)
+		n = NewInode(fs, S_IFREG|perm)
 		n.Data = &HostData{Path: path, size: fi.Size()}
 		n.host = stateOf(fi)
 	}
@@ -271,6 +278,14 @@ func NewHostDir(path string) (*Inode, error) {
 	n := hostInode(path, NewFS(""))
 	n.Parent = n
 	return n, nil
+}
+
+// ShareHost lets all users of the container write to the host directory n and
+// what is in it. Windows files have no Linux owner, so any other mode would
+// lock out everyone but root. Call it before the directory is used.
+func (n *Inode) ShareHost() {
+	n.FS.HostPerm = 0o777
+	n.Mode |= 0o777
 }
 
 // Child looks up one name in a directory (no mount crossing).

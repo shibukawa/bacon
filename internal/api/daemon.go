@@ -291,6 +291,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 		spec.Entrypoint = cfg.Entrypoint
 	}
 	for _, m := range c.mounts {
+		m.OwnerOnly = m.Volume != ""
 		spec.Binds = append(spec.Binds, m.Bind)
 	}
 	for _, dev := range host.Devices {
@@ -391,6 +392,32 @@ func startError(err error) (error, int) {
 	return &apiError{400, msg}, 128
 }
 
+// processName returns the name under which Windows shows the container.
+func (c *Ctr) processName() string {
+	name := procname.ForImage(c.Config.Image, c.Image.Names)
+	// VS Code, Zed and the dev container CLI find their containers by this label.
+	if _, ok := c.Config.Labels["devcontainer.local_folder"]; ok {
+		name = procname.DevContainer(name)
+	}
+	return name
+}
+
+// launchLocked starts the process that holds the container's files and runs it,
+// and reports whether there was none. The caller holds c.mu.
+func (c *Ctr) launchLocked() (fresh bool, err error) {
+	if c.shim != nil && !c.shim.Dead() {
+		return false, nil
+	}
+	c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
+		Exe:  c.processName(),
+		Args: []string{"--name", c.Name, "--image", c.Config.Image, "--id", c.ID[:12]},
+	})
+	if err != nil {
+		c.shim = nil
+	}
+	return true, err
+}
+
 // startLocked runs the container. With restore it continues from the
 // checkpoint that was written for it.
 func (c *Ctr) startLocked(restore bool) error {
@@ -421,16 +448,9 @@ func (c *Ctr) startLocked(restore bool) error {
 	}()
 	token := newID() // as long as a token has to be
 	spec.Network = c.networkSpec(token)
-	fresh := c.shim == nil || c.shim.Dead()
-	if fresh {
-		c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
-			Exe:  procname.ForImage(c.Config.Image, c.Image.Names),
-			Args: []string{"--name", c.Name, "--image", c.Config.Image, "--id", c.ID[:12]},
-		})
-		if err != nil {
-			c.shim = nil
-			return err
-		}
+	fresh, err := c.launchLocked()
+	if err != nil {
+		return err
 	}
 	c.out.begin()
 	proc, err := c.shim.Start(spec, restore)
@@ -547,7 +567,7 @@ func (c *Ctr) Stop(timeout time.Duration, sig int) {
 	exitCh := c.exitCh
 	c.mu.Unlock()
 	if sig == 0 {
-		sig = kernel.SignalNumber(c.Config.StopSignal)
+		sig = kernel.SignalNumber(c.effective().StopSignal)
 		if sig == 0 {
 			sig = 15
 		}

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shibukawa/tct/internal/image"
 )
 
 func TestParseTime(t *testing.T) {
@@ -41,7 +43,7 @@ func getEvents(t *testing.T, d *Daemon, query string) (int, []string) {
 	var got []string
 	if w.Code == 200 {
 		for dec := json.NewDecoder(w.Body); dec.More(); {
-			var ev event
+			var ev struct{ Action string }
 			if err := dec.Decode(&ev); err != nil {
 				t.Fatal(err)
 			}
@@ -55,7 +57,7 @@ func unix(at time.Time) string { return fmt.Sprintf("%d.%09d", at.Unix(), at.Nan
 
 func TestEvents(t *testing.T) {
 	d := &Daemon{events: newBroadcaster()}
-	c := &Ctr{d: d, ID: "abc123", Name: "web-1", Config: ContainerConfig{Image: "localhost:5000/nginx:alpine", Labels: map[string]string{"project": "p"}}}
+	c := &Ctr{d: d, ID: "abc123", Name: "web-1", Image: &image.Image{}, Config: ContainerConfig{Image: "nginx", Labels: map[string]string{"project": "p"}}}
 	c.event("start", nil)
 	c.event("health_status: healthy", nil)
 	d.event("volume", "create", "data", nil)
@@ -72,8 +74,6 @@ func TestEvents(t *testing.T) {
 		`{"container":["db"]}`:                    "",
 		`{"label":["project=p"],"event":["die"]}`: "die",
 		`{"label":["project=p","other"]}`:         "",
-		`{"image":["localhost:5000/nginx"]}`:      "start,health_status: healthy,die",
-		`{"image":["localhost"]}`:                 "",
 		`{"volume":["data"]}`:                     "create",
 	} {
 		code, got := getEvents(t, d, "until="+unix(now)+"&filters="+url.QueryEscape(filters))
@@ -102,7 +102,7 @@ func TestEventLimit(t *testing.T) {
 		d.event("volume", fmt.Sprint(i), "v", nil)
 	}
 	past, _ := d.events.subscribe()
-	if len(past) != eventLimit || past[0].Action != "5" {
-		t.Errorf("%d events from %s", len(past), past[0].Action)
+	if len(past) != eventLimit || past[0]["Action"] != "5" {
+		t.Errorf("%d events from %v", len(past), past[0]["Action"])
 	}
 }
