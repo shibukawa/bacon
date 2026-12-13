@@ -1,0 +1,130 @@
+//go:build windows
+
+package monitor
+
+import (
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/shibukawa/tct/internal/api"
+	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/shim"
+)
+
+func TestPoints(t *testing.T) {
+	start := time.Unix(1000, 0)
+	at := func(sec int, cpu int64, read uint64) sample {
+		return sample{at: start.Add(time.Duration(sec) * time.Second), run: start,
+			st: shim.Stats{Used: 7, Limit: 9, Usage: kernel.Usage{UserNs: cpu, SysNs: cpu, ReadBytes: read}}}
+	}
+	if _, ok := at(0, 1, 1).since(sample{}); ok {
+		t.Error("a point without an earlier sample")
+	}
+	p, ok := at(3, 2e9, 300).since(at(1, 1e9, 100))
+	if !ok || p.CPU != 1 || p.Read != 100 || p.Mem != 7 || p.T != 1003_000 {
+		t.Errorf("point %+v, %v", p, ok)
+	}
+	if p, ok := at(3, 1e9, 50).since(at(1, 1e9, 100)); ok {
+		t.Errorf("point over a reset: %+v", p)
+	}
+	next := at(3, 2e9, 300)
+	next.run = start.Add(time.Second)
+	if p, ok := next.since(at(1, 1e9, 100)); ok {
+		t.Errorf("point over a restart: %+v", p)
+	}
+
+	var s series
+	for i := range 4000 {
+		s.add(at(i, int64(i)*1e6, 0), nil)
+	}
+	if ps := s.after(0); len(ps) != 3601 || ps[0].T != 1_399_000 {
+		t.Errorf("%d points from %d", len(ps), ps[0].T)
+	}
+	if ps := s.after(4_998_000); len(ps) != 1 || ps[0].T != 4_999_000 {
+		t.Errorf("last points: %+v", ps)
+	}
+}
+
+func TestSplitText(t *testing.T) {
+	const text = "aé日本🐢\xff\xfez\n"
+	for size := 1; size < 8; size++ {
+		var s splitText
+		got := ""
+		for b := []byte(text); len(b) > 0; {
+			n := min(size, len(b))
+			got += s.add(b[:n])
+			b = b[n:]
+		}
+		if got != text {
+			t.Errorf("pieces of %d bytes: %q", size, got)
+		}
+	}
+	var s splitText
+	if got := s.add([]byte("a\xe6\x97")); got != "a" {
+		t.Errorf("half a character was passed on: %q", got)
+	}
+}
+
+func TestAccess(t *testing.T) {
+	store, err := image.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := api.NewDaemon(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	s := New(d)
+	if len(s.Token) != 64 {
+		t.Errorf("token of %d digits", len(s.Token))
+	}
+	good := "Bearer " + s.Token
+	for _, c := range []struct {
+		method, host, path, auth string
+		code                     int
+	}{
+		{"GET", "127.0.0.1:2370", "/", "", 200},
+		{"GET", "localhost:2370", "/api/containers", good, 200},
+		{"GET", "[::1]:2370", "/api/containers", good, 200},
+		{"GET", "localhost", "/api/metrics", good, 200},
+		{"GET", "localhost", "/api/", good, 200},
+		{"GET", "localhost", "/api/containers/none", good, 404},
+		{"GET", "localhost", "/api/nothing", good, 404},
+		// Without the right token.
+		{"GET", "localhost", "/api/", "", 401},
+		{"GET", "localhost", "/api/containers", "", 401},
+		{"GET", "localhost", "/api/containers", "Bearer ", 401},
+		{"GET", "localhost", "/api/containers", "Bearer " + s.Token[1:], 401},
+		{"GET", "localhost", "/api/containers", s.Token, 401},
+		{"GET", "localhost", "/api/stream", "", 401},
+		{"GET", "localhost", "/api/nothing", "", 401},
+		{"GET", "localhost", "/api/containers?token=" + s.Token, "", 401},
+		// Names that others control.
+		{"GET", "evil.example", "/", "", 403},
+		{"GET", "evil.example:2370", "/api/containers", good, 403},
+		{"GET", "192.168.1.2:2370", "/api/containers", good, 403},
+		{"GET", "localhost.evil.example", "/api/containers", good, 403},
+		{"GET", "", "/api/containers", good, 403},
+		// Nothing can be changed.
+		{"POST", "localhost", "/api/containers", good, 405},
+		{"DELETE", "localhost", "/api/containers/none", good, 405},
+	} {
+		r := httptest.NewRequest(c.method, "http://localhost"+c.path, nil)
+		r.Host = c.host
+		if c.auth != "" {
+			r.Header.Set("Authorization", c.auth)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != c.code {
+			t.Errorf("%s %s%s with %.12q: %d %s, want %d", c.method, c.host, c.path, c.auth, w.Code, w.Body, c.code)
+		}
+		if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") {
+			t.Errorf("%s: policy %q", c.path, csp)
+		}
+	}
+}

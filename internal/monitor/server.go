@@ -1,0 +1,305 @@
+//go:build windows
+
+package monitor
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/netip"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/shibukawa/tct/internal/api"
+)
+
+//go:embed web
+var webFiles embed.FS
+
+// Server serves the page and its data. Only the data needs the token: it is in
+// the Authorization header, as a cookie would also go to pages that containers
+// serve on other ports of this machine.
+type Server struct {
+	Token string
+
+	hub *hub
+	mux *http.ServeMux
+}
+
+// New returns a server for the containers of d. Run has to run meanwhile.
+func New(d *api.Daemon) *Server {
+	b := make([]byte, 32)
+	rand.Read(b)
+	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, mux: http.NewServeMux()}
+	web, _ := fs.Sub(webFiles, "web")
+	s.mux.Handle("GET /", http.FileServerFS(web))
+	data := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
+		s.mux.HandleFunc("GET /api/"+pattern, func(w http.ResponseWriter, r *http.Request) {
+			if !s.authorized(r) {
+				fail(w, 401, "the token is missing or of an earlier run of tct serve; open the monitor with: tct ui")
+				return
+			}
+			if err := f(w, r); err != nil {
+				code := 500
+				if c, ok := err.(interface{ StatusCode() int }); ok {
+					code = c.StatusCode()
+				}
+				fail(w, code, err.Error())
+			}
+		})
+	}
+	ctr := func(f func(http.ResponseWriter, *http.Request, *api.Ctr) error) func(http.ResponseWriter, *http.Request) error {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			c, err := d.Lookup(r.PathValue("id"))
+			if err != nil {
+				return err
+			}
+			return f(w, r, c)
+		}
+	}
+	data("{$}", func(w http.ResponseWriter, r *http.Request) error { return reply(w, map[string]any{}) })
+	data("containers", s.containers)
+	data("containers/{id}", ctr(s.container))
+	data("containers/{id}/processes", ctr(s.processes))
+	data("containers/{id}/logs", ctr(s.logs))
+	data("containers/{id}/env", ctr(s.env))
+	data("metrics", s.metrics)
+	data("stream", s.stream)
+	data("", func(w http.ResponseWriter, r *http.Request) error {
+		fail(w, 404, "no such resource")
+		return nil
+	})
+	return s
+}
+
+// Run measures the containers until ctx is done.
+func (s *Server) Run(ctx context.Context) { s.hub.run(ctx) }
+
+func (s *Server) authorized(r *http.Request) bool {
+	t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && subtle.ConstantTimeCompare([]byte(t), []byte(s.Token)) == 1
+}
+
+// local reports whether the Host header names this machine itself. Other names
+// may have been made to resolve to it (DNS rebinding).
+func local(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil && a.IsLoopback()
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+	if !local(r.Host) {
+		fail(w, 403, "the monitor is only available as localhost or 127.0.0.1")
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func reply(w http.ResponseWriter, v any) error {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+	return nil
+}
+
+type overview struct {
+	Now        int64 // Unix ms
+	CPUs       int
+	Containers []Row
+}
+
+func (s *Server) overview() overview {
+	return overview{time.Now().UnixMilli(), runtime.NumCPU(), s.hub.rows()}
+}
+
+func (s *Server) containers(w http.ResponseWriter, r *http.Request) error {
+	return reply(w, s.overview())
+}
+
+func (s *Server) container(w http.ResponseWriter, r *http.Request, c *api.Ctr) error {
+	return reply(w, c.Details())
+}
+
+// env returns the value of one variable: the page shows only the ones the user
+// asks for.
+func (s *Server) env(w http.ResponseWriter, r *http.Request, c *api.Ctr) error {
+	v, ok := c.Env(r.URL.Query().Get("name"))
+	if !ok {
+		fail(w, 404, "no such variable")
+		return nil
+	}
+	return reply(w, map[string]string{"value": v})
+}
+
+// Proc is a process in the list.
+type Proc struct {
+	PID, PPID             int
+	UID                   uint32
+	Name, Cmd, State      string
+	Started               int64   // Unix ms
+	CPU                   float64 // seconds
+	Threads, Files        int
+	RSS                   uint64
+	ReadBytes, WriteBytes uint64
+}
+
+func (s *Server) processes(w http.ResponseWriter, r *http.Request, c *api.Ctr) error {
+	ps, err := c.Processes()
+	if err != nil {
+		return err
+	}
+	out := []Proc{}
+	for _, p := range ps {
+		out = append(out, Proc{
+			PID: p.PID, PPID: p.PPID, UID: p.UID, Name: p.Name, Cmd: p.Cmd, State: p.State, Started: p.Start.UnixMilli(),
+			CPU: p.CPU.Seconds(), Threads: p.Threads, Files: p.Files, RSS: p.RSS, ReadBytes: p.ReadBytes, WriteBytes: p.WriteBytes,
+		})
+	}
+	return reply(w, map[string]any{"Now": time.Now().UnixMilli(), "Processes": out})
+}
+
+// metrics returns the points after ?since= by container ID.
+func (s *Server) metrics(w http.ResponseWriter, r *http.Request) error {
+	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	out := map[string][]Point{}
+	for _, c := range s.hub.d.Containers() {
+		if want := r.URL.Query().Get("container"); want == "" || want == c.ID {
+			out[c.ID] = s.hub.get(c.ID).after(since)
+		}
+	}
+	return reply(w, out)
+}
+
+// lines writes JSON values, one per line.
+type lines struct {
+	w   *bufio.Writer
+	enc *json.Encoder
+	rc  *http.ResponseController
+}
+
+const writeTimeout = 30 * time.Second
+
+func startLines(w http.ResponseWriter) *lines {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(200)
+	l := &lines{w: bufio.NewWriterSize(w, 32<<10), rc: http.NewResponseController(w)}
+	l.enc = json.NewEncoder(l.w)
+	return l
+}
+
+func (l *lines) write(v any) error {
+	l.rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+	return l.enc.Encode(v)
+}
+
+func (l *lines) flush() error {
+	l.rc.SetWriteDeadline(time.Now().Add(writeTimeout))
+	if err := l.w.Flush(); err != nil {
+		return err
+	}
+	return l.rc.Flush()
+}
+
+// stream sends the overview every second.
+func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
+	s.hub.viewers.Add(1)
+	defer s.hub.viewers.Add(-1)
+	l := startLines(w)
+	tick := time.NewTicker(fastInterval)
+	defer tick.Stop()
+	for {
+		if l.write(s.overview()) != nil || l.flush() != nil {
+			return nil
+		}
+		select {
+		case <-tick.C:
+		case <-r.Context().Done():
+			return nil
+		}
+	}
+}
+
+type logLine struct {
+	T       int64  `json:"t,omitempty"` // Unix ms
+	Stream  int    `json:"s,omitempty"` // 1 stdout, 2 stderr
+	Text    string `json:"d,omitempty"` // not necessarily a line
+	Skipped bool   `json:"skipped,omitempty"`
+}
+
+// logs sends the last ?tail= lines of the output and, with ?follow=1, what
+// comes after them.
+func (s *Server) logs(w http.ResponseWriter, r *http.Request, c *api.Ctr) error {
+	tail, err := strconv.Atoi(r.URL.Query().Get("tail"))
+	if err != nil {
+		tail = -1
+	}
+	l := startLines(w)
+	var text [3]splitText
+	err = c.WatchLogs(r.Context(), tail, r.URL.Query().Get("follow") == "1", func(e api.LogEntry) error {
+		if e.Skipped {
+			text = [3]splitText{}
+			if err := l.write(logLine{Skipped: true}); err != nil {
+				return err
+			}
+		}
+		if e.Stream < 1 || e.Stream > 2 {
+			return nil
+		}
+		if d := text[e.Stream].add(e.Data); d != "" {
+			return l.write(logLine{T: e.At.UnixMilli(), Stream: e.Stream, Text: d})
+		}
+		return nil
+	}, l.flush)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		return nil // the client is gone or too slow; it connects again
+	}
+	l.flush()
+	return nil
+}
+
+// splitText puts characters together that were split between two writes.
+type splitText struct{ rest []byte }
+
+func (s *splitText) add(b []byte) string {
+	b = append(s.rest, b...)
+	n := len(b)
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if c := b[len(b)-i]; utf8.RuneStart(c) {
+			if !utf8.FullRune(b[len(b)-i:]) {
+				n -= i
+			}
+			break
+		}
+	}
+	s.rest = append([]byte(nil), b[n:]...)
+	return string(b[:n])
+}

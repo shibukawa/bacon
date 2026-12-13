@@ -241,7 +241,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"oom_score":     genText(func() string { return "0\n" }),
 			"loginuid":      genText(func() string { return "4294967295\n" }),
 			"statm":         genText(p.statmText),
-			"io":            genText(func() string { return "rchar: 0\nwchar: 0\n" }),
+			"io":            genText(p.ioText),
 		}
 		exe := symNode(func() string { return p.Exe })
 		exe.Magic = func() *vfs.Inode {
@@ -656,7 +656,11 @@ func (k *Kernel) sharedObjectFor(f *File) *mm.SharedObject {
 	}
 	if f.Writable() && !o.HasWriter() {
 		if w, err := f.Inode.Writable(); err == nil {
-			o.SetWriter(w)
+			var wrote func(int)
+			if !inMemory(w) {
+				wrote = k.io.filesWrite.add // by whom is not known
+			}
+			o.SetWriter(w, wrote)
 			k.M.Mem.ImageDisable(f.Inode.Ino) // stores bypass fileWritten
 		}
 	}

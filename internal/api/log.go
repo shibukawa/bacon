@@ -23,6 +23,7 @@ const skipNotice = "\ntct: some output was skipped because this client read too 
 type logEntry struct {
 	stream int // 1 stdout, 2 stderr
 	data   []byte
+	at     time.Time // when it was written
 }
 
 func (e logEntry) cost() int64 { return int64(len(e.data)) + entryCost }
@@ -35,6 +36,7 @@ func (e logEntry) cost() int64 { return int64(len(e.data)) + entryCost }
 //     Docker. Such a client is a terminal or pipe that may be paused.
 //   - It waits for docker logs -f only when it would overwrite what the client
 //     has not read, and only while the client makes progress.
+//   - It never waits for the monitor (see watch), which skips what it misses.
 //
 // Nothing waits once the container is killed or its main process ended.
 type logBuffer struct {
@@ -59,6 +61,7 @@ func newLogBuffer() *logBuffer {
 type follower struct {
 	l        *logBuffer
 	attached bool
+	watching bool          // see watch
 	wake     chan struct{} // there may be more to read
 
 	// Protected by l.mu.
@@ -78,7 +81,7 @@ func notify(ch chan struct{}) {
 }
 
 func (l *logBuffer) write(stream int, p []byte) {
-	e := logEntry{stream: stream, data: append([]byte(nil), p...)}
+	e := logEntry{stream: stream, data: append([]byte(nil), p...), at: time.Now()}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for {
@@ -127,7 +130,7 @@ func (l *logBuffer) blocked(cost int64) (bool, time.Duration) {
 	}
 	var limit time.Duration
 	for f := range l.followers {
-		if f.last >= 0 {
+		if f.last >= 0 || f.watching {
 			continue
 		}
 		behind := l.end - f.consumed
@@ -165,7 +168,9 @@ func (l *logBuffer) endRun() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for f := range l.followers {
-		f.finishLocked()
+		if !f.watching {
+			f.finishLocked()
+		}
 	}
 }
 
@@ -184,6 +189,10 @@ func (l *logBuffer) attach(all bool) *follower {
 func (l *logBuffer) follow(tail int, attached bool) *follower {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.followLocked(tail, attached)
+}
+
+func (l *logBuffer) followLocked(tail int, attached bool) *follower {
 	f := &follower{
 		l: l, attached: attached, wake: make(chan struct{}, 1), last: -1,
 		next: l.first + int64(len(l.entries)), consumed: l.end, progress: time.Now(),
@@ -194,6 +203,16 @@ func (l *logBuffer) follow(tail int, attached bool) *follower {
 		f.past = tailLines(l.entries, tail)
 	}
 	l.followers[f] = struct{}{}
+	return f
+}
+
+// watch returns a follower that the container never waits for. It goes on when
+// the container ends and starts again.
+func (l *logBuffer) watch(tail int) *follower {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := l.followLocked(tail, false)
+	f.watching = true
 	return f
 }
 

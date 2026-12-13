@@ -74,6 +74,9 @@ func (r *regFile) Pread(t *Thread, f *File, p []byte, off int64) (int, error) {
 		return 0, EIO
 	}
 	if n > 0 {
+		if !inMemory(r.ino.Data) {
+			t.P.fileRead(n)
+		}
 		t.P.k.fileEvent(r.ino, f.at, IN_ACCESS)
 	}
 	return n, nil
@@ -101,6 +104,9 @@ func (r *regFile) Pwrite(t *Thread, f *File, p []byte, off int64) (int, error) {
 	n, err := w.WriteAt(p, off)
 	t.P.k.fileWritten(r.ino, p[:n], off)
 	t.written(r.ino)
+	if n > 0 && !inMemory(w) {
+		t.P.fileWrote(n)
+	}
 	if err != nil {
 		return n, EIO
 	}

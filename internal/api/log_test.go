@@ -178,7 +178,7 @@ func TestTailLines(t *testing.T) {
 	} {
 		var es []logEntry
 		for _, p := range strings.Split(c.in, "|") {
-			es = append(es, logEntry{1, []byte(p)})
+			es = append(es, logEntry{stream: 1, data: []byte(p)})
 		}
 		var got []byte
 		for _, e := range tailLines(es, c.n) {
@@ -187,5 +187,29 @@ func TestTailLines(t *testing.T) {
 		if string(got) != c.want {
 			t.Errorf("%q, %d: got %q, want %q", c.in, c.n, got, c.want)
 		}
+	}
+}
+
+func TestLogWatcher(t *testing.T) {
+	l := newLogBuffer()
+	l.limit = 10_000
+	f := l.watch(-1)
+	defer f.close()
+	_, done := fill(l, 100) // far more than the buffer holds; nobody reads
+	finished(t, "a container with a stalled monitor", done)
+	e, ok, skipped, ended := f.read()
+	if !ok || !skipped || ended || !strings.HasPrefix(string(e.data), "9") || e.at.IsZero() {
+		t.Errorf("after the loss: %.10q at %v, ok %v, skipped %v, ended %v", e.data, e.at, ok, skipped, ended)
+	}
+	for ok {
+		_, ok, _, ended = f.read()
+	}
+	if ended {
+		t.Error("the end of a run ended the monitor's view")
+	}
+	l.begin()
+	l.write(1, []byte("next run"))
+	if e, ok, skipped, _ := f.read(); !ok || skipped || string(e.data) != "next run" {
+		t.Errorf("next run: %q, ok %v, skipped %v", e.data, ok, skipped)
 	}
 }

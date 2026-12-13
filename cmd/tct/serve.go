@@ -19,6 +19,7 @@ func cmdServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	host := fs.String("H", "tcp://127.0.0.1:2375", "listen address (tcp://HOST:PORT)")
 	trace := fs.Bool("trace", false, "log API requests")
+	ui := fs.String("ui", defaultUI, "listen address of the monitor (HOST:PORT, only on this machine), or off")
 	fs.Parse(args)
 	d, err := api.NewDaemon(openStore())
 	if err != nil {
@@ -39,7 +40,14 @@ func cmdServe(args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "tct: Docker Engine API listening on tcp://%s\n", ln.Addr())
 	fmt.Fprintf(os.Stderr, "tct: use it with: set DOCKER_HOST=tcp://%s\n", ln.Addr())
-	if err := http.Serve(guestguard.Listener(ln, os.Stderr), api.NewServer(d)); err != nil {
+	if *ui != "off" {
+		if err := serveUI(d, *ui); err != nil { // not needed to run containers
+			fmt.Fprintln(os.Stderr, "tct: the monitor is not available:", err)
+		}
+	}
+	srv := api.NewServer(d)
+	srv.Host, _, _ = net.SplitHostPort(addr)
+	if err := http.Serve(guestguard.Listener(ln, os.Stderr), srv); err != nil {
 		fmt.Fprintln(os.Stderr, "tct:", err)
 		return 1
 	}

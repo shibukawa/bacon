@@ -44,7 +44,8 @@ Images are stored under `%USERPROFILE%\.tct` (override with `TCT_HOME`).
 The Engine API has no authentication: whoever can connect to it can mount any of your files into
 a container. Keep it on a loopback address. Connections from containers on the same machine are
 refused, but containers can reach other services on the host's loopback address through
-`host.docker.internal`.
+`host.docker.internal`. Requests from web pages are refused too, as are those that use another host
+name than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
 
 Each container runs in a process named after its image, so Task Manager and other Windows tools
 show for example `nginx@container.exe`; the command line has the container's name and ID.
@@ -93,6 +94,23 @@ when it ends. Their output (`docker logs`) is not kept, nor are containers with 
 files of those with an in-memory writable layer (`-l tct.memfs`, `--tmpfs /`). If Windows ends
 or the container's process crashes while the container runs, files it created since it was last
 stopped are lost.
+
+### Monitor
+
+`tct serve` has a built-in web page that shows the containers, their logs, process trees,
+settings and graphs of CPU, memory, file I/O and network use over the last hour. No container
+with access to the Docker API is needed for it. Open it with:
+
+```
+tct ui
+```
+
+It listens on `127.0.0.1:2370`; `tct serve -ui HOST:PORT` changes that (only addresses of this
+machine are allowed) and `-ui off` turns it off. The page only reads. It needs the token that
+`tct ui` passes to the browser, which is new for each run of `tct serve`. Containers cannot
+connect to it. Values of environment variables are hidden until you show them, but logs and
+command lines appear as they are. Containers never wait for the page: if it cannot keep up
+with the output, it says where some is missing. Measurements are kept in memory only.
 
 ### Health checks
 

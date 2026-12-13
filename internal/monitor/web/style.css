@@ -1,0 +1,109 @@
+:root {
+  --page: #f9f9f9; --surface: #fff; --text: #191919; --text2: #666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, .1); --s1: #257de0; --s2: #f47230; --link: #1b64be;
+  --good: #0aac23; --warn: #fbb315; --bad: #dc3c3d;
+  /* Programs choose colours for a dark terminal, so logs are always dark. */
+  --log-bg: #191919; --log-text: #efefef; --log-muted: #9c9c9c;
+  --ansi-0: #6b6b6b; --ansi-1: #f07178; --ansi-2: #7fd88f; --ansi-3: #e5c07b; --ansi-4: #6aabf1; --ansi-5: #d291e4; --ansi-6: #56c8d8; --ansi-7: #d0d0d0;
+  --ansi-8: #8a8a8a; --ansi-9: #ff8b92; --ansi-10: #9be9a8; --ansi-11: #ffd88a; --ansi-12: #9dc8f7; --ansi-13: #e6b3f5; --ansi-14: #8be9f5; --ansi-15: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b0b0b; --surface: #191919; --text: #efefef; --text2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --border: rgba(255, 255, 255, .1); --s1: #338ced; --s2: #e76624; --link: #6aabf1; --log-bg: #111;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; color: inherit; }
+#connection { color: var(--text2); }
+main { padding: 16px 20px 32px; max-width: 1500px; margin: 0 auto; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+h1 { font-size: 20px; margin: 0; overflow-wrap: anywhere; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+h3 { font-size: 14px; margin: 0; }
+h2 .muted { font-weight: 400; }
+.muted { color: var(--text2); }
+.empty { color: var(--text2); padding: 32px 0; text-align: center; }
+.empty h1 { color: var(--text); }
+code { font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin: 0 0 14px; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 12px; }
+input[type=search], select, button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 4px 10px; }
+button { cursor: pointer; }
+button.small { padding: 0 8px; font-size: 12px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th { text-align: left; font-weight: 500; color: var(--text2); white-space: nowrap; }
+th, td { padding: 6px 10px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+tbody tr:last-child td { border-bottom: 0; }
+td { white-space: nowrap; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.containers { table-layout: fixed; min-width: 1060px; }
+.containers th:nth-child(1) { width: 21%; }
+.containers th:nth-child(2) { width: 18%; }
+.containers th:nth-child(3) { width: 14%; }
+.containers th:nth-child(4) { width: 8%; }
+.containers td, .image { overflow: hidden; text-overflow: ellipsis; }
+.containers td:first-child a { font-weight: 600; }
+.ports { white-space: normal; }
+.ports > * { margin-right: 10px; }
+.state { font-style: normal; display: inline-block; width: 14px; text-align: center; }
+.state.good { color: var(--good); } .state.warn { color: var(--warn); } .state.bad { color: var(--bad); } .state.off { color: var(--text2); }
+.spark { vertical-align: middle; margin-right: 10px; }
+.spark path { fill: none; stroke: var(--text2); stroke-width: 1.2; stroke-linejoin: round; }
+.command { font: 12.5px/1.6 "Cascadia Mono", Consolas, monospace; max-width: 60vw; overflow: hidden; text-overflow: ellipsis; }
+.title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-bottom: 10px; }
+nav { display: flex; gap: 4px; border-bottom: 1px solid var(--grid); margin-bottom: 14px; }
+nav a { padding: 7px 14px; color: var(--text2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+nav a:hover { text-decoration: none; color: var(--text); }
+nav a[aria-current] { color: var(--text); font-weight: 600; border-color: var(--s1); }
+
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 14px; }
+.chart { margin: 0; min-width: 0; }
+.chart-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-bottom: 6px; }
+.legend { margin-left: auto; display: flex; gap: 14px; color: var(--text2); }
+.legend strong, .tip strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.key { display: inline-block; width: 12px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; background: currentColor; }
+.s1 { color: var(--s1); }
+.s2 { color: var(--s2); }
+.plot { position: relative; height: 150px; }
+.plot svg { display: block; position: absolute; }
+.plot text { fill: var(--text2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.grid { stroke: var(--grid); }
+.axis { stroke: var(--axis); }
+.cross { stroke: var(--text2); }
+.line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.area { fill: currentColor; opacity: .1; }
+.dot { fill: currentColor; stroke: var(--surface); stroke-width: 2; }
+.tip { position: absolute; top: 6px; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 9px; color: var(--text2); white-space: nowrap; font-size: 12.5px; }
+details { margin-top: 14px; }
+summary { cursor: pointer; color: var(--text2); margin-bottom: 8px; }
+
+.log { height: calc(100vh - 238px); min-height: 240px; overflow: auto; background: var(--log-bg); color: var(--log-text); border-radius: 8px; border: 1px solid var(--border); padding: 8px 0; font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace; }
+.log > div { white-space: pre; padding: 0 12px; min-height: 1.5em; border-left: 3px solid transparent; }
+.log.wrap > div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log > .err { border-left-color: var(--bad); }
+.log > .note { color: var(--log-muted); font-style: italic; }
+.log time { display: none; color: var(--log-muted); margin-right: 12px; user-select: none; }
+.log.times time { display: inline; }
+.a-bold { font-weight: 700; }
+.a-dim { opacity: .65; }
+.a-italic { font-style: italic; }
+.a-underline { text-decoration: underline; }
+
+.settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 14px; align-items: start; }
+.settings .card { margin: 0; min-width: 0; }
+dl { display: grid; grid-template-columns: minmax(90px, max-content) 1fr; gap: 5px 18px; margin: 10px 0 0; }
+dt { color: var(--text2); max-width: 300px; overflow-wrap: anywhere; }
+dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 600px) {
+  main { padding: 12px; }
+  dl { grid-template-columns: 1fr; }
+  dd { margin-bottom: 6px; }
+}
+@media (forced-colors: active) { .line.s2 { stroke-dasharray: 5 3; } }

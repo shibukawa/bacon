@@ -135,6 +135,9 @@ type Usage struct {
 	Threads          int
 	RxBytes, TxBytes uint64 // traffic with the host and beyond
 	RxReads, TxSends uint64 // pieces it came and went in
+
+	ReadBytes, WriteBytes uint64 // file I/O, see ioCount
+	Reads, Writes         uint64
 }
 
 // Usage returns the resource use of the container.
@@ -146,6 +149,8 @@ func (k *Kernel) Usage() Usage {
 	k.mu.Unlock()
 	u.RxBytes, u.RxReads = k.traffic.rxBytes.Load(), k.traffic.rxCount.Load()
 	u.TxBytes, u.TxSends = k.traffic.txBytes.Load(), k.traffic.txCount.Load()
+	u.ReadBytes, u.Reads = k.io.filesRead.bytes.Load(), k.io.filesRead.count.Load()
+	u.WriteBytes, u.Writes = k.io.filesWrite.bytes.Load(), k.io.filesWrite.count.Load()
 	return u
 }
 

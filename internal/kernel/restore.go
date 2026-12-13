@@ -317,7 +317,9 @@ func (l *restorer) proc(id int) *Process {
 		nc := l.proc(c)
 		p.children[nc.PID] = nc
 	}
-	p.MM = l.mm(r.MM)
+	if p.MM = l.mm(r.MM); p.MM != nil && !p.mmShared {
+		p.setMM(p.MM)
+	}
 	p.FDs = l.fdTable(r.FDs, len(r.Threads) > 0)
 	p.FS = l.fsContext(r.FS)
 	p.Sig = l.sigHand(r.Sig)

@@ -1,0 +1,45 @@
+// The token comes in the fragment of the address that `tct ui` opens. It is
+// kept for this tab only, and not in a cookie: cookies would also be sent to
+// pages that containers serve on other ports.
+const key = "tct-token";
+const given = new URLSearchParams(location.hash.slice(1)).get("token");
+if (given) {
+  sessionStorage.setItem(key, given);
+  history.replaceState(null, "", location.pathname + "#/");
+}
+
+export class Locked extends Error {}
+
+async function request(path, signal) {
+  const res = await fetch("/api/" + path, {
+    headers: { Authorization: "Bearer " + (sessionStorage.getItem(key) || "") }, signal,
+  });
+  if (res.ok) return res;
+  let msg = res.statusText;
+  try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
+  throw res.status === 401 ? new Locked(msg) : new Error(msg);
+}
+
+export async function get(path, signal) {
+  return (await request(path, signal)).json();
+}
+
+// lines calls f with each value of a stream of JSON lines until it ends.
+export async function lines(path, signal, f) {
+  const res = await request(path, signal);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const parts = (rest + value).split("\n");
+    rest = parts.pop();
+    for (const p of parts) if (p) f(JSON.parse(p));
+  }
+}
+
+export const sleep = (ms, signal) => new Promise(resolve => {
+  const done = () => { clearTimeout(t); signal?.removeEventListener("abort", done); resolve(); };
+  const t = setTimeout(done, ms);
+  signal?.addEventListener("abort", done);
+});
