@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/httptap"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/otlp"
@@ -80,6 +81,7 @@ type server struct {
 	relay *otlp.Receiver // for spans that a collector passes on
 	sight chan kernel.Sighting
 	spans bool // the server wants them
+	files httptap.Store
 }
 
 // receive makes the receivers for traces, for all runs of the container.
@@ -137,6 +139,7 @@ type servedProcess struct {
 func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights)}
 	go passSightings(s.conn, s.sight)
+	s.files.Found = func(f httptap.File) { s.conn.send(message{Op: opKept, Kept: &f}) }
 	// Signals and resizes take locks of the kernel. The loop below must go on
 	// in any case to notice the end of the server.
 	control := make(chan func(), 256)
@@ -191,6 +194,14 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			f = func() { g.setPeers(m.Peers) }
 		case opWatch:
 			f = func() { g.watch(watchTime) }
+		case opKeep:
+			if m.Dir == "" {
+				f = s.files.Forget
+			} else {
+				s.files.Keep(m.Dir)
+			}
+		case opContent:
+			go s.content(m)
 		case opRemove:
 			remove = true
 		case opResize:
@@ -229,6 +240,17 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 	s.stopOutput(false)
 	s.stopFiles()
 	g.end(remove)
+}
+
+func (s *server) content(m message) {
+	r := message{Op: opReply, ID: m.ID}
+	b, ok := s.files.Content(m.File)
+	if !ok || m.Size > len(b) {
+		r.Error = "the file is not in memory"
+	} else {
+		r.Size, r.Data = len(b), b[m.Size:min(len(b), m.Size+maxChunk)]
+	}
+	s.conn.send(r)
 }
 
 // checkpoint stops all threads of the container for a moment. That would fail
@@ -295,6 +317,12 @@ func (s *server) run(m message) {
 	if p.main {
 		sp := &m.Start.Spec
 		sp.Stdin, sp.Stdout, sp.Stderr = stdin, stdout, stderr
+		sp.NewTap = func(from netip.Addr) kernel.Tap {
+			if c := s.files.Follow(from); c != nil {
+				return c
+			}
+			return nil
+		}
 		if m.Start.Spans || m.Start.ForwardTo != "" {
 			s.receive(m.Start)
 			sp.HostPorts = s.hostPorts

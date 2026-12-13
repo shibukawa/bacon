@@ -37,6 +37,11 @@ type Kernel struct {
 	// OnSighting is called while the kernel is watched, see Watch. It must not
 	// block. Set it before the first process starts.
 	OnSighting func(Sighting)
+	// NewTap is asked when a request of HTTP starts on a connection that the
+	// container accepted. It returns who follows the connection, or nil. Set
+	// it before the first process starts.
+	NewTap func(from netip.Addr) Tap
+
 	watchUntil atomic.Int64 // ns after watchEpoch; 0: not watched
 	usageLog   usageLog
 

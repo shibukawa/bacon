@@ -165,3 +165,16 @@ dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
   dd { margin-bottom: 6px; }
 }
 @media (forced-colors: active) { .line.s2 { stroke-dasharray: 5 3; } }
+.files td { vertical-align: middle; }
+.path { max-width: 46ch; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.source { margin: 0; overflow: auto; font: 12.5px/1.5 "Cascadia Mono", Consolas, monospace; max-height: calc(100vh - 190px); tab-size: 4; }
+.document { height: max(360px, calc(100vh - 170px)); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--grid); color: #191919; }
+.picture { text-align: center; }
+.picture img { max-width: 100%; max-height: calc(100vh - 220px); background: repeating-conic-gradient(#ccc 0 25%, #fff 0 50%) 0 0 / 16px 16px; }
+.markdown { max-width: 80ch; overflow-wrap: anywhere; }
+.markdown :is(h1, h2, h3, h4, h5, h6) { margin: 18px 0 8px; }
+.markdown > :first-child { margin-top: 0; }
+.markdown pre { background: var(--page); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; overflow-x: auto; }
+.markdown pre code { white-space: pre; }
+.markdown blockquote { margin: 8px 0; padding: 0 12px; border-left: 3px solid var(--axis); color: var(--text2); }
+.markdown td { white-space: normal; }

@@ -20,6 +20,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/build"
 	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/httptap"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/otlp"
@@ -51,6 +52,9 @@ type Daemon struct {
 	// OnSightings gets requests that arrived in a container with the ID of a
 	// trace, see Ctr.Watch. The same rules apply.
 	OnSightings func(*Ctr, []kernel.Sighting)
+	// OnFile gets files that went through HTTP connections of a container, see
+	// Ctr.KeepFiles. Like OnSpans it must be set early and must not block.
+	OnFile func(*Ctr, httptap.File)
 	// ForwardTo is a URL that also gets the traces, see otlp.ForwardURL.
 	ForwardTo string
 
@@ -485,6 +489,9 @@ func (c *Ctr) startLocked(restore bool) error {
 	c.shim.ForwardTo(c.d.ForwardTo)
 	if f := c.d.OnSightings; f != nil {
 		c.shim.OnSightings(func(l []kernel.Sighting) { f(c, l) })
+	}
+	if f := c.d.OnFile; f != nil {
+		c.shim.OnFile(func(x httptap.File) { f(c, x) })
 	}
 	c.out.begin()
 	proc, err := c.shim.StartWith(spec, restore, c.ck)

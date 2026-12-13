@@ -14,6 +14,7 @@ import (
 	"github.com/shibukawa/tct/internal/hostos"
 
 	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/httptap"
 	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/otlp"
 	"github.com/shibukawa/tct/internal/procname"
@@ -48,6 +49,7 @@ type Shim struct {
 
 	sightings func([]kernel.Sighting)
 	forwardTo string
+	onFile    func(httptap.File)
 }
 
 // OnSpans makes the container receive traces from its programs, from the next
@@ -191,6 +193,15 @@ func (s *Shim) handle(m message) {
 	if m.Op == opSpans {
 		if f := s.onSpans(); f != nil && m.Spans != nil {
 			f(*m.Spans)
+		}
+		return
+	}
+	if m.Op == opKept {
+		s.mu.Lock()
+		f := s.onFile
+		s.mu.Unlock()
+		if f != nil && m.Kept != nil {
+			f(*m.Kept)
 		}
 		return
 	}

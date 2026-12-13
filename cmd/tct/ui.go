@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/shibukawa/tct/internal/hostos"
@@ -52,8 +54,18 @@ func serveUI(d *api.Daemon, addr string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "tct: monitor on http://%s; open it with: tct ui\n", ln.Addr())
+	if err := s.KeepFiles(os.TempDir()); err != nil {
+		fmt.Fprintln(os.Stderr, "tct: the monitor cannot keep files:", err)
+	}
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	go s.Run(context.Background())
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-stop
+		s.Close()
+		os.Exit(130)
+	}()
 	go srv.Serve(guestguard.Listener(ln, os.Stderr))
 	return nil
 }

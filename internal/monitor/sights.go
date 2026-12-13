@@ -102,6 +102,16 @@ func (a *atlas) at(ip netip.Addr) string {
 	return ""
 }
 
+// service returns the name of the service with an address, or "".
+func (a *atlas) service(ip string) string {
+	for _, p := range a.places {
+		if p.State == "running" && p.IP.IsValid() && p.IP.String() == ip {
+			return p.Service
+		}
+	}
+	return ""
+}
+
 // mapmaker keeps an atlas for a moment, as making one takes locks of all
 // containers.
 type mapmaker struct {

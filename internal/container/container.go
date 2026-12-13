@@ -71,6 +71,8 @@ type Spec struct {
 	HostPorts func(dst netip.AddrPort) func(net.Conn) `json:"-"`
 	// OnSighting is kernel.Kernel.OnSighting.
 	OnSighting func(kernel.Sighting) `json:"-"`
+	// NewTap is kernel.Kernel.NewTap.
+	NewTap func(from netip.Addr) kernel.Tap `json:"-"`
 	// DefaultEnv is for variables that neither the image nor Env sets.
 	DefaultEnv []string
 
@@ -236,7 +238,7 @@ func (c *Container) boot() error {
 	}
 	k.GPU = spec.GPU
 	k.Audio = spec.Audio
-	k.HostPorts, k.OnSighting = spec.HostPorts, spec.OnSighting
+	k.HostPorts, k.OnSighting, k.NewTap = spec.HostPorts, spec.OnSighting, spec.NewTap
 	k.Video = spec.Video
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
@@ -448,7 +450,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		return nil, err
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
-	c.K.HostPorts, c.K.OnSighting = spec.HostPorts, spec.OnSighting
+	c.K.HostPorts, c.K.OnSighting, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.NewTap
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err

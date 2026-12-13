@@ -9,6 +9,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/build"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/monitor"
 	"github.com/shibukawa/tct/internal/shim"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
@@ -46,6 +47,8 @@ func main() {
 		os.Exit(build.ServeStep())
 	case "shim": // started by the API server for each container
 		os.Exit(shim.Serve())
+	case "convert": // started by the monitor for each file it shows
+		os.Exit(monitor.Convert(os.Args[2:]))
 	case "pull":
 		os.Exit(cmdPull(os.Args[2:]))
 	case "serve":

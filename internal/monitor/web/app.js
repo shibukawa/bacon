@@ -4,6 +4,7 @@ import { newSpark, spark } from "./chart.js";
 import { tabs } from "./container.js";
 import { Traces, Trace } from "./traces.js";
 import { ServiceMap } from "./map.js";
+import { Files, FileView, keeping } from "./files.js";
 
 const main = document.getElementById("main"), connection = document.getElementById("connection");
 const HOUR = 3600000, SPARK = 5 * 60000;
@@ -136,15 +137,15 @@ const missing = () => ({
 });
 
 // route shows the page for the address: #/, #/c/<container ID>/<tab>, #/traces,
-// #/traces/<trace ID>, #/map or #/map/<trace ID>.
+// #/traces/<trace ID>, #/map, #/map/<trace ID>, #/files or #/files/<file ID>.
 function route() {
   if (!rows) return;
   page?.close();
   const [, kind, id, tab] = location.hash.split("/");
   const c = id && rows.find(c => c.ID.startsWith(id));
-  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map"].includes(kind) ? "#/" + kind : "#/") ? "page" : null;
+  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map", "files"].includes(kind) ? "#/" + kind : "#/") ? "page" : null;
   const trace = /^[0-9a-f]{32}$/.test(id) ? id : null;
-  page = kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
+  page = kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind === "files" ? (/^[0-9a-f]+-\d+$/.test(id) ? new FileView(id) : new Files()) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
   main.replaceChildren(page.el);
   page.update(latest);
 }
@@ -162,12 +163,16 @@ function lock() {
     h("p", {}, "Run ", h("code", {}, "tct ui"), " to open the monitor. Its address works until tct serve ends.")));
 }
 
+let streaming; // can be aborted to connect again
+addEventListener("keepfiles", () => streaming?.abort());
+
 async function run() {
   for (;;) {
+    streaming = new AbortController();
     try {
       const last = Math.max(0, ...[...measured.values()].map(l => l.at(-1)?.t || 0));
       for (const [id, ps] of Object.entries(await get("metrics?since=" + last))) merge(id, ps);
-      await lines("stream", null, v => {
+      await lines(keeping() ? "stream?files=1" : "stream", streaming.signal, v => {
         if (v.Seen) return page?.seen?.(v.Seen);
         connection.textContent = "";
         const first = !rows;
@@ -180,6 +185,7 @@ async function run() {
       });
     } catch (e) {
       if (e instanceof Locked) return lock();
+      if (streaming.signal.aborted) continue;
       console.error(e);
     }
     connection.textContent = "Not connected to tct serve. Trying again…";

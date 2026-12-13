@@ -24,6 +24,7 @@ import (
 	"sync"
 
 	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/tct/internal/httptap"
 	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/otlp"
 )
@@ -52,6 +53,9 @@ type message struct {
 	Seen   []kernel.Sighting       `json:",omitempty"` // with opSeen
 	Times  [][2]int64              `json:",omitempty"` // with opUsed: starts and ends in Unix ns
 	Used   []*otlp.Used            `json:",omitempty"` // reply to opUsed
+	Dir    string                  `json:",omitempty"` // with opKeep; empty: forget them
+	Kept   *httptap.File           `json:",omitempty"` // with opKept
+	File   uint64                  `json:",omitempty"` // with opContent: its ID
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -85,6 +89,11 @@ const (
 	opSpans = "spans" // traces that programs sent; only with startRequest.Spans
 	opWatch = "watch" // look for requests with traces for watchTime; has no reply
 	opSeen  = "seen"  // such requests
+	opKeep  = "keep"  // keep files that go through HTTP, for some seconds; has no reply
+	opKept  = "kept"  // such a file, without its content
+	// opContent asks for a file from the byte Size on. The reply has some of
+	// it in Data, and the size of all in Size.
+	opContent = "content"
 
 	opKillGroup = "killgroup" // process ID, started by opExec, and its children
 
