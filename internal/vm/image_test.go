@@ -7,11 +7,13 @@ import (
 	"testing"
 
 	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/whptest"
 )
 
 // TestSaveLoad saves one machine's RAM, closes it (one partition with
 // mapped memory per process) and loads it into a new one.
 func TestSaveLoad(t *testing.T) {
+	whptest.Need(t)
 	cfg := vm.Config{RAM: 256 << 20, VCPU: 2}
 	src, err := vm.NewMachine(cfg)
 	if err != nil {

@@ -12,12 +12,14 @@ import (
 	"testing"
 
 	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/whptest"
 )
 
 // TestStaleWake runs testdata/wake: a wake-up left over from a signal must
 // not end a later sleep or futex wait. `sh -c '/bin/true; exec sleep 3'`
 // ended at once because of the SIGCHLD of /bin/true.
 func TestStaleWake(t *testing.T) {
+	whptest.Need(t)
 	exe := filepath.Join(t.TempDir(), "wake")
 	cmd := exec.Command("go", "build", "-o", exe, ".")
 	cmd.Dir = filepath.Join("..", "..", "testdata", "wake")
@@ -57,7 +59,7 @@ func TestStaleWake(t *testing.T) {
 	defer c.Remove()
 	defer c.Close()
 	if err := c.Start(); err != nil {
-		t.Skip("cannot start a container here:", err)
+		t.Fatal(err)
 	}
 	if code := c.Wait(); code != 0 || out.String() != "ok\n" {
 		t.Fatalf("exit code %d, output %q", code, out.String())

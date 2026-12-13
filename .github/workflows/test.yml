@@ -2,7 +2,7 @@ name: test
 
 on:
   push:
-    branches: [main, claude/ci-tests]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -17,55 +17,53 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025, windows-11-arm]
+        include:
+          # The x64 runners have the Windows Hypervisor Platform (GitHub does
+          # not promise it), so the tests run containers.
+          - os: windows-2025
+            containers: true
+          # The ARM64 runners do not: those tests are skipped.
+          - os: windows-11-arm
+            containers: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
     env:
       TCT_HOME: ${{ github.workspace }}\.tct-home
+      TCT_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - name: Is there a hypervisor?
-        id: whp
-        shell: pwsh
-        run: |
-          Get-CimInstance Win32_Processor | Format-List Name, NumberOfLogicalProcessors
-          "HypervisorPlatform: " + (Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform).State
-          Add-Type -Namespace Win32 -Name Whp -MemberDefinition @'
-          [DllImport("WinHvPlatform.dll")]
-          public static extern int WHvGetCapability(int code, out long value, int size, out int written);
-          '@
-          $present = $false
-          try {
-            [long]$value = 0; [int]$written = 0
-            $hr = [Win32.Whp]::WHvGetCapability(0, [ref]$value, 8, [ref]$written)
-            "WHvGetCapability: hr 0x{0:x8}, present {1}" -f $hr, $value
-            $present = $hr -eq 0 -and $value -ne 0
-          } catch { "WinHvPlatform.dll: $_" }
-          "present=$($present.ToString().ToLower())" >> $env:GITHUB_OUTPUT
-
-      - run: go vet ./...
       - run: go build -o tct.exe ./cmd/tct
+      - run: go vet ./...
 
       - name: Run a container
-        if: steps.whp.outputs.present == 'true'
-        continue-on-error: true
-        shell: pwsh
+        if: matrix.containers
         run: |
-          foreach ($i in 'alpine', 'redis:alpine', 'python:3-alpine') { .\tct.exe pull $i }
+          foreach ($i in 'alpine', 'redis:alpine', 'python:3-alpine') {
+            .\tct.exe pull $i
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           .\tct.exe run --rm alpine uname -a
           exit $LASTEXITCODE
 
-      - name: Tests
-        if: always()
-        shell: pwsh
-        run: go test -v ./... 2>&1 | Tee-Object test.log | Select-String '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'; exit $LASTEXITCODE
+      - name: Test
+        run: |
+          go test -v ./... 2>&1 | Tee-Object test.log |
+            Select-String -Raw '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'
+          exit $LASTEXITCODE
 
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: actions/upload-artifact@v7
+        if: failure()
         with:
           name: test-log-${{ matrix.os }}
           path: test.log
+          retention-days: 7
+          if-no-files-found: ignore
