@@ -41,8 +41,10 @@ go test -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
 `tct run`, `tct build`, `tct serve` (with the Docker CLI), `tct fork`, the shared page cache and
 bind mounts following host changes work, and container processes show up in `ps` and Activity
 Monitor as `IMAGE@container`. Sound plays and records through Core Audio; macOS asks once whether
-the terminal may use the microphone. Not yet on macOS: recording what the host plays (it records
-silence), GPUs, and writing events to the system log.
+the terminal may use the microphone. `tct run --gpus all` gives Vulkan programs the GPU through
+Mesa's Venus driver, virglrenderer and MoltenVK (experimental; build virglrenderer with
+`tools/darwin/build-virglrenderer.sh`, see [docs/gpu.md](docs/gpu.md#macos-vulkan)). Not yet on
+macOS: recording what the host plays (it records silence), and writing events to the system log.
 
 ### Linux (experimental)
 
@@ -118,7 +120,7 @@ Host hardware is available to containers that ask for it:
 ```
 tct run --device /dev/snd ...          # sound: PulseAudio and ALSA, see docs/audio.md
 tct run --device /dev/video10 ...      # H.264/HEVC codecs of any GPU, see docs/video.md
-tct run --gpus all ...                 # CUDA, see docs/gpu.md
+tct run --gpus all ...                 # CUDA (Windows) or Vulkan (macOS), see docs/gpu.md
 ```
 
 Containers share the memory of unmodified image file pages (executables, libraries) through

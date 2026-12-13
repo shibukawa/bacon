@@ -30,7 +30,7 @@ type Kernel struct {
 	Trace       io.Writer // strace-like output when non-nil
 	TraceFaults bool
 	Events      winevent.Container // who the events of processes are about
-	GPU         bool               // provide /dev/dxg; set before SetupMounts
+	GPU         bool               // provide the GPU (/dev/dxg or /dev/dri); set before SetupMounts
 	// HostPorts returns host code for an address of the loopback network on
 	// which no program of the container listens, or nil.
 	HostPorts func(dst netip.AddrPort) func(net.Conn)

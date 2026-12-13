@@ -54,7 +54,7 @@ type Spec struct {
 	ExtraHosts    []string
 	Trace         io.Writer `json:"-"`
 	RAM           uint64
-	GPU           bool                // expose the host GPUs through /dev/dxg
+	GPU           bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
 	Publish       map[uint16]string   // container TCP port -> host listen address
 	MemFS         bool                // keep the writable layer in memory; discard on stop
 	Audio         kernel.AudioMode    // set by AddDevice
@@ -205,6 +205,11 @@ func (c *Container) boot() error {
 	spec := &c.Spec
 	if spec.GPU && !kernel.GPUSupported {
 		return errors.New("GPU devices are not supported on this OS yet")
+	}
+	if spec.GPU {
+		if err := kernel.InitGPU(); err != nil {
+			return err
+		}
 	}
 	vcpus := defaultVCPUs()
 	if n, err := strconv.Atoi(os.Getenv("TCT_VCPUS")); err == nil && n > 0 {
