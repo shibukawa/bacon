@@ -1,7 +1,7 @@
 //go:build ignore
 
-// Minimal DNS server for probing macOS /etc/resolver behaviour.
-// *.tct.local (and tct.local) -> A 127.0.0.1; AAAA -> NOERROR empty; others -> NXDOMAIN.
+// Minimal DNS server for probing macOS /etc/resolver and Windows NRPT behaviour.
+// *.tct.local (and tct.local) -> A 127.0.0.1 (or -a); AAAA -> NOERROR empty; others -> NXDOMAIN.
 package main
 
 import (
@@ -34,7 +34,12 @@ func parseName(b []byte, off int) (string, int, bool) {
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:15353", "listen address")
+	answer := flag.String("a", "127.0.0.1", "IPv4 address to answer A queries with")
 	flag.Parse()
+	ip := net.ParseIP(*answer).To4()
+	if ip == nil {
+		log.Fatalf("-a %s: not an IPv4 address", *answer)
+	}
 	pc, err := net.ListenPacket("udp", *addr)
 	if err != nil {
 		log.Fatal(err)
@@ -73,7 +78,7 @@ func main() {
 		resp = binary.BigEndian.AppendUint16(resp, 0)
 		resp = append(resp, q[12:end+4]...)
 		if ancount == 1 {
-			resp = append(resp, 0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4, 127, 0, 0, 1)
+			resp = append(resp, 0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4, ip[0], ip[1], ip[2], ip[3])
 		}
 		pc.WriteTo(resp, from)
 	}
