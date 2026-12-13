@@ -914,9 +914,18 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	follow := qbool(r, "follow")
 	wantOut, wantErr := qbool(r, "stdout"), qbool(r, "stderr")
-	tail := -1
-	if t := r.URL.Query().Get("tail"); t != "" && t != "all" {
-		tail, _ = strconv.Atoi(t)
+	if !wantOut && !wantErr {
+		writeErr(w, badRequest("Bad parameters: you must choose at least one stream"))
+		return
+	}
+	tail, err := strconv.Atoi(r.URL.Query().Get("tail"))
+	if err != nil {
+		tail = -1 // "all" or nothing
+	}
+	since, until, err := timeRange(r)
+	if err != nil {
+		writeErr(w, err)
+		return
 	}
 	tty := c.Config.Tty
 	w.Header().Set("Content-Type", "application/vnd.docker.multiplexed-stream")
@@ -936,12 +945,15 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 	stdout := muxWriter{&mu, flushW, 1, tty}
 	stderr := muxWriter{&mu, flushW, 2, tty}
 	c.mu.Lock()
-	f := c.out.follow(tail, false)
+	f := c.out.logs(tail, since, until, qbool(r, "timestamps"))
 	if !follow || c.state != "running" {
 		f.finish()
 	}
 	c.mu.Unlock()
 	defer f.close()
+	if follow && !until.IsZero() {
+		defer time.AfterFunc(time.Until(until), f.finish).Stop()
+	}
 	f.copy(r.Context(), pick(stdout, wantOut), pick(stderr, wantErr))
 }
 
