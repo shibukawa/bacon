@@ -24,6 +24,13 @@ files (64 MB):
 | with the changes for every OS | 80–86 ms |
 | now (with the Linux changes below) | 66–74 ms |
 
+On Windows (Snapdragon X2 Plus, Windows 11 arm64, NTFS, Windows Defender
+real-time protection on), with the same container, one fork at a time:
+
+| | without the Windows changes | now (Windows) |
+|---|---|---|
+| fork via the API | 640–750 ms | 220–300 ms (median ~265 ms) |
+
 ## How a fork works
 
 The source container's shim stops the guest, writes a checkpoint
@@ -72,16 +79,44 @@ The checkpoint file is:
 | restore: shared page cache lookups (2,046 pages) | ~2.8 ms |
 | restore: kernel objects | ~3.7 ms |
 
+## Where the time goes (Windows)
+
+Before the Windows changes below, a fork took ~670 ms:
+
+| step | time |
+|---|---|
+| checkpoint: save 24 MB of RAM (`write`) | ~10 ms |
+| checkpoint: copy the writable layer (977 files) | 155–185 ms |
+| checkpoint: kernel records and gob | ~4 ms |
+| restore: **open the checkpoint file** | **420–480 ms** |
+| restore: read the records | ~3 ms |
+| restore: new VM | 4–8 ms |
+| restore: kernel objects (RAM read, not mapped) | 6–8 ms |
+| start the new shim process, API, IPC | ~40 ms |
+
+Opening the checkpoint was waiting for Windows Defender, which scans a newly
+written file when it is next opened. The same wait shows when the source
+reopens the file right after closing it, and it is specific to the file: a
+small file written at the same moment opens in 0.06 ms, and reading through
+a handle that stayed open does not wait at all. A copy of the same
+checkpoint written by a test program reopens in 3–30 ms, so the wait
+depends on more than the contents; it was not narrowed down further. The
+copy now never opens the file (see 5.), and the layer copy runs in parallel,
+which leaves roughly (estimated from the steps above, not measured one by
+one): layer copy ~120 ms, the rest of the checkpoint ~15 ms, shim start and
+API ~40 ms, restore ~15 ms.
+
 ## What changed, and what it means for each OS
 
 | change | where | macOS | Windows | Linux |
 |---|---|---|---|---|
-| clone the writable layer at once | `vfs/clone_*.go` (`cloneDir`) | done (APFS `clonefile` of the directory) | **to do**: copies file by file | done: 4 files at a time with `copy_file_range` (reflinks on btrfs/XFS) |
+| clone the writable layer at once | `vfs/clone_*.go` (`cloneDir`) | done (APFS `clonefile` of the directory) | **to do**: copies file by file, 8 at a time | done: 4 files at a time with `copy_file_range` (reflinks on btrfs/XFS) |
 | open restored layer files on first use | `vfs/image.go` | done | done (portable) | done (portable) |
 | shared-cache page copies out of the gob records | `vm/image.go` | done | done (portable) | done (portable) |
-| map RAM from the checkpoint instead of reading it | `vm/hostmem_*.go` (`hostMapFile`) | done (`mmap MAP_PRIVATE`) | **to do**: reads | done (`hostmem_unix.go`; works with the KVM backend) |
-| cheaper flush when replacing small files | `image/sync_*.go` (`syncFile`) | done (`fsync` instead of `F_FULLFSYNC`) | **to measure** | not needed |
+| map RAM from the checkpoint instead of reading it | `vm/hostmem_*.go` (`hostMapFile`) | done (`mmap MAP_PRIVATE`) | done (placeholders, `MapViewOfFile3` `PAGE_WRITECOPY`) | done (`hostmem_unix.go`; works with the KVM backend) |
+| cheaper flush when replacing small files | `image/sync_*.go` (`syncFile`) | done (`fsync` instead of `F_FULLFSYNC`) | done (`NtFlushBuffersFileEx` `FLUSH_FLAGS_NO_SYNC`) | not needed |
 | checkpoint in memory, not on disk | `container/ckdir_*.go` (`memCheckpointDir`) | not needed | not looked at | done (`/dev/shm/tct-UID`) |
+| hand the open checkpoint to the copy | `container/ckfile_*.go`, `shim` | not needed (opens it) | done (`DuplicateHandle`) | not needed |
 
 ### 1. Copying the writable layer (the largest cost left on Windows and Linux)
 
@@ -96,17 +131,32 @@ Measured on macOS for 973 files (38 MB):
 | `clonefile` for each file | ~92 ms (not faster: the cost is per file) |
 | `clonefile` of the directory | ~10 ms |
 
-`cloneDir(src, dst)` returns `errors.ErrUnsupported` where it cannot clone,
-and `Saver.hostData` then copies file by file (now with one reused buffer
-instead of a new 1 MB one per file).
+`cloneDir(src, dst)` returns `errors.ErrUnsupported` where it cannot clone
+(Windows), and `Saver.hostData` then has the file copied by one of 8 goroutines, each
+with its own 1 MB buffer; `Saver.Wait` waits for them before the source
+continues.
 
-- **Windows:** NTFS cannot clone. ReFS (and Dev Drive, which is ReFS) can,
-  file by file, with `FSCTL_DUPLICATE_EXTENTS_TO_FILE`; the `CopyFile`
-  functions do this by themselves since Windows 11 24H2. A per-file clone
-  needs a second hook beside `cloneDir` (e.g. `cloneFile(src, dst string)
-  error`, used in `hostData` when `cloneDir` is unsupported). On NTFS the
-  copy stays, and file creation plus antivirus scanning likely make it
-  slower than on macOS.
+- **Windows:** measured on NTFS for 973 files (29 MB), the source files
+  open as in a running container:
+
+  | method | time |
+  |---|---|
+  | create and close each file, no data | 73–84 ms |
+  | read and write each file (one at a time) | 141–156 ms |
+  | read and write, 8 files at once (used) | 110–118 ms |
+  | `CopyFileW` for each file | 202–214 ms |
+
+  The cost is creating files (~80 µs each, with Defender), and NTFS lets few
+  creations in one directory run at once, so more parallelism does not
+  help (16 at once: 116–128 ms). Through the API the parallel copy took
+  the median fork from ~316 ms to ~266 ms. NTFS cannot clone. ReFS (and
+  Dev Drive, which is ReFS) can, file by file, with
+  `FSCTL_DUPLICATE_EXTENTS_TO_FILE`; the `CopyFile` functions do this by
+  themselves since Windows 11 24H2. That needs a per-file hook beside
+  `cloneDir`, used only on ReFS (`GetVolumeInformationByHandleW`), since
+  `CopyFileW` is slower than the plain copy on NTFS. Not done: it could not
+  be tested without a ReFS volume. A clone would still create the files, so
+  on Windows only not copying at all (below) removes most of this cost.
 - **Linux (done):** there is no directory clone, so `clone_linux.go` copies
   the files of the directory itself, 4 at a time, each with `io.Copy`, which
   uses `copy_file_range`. That shares the blocks on btrfs, XFS (with
@@ -150,15 +200,22 @@ Loading 24 MB went from ~6 ms to ~0.6 ms.
   PostgreSQL container are mapped; the other one the new VM had already
   used). A fork of a fork, whose RAM is partly mapped from the earlier
   checkpoint, works too.
-- **Windows:** `hostMapFile` returns `ErrUnsupported`. It needs the guest
-  RAM reservation to consist of placeholders: `VirtualAlloc2` with
-  `MEM_RESERVE_PLACEHOLDER`, splitting a placeholder per chunk
-  (`VirtualFree` with `MEM_PRESERVE_PLACEHOLDER`), a section from
-  `CreateFileMapping` with `PAGE_WRITECOPY`, and `MapViewOfFile3` with
-  `MEM_REPLACE_PLACEHOLDER` and `PAGE_WRITECOPY`; then `WHvMapGpaRange`.
-  Decommitting such a chunk must turn it back into a placeholder
-  (`UnmapViewOfFile2` with `MEM_PRESERVE_PLACEHOLDER`). View offsets must be
-  multiples of 64 KB, which `vm.SaveAlign` ensures.
+- **Windows:** guest RAM is reserved as one placeholder (`VirtualAlloc2`
+  with `MEM_RESERVE_PLACEHOLDER`). When a chunk first gets memory, it is
+  split off as a placeholder of its own (`VirtualFree` with
+  `MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER`), which is then replaced by
+  committed memory (`VirtualAlloc2` with `MEM_REPLACE_PLACEHOLDER`) or by a
+  view of the checkpoint (`CreateFileMapping` and `MapViewOfFile3` with
+  `PAGE_WRITECOPY`); then `WHvMapGpaRange` maps it. Releasing a chunk turns
+  it back into its placeholder (`VirtualFree` or `UnmapViewOfFile2` with
+  `MEM_PRESERVE_PLACEHOLDER`, chosen by `VirtualQuery`). Splitting every
+  chunk up front would cost ~2 µs a chunk both to reserve and to release
+  (2.7 ms for 1 GB, 170 ms for 64 GB), more than mapping saves.
+  `TestLoadFileGuestWrite` checks that the guest, through WHP, reads the
+  saved contents of a mapped page and that its writes stay in this process
+  and do not reach the file. Loading 24 MB went from ~3.1 ms to ~1.0 ms;
+  creating a section and a view takes 15–30 µs a chunk, the rest is
+  `WHvMapGpaRange`. The checkpoint file can be deleted while it is mapped.
 
 ### 3. Saving guest RAM (tried, not adopted)
 
@@ -211,10 +268,42 @@ container starts) through a temporary file that it flushes first. On macOS,
 (~7 ms). `syncFile` uses plain `fsync` there, which is enough for the
 rename to be atomic (SQLite does the same by default).
 
-- **Windows:** `FlushFileBuffers` is a full flush too; worth measuring. If
-  it is slow, `NtFlushBuffersFileEx` with `FLUSH_FLAGS_FILE_DATA_SYNC_ONLY`
-  is the lighter variant.
+- **Windows:** `FlushFileBuffers` (`os.File.Sync`) also waits for the
+  drive's cache. Measured for a 2 KB file on NTFS (average of 30):
+
+  | flush | time |
+  |---|---|
+  | `FlushFileBuffers` | 0.93 ms |
+  | `NtFlushBuffersFileEx`, `FLUSH_FLAGS_FILE_DATA_SYNC_ONLY` | 0.57 ms |
+  | `NtFlushBuffersFileEx`, `FLUSH_FLAGS_NO_SYNC` (used) | 0.08 ms |
+
+  `FLUSH_FLAGS_NO_SYNC` writes the data to the drive without asking it to
+  empty its cache, like `fsync` on macOS; file systems that do not support
+  it get `FlushFileBuffers`.
 - **Linux:** `fsync` is fine.
+
+### 5. Handing the open checkpoint to the copy (Windows)
+
+So that the copy does not open the checkpoint file (and wait ~450 ms for
+Defender, see above), the source creates it with `DELETE` access and
+`FILE_SHARE_DELETE`, and keeps a second handle when it closes it
+(`container.Checkpoint` returns it). Closing the first is not the last close,
+so it starts no scan. The shim sends the handle's value with its reply;
+`tct serve` moves it into its own process (`DuplicateHandle` with
+`DUPLICATE_CLOSE_SOURCE`) and, once the copy's shim runs, duplicates it into
+that process (`startRequest.Checkpoint`). `container.Restore` reads and maps
+the checkpoint through it and deletes the file through it
+(`FileDispositionInfoEx`, POSIX semantics), since deleting by name opens the
+file too. Where a step fails, the copy opens the file by name as before.
+
+## Next steps (Windows)
+
+- **Not copying the writable layer:** the ~120 ms left for creating ~1,000
+  files is now most of a fork. Copy-on-write in `vfs` (below) would remove
+  it; a cheaper step would be to put the layer files' contents into the
+  checkpoint (one sequential write) and have the copy create its files in
+  the background, or on first use, from the checkpoint it keeps open.
+- **Start shims ahead of time:** process start, API and IPC take ~40 ms.
 
 ## Next steps (every OS)
 
