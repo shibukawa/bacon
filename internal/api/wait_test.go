@@ -19,7 +19,7 @@ func TestWaitCreated(t *testing.T) {
 		done := make(chan string, 1)
 		go func() {
 			w := httptest.NewRecorder()
-			s.ServeHTTP(w, httptest.NewRequest("POST", "/containers/"+c.ID+"/wait"+query, nil))
+			s.ServeHTTP(w, httptest.NewRequest("POST", "http://localhost/containers/"+c.ID+"/wait"+query, nil))
 			done <- w.Body.String()
 		}()
 		return done

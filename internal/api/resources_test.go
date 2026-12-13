@@ -27,7 +27,7 @@ func testServer(t *testing.T, root string) *Server {
 func call(t *testing.T, s *Server, method, path, body string, code int) map[string]any {
 	t.Helper()
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest(method, "/v1.47"+path, strings.NewReader(body)))
+	s.ServeHTTP(w, httptest.NewRequest(method, "http://localhost/v1.47"+path, strings.NewReader(body)))
 	if w.Code != code {
 		t.Fatalf("%s %s: status %d, want %d: %s", method, path, w.Code, code, w.Body)
 	}

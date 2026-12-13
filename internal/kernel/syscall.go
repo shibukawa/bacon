@@ -59,6 +59,7 @@ func (t *Thread) syscall(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		fmt.Fprintf(k.Trace, "[%d] %s(%#x, %#x, %#x, %#x) ...\n", t.TID, sysName(nr), a0, a1, a2, a3)
 	}
 	ret = t.dispatch(nr, a0, a1, a2, a3, a4, a5)
+	t.P.countCall(nr, ret)
 	return ret
 }
 

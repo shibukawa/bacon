@@ -20,7 +20,9 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
   tct run [-it] [--rm] [-e K=V] [-v HOST:/path] [-w DIR] [-u USER] IMAGE [CMD...]
   tct build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] PATH
-  tct serve [-H tcp://127.0.0.1:2375]           Docker Engine API server
+  tct serve [-H tcp://127.0.0.1:2375] [-ui 127.0.0.1:2370|off]
+                                                Docker Engine API server and monitor
+  tct ui [-print]                               open the monitor of tct serve in the browser
   tct fork [--name N] [-p HOST:CONTAINER] [--rm] CONTAINER
                                                 copy a running container of tct serve
   tct pull IMAGE
@@ -50,6 +52,8 @@ func main() {
 		os.Exit(cmdPull(os.Args[2:]))
 	case "serve":
 		os.Exit(cmdServe(os.Args[2:]))
+	case "ui":
+		os.Exit(cmdUI(os.Args[2:]))
 	case "fork":
 		os.Exit(cmdFork(os.Args[2:]))
 	case "images":

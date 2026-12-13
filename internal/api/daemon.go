@@ -53,6 +53,14 @@ func NewDaemon(store *image.Store) (*Daemon, error) {
 	return d, d.newBuilder()
 }
 
+// Close lets another daemon use the store. Containers are not stopped.
+func (d *Daemon) Close() error {
+	if d.lock == nil {
+		return nil
+	}
+	return d.lock.Close()
+}
+
 // Ctr is a container as tracked by the daemon.
 type Ctr struct {
 	d       *Daemon
@@ -191,6 +199,9 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string { return e.msg }
+
+// StatusCode returns the HTTP status for the error.
+func (e *apiError) StatusCode() int { return e.code }
 
 func notFound(msg string) error   { return &apiError{404, msg} }
 func conflict(msg string) error   { return &apiError{409, msg} }

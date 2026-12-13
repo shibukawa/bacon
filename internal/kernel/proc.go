@@ -223,7 +223,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	}
 	old := p.MM
 	sharedOld := p.mmShared
-	p.MM = as
+	p.setMM(as)
 	p.mmShared = false
 	if old != nil && !sharedOld {
 		old.Release()
@@ -483,7 +483,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 				k.freeASID(asid)
 				return errno(ENOMEM)
 			}
-			np.MM = child
+			np.setMM(child)
 			p.forkShm(np)
 		}
 		if a.flags&CLONE_FILES != 0 {

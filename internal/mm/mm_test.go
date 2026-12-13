@@ -91,7 +91,7 @@ func TestSharedWriteBack(t *testing.T) {
 	pm, as := newAS(t)
 	f := &memFile{b: bytes.Repeat([]byte("."), 2*4096+100)}
 	o := mm.NewSharedObject(pm, f)
-	o.SetWriter(f)
+	o.SetWriter(f, nil)
 	addr, err := as.Mmap(0, 3*4096, mm.PROT_READ|mm.PROT_WRITE, mm.MAP_SHARED, nil, 0, o, "")
 	if err != nil {
 		t.Fatal(err)
@@ -323,5 +323,35 @@ func TestUsage(t *testing.T) {
 	as.Release()
 	if u := as.Usage(); u != (mm.Usage{Peak: 5}) {
 		t.Errorf("released: %+v", u)
+	}
+}
+
+func TestReadHook(t *testing.T) {
+	_, as := newAS(t)
+	read := 0
+	as.SetReadHook(func(n int) { read += n })
+	file := &memFile{b: make([]byte, 4*4096)}
+	addr, err := as.Mmap(0, 4*4096, mm.PROT_READ, mm.MAP_PRIVATE, file, 0, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 2*4096)
+	for range 2 { // the second time the pages are there
+		if err := as.CopyIn(addr, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if read != 2*4096 {
+		t.Errorf("private mapping: read %d bytes, want %d", read, 2*4096)
+	}
+	anon, err := as.Mmap(0, 4096, mm.PROT_READ|mm.PROT_WRITE, mm.MAP_PRIVATE|mm.MAP_ANONYMOUS, nil, 0, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := as.CopyOut(anon, b[:4096]); err != nil {
+		t.Fatal(err)
+	}
+	if read != 2*4096 {
+		t.Errorf("anonymous memory counted as file I/O: %d", read)
 	}
 }

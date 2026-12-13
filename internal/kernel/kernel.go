@@ -63,6 +63,7 @@ type Kernel struct {
 	bootOnce    sync.Once
 	booted      time.Time // see bootAt
 	traffic     traffic
+	io          ioCount // only files
 	fz          freezer
 	snd         *sndCard              // nil without audio
 	video       map[*vidFile]struct{} // open codec devices; nil without video
@@ -205,7 +206,8 @@ type Process struct {
 	cpuGone       cpuTimes            // of ended threads
 	cpuKids       cpuTimes            // of children waited for
 	faults        atomic.Uint64       // page faults handled
-	Done          chan struct{}       // closed when the process exits
+	io            ioCount
+	Done          chan struct{} // closed when the process exits
 	shmAtt        map[uint64]*shmSeg
 	timers        *timerTable
 	mmShared      bool // vfork child borrowing the parent's address space
@@ -1035,11 +1037,24 @@ func (k *Kernel) Processes() []ProcInfo {
 		if p.parent != nil {
 			ppid = p.parent.PID
 		}
+		threads, as := len(p.threads), p.MM
+		if p.zombie {
+			as = nil
+		}
 		p.mu.Unlock()
-		out = append(out, ProcInfo{
+		i := ProcInfo{
 			PID: p.PID, PPID: ppid, UID: p.Creds.UID, Cmd: strings.Join(p.Argv, " "),
 			Start: p.start, CPU: p.cpuTimes().total(),
-		})
+			Name: p.Comm, State: string(p.state(nil)), Threads: threads,
+			ReadBytes: p.io.filesRead.bytes.Load(), WriteBytes: p.io.filesWrite.bytes.Load(),
+		}
+		if as != nil {
+			i.RSS = uint64(as.RSS()) * mm.PageSize
+		}
+		if p.FDs != nil {
+			i.Files = len(p.FDs.List())
+		}
+		out = append(out, i)
 	}
 	return out
 }
@@ -1050,6 +1065,12 @@ type ProcInfo struct {
 	Cmd       string
 	Start     time.Time
 	CPU       time.Duration
+
+	Name                  string
+	State                 string // like in /proc/<pid>/stat
+	Threads, Files        int    // Files: open descriptors
+	RSS                   uint64 // bytes
+	ReadBytes, WriteBytes uint64 // of files
 }
 
 var alwaysFlush = os.Getenv("TCT_ALWAYS_FLUSH") != ""

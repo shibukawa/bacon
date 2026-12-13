@@ -80,6 +80,12 @@ type Backing interface {
 	io.ReaderAt
 }
 
+// inMemory reports whether reading f is no file I/O, as it says itself.
+func inMemory(f Backing) bool {
+	m, ok := f.(interface{ InMemory() bool })
+	return ok && m.InMemory()
+}
+
 // SharedObject backs MAP_SHARED mappings: a set of physical pages indexed by
 // page offset, shared by every mapping of the object. The creator and every
 // VMA hold the object; the pages are given back when the last of them lets go.
@@ -89,7 +95,8 @@ type SharedObject struct {
 	pages map[uint64]uint64 // page index -> PA (holding one ref)
 	clean map[uint64]uint64 // page index -> hash of the contents in the file
 	file  Backing
-	wfile FileWriter // write-back target for MAP_SHARED file mappings
+	wfile FileWriter  // write-back target for MAP_SHARED file mappings
+	wrote func(n int) // told about write-backs; may be nil
 	phys  Phys
 }
 
@@ -99,10 +106,11 @@ type FileWriter interface {
 	Size() int64
 }
 
-// SetWriter enables write-back of mapped pages to w.
-func (o *SharedObject) SetWriter(w FileWriter) {
+// SetWriter enables write-back of mapped pages to w. wrote, unless nil, gets
+// the size of each write.
+func (o *SharedObject) SetWriter(w FileWriter, wrote func(n int)) {
 	o.mu.Lock()
-	o.wfile = w
+	o.wfile, o.wrote = w, wrote
 	o.mu.Unlock()
 }
 
@@ -139,8 +147,12 @@ func (o *SharedObject) WriteBack() {
 		if off := int64(idx * PageSize); off < size {
 			copy(buf, o.phys.Page(pa)) // guests may be storing to it
 			if sum := maphash.Bytes(pageSeed, buf); sum != o.clean[idx] {
-				if _, err := o.wfile.WriteAt(buf[:min(PageSize, size-off)], off); err != nil {
+				n, err := o.wfile.WriteAt(buf[:min(PageSize, size-off)], off)
+				if err != nil {
 					continue
+				}
+				if o.wrote != nil {
+					o.wrote(n)
 				}
 				o.clean[idx] = sum
 			}
@@ -203,17 +215,17 @@ func NewSharedObject(phys Phys, file Backing) *SharedObject {
 	return &SharedObject{users: 1, pages: map[uint64]uint64{}, clean: map[uint64]uint64{}, file: file, phys: phys}
 }
 
-// page returns a page with a reference for the caller's mapping.
-func (o *SharedObject) page(idx uint64) (uint64, error) {
+// page returns a page with a reference for the caller's mapping, and whether
+// it had to be read from the file.
+func (o *SharedObject) page(idx uint64) (pa uint64, read bool, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if pa, ok := o.pages[idx]; ok {
 		o.phys.Ref(pa)
-		return pa, nil
+		return pa, false, nil
 	}
-	pa, err := o.phys.AllocPage()
-	if err != nil {
-		return 0, err
+	if pa, err = o.phys.AllocPage(); err != nil {
+		return 0, false, err
 	}
 	if o.file != nil {
 		o.file.ReadAt(o.phys.Page(pa), int64(idx*PageSize))
@@ -224,7 +236,7 @@ func (o *SharedObject) page(idx uint64) (uint64, error) {
 	}
 	o.pages[idx] = pa
 	o.phys.Ref(pa)
-	return pa, nil
+	return pa, o.file != nil && !inMemory(o.file), nil
 }
 
 // ReadAt and WriteAt access the object's memory from the host, without
@@ -235,7 +247,7 @@ func (o *SharedObject) WriteAt(p []byte, off uint64) error { return o.access(p, 
 
 func (o *SharedObject) access(p []byte, off uint64, write bool) error {
 	for len(p) > 0 {
-		pa, err := o.page(off / PageSize)
+		pa, _, err := o.page(off / PageSize)
 		if err != nil {
 			return err
 		}
@@ -292,6 +304,8 @@ type AddressSpace struct {
 	brkStart, brk uint64
 
 	rss, peakRSS int // present pages, and the most there have been
+
+	onRead func(n int) // see SetReadHook
 
 	// TLBGen is bumped whenever a mapping is removed or restricted; vCPUs
 	// running this address space must invalidate their TLB when it changes.
@@ -665,6 +679,27 @@ func (as *AddressSpace) HandleFault(va uint64, write, exec bool) FaultResult {
 	return as.faultLocked(va, write)
 }
 
+func (as *AddressSpace) readPage(f Backing, b []byte, off int64) {
+	f.ReadAt(b, off)
+	if !inMemory(f) {
+		as.fileRead()
+	}
+}
+
+func (as *AddressSpace) fileRead() {
+	if as.onRead != nil {
+		as.onRead(PageSize)
+	}
+}
+
+// SetReadHook makes the address space report how many bytes it reads from
+// files for page faults. f must not use the address space.
+func (as *AddressSpace) SetReadHook(f func(n int)) {
+	as.mu.Lock()
+	as.onRead = f
+	as.mu.Unlock()
+}
+
 func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 	page := pageDown(va)
 	v := as.find(page)
@@ -678,9 +713,13 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 		var err error
 		var sw uint64
 		if v.Shared != nil {
-			pa, err = v.Shared.page((v.Off + page - v.Start) / PageSize)
+			var read bool
+			pa, read, err = v.Shared.page((v.Off + page - v.Start) / PageSize)
 			if err != nil {
 				return FaultOOM
+			}
+			if read {
+				as.fileRead()
 			}
 			sw = pt.SwShared
 		} else if spa, ok := as.sharedFilePage(v, page, write); ok {
@@ -693,7 +732,7 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 			// out through the normal refcount path.
 			fileOff := int64(v.Off + page - v.Start)
 			pa, err = as.phys.ImageGet(id, uint64(fileOff), func(b []byte) {
-				v.File.ReadAt(b, fileOff)
+				as.readPage(v.File, b, fileOff)
 			})
 			if err != nil {
 				return FaultOOM
@@ -705,7 +744,7 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 				return FaultOOM
 			}
 			if v.File != nil {
-				v.File.ReadAt(as.phys.Page(pa), int64(v.Off+page-v.Start))
+				as.readPage(v.File, as.phys.Page(pa), int64(v.Off+page-v.Start))
 			}
 		}
 		as.tables.Map(page, pa, prot, sw)
@@ -1066,6 +1105,13 @@ func (as *AddressSpace) PeakRSS() int {
 	return as.peakRSS
 }
 
+// RSS returns the number of present pages.
+func (as *AddressSpace) RSS() int {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.rss
+}
+
 // PageStats returns resident and shared (refcount > 1) page counts in a range.
 func (as *AddressSpace) PageStats(start, end uint64) (rss, shared int) {
 	as.mu.Lock()
@@ -1111,7 +1157,7 @@ func (as *AddressSpace) ReplaceWithShared(va, length uint64, obj *SharedObject) 
 			as.mu.Unlock()
 			return err
 		}
-		pa, err := obj.page(off / PageSize)
+		pa, _, err := obj.page(off / PageSize)
 		if err != nil {
 			as.mu.Unlock()
 			return err
@@ -1139,7 +1185,10 @@ func (as *AddressSpace) sharedFilePage(v *VMA, page uint64, write bool) (uint64,
 	if !ok {
 		return 0, false
 	}
-	return as.phys.SharedGet(k, load)
+	return as.phys.SharedGet(k, func(b []byte) {
+		load(b)
+		as.fileRead()
+	})
 }
 
 // shareableID returns the cache id for a private file mapping whose pages

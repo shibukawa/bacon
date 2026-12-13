@@ -32,8 +32,9 @@ const (
 
 // Server is the HTTP front end.
 type Server struct {
-	D   *Daemon
-	mux *http.ServeMux
+	D    *Daemon
+	Host string // name that clients may use for this machine, besides the usual ones
+	mux  *http.ServeMux
 }
 
 func NewServer(d *Daemon) *Server {
@@ -51,6 +52,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Server", "tct/"+Version)
 	if s.D.Trace != nil {
 		fmt.Fprintf(s.D.Trace, "API %s %s\n", r.Method, r.URL.String())
+	}
+	if err := s.checkBrowser(r); err != nil {
+		writeErr(w, err)
+		return
 	}
 	s.mux.ServeHTTP(w, r)
 }
@@ -983,14 +988,7 @@ func (s *Server) containerTop(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	sh, running := c.shim, c.state == "running"
-	c.mu.Unlock()
-	if !running {
-		writeErr(w, conflict("container is not running"))
-		return
-	}
-	procs, err := sh.Processes()
+	procs, err := c.Processes()
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -73,7 +73,7 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
 
 - **寿命**: 子は最初の start で起動し、コンテナの削除かサーバの終了まで残る。動作中の書き込みレイヤのディレクトリ木は子のメモリにだけあり、stop → start ではそれを使い続ける。停止中は VM を破棄し、メモリを OS に返す (残りはコミット 60 MB 弱)。最初の start が失敗したら子も終わらせる。
 - **名前**: 子は `<TCT_HOME>/bin/<ビルドごとのキー>/<イメージ名>@container.exe` という `tct.exe` へのハードリンクで起動し (`internal/procname`)、タスクマネージャなどでコンテナを見分けられるようにする。`tct run` も同じ名前で自分を起動し直し、`RUN` は `build@container.exe` になる。リンクを作れなければ `tct.exe` のまま動かす。`tct.exe` に FileDescription を付けると、タスクマネージャはファイル名の代わりにそれを表示するので付けない。
-- **API の保護**: API には認証がなく、ゲストは `host.docker.internal` でホストの 127.0.0.1 に届く。ゲストのためにホストへ接続するプロセスは先に名前付きイベントで自分に印を付け、API は接続元のプロセスを調べて印があれば切断する (`internal/guestguard`)。同じマシンからの接続で接続元が分からないものも切断する。
+- **API の保護**: API には認証がなく、ゲストは `host.docker.internal` でホストの 127.0.0.1 に届く。ゲストのためにホストへ接続するプロセスは先に名前付きイベントで自分に印を付け、API は接続元のプロセスを調べて印があれば切断する (`internal/guestguard`)。同じマシンからの接続で接続元が分からないものも切断する。ブラウザはこの検査を通るので、Web ページからの要求は `Origin`、`Sec-Fetch-Site`、`Host` ヘッダで見分けて 403 にする (`internal/api/browser.go`)。
 - **イベントログ**: ゲストの exec、exec したプロセスの終了、API への接続拒否を ETW で出す (`internal/winevent`)。`tct events install` (管理者) が provider `tct` を登録すると、イベントログが `tct/Operational` に記録する。登録がなければ書き込みは何もしない (1 回約 55 ns)。fork だけのプロセスはサブシェルなどで数が多いので出さない。引数はパスワードを含みうるので出さず、ゲストが決める文字列は改行などを置き換えて偽の行を防ぐ。読む側が使う定義 (WEVT_TEMPLATE と MESSAGETABLE) は普通は Windows SDK の mc.exe で作るが、SDK に依存せず中身の分からないバイナリをリポジトリに置かないよう、マニフェストと同じ表から DLL を生成する。テストは Windows の TDH に両方を読ませて確かめる。
 - **通信**: 子の stdin / stdout に `message` を流す。1 つのメッセージは JSON の長さ、データの長さ、JSON、データの順で、入出力のデータは符号化せずそのまま送る。要求 (start, exec, top, stats) には同じ ID の応答を返し、signal, kill, resize は通知だけ。start / exec で始めたプロセスは要求の ID で表し、その入出力 (data, eof) と終了コード (exit) を同じ経路で送る。終了コードは必ず出力の後に届く。
 - **フロー制御**: 入力・出力ごとに未処理のデータを 1 MB に抑え、受け手が処理した分を ack で返す。読まないクライアントが 1 つあっても、ほかの exec や制御は止まらない。受け手がいなくなると close を送り、ゲストの write は EPIPE になる。stdout と stderr は 1 つのキューを通すので順序が保たれる。
@@ -89,6 +89,9 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
   - attach は Docker と同じく、1 MB 遅れると追いつくまで待つ (端末の一時停止でコンテナも止まる)。
   - `logs -f` は、まだ読まれていない出力を上書きするときだけ待つ。3 秒読み進まないクライアントは待たず、飛ばした旨を stderr に出す。Docker はログをディスクに書くので待たせない点が違う。
   - メインプロセスが終わるか kill すると待つのをやめる。止まったクライアントがいても `docker stop` と終了は妨げられない。
+  - モニターのログ表示 (`logBuffer.watch`) はコンテナを決して待たせず、追いつけない分を飛ばす。
+- **モニター**: `internal/monitor` が画面とデータを別のポートで出す。読み取り専用で、起動ごとのトークンを `Authorization` ヘッダで求める。設計は [docs/monitor.md](docs/monitor.md)。
+- **ファイル I/O の計測**: `ioCount` (`internal/kernel/iocount.go`) が、read / write、ページフォルト、共有マッピングの書き戻しで読み書きしたバイト数をプロセスとコンテナごとに数え、`/proc/<pid>/io`、`docker stats` の BLOCK I/O、モニターに出す。メモリ上のファイルとページキャッシュに当たった分は含まない。共有マッピングの書き戻しはどのプロセスの分か分からないので、コンテナの合計にだけ入る。
 
 コンテナ同士のネットワークはつながっていない。公開ポートに `host.docker.internal` で接続する。サービス名の名前解決はない。
 

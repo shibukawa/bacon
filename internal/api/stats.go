@@ -46,6 +46,18 @@ func (s statsSample) cpu() map[string]any {
 	}
 }
 
+// blkio returns the BlkioStats of the Engine API. All files count as one
+// device.
+func (s statsSample) blkio() map[string]any {
+	entry := func(op string, v uint64) map[string]any {
+		return map[string]any{"major": 8, "minor": 0, "op": op, "value": v}
+	}
+	return map[string]any{
+		"io_service_bytes_recursive": []map[string]any{entry("read", s.st.ReadBytes), entry("write", s.st.WriteBytes)},
+		"io_serviced_recursive":      []map[string]any{entry("read", s.st.Reads), entry("write", s.st.Writes)},
+	}
+}
+
 // statsJSON returns the ContainerStats of the Engine API for the sample now
 // and the one before.
 func statsJSON(name, id string, prev, now statsSample) map[string]any {
@@ -56,6 +68,7 @@ func statsJSON(name, id string, prev, now statsSample) map[string]any {
 		"cpu_stats":    now.cpu(),
 		"precpu_stats": prev.cpu(),
 		"pids_stats":   map[string]any{"current": now.st.Threads},
+		"blkio_stats":  now.blkio(),
 		"networks": map[string]any{"eth0": map[string]any{
 			"rx_bytes": now.st.RxBytes, "rx_packets": now.st.RxReads, "rx_errors": 0, "rx_dropped": 0,
 			"tx_bytes": now.st.TxBytes, "tx_packets": now.st.TxSends, "tx_errors": 0, "tx_dropped": 0,
