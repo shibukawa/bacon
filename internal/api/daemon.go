@@ -48,6 +48,9 @@ type Daemon struct {
 	// default address of OpenTelemetry. nil: nothing listens there. It is set
 	// before the first container starts and must not block.
 	OnSpans func(*Ctr, otlp.Batch)
+	// OnSightings gets requests that arrived in a container with the ID of a
+	// trace, see Ctr.Watch. The same rules apply.
+	OnSightings func(*Ctr, []kernel.Sighting)
 
 	lock io.Closer // on the containers on disk; nil: containers end with the daemon
 }
@@ -291,6 +294,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.MemFS = true
 		}
 	}
+	if v, ok := cfg.Labels["tct.otel"]; ok && v != "0" && v != "false" && c.d.OnSpans != nil {
+		spec.DefaultEnv = otelEnv(c.Service())
+	}
 	if cfg.Entrypoint != nil {
 		spec.EntrypointSet = true
 		spec.Entrypoint = cfg.Entrypoint
@@ -326,6 +332,20 @@ func (c *Ctr) spec() (container.Spec, error) {
 		}
 	}
 	return spec, nil
+}
+
+// otelEnv makes the SDKs of OpenTelemetry send traces to the monitor, also if
+// they would send nothing or to another address by default.
+func otelEnv(service string) []string {
+	return []string{
+		"OTEL_SERVICE_NAME=" + service,
+		"OTEL_TRACES_EXPORTER=otlp",
+		"OTEL_METRICS_EXPORTER=none", // the monitor does not use them
+		"OTEL_LOGS_EXPORTER=none",
+		"OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:" + strconv.Itoa(otlp.HTTPPort),
+		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
+		"OTEL_BSP_SCHEDULE_DELAY=1000", // ms; 5 s by default
+	}
 }
 
 func parseBind(s string) (container.Bind, error) {
@@ -459,6 +479,9 @@ func (c *Ctr) startLocked(restore bool) error {
 	}
 	if f := c.d.OnSpans; f != nil {
 		c.shim.OnSpans(func(b otlp.Batch) { f(c, b) })
+	}
+	if f := c.d.OnSightings; f != nil {
+		c.shim.OnSightings(func(l []kernel.Sighting) { f(c, l) })
 	}
 	c.out.begin()
 	proc, err := c.shim.StartWith(spec, restore, c.ck)

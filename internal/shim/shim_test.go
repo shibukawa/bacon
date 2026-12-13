@@ -184,6 +184,7 @@ func (g *fakeGuest) signal(sig int)               { g.main.signals <- sig }
 func (g *fakeGuest) kill()                        { g.main.signals <- 9 }
 func (g *fakeGuest) processes() []kernel.ProcInfo { return []kernel.ProcInfo{{PID: 1, Cmd: "init"}} }
 func (g *fakeGuest) stats() Stats                 { return Stats{Used: 1, Limit: 2} }
+func (g *fakeGuest) watch(time.Duration)          {}
 func (g *fakeGuest) ports() map[uint16]string     { return map[uint16]string{80: "127.0.0.1:1234"} }
 func (g *fakeGuest) checkpoint(newID string) (uintptr, error) {
 	if newID == "bad" {

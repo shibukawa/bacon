@@ -3,7 +3,9 @@ package shim
 import (
 	"archive/tar"
 	"bytes"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/otlp"
 	"github.com/shibukawa/tct/internal/whptest"
 )
@@ -383,4 +386,77 @@ func TestSpans(t *testing.T) {
 	if out, _ := run(false); strings.Count(out, "connection refused") != 4 {
 		t.Errorf("without a receiver: %q", out)
 	}
+}
+
+// TestCollector passes a span on from a container that listens on the ports of
+// the receiver, and looks for requests with a trace.
+func TestCollector(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "otlp")
+	t.Setenv(roleEnv, "real")
+	s, err := Launch(store.Root, strings.Repeat("c2", 32), false, Label{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, seen := make(chan otlp.Batch, 10), make(chan []kernel.Sighting, 10)
+	s.OnSpans(func(b otlp.Batch) { got <- b })
+	s.OnSightings(func(l []kernel.Sighting) { seen <- l })
+	out := &readyWriter{ready: make(chan struct{})}
+	p, err := s.Start(container.Spec{
+		Image: im, Cmd: []string{"/otlp", "collect"}, RAM: 256 << 20, Stdout: out, Stderr: out, Publish: map[uint16]string{80: "127.0.0.1:0"},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the collector", out.ready)
+	select {
+	case b := <-got:
+		if !b.Relayed || len(b.Spans) != 1 || b.Spans[0].Name != "passedon" || b.Spans[0].From == nil || b.Spans[0].From.Host != "elsewhere" {
+			t.Errorf("%+v", b)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the span did not arrive")
+	}
+
+	ports, err := s.Ports()
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(n int) {
+		q, _ := http.NewRequest("GET", "http://"+ports[80]+"/", nil)
+		q.Header.Set("traceparent", fmt.Sprintf("00-%032x-%016x-01", n, n))
+		res, err := http.DefaultClient.Do(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(b) != "own" {
+			t.Errorf("answer %q", b)
+		}
+	}
+	get(1) // nobody looks yet
+	s.Watch()
+	// The answer to another request shows that the container is watched.
+	if _, err := s.Stats(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	start := time.Now()
+	get(2) // on the same connection
+	select {
+	case l := <-seen:
+		x := l[0]
+		if len(l) != 1 || x.Trace != fmt.Sprintf("%032x", 2) || x.Parent != fmt.Sprintf("%016x", 2) || x.From != kernel.NewNetConfig().Gateway {
+			t.Errorf("%+v", l)
+		}
+		if d := time.Unix(0, x.At).Sub(start); d < -time.Millisecond || d > time.Second {
+			t.Errorf("seen after %v", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the request was not seen")
+	}
+	s.Kill()
+	<-p.Done()
 }

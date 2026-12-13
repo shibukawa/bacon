@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"runtime"
 	"strings"
@@ -30,9 +31,13 @@ type Kernel struct {
 	TraceFaults bool
 	Events      winevent.Container // who the events of processes are about
 	GPU         bool               // provide /dev/dxg; set before SetupMounts
-	// HostPorts returns host code for a port of the loopback address on which
-	// no program of the container listens, or nil.
-	HostPorts func(port uint16) func(net.Conn)
+	// HostPorts returns host code for an address of the loopback network on
+	// which no program of the container listens, or nil.
+	HostPorts func(dst netip.AddrPort) func(net.Conn)
+	// OnSighting is called while the kernel is watched, see Watch. It must not
+	// block. Set it before the first process starts.
+	OnSighting func(Sighting)
+	watchUntil atomic.Int64 // ns after watchEpoch; 0: not watched
 
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts

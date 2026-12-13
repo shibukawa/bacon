@@ -273,6 +273,7 @@ type socket struct {
 	hostLn    net.Listener
 	hostServe func(net.Conn) // answered by the host (ServeUnix)
 	hostPeer  bool           // connected to host code by connectHostTCP: no network traffic
+	incoming  bool           // accepted from outside of the container
 	bound     *vfs.Inode
 
 	// datagram
@@ -444,6 +445,8 @@ func (s *socket) attachConn(c net.Conn) {
 
 func (s *socket) readLoop(c net.Conn) {
 	buf := make([]byte, 64<<10)
+	watch := s.incoming && s.k.OnSighting != nil
+	var sn sniffer
 	for {
 		// Back-pressure.
 		for s.rx.space() <= 0 {
@@ -465,6 +468,15 @@ func (s *socket) readLoop(c net.Conn) {
 		if n > 0 {
 			if s.family != AF_UNIX && !s.hostPeer {
 				s.k.traffic.rx(n)
+			}
+			if watch {
+				if s.k.watched() {
+					sn.feed(buf[:n], func(trace, parent string) {
+						s.k.OnSighting(Sighting{trace, parent, time.Now().UnixNano(), s.remote.ap.Addr().Unmap()})
+					})
+				} else if sn.state != snLost {
+					sn.lose()
+				}
 			}
 			s.rx.mu.Lock()
 			s.rx.data = append(s.rx.data, buf[:n]...)
@@ -861,6 +873,7 @@ func (s *socket) accepted(c net.Conn, remote netip.AddrPort) bool {
 		ns.local.ap = netip.AddrPortFrom(s.k.net().IP, s.local.ap.Port())
 	}
 	ns.remote = sockAddr{family: s.family, ap: remote}
+	ns.incoming = s.family != AF_UNIX
 	ns.attachConn(c)
 	s.mu.Lock()
 	if s.state != ssListening {
@@ -1053,10 +1066,12 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	dns := n.isDNS(dst)
 	if n.isLocal(dst.Addr()) && !dns {
 		l := n.findListener(dst)
-		if l == nil {
+		if l == nil || dst.Addr().Unmap() == RelayAddr {
 			if serve := t.P.k.hostPort(dst); serve != nil {
 				return t.connectHostTCP(s, serve, sa)
 			}
+		}
+		if l == nil {
 			return errno(ECONNREFUSED)
 		}
 		return t.connectInKernel(s, l, sa)

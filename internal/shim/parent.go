@@ -45,6 +45,8 @@ type Shim struct {
 	procs  map[uint64]*Process
 	err    error // why no more requests are possible
 	spans  func(otlp.Batch)
+
+	sightings func([]kernel.Sighting)
 }
 
 // OnSpans makes the container receive traces from its programs, from the next
@@ -170,6 +172,15 @@ func (s *Shim) handle(m message) {
 	if m.Op == opSpans {
 		if f := s.onSpans(); f != nil && m.Spans != nil {
 			f(*m.Spans)
+		}
+		return
+	}
+	if m.Op == opSeen {
+		s.mu.Lock()
+		f := s.sightings
+		s.mu.Unlock()
+		if f != nil {
+			f(m.Seen)
 		}
 		return
 	}

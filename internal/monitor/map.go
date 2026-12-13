@@ -32,7 +32,12 @@ const maxRoads = 2000 // remembered beyond the traces
 
 func placeKey(project, service string) string { return project + "/" + service }
 
-func (o origin) key() string { return placeKey(o.Project, o.Name) }
+func (o origin) key() string {
+	if o.ID == "" {
+		return externalKey + "app:" + o.Name + "@" + o.Project
+	}
+	return placeKey(o.Project, o.Name)
+}
 
 // atlas knows the places of the containers.
 type atlas struct {
@@ -74,6 +79,10 @@ const externalKey = "x:" // SHAPE:NAME@PROJECT
 // resolve is a resolver. Each project has its own outside.
 func (a *atlas) resolve(from string, p peer) string {
 	project, _, _ := strings.Cut(from, "/")
+	outside := strings.HasPrefix(from, externalKey) // a program on the host, see sender
+	if outside {
+		project = from[strings.LastIndexByte(from, '@')+1:]
+	}
 	addr := strings.TrimSuffix(strings.ToLower(strings.Trim(p.addr, "[]")), ".")
 	if h, port, ok := strings.Cut(addr, ":"); ok && !strings.Contains(port, ":") { // old conventions
 		addr = h
@@ -90,6 +99,9 @@ func (a *atlas) resolve(from string, p peer) string {
 		}
 		addr = p.system
 	case addr == "localhost" || err == nil && ip.IsLoopback():
+		if outside {
+			return a.ports[p.port]
+		}
 		return "" // the container itself
 	case addr == "host.docker.internal" || addr == "gateway.docker.internal" || addr == api.GatewayIP:
 		if k := a.ports[p.port]; k != "" {

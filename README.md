@@ -185,7 +185,10 @@ receives what they send to the default address of the SDKs, `localhost:4318` (HT
 `localhost:4317` (gRPC) inside the container, unless a program of the container listens there. The
 connection is plain text, as with a local collector: the exporters of Go use TLS unless the program
 asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set. If
-`OTEL_EXPORTER_OTLP_ENDPOINT` is set to another address, the traces go there and not to the page.
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set to another address, the traces go there and not to the page. If
+that is a collector in a container, let it also export to `http://otel.tct.internal:4318` (or `:4317`
+for gRPC). For a program whose SDK is installed but sends nothing, the label `tct.otel=1` sets the
+usual `OTEL_*` variables, except those that the image or you set.
 The spans of a request are joined by the trace ID that the programs pass on, so a service without
 OpenTelemetry is missing. Only traces are used, not metrics and logs. The latest 50,000 spans are
 kept in memory.
@@ -194,7 +197,9 @@ kept in memory.
 `depends_on` and `links`. Requests move between them as coloured cubes in slow motion, 1/100 of the
 real speed unless you change it; up to 10 at a time. Click one to see its spans below, and drag
 along their axis to move it back and forth. A service that sends no traces, such as a database, is
-found by the address in the caller's span. Buildings can be dragged; the label
+found by the address in the caller's span. A request appears at once when it goes from one container
+to another with HTTP/1 and a `traceparent` header, and waits there until its spans arrive. tct looks for
+that header only while the page is open. Buildings can be dragged; the label
 `tct.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
 
 ### Health checks

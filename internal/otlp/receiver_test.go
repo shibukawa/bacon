@@ -49,7 +49,7 @@ func testSpan() *tracepb.Span {
 }
 
 const wantSpan = `{Trace:abababababababababababababababab ID:0101010101010101 Parent:0202020202020202 Name:GET / Kind:server Service:web Scope:lib Start:1000 End:3000 Error:true Message:bad ` +
-	`Attrs:[{K:a V:x} {K:n V:200} {K:l V:["p", "q"]}] Events:[{At:2000 Name:e Attrs:[]}] Links:[{Trace:03030303030303030303030303030303 ID:0404040404040404}] Cut:false}`
+	`Attrs:[{K:a V:x} {K:n V:200} {K:l V:["p", "q"]}] Events:[{At:2000 Name:e Attrs:[]}] Links:[{Trace:03030303030303030303030303030303 ID:0404040404040404}] Cut:false From:<nil>}`
 
 // start returns a receiver, its batches and an HTTP client for it.
 func start(t *testing.T) (*Receiver, chan Batch, *http.Client) {
