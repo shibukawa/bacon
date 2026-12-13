@@ -65,6 +65,7 @@ type HostConfig struct {
 	} `json:"RestartPolicy"`
 	AutoRemove  bool     `json:"AutoRemove"`
 	ExtraHosts  []string `json:"ExtraHosts"`
+	Links       []string `json:"Links,omitempty"`
 	Devices     []Device `json:"Devices"`
 	Memory      int64    `json:"Memory"`
 	Init        *bool    `json:"Init,omitempty"`

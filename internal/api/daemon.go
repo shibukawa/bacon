@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net/netip"
 	"os"
 	"path"
 	"sort"
@@ -40,13 +41,15 @@ type Daemon struct {
 	execs      map[string]*Exec
 	ports      map[string]string // published host address -> container ID
 	networks   map[string]*network
+	ips        map[netip.Addr]*Ctr // addresses in use
+	lastIP     netip.Addr
 	events     *broadcaster
 
 	lock io.Closer // on the containers on disk; nil: containers end with the daemon
 }
 
 func NewDaemon(store *image.Store) (*Daemon, error) {
-	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, networks: builtinNetworks(), events: newBroadcaster()}
+	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, networks: builtinNetworks(), ips: map[netip.Addr]*Ctr{}, events: newBroadcaster()}
 	if err := d.openState(); err != nil {
 		return nil, err
 	}
@@ -73,6 +76,8 @@ type Ctr struct {
 	mounts  []mount
 	nets    []endpoint  // guarded by d.mu
 	up      atomic.Bool // has active endpoints; set under d.mu
+	ip      netip.Addr  // from the first start until removal; guarded by d.mu
+	run     *netRun     // while peers can connect; guarded by d.mu
 
 	mu         sync.Mutex
 	shim       *shim.Shim    // from the first start by this daemon until removal
@@ -229,6 +234,10 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 		return nil, err
 	}
 	d.mu.Lock()
+	if err := d.checkLinksLocked(host); err != nil {
+		d.mu.Unlock()
+		return nil, err
+	}
 	if name != "" {
 		if d.byNameLocked(name) != nil {
 			d.mu.Unlock()
@@ -239,6 +248,11 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	}
 	c := d.newCtr(name, cfg, host, im)
 	c.mounts, c.nets = mounts, d.endpointsLocked(host, netCfg)
+	if cfg.Hostname != "" { // a name of the container like the aliases
+		for i := range c.nets {
+			c.nets[i].Aliases = append(c.nets[i].Aliases, cfg.Hostname)
+		}
+	}
 	d.containers[c.ID] = c
 	d.mu.Unlock()
 	c.mu.Lock()
@@ -434,6 +448,8 @@ func (c *Ctr) startLocked(restore bool) error {
 			c.up.Store(false)
 		}
 	}()
+	token := newID() // as long as a token has to be
+	spec.Network = c.networkSpec(token)
 	fresh := c.shim == nil || c.shim.Dead()
 	if fresh {
 		c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
@@ -468,8 +484,10 @@ func (c *Ctr) startLocked(restore bool) error {
 	exitCh := c.nextExitLocked()
 	c.startHealthLocked()
 	c.updateLocked()
+	c.joinPeers(proc.PeerAddr, token)
 	go func() {
 		<-proc.Ended()
+		c.leavePeers()
 		c.out.release() // a stalled client must not keep the container running
 		<-proc.Done()
 		code, err := proc.Result()
@@ -637,6 +655,7 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 	}
 	d.mu.Lock()
 	delete(d.containers, c.ID)
+	d.releaseIPLocked(c)
 	for id, e := range d.execs {
 		if e.Ctr == c {
 			delete(d.execs, id)

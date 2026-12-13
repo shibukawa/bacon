@@ -46,7 +46,11 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 		d.mu.Unlock()
 		return nil, taken()
 	}
+	// The names of src go on to mean only src; the copy is found by its own.
 	nets := slices.Clone(src.nets)
+	for i := range nets {
+		nets[i].Aliases = nil
+	}
 	d.mu.Unlock()
 	c := d.newCtr(name, cfg, host, src.Image)
 	c.mounts, c.nets = src.mounts, nets
@@ -70,6 +74,7 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 			err = taken()
 		} else {
 			d.containers[c.ID] = c
+			d.updatePeersLocked()
 		}
 		d.mu.Unlock()
 	} else {
@@ -82,6 +87,9 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 		if started {
 			d.Remove(c, true)
 		} else {
+			d.mu.Lock()
+			d.releaseIPLocked(c)
+			d.mu.Unlock()
 			os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
 		}
 		return nil, err

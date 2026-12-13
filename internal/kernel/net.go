@@ -87,6 +87,14 @@ type NetConfig struct {
 	udp       map[uint16]*socket   // bound UDP sockets
 	unixAbs   map[string]*socket   // abstract unix namespace
 	nextPort  uint16
+
+	// See JoinNetwork.
+	joined bool
+	peerLn net.Listener
+	peers  map[netip.Addr]Peer      // without the container itself
+	names  map[string][]netip.Addr  // for the DNS server
+	links  map[*peerLink]struct{}   // open for datagrams
+	routes map[netip.Addr]*peerLink // those to send to a peer
 }
 
 func NewNetConfig() *NetConfig {
@@ -833,28 +841,38 @@ func (s *socket) acceptLoop(ln net.Listener) {
 		if err != nil {
 			return
 		}
-		ns := &socket{k: s.k, family: s.family, typ: s.typ, proto: s.proto, opts: map[[2]int][]byte{}}
-		ns.rx = &streamBuf{q: &ns.q}
-		ns.cred = s.cred
-		ns.local = s.local
-		if s.local.ap.Addr().IsUnspecified() {
-			ns.local.ap = netip.AddrPortFrom(s.k.net().IP, s.local.ap.Port())
-		}
+		var port uint16
 		if ra, ok := c.RemoteAddr().(*net.TCPAddr); ok {
-			ap := ra.AddrPort()
-			ns.remote = sockAddr{family: s.family, ap: netip.AddrPortFrom(s.k.net().Gateway, ap.Port())}
+			port = ra.AddrPort().Port()
 		}
-		ns.attachConn(c)
-		s.mu.Lock()
-		if s.state != ssListening {
-			s.mu.Unlock()
-			c.Close()
+		if !s.accepted(c, netip.AddrPortFrom(s.k.net().Gateway, port)) {
 			return
 		}
-		s.backlog = append(s.backlog, ns)
-		s.mu.Unlock()
-		s.q.Notify()
 	}
+}
+
+// accepted adds a connection from outside to the backlog of a listening
+// socket. It closes c and returns false if s does not listen any more.
+func (s *socket) accepted(c net.Conn, remote netip.AddrPort) bool {
+	ns := &socket{k: s.k, family: s.family, typ: s.typ, proto: s.proto, opts: map[[2]int][]byte{}}
+	ns.rx = &streamBuf{q: &ns.q}
+	ns.cred = s.cred
+	ns.local = s.local
+	if s.local.ap.Addr().IsUnspecified() {
+		ns.local.ap = netip.AddrPortFrom(s.k.net().IP, s.local.ap.Port())
+	}
+	ns.remote = sockAddr{family: s.family, ap: remote}
+	ns.attachConn(c)
+	s.mu.Lock()
+	if s.state != ssListening {
+		s.mu.Unlock()
+		c.Close()
+		return false
+	}
+	s.backlog = append(s.backlog, ns)
+	s.mu.Unlock()
+	s.q.Notify()
+	return true
 }
 
 func (t *Thread) sysAccept(fd int, addr, lenp uint64, flags int) uint64 {
@@ -1033,7 +1051,8 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	}
 	s.mu.Unlock()
 	dst := sa.ap
-	if n.isLocal(dst.Addr()) {
+	dns := n.isDNS(dst)
+	if n.isLocal(dst.Addr()) && !dns {
 		l := n.findListener(dst)
 		if l == nil {
 			return errno(ECONNREFUSED)
@@ -1050,8 +1069,14 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 		return errno(EACCES)
 	}
 	hostDst := dst
-	if dst.Addr().Unmap() == n.Gateway {
+	if dns { // large answers; the names of containers never need it
+		hostDst = netip.AddrPortFrom(DNSServers[0], dnsPort)
+	} else if dst.Addr().Unmap() == n.Gateway {
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), dst.Port())
+	}
+	peer, isPeer, inNet := n.peer(dst.Addr())
+	if inNet && !isPeer {
+		return errno(EHOSTUNREACH)
 	}
 	s.mu.Lock()
 	s.state = ssConnecting
@@ -1067,11 +1092,18 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			s.local.ap = netip.AddrPortFrom(netip.AddrFrom16(n.IP.As16()), port)
 		}
 	}
+	src := s.local.ap
 	s.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
-		d := net.Dialer{Timeout: 75 * time.Second}
-		c, err := d.Dial("tcp", hostDst.String())
+		var c net.Conn
+		var err error
+		if isPeer {
+			c, err = dialPeer(peer, peerTCP, netip.AddrPortFrom(n.IP, src.Port()), dst.Port())
+		} else {
+			d := net.Dialer{Timeout: 75 * time.Second}
+			c, err = d.Dial("tcp", hostDst.String())
+		}
 		s.mu.Lock()
 		if s.state == ssClosed {
 			s.mu.Unlock()
@@ -1314,6 +1346,11 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 		return len(data), nil
 	}
 	n := t.P.k.net()
+	if n.isDNS(dst.ap) {
+		t.ensureUDP(s) // gives it a port
+		n.queryDNS(s, append([]byte(nil), data...))
+		return len(data), nil
+	}
 	if n.isLocal(dst.ap.Addr()) {
 		n.mu.Lock()
 		target := n.udp[dst.ap.Port()]
@@ -1335,6 +1372,12 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 	t.ensureUDP(s)
 	if s.udp == nil {
 		return 0, ENETUNREACH
+	}
+	if _, _, inNet := n.peer(dst.ap.Addr()); inNet {
+		if err := t.P.k.sendPeer(s.local.ap.Port(), dst.ap, data); err != nil {
+			return 0, err
+		}
+		return len(data), nil
 	}
 	hostDst := dst.ap
 	if hostDst.Addr().Unmap() == n.Gateway {

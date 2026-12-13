@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,7 +20,7 @@ func testServer(t *testing.T, root string) *Server {
 	t.Helper()
 	return NewServer(&Daemon{
 		Store: &image.Store{Root: root}, containers: map[string]*Ctr{}, execs: map[string]*Exec{},
-		ports: map[string]string{}, networks: builtinNetworks(), events: newBroadcaster(),
+		ports: map[string]string{}, networks: builtinNetworks(), ips: map[netip.Addr]*Ctr{}, events: newBroadcaster(),
 	})
 }
 

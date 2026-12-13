@@ -11,9 +11,10 @@ import (
 	"time"
 )
 
-// network is a network as recorded by the daemon. It only carries the
-// metadata that clients expect: every container has its own network stack,
-// whatever it is connected to.
+// network is a network as recorded by the daemon. Every container has its own
+// network stack and one address, whatever it is connected to; the networks
+// decide which containers reach each other, and by which names (see peers.go).
+// Settings such as subnets and fixed addresses are only recorded.
 type network struct {
 	ID      string
 	Created time.Time
@@ -41,6 +42,8 @@ type networkIPAM struct {
 // EndpointConfig is how a container is connected to a network.
 type EndpointConfig struct {
 	Aliases []string `json:"Aliases"`
+	// Links are names for other containers in this one: CONTAINER:ALIAS.
+	Links []string `json:"Links,omitempty"`
 }
 
 // endpoint is a container's connection to a network.
@@ -166,6 +169,7 @@ func (d *Daemon) endpointsLocked(host HostConfig, cfg NetworkingConfig) []endpoi
 		for i, o := range eps {
 			if o.ref == ref || o.networkID != "" && o.networkID == ep.networkID {
 				eps[i].Aliases = append(o.Aliases, ec.Aliases...)
+				eps[i].Links = append(o.Links, ec.Links...)
 				return
 			}
 		}
@@ -174,7 +178,7 @@ func (d *Daemon) endpointsLocked(host HostConfig, cfg NetworkingConfig) []endpoi
 	if strings.HasPrefix(host.NetworkMode, "container:") {
 		return nil
 	}
-	add(host.NetworkMode, EndpointConfig{})
+	add(host.NetworkMode, EndpointConfig{Links: host.Links})
 	refs := make([]string, 0, len(cfg.EndpointsConfig))
 	for ref := range cfg.EndpointsConfig {
 		refs = append(refs, ref)
@@ -205,6 +209,9 @@ func (d *Daemon) attachNetworks(c *Ctr) error {
 		}
 		c.nets[i].networkID = n.ID
 	}
+	if err := d.assignIPLocked(c); err != nil {
+		return err
+	}
 	c.up.Store(true)
 	return nil
 }
@@ -222,6 +229,7 @@ func (d *Daemon) connect(ref string, c *Ctr, ec EndpointConfig) error {
 		}
 	}
 	c.nets = append(c.nets, endpoint{ref: n.Name, networkID: n.ID, EndpointConfig: ec})
+	d.updatePeersLocked()
 	return nil
 }
 
@@ -235,6 +243,7 @@ func (d *Daemon) disconnect(ref string, c *Ctr) error {
 	for i, ep := range c.nets {
 		if ep.networkID == n.ID {
 			c.nets = append(c.nets[:i:i], c.nets[i+1:]...)
+			d.updatePeersLocked()
 			return nil
 		}
 	}
@@ -256,7 +265,7 @@ func (c *Ctr) networksInfo() map[string]any {
 	out := map[string]any{}
 	for _, ep := range c.nets {
 		name := ep.ref
-		ip, gw := "10.89.0.2", "10.89.255.254"
+		ip, gw := c.ipLocked(), gatewayIP
 		if n, ok := c.d.networks[ep.networkID]; ok {
 			name = n.Name
 			if n.Driver == "host" || n.Driver == "null" {
@@ -274,7 +283,7 @@ func (c *Ctr) networksInfo() map[string]any {
 func (n *network) info(containers []*Ctr) map[string]any {
 	ipam := networkIPAM{Driver: "default", Config: []map[string]any{}}
 	if n.Driver != "host" && n.Driver != "null" {
-		ipam.Config = []map[string]any{{"Subnet": "10.89.0.0/16", "Gateway": "10.89.255.254"}}
+		ipam.Config = []map[string]any{{"Subnet": containerNet.String(), "Gateway": gatewayIP}}
 	}
 	if n.IPAM != nil {
 		if n.IPAM.Driver != "" {
@@ -287,7 +296,7 @@ func (n *network) info(containers []*Ctr) map[string]any {
 	}
 	cs := map[string]any{}
 	for _, c := range containers {
-		cs[c.ID] = map[string]string{"Name": c.Name, "EndpointID": "", "MacAddress": "", "IPv4Address": "10.89.0.2/16", "IPv6Address": ""}
+		cs[c.ID] = map[string]string{"Name": c.Name, "EndpointID": "", "MacAddress": "", "IPv4Address": c.ipLocked() + "/16", "IPv6Address": ""}
 	}
 	return map[string]any{
 		"Name": n.Name, "Id": n.ID, "Created": n.Created.Format(time.RFC3339Nano), "Scope": "local", "Driver": n.Driver,
