@@ -1,7 +1,9 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"syscall"
 	"unsafe"
 )
@@ -68,4 +70,12 @@ func HostRegion(h uintptr) uint64 {
 		return 0
 	}
 	return mbi[3]
+}
+
+// hostMapFile would map f at off over guest RAM copy-on-write. Not done on
+// Windows yet: it needs the reservation to be made of placeholders
+// (VirtualAlloc2 with MEM_RESERVE_PLACEHOLDER) that MapViewOfFile3 can
+// replace with PAGE_WRITECOPY views. Load reads instead.
+func hostMapFile(addr unsafe.Pointer, size uint64, f *os.File, off int64) error {
+	return errors.ErrUnsupported
 }

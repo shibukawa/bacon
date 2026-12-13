@@ -2,7 +2,9 @@ package vm
 
 import (
 	"math/bits"
+	"os"
 	"slices"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -195,6 +197,30 @@ func (m *PhysMem) commit(i int) error {
 	m.chunks.empty.set(i)
 	return nil
 }
+
+// commitFile gives chunk i, a hole, the pages of f at off, copy-on-write
+// (see Load). It fails, and leaves the hole, where the system cannot map
+// files there.
+func (m *PhysMem) commitFile(i int, f *os.File, off int64) error {
+	start, size := uint64(i)*commitChunk, uint64(m.pagesIn(i))*arm64.PageSize
+	addr := unsafe.Add(m.host, start)
+	if err := hostMapFile(addr, size, f, off); err != nil {
+		return err
+	}
+	if m.mapFn != nil {
+		if err := m.mapFn(start, size); err != nil {
+			hostDecommit(addr, size)
+			return err
+		}
+	}
+	m.chunks.holes.clear(i)
+	m.chunks.empty.set(i)
+	filesMapped.Add(1)
+	return nil
+}
+
+// filesMapped counts the chunks commitFile mapped (for tests).
+var filesMapped atomic.Int64
 
 // release takes the memory of chunk i, which is empty, and makes it a hole.
 func (m *PhysMem) release(i int) error {

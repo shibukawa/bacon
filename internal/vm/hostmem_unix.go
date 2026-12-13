@@ -3,7 +3,9 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -74,4 +76,22 @@ func HostRegion(h uintptr) uint64 {
 		return size.(uint64)
 	}
 	return 0
+}
+
+// hostMapFile maps size bytes of f at off over committed or reserved memory
+// at addr, copy-on-write (MAP_PRIVATE): what is written there stays in this
+// process.
+func hostMapFile(addr unsafe.Pointer, size uint64, f *os.File, off int64) error {
+	if ps := int64(os.Getpagesize()); off%ps != 0 || int64(size)%ps != 0 {
+		return errors.ErrUnsupported
+	}
+	r, _, e := syscall.Syscall6(syscall.SYS_MMAP, uintptr(addr), uintptr(size), syscall.PROT_READ|syscall.PROT_WRITE,
+		syscall.MAP_PRIVATE|syscall.MAP_FIXED, f.Fd(), uintptr(off))
+	if e != 0 {
+		return fmt.Errorf("mmap(file %d at %d): %w", size, off, e)
+	}
+	if r != uintptr(addr) {
+		return fmt.Errorf("mmap moved %#x to %#x", addr, r)
+	}
+	return nil
 }

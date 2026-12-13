@@ -41,7 +41,7 @@ import (
 const ckMagic = "TCTCKPT1"
 
 // ckVersion changes whenever the records change incompatibly.
-const ckVersion = 3
+const ckVersion = 4
 
 // Output streams of checkpointed host output (ckOps.Output).
 const (
@@ -454,25 +454,29 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 		return err
 	}
 	defer k.thaw()
+	// The header is as long as saved memory must be aligned, so that a
+	// copy can map it (vm.PhysMem.Load).
 	bw := bufio.NewWriterSize(w, 1<<20)
 	cw := &countWriter{w: bw}
-	if _, err := io.WriteString(cw, ckMagic); err != nil {
+	hdr := make([]byte, ckHeader)
+	copy(hdr, ckMagic)
+	if _, err := cw.Write(hdr); err != nil {
 		return err
 	}
 	mem, err := k.M.Mem.Save(cw)
 	if err != nil {
 		return err
 	}
-	ramLen := cw.n - int64(len(ckMagic))
+	ramLen := cw.n - ckHeader
 	s := newSaver(k, o, cw)
 	if err := s.run(mem); err != nil {
 		return err
 	}
-	blobLen := cw.n - ramLen - int64(len(ckMagic))
+	blobLen := cw.n - ramLen - ckHeader
 	if err := gob.NewEncoder(cw).Encode(s.img); err != nil {
 		return err
 	}
-	gobLen := cw.n - blobLen - ramLen - int64(len(ckMagic))
+	gobLen := cw.n - blobLen - ramLen - ckHeader
 	var tr [32]byte
 	binary.LittleEndian.PutUint64(tr[0:], uint64(ramLen))
 	binary.LittleEndian.PutUint64(tr[8:], uint64(blobLen))
@@ -483,6 +487,10 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 	}
 	return bw.Flush()
 }
+
+// ckHeader is the length of the header: the magic and padding up to where
+// the saved memory starts.
+const ckHeader = vm.SaveAlign
 
 type countWriter struct {
 	w io.Writer
