@@ -323,19 +323,23 @@ func CheckpointPath(store *image.Store, id string) string {
 // newID, to CheckpointPath(store, newID) (see Restore). c is paused while it
 // is written, then continues. Its writable layer on disk is copied into the
 // copy's directory meanwhile; an in-memory one goes into the checkpoint.
-func (c *Container) Checkpoint(store *image.Store, newID string) (err error) {
+//
+// On Windows it returns a handle of the checkpoint file that stays open, for
+// Restore in the copy's process (see ckfile_windows.go); else 0. A handle
+// that is not handed on must be closed with CloseCheckpoint.
+func (c *Container) Checkpoint(store *image.Store, newID string) (keep uintptr, err error) {
 	if c.K == nil || !c.K.Running() {
-		return fmt.Errorf("container %s is not running", c.ID[:12])
+		return 0, fmt.Errorf("container %s is not running", c.ID[:12])
 	}
 	dir := filepath.Join(store.Root, "containers", newID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return 0, err
 	}
 	upper := map[string]string{}
 	if !c.Spec.MemFS {
 		u := filepath.Join(dir, "upper")
 		if err := os.MkdirAll(u, 0o755); err != nil {
-			return err
+			return 0, err
 		}
 		upper[filepath.Join(c.Dir, "upper")] = u
 	}
@@ -343,19 +347,24 @@ func (c *Container) Checkpoint(store *image.Store, newID string) (err error) {
 	for _, f := range c.layers {
 		layers[f] = f.Name()
 	}
-	f, err := os.Create(CheckpointPath(store, newID))
+	f, err := createCheckpoint(CheckpointPath(store, newID))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() {
+		if err == nil {
+			keep = keepCheckpoint(f)
+		}
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
 		if err != nil {
+			CloseCheckpoint(keep)
+			keep = 0
 			os.Remove(f.Name())
 		}
 	}()
-	return c.K.Checkpoint(f, kernel.CheckpointOptions{
+	return 0, c.K.Checkpoint(f, kernel.CheckpointOptions{
 		Upper: upper, Layers: layers, TTY: c.TTY,
 		Output: func(w io.Writer) int {
 			switch {
@@ -373,17 +382,17 @@ func (c *Container) Checkpoint(store *image.Store, newID string) (err error) {
 // and runs it: it continues from the state of the checkpointed container.
 // spec gives what the copy does differently (published ports, output
 // streams); its image must be the checkpointed container's. The checkpoint
-// file is removed.
-func Restore(store *image.Store, id string, spec Spec) (_ *Container, err error) {
+// file is removed. ck is the open checkpoint file if the process has it
+// (Checkpoint), else nil; Restore closes it.
+func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Container, err error) {
 	path := CheckpointPath(store, id)
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+	f := ck
+	if f == nil {
+		if f, err = os.Open(path); err != nil {
+			return nil, err
+		}
 	}
-	defer func() {
-		f.Close()
-		os.Remove(path)
-	}()
+	defer removeCheckpoint(f, path)
 	fi, err := f.Stat()
 	if err != nil {
 		return nil, err

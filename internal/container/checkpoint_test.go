@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -93,7 +94,8 @@ func checkpointRestore(t *testing.T, memfs bool) {
 	}
 	time.Sleep(time.Second)
 	nid := testID()
-	if err := c.Checkpoint(store, nid); err != nil {
+	ck, err := c.Checkpoint(store, nid)
+	if err != nil {
 		c.Close()
 		t.Fatal(err)
 	}
@@ -103,12 +105,15 @@ func checkpointRestore(t *testing.T, memfs bool) {
 	t.Logf("checkpoint at n=%d (%d KiB), source output %d bytes", before, fi.Size()>>10, len(out1.String()))
 
 	spec.Stdout, spec.Stderr = &out2, &out2
-	r, err := Restore(store, nid, spec)
+	r, err := Restore(store, nid, spec, ckFile(store, nid, ck))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Remove()
 	defer r.Close()
+	if _, err := os.Stat(CheckpointPath(store, nid)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("checkpoint file left after restore: %v", err)
+	}
 	time.Sleep(time.Second)
 	after := counter(t, r)
 	if after <= before-1 {
@@ -176,7 +181,8 @@ func TestCheckpointRedis(t *testing.T) {
 	}
 	nid := testID()
 	start := time.Now()
-	if err := c.Checkpoint(store, nid); err != nil {
+	ck, err := c.Checkpoint(store, nid)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("checkpoint took %v", time.Since(start))
@@ -188,7 +194,7 @@ func TestCheckpointRedis(t *testing.T) {
 
 	spec.Stdout, spec.Stderr = &out, &out
 	start = time.Now()
-	r, err := Restore(store, nid, spec)
+	r, err := Restore(store, nid, spec, ckFile(store, nid, ck))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,14 +301,15 @@ func TestCheckpointTerminalsAndWatches(t *testing.T) {
 	waitFor(t, c, "first", "cat", "/tmp/events")
 	creds := run(t, c, status...)
 	nid := testID()
-	if err := c.Checkpoint(store, nid); err != nil {
+	ck, err := c.Checkpoint(store, nid)
+	if err != nil {
 		c.Close()
 		t.Fatal(err)
 	}
 	c.Close()
 	write(filepath.Join(dir, "meanwhile"), "x") // while nobody is watching
 
-	r, err := Restore(store, nid, spec)
+	r, err := Restore(store, nid, spec, ckFile(store, nid, ck))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,4 +331,12 @@ func TestCheckpointTerminalsAndWatches(t *testing.T) {
 	if got := run(t, r, "python3", "-c", "import os; print(os.ttyname(os.openpty()[1]))"); !strings.Contains(got, "/dev/pts/1") {
 		t.Errorf("new terminal is %q, want /dev/pts/1", got)
 	}
+}
+
+// ckFile is the checkpoint file Checkpoint kept open, as the shim hands it on.
+func ckFile(store *image.Store, id string, h uintptr) *os.File {
+	if h == 0 {
+		return nil
+	}
+	return os.NewFile(h, CheckpointPath(store, id))
 }

@@ -24,7 +24,9 @@ type guest interface {
 	kill()
 	processes() []kernel.ProcInfo
 	stats() Stats
-	checkpoint(newID string) error
+	// checkpoint returns a handle of the checkpoint file for the server
+	// to take over, or 0 (see container.Checkpoint).
+	checkpoint(newID string) (uintptr, error)
 	ports() map[uint16]string
 	peerAddr() string
 	setPeers([]kernel.Peer)
@@ -168,9 +170,9 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 // with one that waits for a slow reader of its output.
 func (s *server) checkpoint(m message) {
 	s.freeOutput(true)
-	err := s.g.checkpoint(m.NewID)
+	h, err := s.g.checkpoint(m.NewID)
 	s.freeOutput(false)
-	r := message{Op: opReply, ID: m.ID}
+	r := message{Op: opReply, ID: m.ID, Handle: uint64(h)}
 	if err != nil {
 		r.Error = err.Error()
 	}
@@ -315,7 +317,11 @@ func (g *realGuest) open(r *startRequest) error {
 	var c *container.Container
 	switch {
 	case r.Restore:
-		c, err = container.Restore(store, r.ID, r.Spec)
+		var ck *os.File
+		if r.Checkpoint != 0 {
+			ck = os.NewFile(uintptr(r.Checkpoint), container.CheckpointPath(store, r.ID))
+		}
+		c, err = container.Restore(store, r.ID, r.Spec, ck)
 	case g.keep:
 		c, err = container.Open(store, r.ID, r.Spec)
 	default:
@@ -384,11 +390,11 @@ func (g *realGuest) stats() (s Stats) {
 	return s
 }
 
-func (g *realGuest) checkpoint(newID string) error {
+func (g *realGuest) checkpoint(newID string) (uintptr, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	if g.running() == nil {
-		return errors.New("container is not running")
+		return 0, errors.New("container is not running")
 	}
 	return g.c.Checkpoint(g.store, newID)
 }
