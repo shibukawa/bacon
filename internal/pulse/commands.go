@@ -838,17 +838,17 @@ func (s *Server) putSink(w *writer) {
 		state = stateRunning
 	}
 	if s.Record {
-		putDevice(w, sinkIndex, sinkName, "Windows output", s.sink.Load(), monitorIndex, monitorName, deviceFlags, state)
+		putDevice(w, sinkIndex, sinkName, audio.SystemName+" output", s.sink.Load(), monitorIndex, monitorName, deviceFlags, state)
 	} else {
-		putDevice(w, sinkIndex, sinkName, "Windows output", s.sink.Load(), invalidIndex, "", deviceFlags, state)
+		putDevice(w, sinkIndex, sinkName, audio.SystemName+" output", s.sink.Load(), invalidIndex, "", deviceFlags, state)
 	}
 }
 
 func (s *Server) putSource(w *writer, index uint32) {
 	if index == monitorIndex {
-		putDevice(w, monitorIndex, monitorName, "Monitor of Windows output", s.monitor.Load(), sinkIndex, sinkName, deviceFlags, stateIdle)
+		putDevice(w, monitorIndex, monitorName, "Monitor of "+audio.SystemName+" output", s.monitor.Load(), sinkIndex, sinkName, deviceFlags, stateIdle)
 	} else {
-		putDevice(w, sourceIndex, sourceName, "Windows input", s.source.Load(), invalidIndex, "", deviceFlags, stateIdle)
+		putDevice(w, sourceIndex, sourceName, audio.SystemName+" input", s.source.Load(), invalidIndex, "", deviceFlags, stateIdle)
 	}
 }
 

@@ -134,8 +134,8 @@ func (c *sndCard) pcmInfo(b []byte, capture bool, sub int) {
 	if capture {
 		le.PutUint32(b[8:], 1)
 	}
-	copy(b[16:79], "Windows audio")
-	copy(b[80:159], "Windows default device")
+	copy(b[16:79], audio.ShortName)
+	copy(b[80:159], audio.SystemName+" default device")
 	copy(b[160:191], "subdevice #"+itoa(sub))
 	avail := sndSubstreams
 	c.mu.Lock()
@@ -184,9 +184,9 @@ func (c *sndCtl) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 		b := make([]byte, 376)
 		copy(b[8:23], "tct")
 		copy(b[24:39], "tct")
-		copy(b[40:71], "Windows audio")
-		copy(b[72:151], "Windows audio (WASAPI)")
-		copy(b[168:247], "Windows audio")
+		copy(b[40:71], audio.ShortName)
+		copy(b[72:151], audio.LongName)
+		copy(b[168:247], audio.ShortName)
 		return 0, m.CopyOut(arg, b)
 	case 'U'<<8 | 0x10: // ELEM_LIST: used and count are 0
 		return 0, m.CopyOut(arg+8, make([]byte, 8))
