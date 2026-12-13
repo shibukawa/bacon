@@ -10,6 +10,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/whptest"
 )
 
 const (
@@ -20,6 +21,7 @@ const (
 
 func setup(t *testing.T) (*vm.Machine, *mm.AddressSpace) {
 	t.Helper()
+	whptest.Need(t)
 	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 4})
 	if err != nil {
 		t.Fatal(err)

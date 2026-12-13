@@ -18,6 +18,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/whptest"
 )
 
 // realImage returns an image with the program testdata/prog and other files.
@@ -69,6 +70,7 @@ func realImage(t *testing.T, prog string, files ...tar.Header) (*image.Store, *i
 // TestRealContainers runs two containers on the hypervisor at the same time,
 // which is impossible in one process.
 func TestRealContainers(t *testing.T) {
+	whptest.Need(t)
 	store, im := realImage(t, "cat")
 	t.Setenv(roleEnv, "real")
 	type ctr struct {
@@ -91,9 +93,6 @@ func TestRealContainers(t *testing.T) {
 		c.stdin = w
 		c.p, err = c.s.Start(container.Spec{Image: im, Cmd: []string{"/cat", id[:1]}, RAM: 256 << 20, Stdin: r, Stdout: &c.out, Stderr: &c.out}, false)
 		if err != nil {
-			if i == 0 && strings.Contains(err.Error(), "WHv") {
-				t.Skip("no hypervisor: ", err)
-			}
 			t.Fatal(err)
 		}
 	}
@@ -122,6 +121,7 @@ func TestRealContainers(t *testing.T) {
 // files must survive, unless they are in memory (Spec.MemFS). In a third case
 // each run is in a new process, as after a restart of the server.
 func TestRestartKeepsFiles(t *testing.T) {
+	whptest.Need(t)
 	var files []tar.Header
 	for _, name := range []string{"img/", "img/deldir/", "img/deldir/x", "img/delete", "img/dir/", "img/dir/x", "img/edit", "img/link", "img/meta", "img/rename"} {
 		h := tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, ModTime: time.Unix(1e9, 0)}
@@ -180,9 +180,6 @@ func TestRestartKeepsFiles(t *testing.T) {
 				}
 				p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/keepfs"}, argv...), RAM: 256 << 20, MemFS: mem, Stdout: stdout, Stderr: stdout}, false)
 				if err != nil {
-					if strings.Contains(err.Error(), "WHv") {
-						t.Skip("no hypervisor: ", err)
-					}
 					t.Fatal(err)
 				}
 				return p

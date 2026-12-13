@@ -10,9 +10,11 @@ import (
 	"github.com/shibukawa/tct/internal/arm64"
 	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/whptest"
 )
 
 func TestSecondVP(t *testing.T) {
+	whptest.Need(t)
 	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 4})
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,69 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The x64 runners have the Windows Hypervisor Platform (GitHub does
+          # not promise it), so the tests run containers.
+          - os: windows-2025
+            containers: true
+          # The ARM64 runners do not: those tests are skipped.
+          - os: windows-11-arm
+            containers: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TCT_HOME: ${{ github.workspace }}\.tct-home
+      TCT_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - run: go build -o tct.exe ./cmd/tct
+      - run: go vet ./...
+
+      - name: Run a container
+        if: matrix.containers
+        run: |
+          foreach ($i in 'alpine', 'redis:alpine', 'python:3-alpine') {
+            .\tct.exe pull $i
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          .\tct.exe run --rm alpine uname -a
+          exit $LASTEXITCODE
+
+      - name: Test
+        run: |
+          go test -v ./... 2>&1 | Tee-Object test.log |
+            Select-String -Raw '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-log-${{ matrix.os }}
+          path: test.log
+          retention-days: 7
+          if-no-files-found: ignore

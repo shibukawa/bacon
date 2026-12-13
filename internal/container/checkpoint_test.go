@@ -17,6 +17,7 @@ import (
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/tct/internal/whptest"
 )
 
 type syncBuf struct {
@@ -68,13 +69,14 @@ func TestCheckpointRestore(t *testing.T) {
 }
 
 func checkpointRestore(t *testing.T, memfs bool) {
+	whptest.Need(t)
 	store, err := image.Open(image.DefaultRoot())
 	if err != nil {
-		t.Skip(err)
+		whptest.Skip(t, err)
 	}
 	im, err := store.Lookup("alpine")
 	if err != nil {
-		t.Skip("needs the alpine image:", err)
+		whptest.Skip(t, "needs the alpine image:", err)
 	}
 	var out1, out2 syncBuf
 	spec := Spec{
@@ -89,7 +91,7 @@ func checkpointRestore(t *testing.T, memfs bool) {
 	defer c.Remove()
 	if err := c.Start(); err != nil {
 		c.Close()
-		t.Skip("cannot start a container here:", err)
+		t.Fatal(err)
 	}
 	time.Sleep(time.Second)
 	nid := testID()
@@ -143,13 +145,14 @@ func run(t *testing.T, c *Container, argv ...string) string {
 
 // TestCheckpointRedis checkpoints a redis server with data.
 func TestCheckpointRedis(t *testing.T) {
+	whptest.Need(t)
 	store, err := image.Open(image.DefaultRoot())
 	if err != nil {
-		t.Skip(err)
+		whptest.Skip(t, err)
 	}
 	im, err := store.Lookup("redis:alpine")
 	if err != nil {
-		t.Skip("needs the redis:alpine image:", err)
+		whptest.Skip(t, "needs the redis:alpine image:", err)
 	}
 	var out syncBuf
 	spec := Spec{Image: im, RAM: 512 << 20, MemFS: true, Stdout: &out, Stderr: &out, Publish: map[uint16]string{6379: "127.0.0.1:0"}}
@@ -160,7 +163,7 @@ func TestCheckpointRedis(t *testing.T) {
 	defer c.Remove()
 	if err := c.Start(); err != nil {
 		c.Close()
-		t.Skip("cannot start a container here:", err)
+		t.Fatal(err)
 	}
 	defer c.Close()
 	// Loading the modules of the image can take more than a second.
@@ -247,13 +250,14 @@ while True:
 // TestCheckpointTerminalsAndWatches checks that pseudo-terminals, inotify
 // watches (also of changes on the host) and credentials work in the copy.
 func TestCheckpointTerminalsAndWatches(t *testing.T) {
+	whptest.Need(t)
 	store, err := image.Open(image.DefaultRoot())
 	if err != nil {
-		t.Skip(err)
+		whptest.Skip(t, err)
 	}
 	im, err := store.Lookup("python:3-alpine")
 	if err != nil {
-		t.Skip("needs the python:3-alpine image:", err)
+		whptest.Skip(t, "needs the python:3-alpine image:", err)
 	}
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "old"), []byte("1"), 0o644)
@@ -273,7 +277,7 @@ func TestCheckpointTerminalsAndWatches(t *testing.T) {
 	defer c.Remove()
 	if err := c.Start(); err != nil {
 		c.Close()
-		t.Skip("cannot start a container here:", err)
+		t.Fatal(err)
 	}
 	status := []string{"sh", "-c", "grep -hE '^(Uid|Gid|Cap|NoNew)' /proc/1/status /proc/$(cat /tmp/nobody)/status"}
 	send := func(c *Container, s string) { run(t, c, "sh", "-c", "echo "+s+" >/tmp/in") }
