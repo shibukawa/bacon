@@ -43,7 +43,7 @@ import (
 const ckMagic = "TCTCKPT1"
 
 // ckVersion changes whenever the records change incompatibly.
-const ckVersion = 2
+const ckVersion = 3
 
 // Output streams of checkpointed host output (ckOps.Output).
 const (

@@ -83,6 +83,11 @@ a page cache in a shared memory section that every container's VM maps read-only
 up to 1 GiB by default (`TCT_PAGECACHE_MB`, 0 disables it) and lasts while some tct process
 has it open; `tct serve` keeps it open.
 
+The memory of a container's process grows with what the programs in it use. Memory that they
+free goes back to Windows after about 3 to 10 seconds, so that a program that needs it again soon
+is not slowed down. It is returned in pieces of 2 MB that are entirely free, so somewhat more
+than the container uses stays with the process.
+
 ### Several containers
 
 `tct serve` runs each container in a process of its own, so any number can run together, for
