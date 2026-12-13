@@ -35,9 +35,11 @@ type winTable struct {
 	unmap func(gpa, size uint64) error
 }
 
+// setWindowHooks puts the windows above RAM and the shared pages (so call
+// attachShared first) and below top.
 func (m *PhysMem) setWindowHooks(mapFn func(uintptr, uint64, uint64, uint32) error, unmap func(uint64, uint64) error, top uint64) {
 	m.windows.mapFn, m.windows.unmap, m.windows.top = mapFn, unmap, top
-	m.windows.next = (m.Base + m.Size + 1<<30 - 1) &^ (1<<30 - 1)
+	m.windows.next = m.aboveRAM()
 	m.windows.spare = map[uint64][]uint64{}
 }
 

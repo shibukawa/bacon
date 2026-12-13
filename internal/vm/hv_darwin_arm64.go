@@ -78,7 +78,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	}, func(off, size uint64) error { return hv.Unmap(RAMBase+off, size) })
 	top := uint64(1) << uint(ipa)
 	if cfg.Shared != nil {
-		top = mem.attachShared(cfg.Shared, top, hv.Map)
+		mem.attachShared(cfg.Shared, top, hv.Map)
 	}
 	mem.setWindowHooks(hv.Map, hv.Unmap, top)
 	m := &Machine{

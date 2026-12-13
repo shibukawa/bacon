@@ -152,7 +152,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if cfg.Shared != nil {
 		// The cache as a whole is one read-only slot; KVM maps its pages
 		// when the guest touches them, so mapping chunks has nothing to do.
-		top = mem.attachShared(cfg.Shared, top, func(uintptr, uint64, uint64, uint32) error { return nil })
+		mem.attachShared(cfg.Shared, top, func(uintptr, uint64, uint64, uint32) error { return nil })
 		if s := mem.shared; s != nil {
 			if err := v.SetMemory(slotShared, kvm.MemReadonly, s.base, s.size, s.host); err != nil {
 				m.Close()
