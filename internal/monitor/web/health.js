@@ -13,7 +13,7 @@ export class HealthBox {
     this.page = page;
     this.note = h("span", { className: "muted" });
     this.failed = h("a", { hidden: true });
-    this.el = h("span", {}, h("label", {}, h("input", { type: "checkbox", checked: shown, onchange: e => { shown = e.target.checked; onchange(); } }), " Show health checks"),
+    this.el = h("span", {}, h("label", {}, h("input", { type: "checkbox", checked: shown, onchange: e => { shown = e.target.checked; dispatchEvent(new Event("healthchecks")); onchange(); } }), " Show health checks"),
       " ", this.note, " ", this.failed);
   }
 

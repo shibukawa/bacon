@@ -557,13 +557,14 @@ func TestCollector(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 	start := time.Now()
+	asks := map[int]string{2: "GET /", 3: " "}                // gRPC sent the path before anybody looked
 	for n, send := range map[int]func(int){2: get, 3: call} { // on the same connections
 		start := time.Now()
 		send(n)
 		select {
 		case l := <-seen:
 			x := l[0]
-			if len(l) != 1 || x.Trace != fmt.Sprintf("%032x", n) || x.Parent != fmt.Sprintf("%016x", n) || x.From != kernel.NewNetConfig().Gateway {
+			if len(l) != 1 || x.Trace != fmt.Sprintf("%032x", n) || x.Parent != fmt.Sprintf("%016x", n) || x.From != kernel.NewNetConfig().Gateway || x.Method+" "+x.Path != asks[n] {
 				t.Errorf("%d: %+v", n, l)
 			}
 			if d := time.Unix(0, x.At).Sub(start); d < -time.Millisecond || d > time.Second {

@@ -13,6 +13,10 @@ type Sighting struct {
 	Trace, Parent string     // IDs of the trace and of the span that waits for the answer, in hex
 	At            int64      // Unix ns
 	From          netip.Addr // another container, or the gateway for all others
+
+	// What the request asks for, only to tell health checks. The path has no
+	// query. Both are empty if one is not known or the path is long.
+	Method, Path string `json:",omitempty"`
 }
 
 // Watch makes the kernel look for requests with a trace for the next d and
@@ -48,6 +52,8 @@ type sniffer struct {
 	left    uint64 // of the body or chunk
 	chunked bool
 	found   bool          // in this request
+	ask     []byte        // the method and the path of this request
+	method  int           // length of the method in ask
 	h2      *http2Sniffer // has the rest of the connection if it is not nil
 }
 
@@ -63,14 +69,21 @@ const (
 	snLost                        // not HTTP, or unknown
 )
 
-// maxSniffLine limits what is kept of a line that arrives in pieces.
-const maxSniffLine = 16 << 10
+const (
+	// maxSniffLine limits what is kept of a line that arrives in pieces.
+	maxSniffLine = 16 << 10
+	// maxSightPath limits the path of a Sighting. Longer ones are left out, as
+	// a part could look like the path of a health check.
+	maxSightPath   = 128
+	maxSightMethod = 20
+)
 
 // lose is called instead of feed while nobody is interested.
 func (s *sniffer) lose() { *s = sniffer{state: snLost} }
 
-// feed reads what arrived and calls found for each request with a trace.
-func (s *sniffer) feed(b []byte, found func(trace, parent string)) {
+// feed reads what arrived and calls found for each request with a trace,
+// without the time and the sender.
+func (s *sniffer) feed(b []byte, found func(Sighting)) {
 	if s.state == snLost {
 		if startsFrame(b) {
 			*s = sniffer{h2: &http2Sniffer{}}
@@ -134,7 +147,7 @@ func (s *sniffer) feed(b []byte, found func(trace, parent string)) {
 	}
 }
 
-func (s *sniffer) readLine(line []byte, found func(trace, parent string)) {
+func (s *sniffer) readLine(line []byte, found func(Sighting)) {
 	switch s.state {
 	case snRequest:
 		if len(line) == 0 {
@@ -149,6 +162,11 @@ func (s *sniffer) readLine(line []byte, found func(trace, parent string)) {
 			return
 		}
 		s.state, s.left, s.chunked, s.found = snHeader, 0, false, false
+		method, target, _ := bytes.Cut(line, []byte{' '})
+		target, _, _ = bytes.Cut(target, []byte{' '})
+		s.ask = append(s.ask[:0], method...)
+		s.method = len(s.ask)
+		s.ask = append(s.ask, pathOf(target)...)
 	case snHeader:
 		if len(line) > 0 {
 			s.header(line, found)
@@ -175,7 +193,7 @@ func (s *sniffer) readLine(line []byte, found func(trace, parent string)) {
 	}
 }
 
-func (s *sniffer) header(line []byte, found func(trace, parent string)) {
+func (s *sniffer) header(line []byte, found func(Sighting)) {
 	i := bytes.IndexByte(line, ':')
 	if i < 0 {
 		return
@@ -189,7 +207,11 @@ func (s *sniffer) header(line []byte, found func(trace, parent string)) {
 		}
 		if trace, parent, ok := parseTraceparent(value); ok {
 			s.found = true
-			found(trace, parent)
+			x := Sighting{Trace: trace, Parent: parent}
+			if len(s.ask) > s.method {
+				x.Method, x.Path = string(s.ask[:s.method]), string(s.ask[s.method:])
+			}
+			found(x)
 		}
 	case is("content-length"):
 		n, err := strconv.ParseUint(string(value), 10, 62)
@@ -205,7 +227,7 @@ func (s *sniffer) header(line []byte, found func(trace, parent string)) {
 
 // startsRequest reports whether b may be the start of a request: a method.
 func startsRequest(b []byte) bool {
-	for i, c := range b[:min(len(b), 20)] {
+	for i, c := range b[:min(len(b), maxSightMethod)] {
 		if c == ' ' {
 			return i >= 3
 		}
@@ -213,7 +235,21 @@ func startsRequest(b []byte) bool {
 			return false
 		}
 	}
-	return len(b) > 0 && len(b) < 20
+	return len(b) > 0 && len(b) < maxSightMethod
+}
+
+// pathOf returns the path that a request is for, or nil if it has none or is
+// too long.
+func pathOf(target []byte) []byte {
+	target, _, _ = bytes.Cut(target, []byte{'?'})
+	if i := bytes.Index(target, []byte("://")); i > 0 && target[0] != '/' { // to a proxy
+		target = target[i+3:]
+		target = target[max(0, bytes.IndexByte(target, '/')):]
+	}
+	if len(target) == 0 || target[0] != '/' || len(target) > maxSightPath {
+		return nil
+	}
+	return target
 }
 
 // parseTraceparent reads the header of W3C Trace Context. It returns false for
