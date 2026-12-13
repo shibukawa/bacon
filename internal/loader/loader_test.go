@@ -1,5 +1,3 @@
-//go:build windows
-
 package loader_test
 
 import (

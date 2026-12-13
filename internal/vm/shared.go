@@ -1,12 +1,9 @@
-//go:build windows
-
 package vm
 
 import (
 	"sync"
 
 	"github.com/shibukawa/tct/internal/pcache"
-	"github.com/shibukawa/tct/internal/whp"
 )
 
 // sharedChunk is the granularity at which the shared page cache's pages
@@ -64,7 +61,7 @@ func (m *PhysMem) SharedGet(k pcache.Key, load func([]byte)) (uint64, bool) {
 	if !s.mapped[chunk] {
 		start := chunk * sharedChunk
 		n := min(sharedChunk, s.size-start)
-		if err := s.mapFn(s.host+uintptr(start), s.base+start, n, whp.MapRead|whp.MapExecute); err != nil {
+		if err := s.mapFn(s.host+uintptr(start), s.base+start, n, mapRead|mapExecute); err != nil {
 			s.mu.Unlock()
 			s.c.Unref(i)
 			return 0, false

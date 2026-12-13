@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"fmt"
 	"math/bits"
 	"slices"
 	"time"
@@ -182,13 +181,13 @@ func (m *PhysMem) pagesIn(i int) int {
 // commit gives chunk i, a hole, memory and makes it empty.
 func (m *PhysMem) commit(i int) error {
 	off, size := uint64(i)*commitChunk, uint64(m.pagesIn(i))*arm64.PageSize
-	addr := uintptr(unsafe.Add(m.host, off))
-	if r, _, err := procVirtualAlloc.Call(addr, uintptr(size), memCommit, pageReadWrite); r == 0 {
-		return fmt.Errorf("VirtualAlloc(commit %d): %w", size, err)
+	addr := unsafe.Add(m.host, off)
+	if err := hostCommit(addr, size); err != nil {
+		return err
 	}
 	if m.mapFn != nil {
 		if err := m.mapFn(off, size); err != nil {
-			procVirtualFree.Call(addr, uintptr(size), memDecommit)
+			hostDecommit(addr, size)
 			return err
 		}
 	}
@@ -206,7 +205,7 @@ func (m *PhysMem) release(i int) error {
 		}
 	}
 	// If this fails, the memory stays and the next commit finds it there.
-	procVirtualFree.Call(uintptr(unsafe.Add(m.host, off)), uintptr(size), memDecommit)
+	hostDecommit(unsafe.Add(m.host, off), size)
 	m.chunks.empty.clear(i)
 	m.chunks.holes.set(i)
 	return nil

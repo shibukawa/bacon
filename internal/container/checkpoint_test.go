@@ -1,5 +1,3 @@
-//go:build windows
-
 package container
 
 import (
@@ -251,6 +249,9 @@ while True:
 // watches (also of changes on the host) and credentials work in the copy.
 func TestCheckpointTerminalsAndWatches(t *testing.T) {
 	whptest.Need(t)
+	if !vfs.HostWatchSupported {
+		t.Skip("bind mounts do not follow host changes on this OS yet")
+	}
 	store, err := image.Open(image.DefaultRoot())
 	if err != nil {
 		whptest.Skip(t, err)

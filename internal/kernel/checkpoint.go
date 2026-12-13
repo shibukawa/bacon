@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 // Checkpoints (container fork). Kernel.Checkpoint stops every guest thread

@@ -1,30 +1,15 @@
-//go:build windows
-
 package api
 
 import (
 	"encoding/json"
 	"net/http"
 	"runtime"
-	"syscall"
 	"time"
-	"unsafe"
+
+	"github.com/shibukawa/tct/internal/hostos"
 
 	"github.com/shibukawa/tct/internal/shim"
 )
-
-var getSystemTimes = syscall.NewLazyDLL("kernel32.dll").NewProc("GetSystemTimes")
-
-// systemCPU returns the time of all processors of the host, idle time
-// included, in nanoseconds. Clients divide a container's CPU time by it.
-func systemCPU() uint64 {
-	var idle, kernel, user syscall.Filetime // kernel includes idle
-	if r, _, _ := getSystemTimes.Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user))); r == 0 {
-		return 0
-	}
-	n := func(f syscall.Filetime) uint64 { return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime) }
-	return (n(kernel) + n(user)) * 100
-}
 
 // statsSample is the state of a container at one moment.
 type statsSample struct {
@@ -86,7 +71,7 @@ func (s *Server) containerStats(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		sh, running := c.shim, c.state == "running"
 		c.mu.Unlock()
-		n := statsSample{read: time.Now(), system: systemCPU()}
+		n := statsSample{read: time.Now(), system: hostos.SystemCPU()}
 		if running {
 			n.st, _ = sh.Stats() // zero if the container is ending
 		}

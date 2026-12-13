@@ -1,5 +1,3 @@
-//go:build windows
-
 package main
 
 import (
@@ -9,13 +7,15 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/sys/windows"
-
 	"github.com/shibukawa/tct/internal/api"
+	"github.com/shibukawa/tct/internal/guestguard"
 	"github.com/shibukawa/tct/internal/image"
 )
 
 func TestServeUI(t *testing.T) {
+	if !guestguard.Supported {
+		t.Skip("the API refuses every connection on this OS so far")
+	}
 	root := t.TempDir()
 	if _, err := uiURL(root); err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Errorf("without ui.json: %v", err)
@@ -43,13 +43,7 @@ func TestServeUI(t *testing.T) {
 			t.Errorf("url %q, %v", url, err)
 		}
 	}
-	sd, err := windows.GetNamedSecurityInfo(uiFile(root), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s := sd.String(); !strings.HasPrefix(s, "D:P") || strings.Count(s, "(") != 2 {
-		t.Errorf("access to ui.json: %s", s)
-	}
+	checkPrivate(t, uiFile(root))
 
 	// Another server has the port now.
 	other := httptest.NewServer(http.NotFoundHandler())

@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package kernel implements the Linux system call interface for guest
 // programs running at EL0 in a WHP partition.
 package kernel

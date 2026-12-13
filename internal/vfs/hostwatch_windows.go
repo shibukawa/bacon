@@ -9,6 +9,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// HostWatchSupported reports whether WatchHost works on this OS.
+const HostWatchSupported = true
+
 // WatchHost keeps the bind mount root (from NewHostDir) in step with changes
 // by Windows programs and reports them to notify. If only is not empty, just
 // this file in root is watched. Nothing is reported after stop returned.

@@ -1,9 +1,8 @@
-//go:build windows
-
 // Package procname lets the processes that run containers show up in Task
-// Manager, Get-Process and the like under the name of their image, such as
-// "nginx@container.exe". Windows takes that name from the executable file, so
-// they are started through hard links to tct.exe.
+// Manager, Get-Process, Activity Monitor, ps and the like under the name of
+// their image, such as "nginx@container.exe" ("nginx@container" outside
+// Windows). Systems take that name from the executable file, so they are
+// started through hard links to tct.
 //
 // tct.exe must not get a version resource with a FileDescription: Task Manager
 // would show that, the same for all links, instead of the file name.
@@ -26,11 +25,11 @@ import (
 	"github.com/shibukawa/tct/internal/image"
 )
 
-// '@' cannot occur in a repository name and, unlike parentheses, needs no
-// quoting in cmd, PowerShell or a POSIX shell.
-const suffix = "@container.exe"
+// The names end in suffix (suffix_*.go). '@' cannot occur in a repository
+// name and, unlike parentheses, needs no quoting in cmd, PowerShell or a
+// POSIX shell.
 
-// Exe returns the path of this program under the name "NAME@container.exe",
+// Exe returns the path of this program under the name "NAME"+suffix,
 // creating the link if needed below root, the image store. The name is only
 // cosmetic, so if that fails it returns the path of this program itself.
 func Exe(root, name string) (string, error) {

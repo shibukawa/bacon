@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package monitor is the built-in web page that shows what the containers of
 // tct serve do. It only reads.
 package monitor

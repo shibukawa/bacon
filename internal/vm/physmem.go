@@ -4,25 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"syscall"
 	"unsafe"
 
 	"github.com/shibukawa/tct/internal/arm64"
 	"github.com/shibukawa/tct/internal/pcache"
-)
-
-var (
-	kernel32         = syscall.NewLazyDLL("kernel32.dll")
-	procVirtualAlloc = kernel32.NewProc("VirtualAlloc")
-	procVirtualFree  = kernel32.NewProc("VirtualFree")
-)
-
-const (
-	memCommit     = 0x1000
-	memReserve    = 0x2000
-	memDecommit   = 0x4000
-	memRelease    = 0x8000
-	pageReadWrite = 0x04
 )
 
 var ErrNoMem = errors.New("vm: out of guest memory")
@@ -53,12 +38,12 @@ type PhysMem struct {
 
 func NewPhysMem(base, size uint64) (*PhysMem, error) {
 	// Reserve the whole region; AllocPage commits what is needed.
-	h, _, err := procVirtualAlloc.Call(0, uintptr(size), memReserve, pageReadWrite)
-	if h == 0 {
-		return nil, fmt.Errorf("VirtualAlloc(reserve %d): %w", size, err)
+	h, err := hostReserve(size)
+	if err != nil {
+		return nil, err
 	}
 	m := &PhysMem{
-		Base: base, Size: size, host: *(*unsafe.Pointer)(unsafe.Pointer(&h)),
+		Base: base, Size: size, host: h,
 		ref: make([]uint32, size/arm64.PageSize), imgCache: map[uint64]*imageFile{},
 	}
 	m.initChunks()
@@ -77,7 +62,7 @@ func (m *PhysMem) HostAddr() uintptr { return uintptr(m.host) }
 func (m *PhysMem) Close() {
 	m.StopRelease()
 	if m.host != nil {
-		procVirtualFree.Call(uintptr(m.host), 0, memRelease)
+		hostRelease(m.host, m.Size)
 		m.host = nil
 	}
 }

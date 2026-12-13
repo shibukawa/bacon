@@ -1,5 +1,3 @@
-//go:build windows
-
 package shim
 
 import (
@@ -11,10 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 
-	"golang.org/x/sys/windows"
+	"github.com/shibukawa/tct/internal/hostos"
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
@@ -84,7 +81,7 @@ func Launch(root, id string, keep bool, l Label) (*Shim, error) {
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	// Ctrl+C in a console must reach only the server.
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
+	hostos.Detach(cmd)
 	s := &Shim{
 		root: root, id: id, keep: keep, cmd: cmd, stderr: &tailWriter{w: os.Stderr}, dead: make(chan struct{}),
 		calls: map[uint64]chan message{}, procs: map[uint64]*Process{},

@@ -1,5 +1,3 @@
-//go:build windows
-
 package api
 
 import (
@@ -9,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -115,7 +114,11 @@ func TestVolumeNames(t *testing.T) {
 	root := t.TempDir()
 	s := testServer(t, root)
 	call(t, s, "POST", "/volumes/create", `{"Name":"keep"}`, 201)
-	for _, n := range []string{"..", ".", `a\b`, "a/b", "NUL", "keep."} {
+	bad := []string{"..", ".", `a\b`, "a/b", "keep."}
+	if runtime.GOOS == "windows" {
+		bad = append(bad, "NUL") // a device there
+	}
+	for _, n := range bad {
 		b, _ := json.Marshal(map[string]string{"Name": n})
 		call(t, s, "POST", "/volumes/create", string(b), 400)
 		if err := s.D.removeVolume(n); !isNotFound(err) {

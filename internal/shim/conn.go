@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package shim runs a container in a process of its own and controls it from
 // the API server.
 //

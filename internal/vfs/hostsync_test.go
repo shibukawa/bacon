@@ -57,6 +57,9 @@ func changes(log string) string {
 }
 
 func watched(t *testing.T, only string) (string, *Inode, *recorder) {
+	if !HostWatchSupported {
+		t.Skip("bind mounts do not follow host changes on this OS yet")
+	}
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a"), []byte("old"), 0o644)
 	os.Mkdir(filepath.Join(dir, "sub"), 0o755)

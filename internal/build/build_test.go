@@ -1,5 +1,3 @@
-//go:build windows
-
 package build
 
 import (
@@ -44,7 +42,9 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+		// Windows files have no execute bit and come out as 0755; elsewhere
+		// the mode is kept. 0755 gives the same images on every host.
+		if err := os.WriteFile(p, []byte(data), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}

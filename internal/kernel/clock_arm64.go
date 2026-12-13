@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 import (
@@ -59,7 +57,7 @@ func (c *kclock) scale(d uint64) uint64 {
 	return hi<<(64-c.shift) | lo>>c.shift
 }
 
-func (c *kclock) mono() uint64 { return c.monoBase + c.scale(arm64.HostCounter()-c.hBase) }
+func (c *kclock) mono() uint64 { return c.monoBase + c.scale(vm.HostCounter()-c.hBase) }
 func (c *kclock) real() uint64 { return c.mono() + uint64(c.realOff.Load()) }
 
 func (c *kclock) u32(off int) *uint32 { return (*uint32)(unsafe.Pointer(&c.vvar[off])) }
@@ -85,7 +83,7 @@ func (c *kclock) sample(v *vm.VCPU) {
 	}
 	// Read after the guest's value, whether that is the counter at the
 	// exit or now: this is an upper bound of the offset either way.
-	d := arm64.HostCounter() - g
+	d := vm.HostCounter() - g
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ready.Load() {
@@ -138,7 +136,7 @@ func (k *Kernel) initArchPages() error {
 	}
 	c.shift = 32
 	c.mult = uint64(1e9) << 32 / freq
-	c.hBase = arm64.HostCounter()
+	c.hBase = vm.HostCounter()
 	c.monoBase = uint64(monotonicNow())
 	c.realOff.Store(time.Now().UnixNano() - int64(c.monoBase))
 	if c.vvarPA, err = mem.AllocPage(); err != nil {

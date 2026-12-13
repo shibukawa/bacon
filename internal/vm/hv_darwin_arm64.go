@@ -1,0 +1,203 @@
+package vm
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"runtime"
+	"sync/atomic"
+
+	"github.com/shibukawa/tct/internal/arm64"
+	"github.com/shibukawa/tct/internal/hvf"
+)
+
+// The Hypervisor.framework part of an arm64 machine (see vm_arm64.go).
+//
+// A framework vCPU belongs to the thread that created it, and a thread can
+// have only one. So a VP index of the pool is only a slot: the thread that
+// takes it creates a vCPU for it (bindVP) and destroys it when it gives the
+// slot up (unbindVP), which costs some 35 us. Threads give their VP up only
+// when another thread needs one (see vpPool), so this is rare.
+
+type machState struct {
+	hv  *hvf.VM
+	ids []atomic.Uint64 // per VP index: the vCPU's ID + 1 while it is bound
+}
+
+type vpState struct {
+	c     *hvf.VCPU
+	vtOff uint64 // guest counter = host counter - vtOff
+}
+
+var hvfRegs = [numRegs]hvf.Reg{
+	rSP0: hvf.SpEl0, rSP1: hvf.SpEl1, rPC: hvf.Pc, rPSTATE: hvf.Cpsr,
+	rELR1: hvf.ElrEl1, rSPSR1: hvf.SpsrEl1, rESR1: hvf.EsrEl1, rFAR1: hvf.FarEl1,
+	rTPIDR0: hvf.TpidrEl0, rTPIDR1: hvf.TpidrEl1, rFPCR: hvf.Fpcr, rFPSR: hvf.Fpsr,
+	rSCTLR1: hvf.SctlrEl1, rTCR1: hvf.TcrEl1, rMAIR1: hvf.MairEl1, rCPACR1: hvf.CpacrEl1,
+	rTTBR0: hvf.Ttbr0El1, rTTBR1: hvf.Ttbr1El1, rVBAR1: hvf.VbarEl1, rCNTKCTL1: hvf.CntkctlEl1,
+}
+
+func init() {
+	for i := 0; i < 31; i++ {
+		hvfRegs[rX(i)] = hvf.Xn(i)
+	}
+}
+
+func NewMachine(cfg Config) (*Machine, error) {
+	if !hvf.Present() {
+		return nil, errors.New("Hypervisor.framework is not available: tct must be signed with the com.apple.security.hypervisor entitlement (see tools/darwin)")
+	}
+	if cfg.RAM == 0 {
+		cfg.RAM = 1 << 30
+	}
+	if cfg.VCPU == 0 {
+		cfg.VCPU = 32
+	}
+	if n := hvf.MaxVCPUs(); n > 0 && cfg.VCPU > n {
+		cfg.VCPU = n
+	}
+	// The framework maps memory in host pages (16 KB).
+	hostPage := uint64(os.Getpagesize())
+	cfg.RAM = (cfg.RAM + hostPage - 1) &^ (hostPage - 1)
+	ipa := hvf.MaxIPABits()
+	if RAMBase+cfg.RAM > 1<<uint(ipa) {
+		return nil, fmt.Errorf("RAM %d exceeds %d-bit IPA", cfg.RAM, ipa)
+	}
+	hv, err := hvf.NewVM(ipa)
+	if err != nil {
+		return nil, err
+	}
+	mem, err := NewPhysMem(RAMBase, cfg.RAM)
+	if err != nil {
+		hv.Close()
+		return nil, err
+	}
+	host := mem.HostAddr()
+	mem.setRAMHooks(func(off, size uint64) error {
+		return hv.Map(host+uintptr(off), RAMBase+off, size, mapRead|mapWrite|mapExecute)
+	}, func(off, size uint64) error { return hv.Unmap(RAMBase+off, size) })
+	top := uint64(1) << uint(ipa)
+	if cfg.Shared != nil {
+		top = mem.attachShared(cfg.Shared, top, hv.Map)
+	}
+	mem.setWindowHooks(hv.Map, hv.Unmap, top)
+	m := &Machine{
+		machState: machState{hv: hv, ids: make([]atomic.Uint64, cfg.VCPU)},
+		Mem:       mem, tcr: arm64.TCR(arm64.IPSForBits(ipa)),
+	}
+	m.vpPool.init(cfg.VCPU)
+	if err := m.buildKernel(cfg.VCPU); err != nil {
+		m.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// Close destroys the VM. Threads must have released their vCPUs.
+func (m *Machine) Close() {
+	m.Mem.StopRelease()
+	m.hv.Close()
+	m.Mem.Close()
+}
+
+// bindVP creates the vCPU for slot idx on the calling thread, which stays
+// locked to the goroutine until unbindVP.
+func (m *Machine) bindVP(v *VCPU, idx uint32) error {
+	runtime.LockOSThread()
+	c, err := hvf.NewVCPU()
+	if err != nil {
+		runtime.UnlockOSThread()
+		return err
+	}
+	off, err := c.VTimerOffset()
+	if err != nil {
+		c.Close()
+		runtime.UnlockOSThread()
+		return err
+	}
+	v.c, v.vtOff = c, off
+	m.ids[idx].Store(c.ID() + 1)
+	return nil
+}
+
+// unbindVP destroys v's vCPU; it must run on the thread of bindVP.
+func (m *Machine) unbindVP(v *VCPU) {
+	m.ids[v.Index].Store(0)
+	v.c.Close()
+	v.c = nil
+	runtime.UnlockOSThread()
+}
+
+// cancelVP makes the vCPU of slot i leave the guest. A cancel that misses
+// (the slot changed hands, or the vCPU is not running) is harmless: an
+// early one makes the next run return at once, which every thread
+// tolerates.
+func (m *Machine) cancelVP(i uint32) error {
+	if id := m.ids[i].Load(); id != 0 {
+		return hvf.ExitVCPU(id - 1)
+	}
+	return nil
+}
+
+func (v *VCPU) hvInit() error { return nil }
+
+func hvfNames(names []reg, buf *[48]hvf.Reg) []hvf.Reg {
+	n := buf[:len(names)]
+	for i, r := range names {
+		n[i] = hvfRegs[r]
+	}
+	return n
+}
+
+func (v *VCPU) getRegs(names []reg, vals []uint64) error {
+	var buf [48]hvf.Reg
+	return v.c.GetRegs(hvfNames(names, &buf), vals)
+}
+
+func (v *VCPU) setRegs(names []reg, vals []uint64) error {
+	var buf [48]hvf.Reg
+	return v.c.SetRegs(hvfNames(names, &buf), vals)
+}
+
+func (v *VCPU) getQ(q *[32][2]uint64) error { return v.c.GetQ(q) }
+func (v *VCPU) setQ(q *[32][2]uint64) error { return v.c.SetQ(q) }
+
+// HostCounter returns the host counter that the guest's virtual counter
+// follows: mach_absolute_time. (CNTVCT_EL0 of a host process differs from it
+// by the time the host slept, and the difference grows with each sleep.)
+func HostCounter() uint64 { return hvf.AbsoluteTime() }
+
+// GuestCounter returns the guest's virtual counter (CNTVCT_EL0). The
+// framework does not report its value at the exit, so this is the value
+// now, which still bounds the offset that the clock calibration measures.
+func (v *VCPU) GuestCounter() (uint64, error) { return HostCounter() - v.vtOff, nil }
+
+// hvPastHvc makes the stubbed vCPU continue after its hvc. The framework
+// leaves PC after the hvc already, at the stub's post-hvc path.
+func (v *VCPU) hvPastHvc() {}
+
+const ecHVC64 = 0x16
+
+func (v *VCPU) hvRun(e *vpExit) error {
+	var x hvf.Exit
+	if err := v.c.Run(&x); err != nil {
+		return err
+	}
+	switch x.Reason {
+	case hvf.ExitException:
+		if arm64.ESRClass(x.Syndrome) == ecHVC64 {
+			e.kind, e.imm, e.x = exitHvc, uint16(x.Syndrome), x.X
+			return nil
+		}
+		var st [2]uint64
+		v.getRegs([]reg{rPC, rPSTATE}, st[:])
+		e.kind = exitOther
+		e.desc = fmt.Sprintf("unexpected exception at pc=%#x cpsr=%#x (esr=%#x va=%#x pa=%#x)", st[0], st[1], x.Syndrome, x.VA, x.PA)
+	case hvf.ExitCanceled, hvf.ExitVTimer:
+		e.kind = exitCanceled
+	default:
+		e.kind = exitOther
+		e.desc = fmt.Sprintf("unexpected exit reason %d", x.Reason)
+	}
+	return nil
+}

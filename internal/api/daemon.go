@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package api implements the Docker Engine API on top of tct containers.
 package api
 

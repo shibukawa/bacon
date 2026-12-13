@@ -45,8 +45,9 @@ func newHostData(f *os.File, path string) *HostData {
 	return h
 }
 
-// touch notes that a guest changed the file until now.
-func (h *HostData) touch() { h.touched.Store(time.Now().UnixNano()) }
+// touch notes that a guest changed the file until now. The file system may
+// stamp a change later than the clock reads then (see clockStep).
+func (h *HostData) touch() { h.touched.Store(time.Now().Add(clockStep).UnixNano()) }
 
 // Open registers a guest file using h. Release must be called for it.
 func (h *HostData) Open(write bool) error {
