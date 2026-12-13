@@ -51,6 +51,9 @@ type Daemon struct {
 	// OnSightings gets requests that arrived in a container with the ID of a
 	// trace, see Ctr.Watch. The same rules apply.
 	OnSightings func(*Ctr, []kernel.Sighting)
+	// OnCheck gets the start and end of each run of a container's health check.
+	// The same rules apply.
+	OnCheck func(c *Ctr, start, end time.Time)
 	// ForwardTo is a URL that also gets the traces, see otlp.ForwardURL.
 	ForwardTo string
 
@@ -102,6 +105,7 @@ type Ctr struct {
 	removed    chan struct{}
 	restarts   int
 	health     *Health // nil without a health check
+	checks     checkLog
 
 	stdinW     *io.PipeWriter // while running
 	out        *logBuffer

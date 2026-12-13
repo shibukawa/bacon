@@ -173,26 +173,26 @@ func TestMap(t *testing.T) {
 	}
 	const roads = "\noutside:shop>shop/api true\nshop/api>shop/db false\nshop/api>x:cloud:mail.example@shop true\nshop/web>shop/api false\nshop/worker>shop/queue false"
 	const nodes = "other/db:db outside:shop:caller shop/api:app shop/cache:cache shop/db:db shop/queue:queue shop/web:app shop/worker:app x:cloud:mail.example@shop:cloud "
-	v := tr.draw(testAtlas(), -1)
+	v := tr.draw(testAtlas(), -1, false)
 	if got := show(v); got != nodes+roads || len(v.Moves) != 0 {
 		t.Errorf("%s\n%d moves", got, len(v.Moves))
 	}
-	if v = tr.draw(testAtlas(), 0); len(v.Moves) != 1 || v.Moves[0].ID != "t" || !v.Moves[0].New {
+	if v = tr.draw(testAtlas(), 0, false); len(v.Moves) != 1 || v.Moves[0].ID != "t" || !v.Moves[0].New {
 		t.Errorf("moves: %+v", v.Moves)
 	}
-	if v = tr.draw(testAtlas(), v.Version); len(v.Moves) != 0 {
+	if v = tr.draw(testAtlas(), v.Version, false); len(v.Moves) != 0 {
 		t.Errorf("moves without a change: %+v", v.Moves)
 	}
 	for i := range maxMoves + 3 {
 		tr.add(origin{"shopweb", "web", "shop"}, otlp.Batch{Spans: []otlp.Span{sp(fmt.Sprint("n", i), "a", "", int64(i), int64(i))}})
 	}
-	if v = tr.draw(testAtlas(), v.Version); len(v.Moves) != maxMoves || v.More != 3 || v.Moves[maxMoves-1].ID != fmt.Sprint("n", maxMoves+2) {
+	if v = tr.draw(testAtlas(), v.Version, false); len(v.Moves) != maxMoves || v.More != 3 || v.Moves[maxMoves-1].ID != fmt.Sprint("n", maxMoves+2) {
 		t.Errorf("%d moves, %d more", len(v.Moves), v.More)
 	}
 	for i := range maxMoves + 3 { // more spans of the same traces
 		tr.add(origin{"shopweb", "web", "shop"}, otlp.Batch{Spans: []otlp.Span{sp(fmt.Sprint("n", i), "b", "a", int64(i), int64(i))}})
 	}
-	if v = tr.draw(testAtlas(), v.Version); len(v.Moves) != maxMoves || v.More != 0 || v.Moves[0].New {
+	if v = tr.draw(testAtlas(), v.Version, false); len(v.Moves) != maxMoves || v.More != 0 || v.Moves[0].New {
 		t.Errorf("%d moves, %d more after a change", len(v.Moves), v.More)
 	}
 	// Roads stay when their traces are dropped, but not without the places.
@@ -201,16 +201,16 @@ func TestMap(t *testing.T) {
 		many = append(many, sp(fmt.Sprint("m", i), "a", "", 1, 2))
 	}
 	tr.add(origin{"shopweb", "web", "shop"}, otlp.Batch{Spans: many})
-	if got := show(tr.draw(testAtlas(), -1)); tr.byID["t"] != nil || got != nodes+roads {
+	if got := show(tr.draw(testAtlas(), -1, false)); tr.byID["t"] != nil || got != nodes+roads {
 		t.Errorf("after the trace is gone: %s", got)
 	}
 	gone := newAtlas(testPlaces()[:2], func(string) []api.Port { return nil })
-	if got := show(tr.draw(gone, -1)); got != "other/db:db shop/web:app " {
+	if got := show(tr.draw(gone, -1, false)); got != "other/db:db shop/web:app " {
 		t.Errorf("after the containers are gone: %s", got)
 	}
 	stopped := testPlaces()[:1]
 	stopped[0].State = "exited"
-	if v := tr.draw(newAtlas(stopped, func(string) []api.Port { return nil }), -1); len(v.Nodes) != 0 {
+	if v := tr.draw(newAtlas(stopped, func(string) []api.Port { return nil }), -1, false); len(v.Nodes) != 0 {
 		t.Errorf("a stopped project is shown: %s", show(v))
 	}
 }

@@ -175,11 +175,15 @@ type mapView struct {
 	Version int64 // for the next request
 	Nodes   []*MapNode
 	Roads   []MapRoad
-	Moves   []Moves // of the traces that changed since the version, the oldest first
-	More    int     // new ones of them that are not in Moves
+	Moves   []Moves  // of the traces that changed since the version, the oldest first
+	More    int      // new ones of them that are not in Moves
+	Left    []string `json:",omitempty"` // IDs of those that are health checks and left out
 }
 
-const maxMoves = 20 // in one answer
+const (
+	maxMoves = 20 // in one answer
+	maxLeft  = 200
+)
 
 func (s *Server) atlas() *atlas {
 	return newAtlas(s.hub.d.Places(), func(id string) []api.Port {
@@ -190,8 +194,9 @@ func (s *Server) atlas() *atlas {
 	})
 }
 
-// draw returns the map. since < 0 asks for no moves.
-func (t *traces) draw(a *atlas, since int64) mapView {
+// draw returns the map. since < 0 asks for no moves. Health checks, and the
+// roads that only they use, are left out unless health is set.
+func (t *traces) draw(a *atlas, since int64, health bool) mapView {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.atlas != a.id { // names may mean something else now
@@ -202,21 +207,32 @@ func (t *traces) draw(a *atlas, since int64) mapView {
 	}
 	v := mapView{Version: t.version, Nodes: []*MapNode{}, Roads: []MapRoad{}, Moves: []Moves{}}
 	seen := map[road]bool{}
-	for r := range t.roads {
-		seen[r] = true
+	for r, real := range t.roads {
+		if real || health {
+			seen[r] = true
+		}
 	}
 	for e := t.order.Back(); e != nil; e = e.Prev() {
 		tr := e.Value.(*trace)
 		fresh := since >= 0 && tr.changed > since
+		hide := tr.summary().Health && !health
+		if hide && fresh && len(v.Left) < maxLeft {
+			v.Left = append(v.Left, tr.id)
+		}
 		if tr.seen == nil || fresh {
 			m := tr.moves(a.resolve)
 			tr.seen = append([]road{}, m.roads()...)
 			m.New = tr.first > since
-			if fresh && len(v.Moves) < maxMoves {
+			if hide {
+				// Only for the roads, when they are asked for.
+			} else if fresh && len(v.Moves) < maxMoves {
 				v.Moves = append(v.Moves, m)
 			} else if fresh && m.New {
 				v.More++
 			}
+		}
+		if hide {
+			continue
 		}
 		for _, r := range tr.seen {
 			seen[r] = true
@@ -295,7 +311,7 @@ func (s *Server) drawMap(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		since = -1
 	}
-	return reply(w, s.traces.draw(s.atlas(), since))
+	return reply(w, s.traces.draw(s.atlas(), since, showHealth(r)))
 }
 
 // moves sends the way of one trace, for playing it again.
