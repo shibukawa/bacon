@@ -26,7 +26,9 @@ dockless (macOS / Hypervisor.framework) と同じ方式を Windows on ARM64 で�
 
 ```
 cmd/tct            CLI (tct run / pull / serve …)
-internal/whp       WinHvPlatform.dll バインディング (ARM64)
+internal/whp       WinHvPlatform.dll バインディング (ARM64 / x64)
+internal/hvf       Hypervisor.framework バインディング (macOS)
+internal/kvm       /dev/kvm バインディング (Linux x86-64)
 internal/vm        パーティション・vCPU・ゲスト物理メモリ・ステージ1ページテーブル・EL1 ベクタ
 internal/loader    ELF ローダ (静的/PIE/動的 ld.so)、auxv、初期スタック
 internal/kernel    Linux syscall 実装 (プロセス、スレッド、シグナル、fd テーブル、VFS、mm)
@@ -98,6 +100,20 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
   - **トークン**: ゲストはホストの 127.0.0.1 に届くので、ヘッダには起動ごとのトークンも要る。同じネットワークにいないコンテナの子はトークンを知らない。
   - **名前解決**: `127.0.0.11` 宛ての問い合わせにカーネルが答え、知らない名前は外の DNS に転送する。コンテナは後から増減するので `/etc/hosts` には書かない。名前だけあって IPv6 アドレスがないときは、エラーではなく空の答えを返す (エラーにすると musl が IPv4 の答えも捨てる)。
   - **フォーク**: コピーは新しいアドレスになり、ソケットのアドレスも書き換える。元の別名は引き継がない。引き継ぐと `db` のような名前が元とコピーの両方を指してしまう。
+
+## Linux (KVM)
+
+x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コンテナ = 1 VM、ゲストにカーネルはなく、システムコールと例外はホストの Go が処理する。root もデーモンも要らず、`/dev/kvm` を開ければよい。
+
+- **例外の受け取り**: WHP は例外ごとにホストへ exit させられる (exception exit bitmap) が、KVM にはそれがなく、例外はゲストの IDT に配られる。そこで各アドレス空間の最上位 512 GB (PML4 の 511 番、スーパーバイザ専用) に ring 0 のスタブを置く (`internal/amd64/stub.go`)。IDT、VP ごとの GDT・TSS・ring 0 スタック、コードの 1 ページからなり、各エントリは `out ベクタ番号, al` で exit する。ユーザーの RIP・RSP・RFLAGS は CPU が ring 0 スタックに積んだ iretq フレームにあり、ほかのレジスタは KVM が exit ごとに同期する kvm_run の領域 (KVM_CAP_SYNC_REGS) にあるので、ホストはどちらも ioctl なしで読み書きする。戻るときはスタブが iretq する。
+- **システムコール**: `#UD` で受けると、AMD の KVM は `#UD` を常に横取りして命令をエミュレートしてから戻すため、exit が 2 回になる。KVM では EFER.SCE を立て、LSTAR をスタブの入口にして SYSCALL を直接 ring 0 に入れる。入口はすぐに `out` し、ホストが RCX・R11・RSP から iretq フレームを作る。以後は例外と同じ扱いになる。
+- **ページテーブル**: スタブの表は 1 組だけ作り、その PML4 エントリを新しいアドレス空間すべてに入れる (`amd64.KernelHalf`)。アドレス空間を消すときはそこを解放しない。CR3 の切り替えと TLB のフラッシュは、スタブの戻り道がスタック上の印を見て `mov cr3` で行う。ただし exec の後は古い表がもう解放されていることがあり、その表の上ではスタブ自体が動けない。そのため、別のアドレス空間に移るときは先に KVM_SET_SREGS で CR3 を替える。
+- **止まっている VP の状態**: ふだんはトラップの後でスタブの中 (戻り道の先頭、RSP はフレームのエラーコード) にいる。キャンセルでユーザーモードのまま止まったときだけ全部が kvm_run にあり、CR3 を替える Run の前にスタブの中へ移す (KVM_SET_SREGS)。キャンセルがスタブの途中に当たったときは、例外を報告する途中ならそのまま `out` まで進め、戻る途中なら戻り道の先頭からやり直す (RAX を退避した区間なら戻す)。
+- **キャンセル**: kvm_run の immediate_exit を立ててから、VP を持つスレッドに SIGURG を送る (Go のランタイムはいつ受けても困らない)。入る直前でも実行中でも KVM_RUN が EINTR で返る。入る前に返ったときは、KVM は書き換えたレジスタを読み込まずに古い値で上書きするので、`kvm.VCPU.Run` が戻す。
+- **メモリ**: ゲスト RAM 全体を 1 つのメモリスロットにする。まだ割り当てていない部分はホストで PROT_NONE だが、ゲストのページテーブルがそこを指すことはない。返したメモリは mmap で PROT_NONE に戻し、KVM は MMU notifier でそれに従う。共有ページキャッシュは読み取り専用のスロット 1 つにする。
+- **共有ページキャッシュ** (`internal/pcache`): memfd に置き、プロセスが使っている間だけ残る (Windows のセクションと同じ)。名前がないので、使っているプロセスの一覧 (pid、開始時刻、fd) を一時ディレクトリに書き、他のプロセスは `/proc/PID/fd/FD` から同じメモリを開く。
+- **その他の OS 依存部分**: bind mount の監視は inotify (ディレクトリごとに watch)、API への接続元は `/proc/net/tcp{,6}` のソケットの inode を `/proc/*/fd` から探して調べる。プロセスの開始時刻は `/proc/PID/stat`。
+- **未対応**: arm64 の Linux (KVM ではゲストの hvc が PSCI として処理されホストに来ない。Linux 6.4 の SMCCC フィルタか未割り当てアドレスへの書き込みで exit させる必要がある)、音声出力 (捨てる)、GPU とビデオコーデック、イベントログ。
 
 ## 既知の論点
 

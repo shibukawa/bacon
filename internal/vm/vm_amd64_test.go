@@ -1,4 +1,4 @@
-//go:build windows && amd64
+//go:build amd64 && (windows || linux)
 
 package vm_test
 
@@ -19,7 +19,7 @@ const (
 	stackSize = 64 << 10
 )
 
-func setup(t *testing.T) (*vm.Machine, *mm.AddressSpace) {
+func setup(t testing.TB) (*vm.Machine, *mm.AddressSpace) {
 	t.Helper()
 	whptest.Need(t)
 	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 4})
@@ -179,5 +179,52 @@ func TestX64Cancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("vCPU did not stop")
+	}
+}
+
+// BenchmarkX64Syscall measures a system call round trip: the guest loops
+// over SYSCALL, the host returns at once.
+func BenchmarkX64Syscall(b *testing.B) {
+	m, as := setup(b)
+	code := []byte{
+		0xB8, 39, 0, 0, 0, // mov eax, 39 (getpid)
+		0x0F, 0x05, // syscall
+		0xEB, 0xF7, // jmp back
+	}
+	if err := as.Poke(codeBase, code); err != nil {
+		b.Fatal(err)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	v, err := m.AcquireVCPU()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer v.Release()
+	v.Fetch = as.CopyIn
+	v.SetRoot(as.TTBR0())
+	r := vm.NewUserRegs(codeBase, stackBase+stackSize)
+	if err := v.SetRegs(&r); err != nil {
+		b.Fatal(err)
+	}
+	flush := true
+	for i := 0; i < b.N; {
+		var tr vm.Trap
+		if err := v.Run(flush, &tr); err != nil {
+			b.Fatal(err)
+		}
+		flush = false
+		switch tr.Kind {
+		case vm.TrapSyscall:
+			v.ReturnSyscall(&tr, 1)
+			i++
+		case vm.TrapPageFault:
+			if res := as.HandleFault(tr.Addr, tr.Write, tr.Exec); res != mm.FaultHandled {
+				b.Fatalf("fault %v", res)
+			}
+			v.Resume(&tr)
+		default:
+			b.Fatalf("trap %d %s", tr.Kind, tr.Info)
+		}
 	}
 }
