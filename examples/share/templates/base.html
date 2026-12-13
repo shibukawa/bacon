@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Share</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  body { max-width: 800px; margin: 32px auto; padding: 0 16px; }
+  header { display: flex; align-items: center; gap: 12px; }
+  header h1 { margin: 0 auto 0 0; }
+  h1 a { color: inherit; text-decoration: none; }
+  table { border-collapse: collapse; width: 100%; margin-top: 20px; }
+  th, td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px solid #8884; overflow-wrap: anywhere; }
+  .num { text-align: right; white-space: nowrap; }
+  form { display: inline; }
+  small { opacity: .7; }
+  input, button { font: inherit; }
+</style>
+<header>
+  <h1><a href="/">Share</a></h1>
+  {% if user %}{{ user }} <form method="post" action="/logout"><button>Log out</button></form>{% endif %}
+</header>
+{% block main %}{% endblock %}
