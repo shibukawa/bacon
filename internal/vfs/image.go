@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -92,9 +93,24 @@ type Saver struct {
 	inodes map[*Inode]int
 	datas  map[Data]int
 	cloned map[string]bool // writable layers copied as a whole, by directory
-	buf    []byte          // for copying files
 	fss    map[*FS]int
+
+	copies  chan copyJob // to the goroutines that copy files; see Wait
+	copying sync.WaitGroup
+	copyMu  sync.Mutex
+	copyErr error
 }
+
+// copyJob copies the host file h to path.
+type copyJob struct {
+	h    *HostData
+	path string
+}
+
+// copyWorkers is how many files are copied at once. Creating files costs
+// most (on Windows about 80µs each, and the file system lets few run at
+// once), so a few in parallel save a fifth to a third.
+const copyWorkers = 8
 
 func (s *Saver) init() {
 	if s.inodes == nil {
@@ -286,31 +302,63 @@ func (s *Saver) hostData(h *HostData) (DataImage, error) {
 	if cloned && !r.Unlinked {
 		return r, nil
 	}
-	f, err := openHost(r.Path, os.O_RDWR|os.O_CREATE|os.O_TRUNC)
+	if s.copies == nil {
+		s.copies = make(chan copyJob)
+		for range copyWorkers {
+			s.copying.Add(1)
+			go s.copyFiles()
+		}
+	}
+	s.copies <- copyJob{h, r.Path}
+	return r, nil
+}
+
+// Wait waits for the files being copied and returns the first error. It
+// must be called after saving, before the files may change.
+func (s *Saver) Wait() error {
+	if s.copies != nil {
+		close(s.copies)
+		s.copying.Wait()
+		s.copies = nil
+	}
+	return s.copyErr
+}
+
+func (s *Saver) copyFiles() {
+	defer s.copying.Done()
+	buf := make([]byte, 1<<20)
+	for j := range s.copies {
+		if err := copyHost(j.h, j.path, buf); err != nil {
+			s.copyMu.Lock()
+			if s.copyErr == nil {
+				s.copyErr = err
+			}
+			s.copyMu.Unlock()
+		}
+	}
+}
+
+func copyHost(h *HostData, path string, buf []byte) error {
+	f, err := openHost(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return r, err
+		return err
 	}
 	defer f.Close()
-	if s.buf == nil {
-		s.buf = make([]byte, 1<<20)
-	}
-	buf := s.buf
 	for off := int64(0); ; {
 		n, rerr := h.ReadAt(buf, off)
 		if n > 0 {
 			if _, err := f.WriteAt(buf[:n], off); err != nil {
-				return r, err
+				return err
 			}
 			off += int64(n)
 		}
 		if rerr == io.EOF || n == 0 {
-			break
+			return nil
 		}
 		if rerr != nil {
-			return r, rerr
+			return rerr
 		}
 	}
-	return r, nil
 }
 
 // Loader builds trees from an Image.

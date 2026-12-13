@@ -562,6 +562,11 @@ func (s *saver) fail(format string, args ...any) {
 
 func (s *saver) run(mem *vm.MemImage) (err error) {
 	defer func() {
+		if werr := s.fs.Wait(); err == nil {
+			err = werr
+		}
+	}()
+	defer func() {
 		if r := recover(); r != nil {
 			e, ok := r.(errSave)
 			if !ok {
