@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -12,7 +13,7 @@ type Place struct {
 	ID, Name, Service, Project, Image string
 	Shape                             string // label tct.ui.shape
 	State, Hostname                   string
-	IP                                netip.Addr
+	IP                                netip.Addr // the main one, see Has
 	Networks                          []Presence
 	Needs                             []string // services of the project: depends_on of docker compose
 	Links                             []Link   // --link, and links of docker compose
@@ -23,8 +24,15 @@ type Link struct{ ID, Name string }
 
 // Presence is how others on a network find the container.
 type Presence struct {
-	Network string   // ID
-	Names   []string // in lower case; nil on the default network
+	Network string     // ID
+	Names   []string   // in lower case; nil on the default network
+	IP      netip.Addr // invalid before the first start
+	Gateway netip.Addr // the host
+}
+
+// Has reports whether ip is an address of the container on one of its networks.
+func (p Place) Has(ip netip.Addr) bool {
+	return ip.IsValid() && (p.IP == ip || slices.ContainsFunc(p.Networks, func(n Presence) bool { return n.IP == ip }))
 }
 
 // Places returns all containers, the newest first.
@@ -46,7 +54,7 @@ func (d *Daemon) Places() []Place {
 			if n == nil || !n.connects() {
 				continue
 			}
-			pr := Presence{Network: n.ID}
+			pr := Presence{Network: n.ID, IP: ep.ip, Gateway: n.gateway()}
 			if n.hasNames() {
 				pr.Names = c.namesIn(ep)
 			}

@@ -82,3 +82,34 @@ func TestRelayed(t *testing.T) {
 		t.Error(to)
 	}
 }
+
+// Containers have another address on a network with a subnet, and the host too.
+func TestSubnetAddresses(t *testing.T) {
+	ip := netip.MustParseAddr
+	on := func(network, addr, gateway string) api.Presence {
+		return api.Presence{Network: network, IP: ip(addr), Gateway: ip(gateway)}
+	}
+	a := newAtlas([]api.Place{
+		{ID: "1", Service: "web", Project: "shop", State: "running", IP: ip("10.89.0.2"),
+			Networks: []api.Presence{on("front", "10.89.0.2", api.GatewayIP), on("back", "172.30.5.2", "172.30.5.1")}},
+		{ID: "2", Service: "db", Project: "shop", State: "running", IP: ip("172.30.5.10"),
+			Networks: []api.Presence{on("back", "172.30.5.10", "172.30.5.1")}},
+		{ID: "3", Service: "new", Project: "shop", State: "created", Networks: []api.Presence{{Network: "back", Gateway: ip("172.30.5.1")}}},
+	}, func(string) []api.Port { return nil })
+	for addr, want := range map[string]string{"10.89.0.2": "shop/web", "172.30.5.2": "shop/web", "172.30.5.10": "shop/db", "172.30.5.1": "", "172.30.5.9": ""} {
+		if got := a.at(ip(addr)); got != want {
+			t.Errorf("at %s: %q", addr, got)
+		}
+	}
+	if got := a.at(netip.Addr{}); got != "" {
+		t.Errorf("without an address: %q", got)
+	}
+	for _, v := range []struct{ from, addr, want string }{
+		{"shop/db", "172.30.5.2", "shop/web"}, {"shop/web", "172.30.5.10", "shop/db"},
+		{"shop/web", "172.30.5.1", "x:cloud:host:99@shop"}, {"shop/web", api.GatewayIP, "x:cloud:host:99@shop"},
+	} {
+		if got := a.resolve(v.from, peer{addr: v.addr, port: 99}); got != v.want {
+			t.Errorf("%s to %s: %q", v.from, v.addr, got)
+		}
+	}
+}

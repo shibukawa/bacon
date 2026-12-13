@@ -1,8 +1,8 @@
 package api
 
 import (
-	"net/netip"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/shibukawa/tct/internal/kernel"
@@ -13,47 +13,12 @@ import (
 // kernel.JoinNetwork). The daemon tells each one which others share a network
 // with it, at its start and whenever that changes.
 
-var containerNet = netip.MustParsePrefix("10.89.0.0/16")
-
-const gatewayIP = "10.89.255.254" // host.docker.internal
-
-// GatewayIP is the address of the host in containers.
-const GatewayIP = gatewayIP
-
 // netRun is how others reach a running container.
 type netRun struct {
 	addr, token string
 	// peers has the latest table that its process does not know yet. Sending
 	// may take long, so a goroutine does it. Closed at the end of the run.
 	peers chan []kernel.Peer
-}
-
-// assignIPLocked gives the container an address that it keeps until it is
-// removed. The caller holds d.mu.
-func (d *Daemon) assignIPLocked(c *Ctr) error {
-	if c.ip.IsValid() {
-		return nil
-	}
-	first := containerNet.Addr().Next().Next()
-	ip := d.lastIP
-	for range 1 << 16 {
-		// Not the one that was just released: others may still know it.
-		if ip = ip.Next(); !containerNet.Contains(ip) || ip.String() == gatewayIP {
-			ip = first
-		}
-		if d.ips[ip] == nil {
-			d.ips[ip], d.lastIP, c.ip = c, ip, ip
-			return nil
-		}
-	}
-	return &apiError{500, "no free container address"}
-}
-
-func (d *Daemon) releaseIPLocked(c *Ctr) {
-	if d.ips[c.ip] == c {
-		delete(d.ips, c.ip)
-	}
-	c.ip = netip.Addr{}
 }
 
 // ipLocked is the address as the API shows it. The caller holds d.mu.
@@ -92,19 +57,31 @@ func (n *network) hasNames() bool { return n.connects() && !n.builtin }
 // peersLocked returns the running containers that c reaches, and c itself.
 // The caller holds d.mu.
 func (d *Daemon) peersLocked(c *Ctr) []kernel.Peer {
-	self := kernel.Peer{IP: c.ip}
+	// The main address comes first, also after leaving its network.
+	peers := []kernel.Peer{{IP: c.ip, Bits: 32}}
+	// add returns the entry for the IP of p, which is p itself if it is new.
+	add := func(p kernel.Peer) *kernel.Peer {
+		i := slices.IndexFunc(peers, func(o kernel.Peer) bool { return o.IP == p.IP })
+		if i < 0 {
+			i, peers = len(peers), append(peers, p)
+		}
+		return &peers[i]
+	}
 	for _, ep := range c.nets {
-		if n := d.networks[ep.networkID]; n != nil && n.hasNames() {
+		n := d.networks[ep.networkID]
+		if n == nil || !n.connects() {
+			continue
+		}
+		self := add(kernel.Peer{IP: ep.ip})
+		self.Bits, self.Gateway = n.subnet().Bits(), n.gateway()
+		if n.hasNames() {
 			self.Names = append(self.Names, c.namesIn(ep)...)
 		}
 	}
-	peers := []kernel.Peer{self}
 	for _, o := range d.containers {
 		if o == c || o.run == nil {
 			continue
 		}
-		p := kernel.Peer{IP: o.ip, Addr: o.run.addr, Token: o.run.token}
-		shared := false
 		for _, ep := range c.nets {
 			n := d.networks[ep.networkID]
 			if n == nil || !n.connects() {
@@ -114,7 +91,7 @@ func (d *Daemon) peersLocked(c *Ctr) []kernel.Peer {
 				if oep.networkID != ep.networkID {
 					continue
 				}
-				shared = true
+				p := add(kernel.Peer{IP: oep.ip, Addr: o.run.addr, Token: o.run.token})
 				if n.hasNames() {
 					p.Names = append(p.Names, o.namesIn(oep)...)
 				}
@@ -124,9 +101,6 @@ func (d *Daemon) peersLocked(c *Ctr) []kernel.Peer {
 					}
 				}
 			}
-		}
-		if shared {
-			peers = append(peers, p)
 		}
 	}
 	return peers
