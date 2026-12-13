@@ -1,0 +1,224 @@
+//go:build windows
+
+package kernel
+
+import (
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	. "github.com/shibukawa/tct/internal/linux"
+)
+
+// joined returns a kernel without a machine on a network of its own.
+func joined(t *testing.T, ip, token string) (*Kernel, Peer) {
+	t.Helper()
+	k := &Kernel{procs: map[int]*Process{}}
+	p := Peer{IP: netip.MustParseAddr(ip), Token: strings.Repeat(token, 2*PeerTokenLen)}
+	if err := k.JoinNetwork(&NetworkSpec{IP: p.IP, Token: p.Token}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k.net().CloseNetwork)
+	p.Addr = k.net().PeerAddr()
+	return k, p
+}
+
+func testSocket(k *Kernel, typ int, state sockState, local string) *socket {
+	s := &socket{k: k, family: AF_INET, typ: typ, state: state, opts: map[[2]int][]byte{}}
+	s.rx = &streamBuf{q: &s.q}
+	s.local.ap = netip.MustParseAddrPort(local)
+	n := k.net()
+	if typ == SOCK_STREAM {
+		n.listeners[s.local.ap.Port()] = append(n.listeners[s.local.ap.Port()], s)
+	} else {
+		n.udp[s.local.ap.Port()] = s
+	}
+	return s
+}
+
+func waitFor(t *testing.T, what string, f func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !f(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no " + what)
+		}
+	}
+}
+
+func TestPeerTCP(t *testing.T) {
+	k, p := joined(t, "10.89.0.3", "a")
+	l := testSocket(k, SOCK_STREAM, ssListening, "0.0.0.0:80")
+	testSocket(k, SOCK_STREAM, ssListening, "127.0.0.1:81")
+	src := netip.MustParseAddrPort("10.89.0.2:40000")
+
+	c, err := dialPeer(p, peerTCP, src, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var s *socket
+	waitFor(t, "connection", func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if len(l.backlog) > 0 {
+			s = l.backlog[0]
+		}
+		return s != nil
+	})
+	if s.remote.ap != src || s.local.ap.String() != "10.89.0.3:80" {
+		t.Error(s.remote.ap, s.local.ap)
+	}
+	io.WriteString(c, "ping")
+	waitFor(t, "data", func() bool { s.rx.mu.Lock(); defer s.rx.mu.Unlock(); return string(s.rx.data) == "ping" })
+	s.mu.Lock()
+	s.tx <- []byte("pong")
+	s.mu.Unlock()
+	b := make([]byte, 4)
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != "pong" {
+		t.Errorf("%q %v", b, err)
+	}
+
+	for _, port := range []uint16{81, 82} { // only for the container itself; nobody
+		if _, err := dialPeer(p, peerTCP, src, port); !errors.Is(err, errPeerRefused) {
+			t.Error(port, err)
+		}
+	}
+	wrong := p
+	wrong.Token = strings.Repeat("b", 2*PeerTokenLen)
+	if _, err := dialPeer(wrong, peerTCP, src, 80); err == nil {
+		t.Error("connected with a wrong token")
+	}
+}
+
+func TestPeerUDP(t *testing.T) {
+	ka, a := joined(t, "10.89.0.2", "a")
+	kb, b := joined(t, "10.89.0.3", "b")
+	sa, sb := testSocket(ka, SOCK_DGRAM, ssBound, "10.89.0.2:1000"), testSocket(kb, SOCK_DGRAM, ssBound, "0.0.0.0:53")
+	got := func(s *socket) (data, from string) {
+		t.Helper()
+		waitFor(t, "datagram", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.dgrams) > 0 })
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		d := s.dgrams[0]
+		s.dgrams = s.dgrams[1:]
+		return string(d.data), d.from.ap.String()
+	}
+	dst := netip.AddrPortFrom(b.IP, 53)
+	if err := ka.sendPeer(1000, dst, nil); err != EHOSTUNREACH {
+		t.Error("unknown peer:", err)
+	}
+	ka.net().SetPeers([]Peer{a, b})
+	big := strings.Repeat("x", 65507)
+	for _, want := range []string{"query", "", big} {
+		if err := ka.sendPeer(1000, dst, []byte(want)); err != nil {
+			t.Fatal(err)
+		}
+		if data, from := got(sb); data != want || from != "10.89.0.2:1000" {
+			t.Errorf("%d bytes from %s, want %d", len(data), from, len(want))
+		}
+	}
+	// b does not know a yet, but can answer.
+	if err := kb.sendPeer(53, netip.AddrPortFrom(a.IP, 1000), []byte("answer")); err != nil {
+		t.Fatal(err)
+	}
+	if data, from := got(sa); data != "answer" || from != "10.89.0.3:53" {
+		t.Error(data, from)
+	}
+	// A connected socket only hears its peer.
+	sb.mu.Lock()
+	sb.state, sb.remote.ap = ssConnected, netip.MustParseAddrPort("10.89.0.2:7")
+	sb.mu.Unlock()
+	ka.sendPeer(1000, dst, []byte("other"))
+	ka.sendPeer(7, dst, []byte("peer"))
+	if data, _ := got(sb); data != "peer" {
+		t.Error(data)
+	}
+
+	ka.net().SetPeers([]Peer{a})
+	if err := ka.sendPeer(1000, dst, []byte("x")); err != EHOSTUNREACH {
+		t.Error("removed peer:", err)
+	}
+	if _, ok, in := ka.net().peer(b.IP); ok || !in {
+		t.Error("removed peer is known")
+	}
+	if _, _, in := ka.net().peer(ka.net().Gateway); in {
+		t.Error("the host is no peer")
+	}
+}
+
+func TestDNS(t *testing.T) {
+	k, self := joined(t, "10.89.0.2", "a")
+	self.Addr, self.Names = "", []string{"web"}
+	k.net().SetPeers([]Peer{self,
+		{IP: netip.MustParseAddr("10.89.0.3"), Names: []string{"db", "p-db-1", "db"}, Addr: "x"},
+		{IP: netip.MustParseAddr("10.89.0.4"), Names: []string{"db"}, Addr: "x"}})
+	ask := func(name string, typ dnsmessage.Type) (*dnsmessage.Message, []string) {
+		t.Helper()
+		q := dnsmessage.Message{Header: dnsmessage.Header{ID: 7, RecursionDesired: true},
+			Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET}}}
+		b, err := q.Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := k.net().answerDNS(b)
+		if r == nil {
+			return nil, nil
+		}
+		var m dnsmessage.Message
+		if err := m.Unpack(r); err != nil || m.ID != 7 || !m.Response || m.RCode != 0 {
+			t.Fatal(m, err)
+		}
+		ips := []string{}
+		for _, a := range m.Answers {
+			ips = append(ips, netip.AddrFrom4(a.Body.(*dnsmessage.AResource).A).String())
+		}
+		slices.Sort(ips)
+		return &m, ips
+	}
+	for name, want := range map[string][]string{
+		"web.": {"10.89.0.2"}, "DB.": {"10.89.0.3", "10.89.0.4"}, "p-db-1.": {"10.89.0.3"},
+	} {
+		if _, got := ask(name, dnsmessage.TypeA); !slices.Equal(got, want) {
+			t.Error(name, got)
+		}
+	}
+	if m, ips := ask("db.", dnsmessage.TypeAAAA); m == nil || len(ips) != 0 {
+		t.Error("AAAA:", m)
+	}
+	if m, _ := ask("example.com.", dnsmessage.TypeA); m != nil {
+		t.Error("answered for another name")
+	}
+	if k.net().answerDNS([]byte("junk")) != nil {
+		t.Error("answered junk")
+	}
+	if !k.net().isDNS(netip.MustParseAddrPort("[::ffff:127.0.0.11]:53")) || k.net().isDNS(netip.MustParseAddrPort("127.0.0.1:53")) {
+		t.Error("isDNS")
+	}
+}
+
+// TestPeerJunk must not disturb later connections.
+func TestPeerJunk(t *testing.T) {
+	k, p := joined(t, "10.89.0.3", "a")
+	testSocket(k, SOCK_STREAM, ssListening, "0.0.0.0:80")
+	c, err := net.Dial("tcp", p.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "GET / HTTP/1.1\r\nHost: localhost:80\r\nAccept: */*\r\n\r\n")
+	if b, _ := io.ReadAll(c); len(b) != 0 {
+		t.Errorf("answered %q", b)
+	}
+	if c, err := dialPeer(p, peerTCP, netip.MustParseAddrPort("10.89.0.2:1"), 80); err != nil {
+		t.Error(err)
+	} else {
+		c.Close()
+	}
+}

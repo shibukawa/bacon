@@ -45,6 +45,8 @@ type message struct {
 	Stats *Stats              `json:",omitempty"` // reply to opStats
 	NewID string              `json:",omitempty"` // with opCheckpoint
 	Ports map[uint16]string   `json:",omitempty"` // reply to opPorts
+	Addr  string              `json:",omitempty"` // reply to Start: where peers connect
+	Peers []kernel.Peer       `json:",omitempty"` // with opPeers
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -66,6 +68,7 @@ const (
 	opPorts      = "ports"
 	opRemove     = "remove" // delete the files at the end; has no reply
 	opReply      = "reply"
+	opPeers      = "peers" // replaces the other containers that can be reached; has no reply
 
 	opSignal = "signal" // to the main process
 	opKill   = "kill"   // all processes

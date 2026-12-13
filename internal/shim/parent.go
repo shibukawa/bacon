@@ -57,7 +57,9 @@ type Process struct {
 	ended chan struct{} // closed on exit, before all output is written
 	done  chan struct{}
 
-	PID  int
+	PID      int
+	PeerAddr string // of the main process: where other containers connect (kernel.Peer)
+
 	code int
 	err  error
 }
@@ -235,7 +237,7 @@ func (s *Shim) start(m message, stdin io.Reader, stdout, stderr io.Writer) (*Pro
 	if err != nil {
 		return nil, err
 	}
-	p.PID = r.PID
+	p.PID, p.PeerAddr = r.PID, r.Addr
 	if stdin != nil {
 		go p.sendInput(stdin)
 	}
@@ -329,6 +331,9 @@ func (s *Shim) Ports() (map[uint16]string, error) {
 	r, err := s.call(message{Op: opPorts}, nil)
 	return r.Ports, err
 }
+
+// SetPeers replaces the other containers that the running container can reach.
+func (s *Shim) SetPeers(peers []kernel.Peer) { s.conn.send(message{Op: opPeers, Peers: peers}) }
 
 // Stats returns the resource use of the container.
 func (s *Shim) Stats() (Stats, error) {
