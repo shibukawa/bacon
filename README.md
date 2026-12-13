@@ -95,6 +95,14 @@ files of those with an in-memory writable layer (`-l tct.memfs`, `--tmpfs /`). I
 or the container's process crashes while the container runs, files it created since it was last
 stopped are lost.
 
+`docker cp` works with running and stopped containers, and with ones that were never started.
+
+Secrets (`file`, `environment`) and configs (`content`) of a compose file work. A `file` secret is a
+bind mount, so it has mode 777 in the container, which programs that check permissions, such as
+`ssh` with a private key, refuse. For a secret that only one user may read, use `environment` and
+set `mode`, `uid` and `gid` where the service uses it. Swarm (`docker secret`, `docker service`) is
+not supported.
+
 ### Monitor
 
 `tct serve` has a built-in web page that shows the containers, their logs, process trees,
@@ -184,8 +192,12 @@ Processes get Docker's default capabilities, and user changes, set-user-ID progr
 API. Set-user-ID bits and file capabilities on bind mounts have no effect.
 
 Files follow their owner, group and mode, and so do directories on the way to them. Files and
-directories of a bind mount belong to root with mode 755 until the container changes that, so a
-process of another user can read but not write there.
+directories of a bind mount belong to root with mode 777, as with Docker Desktop, so every user of
+the container can write there. In a named volume the mode is 755, so only root can write until the
+container changes that. Owners and modes that the container sets in either are lost when it stops.
+
+Git refuses to work in a directory of another user. In a bind mount, users other than root need
+`git config --global --add safe.directory DIR` once.
 
 ## Layout
 

@@ -86,8 +86,8 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 		}
 		return nil, err
 	}
-	d.event("container", "create", c.ID, map[string]string{"name": c.Name, "image": cfg.Image, "forkedFrom": src.ID})
-	d.event("container", "start", c.ID, map[string]string{"name": c.Name})
+	c.event("create", map[string]string{"forkedFrom": src.ID})
+	c.event("start", nil)
 	return c, nil
 }
 

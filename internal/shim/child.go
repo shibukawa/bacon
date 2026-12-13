@@ -21,6 +21,7 @@ import (
 type guest interface {
 	start(r *startRequest) (process, error)
 	exec(e container.ExecSpec) (process, error)
+	files(r *startRequest, f container.FilesRequest, stdin io.Reader, stdout, stderr io.Writer) process
 	signal(sig int)
 	kill()
 	processes() []kernel.ProcInfo
@@ -68,10 +69,11 @@ type server struct {
 }
 
 type servedProcess struct {
-	proc process // nil until started
-	main bool
-	in   *receiver
-	out  *sender
+	proc  process // nil until started
+	main  bool
+	files bool // copies files; does not end with the container
+	in    *receiver
+	out   *sender
 }
 
 // serve handles messages until in ends, then ends the container. closing is
@@ -103,7 +105,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		s.mu.Unlock()
 		var f func()
 		switch m.Op {
-		case opStart, opExec:
+		case opStart, opExec, opFiles:
 			go s.run(m)
 		case opTop:
 			go func() { s.conn.send(message{Op: opReply, ID: m.ID, Procs: g.processes()}) }()
@@ -156,6 +158,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 	}
 	closing()
 	s.stopOutput(false)
+	s.stopFiles()
 	g.end(remove)
 }
 
@@ -186,15 +189,27 @@ func (s *server) stopOutput(execOnly bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, p := range s.procs {
-		if !execOnly || !p.main {
+		if !execOnly || !p.main && !p.files {
 			p.out.stop()
+		}
+	}
+}
+
+// stopFiles ends the input of copies into the container, which would wait for
+// the server forever.
+func (s *server) stopFiles() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.procs {
+		if p.files {
+			p.in.finish()
 		}
 	}
 }
 
 // run starts a process and reports its end.
 func (s *server) run(m message) {
-	p := &servedProcess{main: m.Op == opStart, in: newReceiver(s.conn, m.ID), out: newSender(s.conn, m.ID)}
+	p := &servedProcess{main: m.Op == opStart, files: m.Op == opFiles, in: newReceiver(s.conn, m.ID), out: newSender(s.conn, m.ID)}
 	s.mu.Lock()
 	s.procs[m.ID] = p
 	s.mu.Unlock()
@@ -205,13 +220,15 @@ func (s *server) run(m message) {
 	stdout, stderr := streamWriter{p.out, 1}, streamWriter{p.out, 2}
 	var proc process
 	var err error
+	if m.Start != nil && m.Start.Trace {
+		m.Start.Spec.Trace = os.Stderr
+	}
 	if p.main {
 		sp := &m.Start.Spec
 		sp.Stdin, sp.Stdout, sp.Stderr = stdin, stdout, stderr
-		if m.Start.Trace {
-			sp.Trace = os.Stderr
-		}
 		proc, err = s.g.start(m.Start)
+	} else if p.files {
+		proc = s.g.files(m.Start, *m.Files, stdin, stdout, stderr)
 	} else {
 		m.Exec.Stdin, m.Exec.Stdout, m.Exec.Stderr = stdin, stdout, stderr
 		proc, err = s.g.exec(*m.Exec)
@@ -258,32 +275,12 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.c == nil {
-		store, err := image.Open(r.Root)
-		if err != nil {
+		if err := g.open(r); err != nil {
 			return nil, err
-		}
-		g.store = store
-		if r.Keep && g.lock == nil {
-			// The process of an earlier server may still be saving.
-			if g.lock, err = lockContainer(r.Root, r.ID); err != nil {
-				return nil, err
-			}
-			g.keep = true
 		}
 		if r.Restore {
-			if g.c, err = container.Restore(store, r.ID, r.Spec); err != nil {
-				return nil, err
-			}
 			g.stopped, g.unsaved = false, true
 			return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
-		}
-		if g.keep {
-			g.c, err = container.Open(store, r.ID, r.Spec)
-		} else {
-			g.c, err = container.Create(store, r.ID, r.Spec)
-		}
-		if err != nil {
-			return nil, err
 		}
 	} else {
 		g.c.Spec = r.Spec
@@ -293,6 +290,36 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 	}
 	g.stopped, g.unsaved = false, true
 	return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
+}
+
+// open sets g.c; with r.Restore it runs then. The caller holds g.mu.
+func (g *realGuest) open(r *startRequest) error {
+	store, err := image.Open(r.Root)
+	if err != nil {
+		return err
+	}
+	g.store = store
+	if r.Keep && g.lock == nil {
+		// The process of an earlier server may still be saving.
+		if g.lock, err = lockContainer(r.Root, r.ID); err != nil {
+			return err
+		}
+		g.keep = true
+	}
+	var c *container.Container
+	switch {
+	case r.Restore:
+		c, err = container.Restore(store, r.ID, r.Spec)
+	case g.keep:
+		c, err = container.Open(store, r.ID, r.Spec)
+	default:
+		c, err = container.Create(store, r.ID, r.Spec)
+	}
+	if err != nil {
+		return err
+	}
+	g.c = c
+	return nil
 }
 
 // running returns the kernel if the container runs. The caller holds g.mu.

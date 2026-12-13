@@ -28,6 +28,10 @@ type Bind struct {
 	Host     string
 	Guest    string
 	ReadOnly bool
+	// OwnerOnly lets only root write until the container changes the owner or
+	// mode, as in a new Docker volume. Other bind mounts are open to all
+	// users, as with Docker Desktop.
+	OwnerOnly bool `json:",omitempty"`
 }
 
 // Spec and ExecSpec are also sent to the process that runs the container
@@ -80,6 +84,8 @@ type Container struct {
 	store  string // image store root (selects the shared page cache)
 
 	unwatch []func() // stop following changes of bind mounts by Windows programs
+
+	mountpoints []*vfs.Inode // of bind mounts
 }
 
 // layerID is the store-wide id of a layer for the shared page cache: the
@@ -218,11 +224,9 @@ func (c *Container) boot() error {
 	for port, addr := range spec.Publish {
 		k.NetConfig().Publish[port] = addr
 	}
-	for _, b := range spec.Binds {
-		if err := c.bind(b); err != nil {
-			c.shutdownVM()
-			return err
-		}
+	if err := c.mountBinds(); err != nil {
+		c.shutdownVM()
+		return err
 	}
 	if err := c.setupAudio(); err != nil {
 		c.shutdownVM()
@@ -260,6 +264,7 @@ func (c *Container) shutdownVM() {
 		stop()
 	}
 	c.unwatch = nil
+	c.unmountBinds()
 	if c.M != nil {
 		if c.K != nil {
 			c.K.CloseAudio()
@@ -439,6 +444,22 @@ func sameWriter(a, b io.Writer) (same bool) {
 	return a != nil && a == b
 }
 
+func (c *Container) mountBinds() error {
+	for _, b := range c.Spec.Binds {
+		if err := c.bind(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Container) unmountBinds() {
+	for _, mp := range c.mountpoints {
+		vfs.Unmount(mp)
+	}
+	c.mountpoints = nil
+}
+
 func (c *Container) bind(b Bind) error {
 	src, err := vfs.NewHostDir(b.Host)
 	if err != nil {
@@ -453,11 +474,15 @@ func (c *Container) bind(b Bind) error {
 		return c.bindFile(b)
 	}
 	src.FS.ReadOnly = b.ReadOnly
+	if !b.OwnerOnly {
+		src.ShareHost()
+	}
 	mp, err := c.MkdirAll(b.Guest)
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
 	}
 	vfs.Mount(mp, src)
+	c.mountpoints = append(c.mountpoints, mp)
 	c.watch(src, "")
 	return nil
 }
@@ -465,6 +490,9 @@ func (c *Container) bind(b Bind) error {
 // watch makes the container see changes by Windows programs in the bind mount
 // src, or of only one file in it.
 func (c *Container) watch(src *vfs.Inode, only string) {
+	if c.M == nil {
+		return // mounted only to copy files
+	}
 	stop, err := vfs.WatchHost(src, only, c.K.HostChanged)
 	if err != nil {
 		// Not every network file system can do it.
@@ -485,6 +513,9 @@ func (c *Container) bindFile(b Bind) error {
 		return err
 	}
 	parent.FS.ReadOnly = b.ReadOnly
+	if !b.OwnerOnly {
+		parent.ShareHost()
+	}
 	n := parent.Child(filepath.Base(b.Host))
 	if n == nil {
 		return fmt.Errorf("bind %s: not found", b.Host)
@@ -496,8 +527,8 @@ func (c *Container) bindFile(b Bind) error {
 
 // MkdirAll returns the directory at p, creating missing ones.
 func (c *Container) MkdirAll(p string) (*vfs.Inode, error) {
-	w := vfs.Walker{Root: c.K.Root}
-	cur := c.K.Root
+	w := vfs.Walker{Root: c.Root}
+	cur := c.Root
 	for _, part := range strings.Split(path.Clean("/"+p), "/") {
 		if part == "" {
 			continue
@@ -643,8 +674,8 @@ func (c *Container) resolveUser(u string) (uint32, uint32, string, error) {
 }
 
 func (c *Container) readEtc(p string, fn func([]string)) {
-	w := vfs.Walker{Root: c.K.Root}
-	n, err := w.Lookup(c.K.Root, p, true)
+	w := vfs.Walker{Root: c.Root}
+	n, err := w.Lookup(c.Root, p, true)
 	if err != nil || n.Data == nil {
 		return
 	}

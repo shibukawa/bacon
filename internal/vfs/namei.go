@@ -16,6 +16,13 @@ func Mount(mountpoint, root *Inode) {
 	root.Parent = mountpoint.Parent
 }
 
+// Unmount detaches what was mounted at mountpoint.
+func Unmount(mountpoint *Inode) {
+	mountpoint.mu.Lock()
+	mountpoint.Mounted = nil
+	mountpoint.mu.Unlock()
+}
+
 func cross(n *Inode) *Inode {
 	for n.Mounted != nil {
 		n = n.Mounted

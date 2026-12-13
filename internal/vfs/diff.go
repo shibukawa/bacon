@@ -115,6 +115,8 @@ type differ struct {
 	links   map[*Inode]string // files already in this layer, for hard links
 	pending []pendingDir      // unchanged parents, written once a child needs them
 	changed bool
+	mounts  bool                // enter mounted host directories
+	name    func(string) string // of the tar entry for a path, or nil
 }
 
 type pendingDir struct {
@@ -149,6 +151,9 @@ func (d *differ) dir(p string, n *Inode, old map[string]*Inode) error {
 	}
 	for _, k := range names {
 		c, cp := now[k], path.Join(p, k)
+		if m := cross(c); d.mounts && m.Host != "" {
+			c = m
+		}
 		if d.skip(cp) || c.Mode&S_IFMT == S_IFSOCK {
 			continue
 		}
@@ -217,6 +222,12 @@ func (d *differ) emit(p string, n *Inode) error {
 	}
 	d.changed = true
 	h := header(p, n)
+	if d.name != nil {
+		h.Name = d.name(p)
+		if n.IsDir() && !strings.HasSuffix(h.Name, "/") {
+			h.Name += "/"
+		}
+	}
 	if !n.IsDir() {
 		if first, ok := d.links[n]; ok {
 			h.Typeflag, h.Linkname, h.Size = tar.TypeLink, first, 0

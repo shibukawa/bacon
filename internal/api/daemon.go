@@ -93,35 +93,6 @@ type Ctr struct {
 	rows, cols uint16
 }
 
-// ---- events ----
-
-type broadcaster struct {
-	mu   sync.Mutex
-	subs map[chan map[string]any]struct{}
-}
-
-func newBroadcaster() *broadcaster { return &broadcaster{subs: map[chan map[string]any]struct{}{}} }
-
-func (b *broadcaster) emit(ev map[string]any) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for ch := range b.subs {
-		select {
-		case ch <- ev:
-		default:
-		}
-	}
-}
-
-func (d *Daemon) event(typ, action, id string, attrs map[string]string) {
-	now := time.Now()
-	d.events.emit(map[string]any{
-		"Type": typ, "Action": action, "status": action, "id": id,
-		"Actor": map[string]any{"ID": id, "Attributes": attrs},
-		"scope": "local", "time": now.Unix(), "timeNano": now.UnixNano(),
-	})
-}
-
 // ---- naming ----
 
 var adjectives = []string{"admiring", "brave", "clever", "dreamy", "eager", "festive", "gifted", "happy", "jolly", "keen", "lucid", "modest", "nifty", "optimistic", "peaceful", "quirky", "relaxed", "serene", "tender", "upbeat", "vibrant", "witty", "zealous"}
@@ -248,7 +219,7 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 		d.Remove(c, true)
 		return nil, err
 	}
-	d.event("container", "create", c.ID, map[string]string{"name": c.Name, "image": cfg.Image})
+	c.event("create", nil)
 	return c, nil
 }
 
@@ -306,6 +277,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 		spec.Entrypoint = cfg.Entrypoint
 	}
 	for _, m := range c.mounts {
+		m.OwnerOnly = m.Volume != ""
 		spec.Binds = append(spec.Binds, m.Bind)
 	}
 	for _, dev := range host.Devices {
@@ -373,7 +345,7 @@ func (c *Ctr) Start() error {
 	err := c.startLocked(false)
 	if err == nil {
 		c.mu.Unlock()
-		c.d.event("container", "start", c.ID, map[string]string{"name": c.Name})
+		c.event("start", nil)
 		return nil
 	}
 	err, c.exitCode = startError(err)
@@ -406,6 +378,22 @@ func startError(err error) (error, int) {
 	return &apiError{400, msg}, 128
 }
 
+// launchLocked starts the process that holds the container's files and runs it,
+// and reports whether there was none. The caller holds c.mu.
+func (c *Ctr) launchLocked() (fresh bool, err error) {
+	if c.shim != nil && !c.shim.Dead() {
+		return false, nil
+	}
+	c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
+		Exe:  procname.ForImage(c.Config.Image, c.Image.Names),
+		Args: []string{"--name", c.Name, "--image", c.Config.Image, "--id", c.ID[:12]},
+	})
+	if err != nil {
+		c.shim = nil
+	}
+	return true, err
+}
+
 // startLocked runs the container. With restore it continues from the
 // checkpoint that was written for it.
 func (c *Ctr) startLocked(restore bool) error {
@@ -434,16 +422,9 @@ func (c *Ctr) startLocked(restore bool) error {
 			c.up.Store(false)
 		}
 	}()
-	fresh := c.shim == nil || c.shim.Dead()
-	if fresh {
-		c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
-			Exe:  procname.ForImage(c.Config.Image, c.Image.Names),
-			Args: []string{"--name", c.Name, "--image", c.Config.Image, "--id", c.ID[:12]},
-		})
-		if err != nil {
-			c.shim = nil
-			return err
-		}
+	fresh, err := c.launchLocked()
+	if err != nil {
+		return err
 	}
 	c.out.begin()
 	proc, err := c.shim.Start(spec, restore)
@@ -496,7 +477,7 @@ func (c *Ctr) startLocked(restore bool) error {
 		c.out.endRun()
 		close(exitCh) // before anyone can start it again
 		c.mu.Unlock()
-		c.d.event("container", "die", c.ID, map[string]string{"name": c.Name, "exitCode": strconv.Itoa(code)})
+		c.event("die", map[string]string{"exitCode": strconv.Itoa(code)})
 		if c.Host.AutoRemove {
 			c.d.Remove(c, true)
 		}
@@ -558,7 +539,7 @@ func (c *Ctr) Stop(timeout time.Duration, sig int) {
 	exitCh := c.exitCh
 	c.mu.Unlock()
 	if sig == 0 {
-		sig = kernel.SignalNumber(c.Config.StopSignal)
+		sig = kernel.SignalNumber(c.effective().StopSignal)
 		if sig == 0 {
 			sig = 15
 		}
@@ -645,7 +626,7 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 	d.mu.Unlock()
 	c.out.endRun()
 	close(c.removed)
-	d.event("container", "destroy", c.ID, map[string]string{"name": c.Name})
+	c.event("destroy", nil)
 	return nil
 }
 
