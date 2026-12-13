@@ -89,6 +89,9 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Runners differ, and some failures depend on the CPU.
+      - run: lscpu
+
       - run: go build -o tct ./cmd/tct
       - run: go vet ./...
 
