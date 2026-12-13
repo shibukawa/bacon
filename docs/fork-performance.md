@@ -14,6 +14,16 @@ can clone it.
 | fork via the API | 162–179 ms | 45–47 ms |
 | `tct fork` (CLI) | ~170 ms | ~70 ms |
 
+On Linux (KVM, the backend of PR #28; AMD Ryzen AI, x86-64, ext4 on NVMe)
+the same container uses 35 MB of guest RAM and its writable layer has 985
+files (64 MB):
+
+| | fork via the API |
+|---|---|
+| before | 225–260 ms |
+| with the changes for every OS | 80–86 ms |
+| now (with the Linux changes below) | 66–74 ms |
+
 ## How a fork works
 
 The source container's shim stops the guest, writes a checkpoint
@@ -47,15 +57,31 @@ The checkpoint file is:
 | restore: kernel objects | ~3 ms |
 | the rest (API, IPC, container.json) | ~4 ms |
 
+## Where the time goes now (Linux)
+
+| step | time |
+|---|---|
+| checkpoint: save 35 MB of RAM (`write`, to tmpfs) | 7–12 ms |
+| checkpoint: copy the writable layer (985 files, 64 MB, ext4) | ~16 ms |
+| checkpoint: the rest of the file tree and kernel objects | ~5 ms |
+| checkpoint: gob | ~4–5 ms |
+| start the new shim process | ~8 ms |
+| restore: read the records (1 MB of gob) | ~7 ms |
+| restore: new VM | ~2 ms |
+| restore: RAM (13 chunks mapped, 1 read) | ~1.7 ms |
+| restore: shared page cache lookups (2,046 pages) | ~2.8 ms |
+| restore: kernel objects | ~3.7 ms |
+
 ## What changed, and what it means for each OS
 
 | change | where | macOS | Windows | Linux |
 |---|---|---|---|---|
-| clone the writable layer at once | `vfs/clone_*.go` (`cloneDir`) | done (APFS `clonefile` of the directory) | **to do**: copies file by file | **to do**: copies file by file |
+| clone the writable layer at once | `vfs/clone_*.go` (`cloneDir`) | done (APFS `clonefile` of the directory) | **to do**: copies file by file | done: 4 files at a time with `copy_file_range` (reflinks on btrfs/XFS) |
 | open restored layer files on first use | `vfs/image.go` | done | done (portable) | done (portable) |
 | shared-cache page copies out of the gob records | `vm/image.go` | done | done (portable) | done (portable) |
-| map RAM from the checkpoint instead of reading it | `vm/hostmem_*.go` (`hostMapFile`) | done (`mmap MAP_PRIVATE`) | **to do**: reads | done in `hostmem_unix.go`; needs the KVM backend |
+| map RAM from the checkpoint instead of reading it | `vm/hostmem_*.go` (`hostMapFile`) | done (`mmap MAP_PRIVATE`) | **to do**: reads | done (`hostmem_unix.go`; works with the KVM backend) |
 | cheaper flush when replacing small files | `image/sync_*.go` (`syncFile`) | done (`fsync` instead of `F_FULLFSYNC`) | **to measure** | not needed |
+| checkpoint in memory, not on disk | `container/ckdir_*.go` (`memCheckpointDir`) | not needed | not looked at | done (`/dev/shm/tct-UID`) |
 
 ### 1. Copying the writable layer (the largest cost left on Windows and Linux)
 
@@ -81,9 +107,25 @@ instead of a new 1 MB one per file).
   error`, used in `hostData` when `cloneDir` is unsupported). On NTFS the
   copy stays, and file creation plus antivirus scanning likely make it
   slower than on macOS.
-- **Linux:** there is no directory clone. `ioctl(FICLONE)` clones a file on
-  btrfs, XFS (with reflink) and bcachefs; `copy_file_range` copies inside the
-  kernel and reflinks where it can. ext4 and tmpfs copy.
+- **Linux (done):** there is no directory clone, so `clone_linux.go` copies
+  the files of the directory itself, 4 at a time, each with `io.Copy`, which
+  uses `copy_file_range`. That shares the blocks on btrfs, XFS (with
+  reflink) and bcachefs (the kernel tries `remap_file_range` first) and
+  copies inside the kernel on ext4. It refuses (`ErrUnsupported`, nothing
+  copied) a directory that holds anything but regular files. Measured on
+  ext4 for 985 files (64 MB, in the page cache):
+
+  | method | time |
+  |---|---|
+  | read and write each file, one by one | 38–42 ms |
+  | `copy_file_range`, one by one | 30–39 ms |
+  | `FICLONE` (unsupported on ext4) + `copy_file_range`, one by one | ~31 ms |
+  | `copy_file_range`, 2 / 4 / 8 at a time | ~22 / ~15 / ~15 ms |
+  | the same, largest files first | no better |
+
+  Most files are small, so the time goes into creating them, which ext4
+  does one at a time in a directory; more workers or another order do not
+  help. ext4 also writes the copy to the disk (~65 MB per fork here).
 - **Every OS, later:** not copying at fork at all. The copy would share the
   source's layer files and copy one when either side first writes it
   (copy-on-write in `vfs`). Both sides need it, since the source keeps
@@ -102,10 +144,12 @@ multiple of 64 KB.
 
 Loading 24 MB went from ~6 ms to ~0.6 ms.
 
-- **Linux (KVM backend):** `hostmem_unix.go` already does it. Map the file
-  *before* the memory slot covers the chunk (as `commitFile` does), and
-  check that KVM is fine with file-backed private memory (it is for
-  ordinary `KVM_SET_USER_MEMORY_REGION` slots).
+- **Linux (KVM backend):** works as it is. The KVM backend has one memory
+  slot for all of RAM, and KVM follows the host mappings under it, so
+  mapping a file over a chunk needs nothing more (13 of 14 chunks of the
+  PostgreSQL container are mapped; the other one the new VM had already
+  used). A fork of a fork, whose RAM is partly mapped from the earlier
+  checkpoint, works too.
 - **Windows:** `hostMapFile` returns `ErrUnsupported`. It needs the guest
   RAM reservation to consist of placeholders: `VirtualAlloc2` with
   `MEM_RESERVE_PLACEHOLDER`, splitting a placeholder per chunk
@@ -133,9 +177,31 @@ Saving still uses `write`. Two faster-looking ways were measured on macOS
 - macOS refuses to map a POSIX shared memory object `MAP_PRIVATE`
   (`EINVAL`), so the copy would have to copy out of it again, or map it
   shared, which keeps the memory from being given back chunk by chunk.
-- **Linux opportunity:** `memfd_create` memory can be mapped `MAP_PRIVATE`.
-  Saving into a memfd and passing it to the new shim could save several
-  milliseconds there; the format would have to keep RAM in its own object.
+- **Linux:** measured, memory is *not* faster to write than ext4's page
+  cache (24 MB: ~3 ms to ext4, ~4.3 ms to tmpfs, which allocates and clears
+  page by page). But mapping the checkpoint makes a disk file expensive
+  in another way, see below. A memfd would behave like a tmpfs file and
+  would need the descriptor passed from shim to shim, so a tmpfs file is
+  used.
+
+### 3a. The checkpoint in memory (Linux)
+
+The copy maps its RAM from the checkpoint and removes the file, but the
+mapping keeps the file alive. On ext4 its pages are dirty, and the kernel
+writes them out some 30 seconds later all the same: measured with the disk
+statistics (`/sys/block/*/stat`), 10 forks wrote 1,030 MB with the
+checkpoint on ext4, and 653 MB with it on tmpfs: 38 MB less per fork, the
+size of the checkpoint (the rest is the writable layer copy). The fork
+time stays the same (66–74 ms either way, within noise).
+
+So on Linux `CheckpointPath` is `/dev/shm/tct-UID/ID.checkpoint`
+(`container/ckdir_linux.go`). /dev/shm is shared by all users, so it is
+used only if it is tmpfs and `tct-UID` is a directory (not a link) of this
+user with mode 0700; otherwise the checkpoint stays in the container's
+directory as before. The daemon removes the file if the copy never
+restored it. While the copy runs, the pages it has not written stay in
+tmpfs (as they would stay in the page cache on ext4; only that tmpfs pages
+can go to swap, not be dropped).
 
 ### 4. Flushing small files
 
@@ -158,4 +224,9 @@ rename to be atomic (SQLite does the same by default).
 - **Start shims ahead of time:** a shim process waiting for a restore saves
   its start (~8 ms on macOS; Windows starts processes more slowly).
 - **Smaller records:** the gob records of ~4,700 inodes take ~3 ms to write
-  and ~3 ms to read.
+  and ~3 ms to read (~5 ms and ~7 ms on the Linux machine above).
+- **Shared page cache lookups in one go:** `PhysMem.Load` looks up each
+  saved shared page by itself, and every lookup that the new process's own
+  map misses takes the cross-process lock (`flock` on Linux and macOS):
+  ~2.8 ms for 2,046 pages on Linux. Taking the lock once for all of them
+  would save most of it.

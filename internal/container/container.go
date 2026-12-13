@@ -309,8 +309,13 @@ func (c *Container) Remove() {
 	os.RemoveAll(c.Dir)
 }
 
-// CheckpointPath is where Checkpoint puts the checkpoint for container id.
+// CheckpointPath is where Checkpoint puts the checkpoint for container id:
+// in memory where the system has a place for it (memCheckpointDir), else in
+// the container's directory.
 func CheckpointPath(store *image.Store, id string) string {
+	if dir := memCheckpointDir(); dir != "" {
+		return filepath.Join(dir, id+".checkpoint")
+	}
 	return filepath.Join(store.Root, "containers", id, "checkpoint")
 }
 

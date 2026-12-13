@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/shibukawa/tct/internal/container"
 )
 
 // ForkRequest is the body of POST /containers/{id}/fork.
@@ -60,6 +62,7 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 		return nil, conflict(fmt.Sprintf("Container %s is not running", src.ID[:12]))
 	}
 	if err := sh.Checkpoint(c.ID); err != nil {
+		os.Remove(container.CheckpointPath(d.Store, c.ID)) // if the shim ended halfway
 		os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
 		return nil, &apiError{500, "fork: " + err.Error()}
 	}
@@ -88,6 +91,7 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 			d.mu.Lock()
 			d.releaseIPLocked(c)
 			d.mu.Unlock()
+			os.Remove(container.CheckpointPath(d.Store, c.ID)) // not restored
 			os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
 		}
 		return nil, err
