@@ -103,7 +103,7 @@ func (a *atlas) resolve(from string, p peer) string {
 			return a.ports[p.port]
 		}
 		return "" // the container itself
-	case addr == "host.docker.internal" || addr == "gateway.docker.internal" || addr == api.GatewayIP:
+	case addr == "host.docker.internal" || addr == "gateway.docker.internal" || addr == api.GatewayIP || a.isGateway(ip):
 		if k := a.ports[p.port]; k != "" {
 			return other(k, from)
 		}
@@ -121,6 +121,13 @@ func (a *atlas) resolve(from string, p peer) string {
 		s = "cloud"
 	}
 	return externalKey + s + ":" + addr + "@" + project
+}
+
+// isGateway reports whether ip is the host on a network with a subnet.
+func (a *atlas) isGateway(ip netip.Addr) bool {
+	return ip.IsValid() && slices.ContainsFunc(a.places, func(p api.Place) bool {
+		return slices.ContainsFunc(p.Networks, func(n api.Presence) bool { return n.Gateway == ip })
+	})
 }
 
 func other(k, from string) string {
@@ -155,7 +162,7 @@ func (a *atlas) find(from, addr string, ip netip.Addr) string {
 	for _, p := range a.places {
 		for _, n := range p.Networks {
 			// The sender may be gone. Then its networks are not known.
-			if (nets[n.Network] || !known) && (slices.Contains(n.Names, addr) || ip.IsValid() && p.IP == ip) {
+			if (nets[n.Network] || !known) && (slices.Contains(n.Names, addr) || p.Has(ip)) {
 				return placeKey(p.Project, p.Service)
 			}
 		}

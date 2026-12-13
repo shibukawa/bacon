@@ -257,8 +257,12 @@ func (k *Kernel) routeText() string {
 		if i.name == "lo" {
 			continue
 		}
-		if !n.Isolated && n.Gateway.Unmap().Is4() {
-			fmt.Fprintf(&sb, "%s\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", i.name, word(n.Gateway))
+		gw := n.Gateway
+		if i.gateway.IsValid() {
+			gw = i.gateway
+		}
+		if i.name == "eth0" && !n.Isolated && gw.Unmap().Is4() {
+			fmt.Fprintf(&sb, "%s\t00000000\t%08X\t0003\t0\t0\t0\t00000000\t0\t0\t0\n", i.name, word(gw))
 		}
 		var mask [4]byte
 		binary.BigEndian.PutUint32(mask[:], ^uint32(0)<<(32-i.prefix))

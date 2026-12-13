@@ -684,7 +684,7 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 	}
 	d.mu.Lock()
 	delete(d.containers, c.ID)
-	d.releaseIPLocked(c)
+	d.releaseIPsLocked(c)
 	for id, e := range d.execs {
 		if e.Ctr == c {
 			delete(d.execs, id)

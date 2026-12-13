@@ -3,9 +3,12 @@ package shim
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +18,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
@@ -249,6 +257,96 @@ func (w *readyWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// TestRealSubnets connects two containers on two networks, one of which has a
+// subnet of its own.
+func TestRealSubnets(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "peer")
+	t.Setenv(roleEnv, "real")
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // the host, at the subnet's gateway
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			io.WriteString(c, "host")
+			c.Close()
+		}
+	}()
+	_, hostPort, _ := net.SplitHostPort(ln.Addr().String())
+
+	ip := netip.MustParseAddr
+	start := func(id string, out io.Writer, peers []kernel.Peer, args ...string) (*Process, string) {
+		t.Helper()
+		s, err := Launch(store.Root, strings.Repeat(id, 64), false, Label{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		token := strings.Repeat(id, 2*kernel.PeerTokenLen)
+		p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/peer"}, args...), RAM: 256 << 20, Stdout: out, Stderr: out,
+			Network: &kernel.NetworkSpec{IP: peers[0].IP, Token: token, Peers: peers}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, token
+	}
+	gw := ip("172.30.5.1")
+	var mu sync.Mutex
+	var srvOut, out bytes.Buffer
+	srv, token := start("a", lockedWriter{&mu, &srvOut}, []kernel.Peer{
+		{IP: ip("172.30.5.10"), Bits: 24, Gateway: gw}, {IP: ip("10.89.0.5")}}, "serve")
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		s := srvOut.String()
+		mu.Unlock()
+		if strings.Contains(s, "ready") {
+			if !strings.Contains(s, "172.30.5.10/24 10.89.0.5/16]") {
+				t.Error(s)
+			}
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("server: %q", s)
+		}
+	}
+	client, _ := start("b", &out, []kernel.Peer{
+		{IP: ip("10.89.0.6")}, {IP: ip("172.30.5.2"), Bits: 24, Gateway: gw},
+		{IP: ip("172.30.5.10"), Names: []string{"db"}, Addr: srv.PeerAddr, Token: token},
+		{IP: ip("10.89.0.5"), Names: []string{"shared"}, Addr: srv.PeerAddr, Token: token},
+	}, "ask", "db:7000", "shared:7000", "172.30.5.99:7000", "172.30.5.1:"+hostPort)
+	if code := result(t, client); code != 0 {
+		t.Error("exit code", code)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"10.89.0.6/16 172.30.5.2/24]",
+		"tcp db:7000: at 172.30.5.10 from 172.30.5.2\n", "udp db:7000: from 172.30.5.2\n",
+		"tcp shared:7000: at 10.89.0.5 from 10.89.0.6\n", "udp shared:7000: from 10.89.0.6\n",
+		"tcp 172.30.5.99:7000 error\n", "tcp 172.30.5.1:" + hostPort + ": host\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
 // TestRealFiles copies files into and out of a container before its first
 // start, while it runs, and after its end.
 func TestRealFiles(t *testing.T) {
@@ -404,7 +502,7 @@ func TestCollector(t *testing.T) {
 	s.OnSightings(func(l []kernel.Sighting) { seen <- l })
 	out := &readyWriter{ready: make(chan struct{})}
 	p, err := s.Start(container.Spec{
-		Image: im, Cmd: []string{"/otlp", "collect"}, RAM: 256 << 20, Stdout: out, Stderr: out, Publish: map[uint16]string{80: "127.0.0.1:0"},
+		Image: im, Cmd: []string{"/otlp", "collect"}, RAM: 256 << 20, Stdout: out, Stderr: out, Publish: map[uint16]string{80: "127.0.0.1:0", 81: "127.0.0.1:0"},
 	}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -436,7 +534,21 @@ func TestCollector(t *testing.T) {
 			t.Errorf("answer %q", b)
 		}
 	}
+	cc, err := grpc.NewClient(ports[81], grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	call := func(n int) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		ctx = metadata.AppendToOutgoingContext(ctx, "traceparent", fmt.Sprintf("00-%032x-%016x-01", n, n))
+		if _, err := healthpb.NewHealthClient(cc).Check(ctx, &healthpb.HealthCheckRequest{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	get(1) // nobody looks yet
+	call(1)
 	s.Watch()
 	// The answer to another request shows that the container is watched.
 	if _, err := s.Stats(); err != nil {
@@ -444,18 +556,21 @@ func TestCollector(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 	start := time.Now()
-	get(2) // on the same connection
-	select {
-	case l := <-seen:
-		x := l[0]
-		if len(l) != 1 || x.Trace != fmt.Sprintf("%032x", 2) || x.Parent != fmt.Sprintf("%016x", 2) || x.From != kernel.NewNetConfig().Gateway {
-			t.Errorf("%+v", l)
+	for n, send := range map[int]func(int){2: get, 3: call} { // on the same connections
+		start := time.Now()
+		send(n)
+		select {
+		case l := <-seen:
+			x := l[0]
+			if len(l) != 1 || x.Trace != fmt.Sprintf("%032x", n) || x.Parent != fmt.Sprintf("%016x", n) || x.From != kernel.NewNetConfig().Gateway {
+				t.Errorf("%d: %+v", n, l)
+			}
+			if d := time.Unix(0, x.At).Sub(start); d < -time.Millisecond || d > time.Second {
+				t.Errorf("%d: seen after %v", n, d)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("request %d was not seen", n)
 		}
-		if d := time.Unix(0, x.At).Sub(start); d < -time.Millisecond || d > time.Second {
-			t.Errorf("seen after %v", d)
-		}
-	case <-time.After(5 * time.Second):
-		t.Error("the request was not seen")
 	}
 	time.Sleep(50 * time.Millisecond)
 	end := time.Now()
