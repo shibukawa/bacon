@@ -23,6 +23,7 @@ import (
 
 	. "github.com/shibukawa/tct/internal/linux"
 	"github.com/shibukawa/tct/internal/mm"
+	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
 )
 
@@ -31,6 +32,18 @@ const dxgMinor = 258
 // GPUSupported reports whether this host can give containers its GPUs
 // (Kernel.GPU).
 const GPUSupported = true
+
+// dxgSupported: the GPU is offered as /dev/dxg, not as a DRM render node.
+const dxgSupported = true
+
+// InitGPU prepares the host side of Kernel.GPU.
+func InitGPU() error { return nil }
+
+func (k *Kernel) setupGPU(dev, sys *vfs.Inode) {
+	n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
+	n.Rdev = mkdev(10, dxgMinor)
+	dev.SetChild("dxg", n)
+}
 
 var gdi32 = syscall.NewLazyDLL("gdi32.dll")
 

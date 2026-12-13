@@ -2,15 +2,29 @@
 
 package kernel
 
-// /dev/dxg (WSL2's GPU interface) is only provided on Windows.
+import (
+	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/tct/internal/virgl"
+)
+
+// /dev/dxg (WSL2's GPU interface) is only provided on Windows. Other hosts
+// offer a virtio-gpu render node for Vulkan instead (virtgpu.go).
 
 const dxgMinor = 258
 
 // GPUSupported reports whether this host can give containers its GPUs
 // (Kernel.GPU).
-const GPUSupported = false
+const GPUSupported = virgl.Supported
 
-// dxgFile is never opened: Kernel.GPU is refused where GPUSupported is false.
+// dxgSupported: the GPU is offered as a DRM render node, not as /dev/dxg.
+const dxgSupported = false
+
+// InitGPU prepares the host side of Kernel.GPU: it loads virglrenderer.
+func InitGPU() error { return virgl.Init() }
+
+func (k *Kernel) setupGPU(dev, sys *vfs.Inode) { k.setupRenderNode(dev, sys) }
+
+// dxgFile is never opened: dxgSupported is false.
 type dxgFile struct{ devNull }
 
 func newDxgFile() *dxgFile { return &dxgFile{} }

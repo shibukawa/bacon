@@ -574,9 +574,6 @@ func (k *Kernel) SetupMounts() {
 	chr("urandom", 1, 9, 0o666)
 	chr("tty", 5, 0, 0o666)
 	chr("console", 5, 1, 0o620)
-	if k.GPU {
-		chr("dxg", 10, dxgMinor, 0o666)
-	}
 	if k.Audio != AudioNone {
 		k.setupAudio(dev)
 	}
@@ -610,6 +607,9 @@ func (k *Kernel) SetupMounts() {
 	sys.Child("fs").SetChild("cgroup", cg)
 	if k.Video {
 		k.setupVideo(dev, sys)
+	}
+	if k.GPU {
+		k.setupGPU(dev, sys)
 	}
 	vfs.Mount(sysMount, sys)
 

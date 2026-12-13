@@ -28,7 +28,7 @@ type Kernel struct {
 	Trace       io.Writer // strace-like output when non-nil
 	TraceFaults bool
 	Events      winevent.Container // who the events of processes are about
-	GPU         bool               // provide /dev/dxg; set before SetupMounts
+	GPU         bool               // provide the GPU (/dev/dxg or /dev/dri); set before SetupMounts
 	Audio       AudioMode          // provide /dev/snd; set before SetupMounts
 	Video       bool               // provide the codec devices; set before SetupMounts
 	Boot        time.Time
