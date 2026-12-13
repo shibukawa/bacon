@@ -616,6 +616,30 @@ func TestCollector(t *testing.T) {
 	if len(files) > 0 {
 		t.Errorf("%+v", <-files)
 	}
+
+	talks := make(chan httptap.Talk, 10)
+	s.OnTalk(func(t httptap.Talk) { talks <- t })
+	s.KeepTalks()
+	if _, err := s.Stats(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.Post("http://"+ports[80]+"/rpc", "application/json", strings.NewReader(`{"jsonrpc":"2.0","method":"m"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	var pieces []httptap.Talk
+	for len(pieces) == 0 || pieces[len(pieces)-1].End == "" {
+		select {
+		case x := <-talks:
+			pieces = append(pieces, x)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%+v", pieces)
+		}
+	}
+	if len(pieces) != 4 || pieces[0].Start == nil || pieces[0].Start.Path != "/rpc" || pieces[1].Status != 200 || pieces[2].Entries[0].Data != "own" || pieces[3].End != "done" {
+		t.Errorf("%+v", pieces)
+	}
 	s.Kill()
 	<-p.Done()
 }

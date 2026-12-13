@@ -9,7 +9,7 @@ const key = "tct-files";
 export const keeping = () => sessionStorage.getItem(key) === "1";
 function keep(on) {
   sessionStorage.setItem(key, on ? "1" : "");
-  dispatchEvent(new Event("keepfiles"));
+  dispatchEvent(new Event("keeping"));
 }
 
 const names = {

@@ -227,6 +227,13 @@ by default, since such files may have private data. They stay on this machine, i
 temporary directory, and are deleted with the log of the container from that time, with the
 container, or when `tct serve` ends. Connections with TLS and HTTP/2 are not read.
 
+**Messages.** With "Keep messages" on the Messages page, tct keeps the requests with JSON-RPC, and
+those that are answered with a stream: server-sent events or JSON in lines, like those of MCP servers
+and language models. Each message has the time it arrived and the pause before it, also while the
+stream goes on, so you see when the first answer came and where it stopped for a while. Tokens
+can be joined within a time that you choose, and the whole text is there as well. Errors are marked,
+although the status is 200. The same rules apply as for files, but messages are only kept in memory.
+
 [examples/share](examples/share) is a small file sharing service to try this with.
 
 ### Health checks

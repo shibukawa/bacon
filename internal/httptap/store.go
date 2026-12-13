@@ -22,13 +22,16 @@ const (
 	maxHeld = 200 << 20
 )
 
-// Store has the files of a container.
+// Store has the files of a container, and passes on its talks.
 type Store struct {
 	// Found is called for each new file. It must be set before the first use.
 	Found func(File)
+	// Talked is called for each piece of a talk, also from several goroutines.
+	Talked func(Talk)
 
-	until atomic.Int64 // ns after epoch
-	held  atomic.Int64 // bytes in memory
+	until      atomic.Int64 // ns after epoch
+	talksUntil atomic.Int64
+	held       atomic.Int64 // bytes in memory
 
 	mu    sync.Mutex
 	dir   string
@@ -48,18 +51,32 @@ var epoch = time.Now()
 func (s *Store) Keep(dir string) {
 	s.mu.Lock()
 	s.dir = dir
+	s.mu.Unlock()
+	s.start()
+	s.until.Store(int64(time.Since(epoch) + keepTime))
+}
+
+func (s *Store) start() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.last == 0 {
 		// A later process for the same container must not use an ID again.
-		s.last = uint64(rand.Uint32()) << 20
+		s.last = uint64(rand.Uint32()|1) << 20
 	}
-	s.mu.Unlock()
-	s.until.Store(int64(time.Since(epoch) + keepTime))
+}
+
+func (s *Store) id() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.last++
+	return s.last
 }
 
 // Name returns the name of a file in the directory.
 func Name(id uint64) string { return strconv.FormatUint(id, 10) }
 
-func (s *Store) wanted() bool { return int64(time.Since(epoch)) < s.until.Load() }
+func (s *Store) wantFiles() bool { return int64(time.Since(epoch)) < s.until.Load() }
+func (s *Store) wanted() bool    { return s.wantFiles() || s.wantTalks() }
 
 // Forget drops what is in memory.
 func (s *Store) Forget() {
@@ -70,7 +87,7 @@ func (s *Store) Forget() {
 }
 
 func (s *Store) add(f *File) {
-	if !s.wanted() {
+	if !s.wantFiles() {
 		s.held.Add(-int64(len(f.body)))
 		return
 	}

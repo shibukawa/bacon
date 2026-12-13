@@ -50,6 +50,7 @@ type Shim struct {
 	sightings func([]kernel.Sighting)
 	forwardTo string
 	onFile    func(httptap.File)
+	onTalk    func(httptap.Talk)
 }
 
 // OnSpans makes the container receive traces from its programs, from the next
@@ -193,6 +194,15 @@ func (s *Shim) handle(m message) {
 	if m.Op == opSpans {
 		if f := s.onSpans(); f != nil && m.Spans != nil {
 			f(*m.Spans)
+		}
+		return
+	}
+	if m.Op == opTalk {
+		s.mu.Lock()
+		f := s.onTalk
+		s.mu.Unlock()
+		if f != nil && m.Talk != nil {
+			f(*m.Talk)
 		}
 		return
 	}

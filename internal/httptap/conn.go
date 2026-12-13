@@ -24,6 +24,8 @@ type exchange struct {
 	at    time.Time
 	files []*File
 	done  chan struct{} // the request was read to its end
+	asked *Entry        // a body with JSON
+	talk  uint64        // ID, or 0
 }
 
 // maxWaiting is how many requests a client may send before the first answer.
@@ -85,8 +87,15 @@ func (c *Conn) readRequests() {
 			c.giveUp()
 			return
 		}
-		x.files = uploads(req, &c.s.held)
-		_, err = io.Copy(io.Discard, req.Body)
+		if c.s.wantFiles() {
+			x.files = uploads(req, &c.s.held)
+		}
+		if len(x.files) == 0 && c.s.wantTalks() {
+			err = c.ask(x)
+		}
+		if _, e := io.Copy(io.Discard, req.Body); err == nil {
+			err = e
+		}
 		close(x.done)
 		if err != nil || req.Method == "CONNECT" {
 			c.giveUp()
@@ -106,14 +115,25 @@ func (c *Conn) readResponses() {
 		status := 0
 		if err == nil {
 			status = res.StatusCode
-			down = download(x.req, res, &c.s.held)
-			_, err = io.Copy(io.Discard, res.Body)
+			talk := false
+			if c.s.wantTalks() && status != http.StatusSwitchingProtocols {
+				<-x.done // it tells if this is a talk
+				err = c.answer(x, res)
+				talk = x.talk != 0
+			}
+			if !talk && c.s.wantFiles() {
+				down = download(x.req, res, &c.s.held)
+			}
+			if _, e := io.Copy(io.Discard, res.Body); err == nil {
+				err = e
+			}
 		}
 		if err != nil || status == http.StatusSwitchingProtocols {
 			// What follows is not HTTP. A request that is being read ends now.
 			c.giveUp()
 		}
 		<-x.done
+		c.finish(x, err)
 		for _, f := range x.files {
 			c.keep(f, x, status)
 		}

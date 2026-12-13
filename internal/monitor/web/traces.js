@@ -102,7 +102,7 @@ export class Traces {
 }
 
 // bar is a piece of a track; from and size are parts of its width.
-function bar(from, size, cls) {
+export function bar(from, size, cls) {
   const el = h("i", { className: "span " + (cls || "") });
   el.style.left = from * 100 + "%";
   el.style.width = size * 100 + "%";
@@ -110,7 +110,7 @@ function bar(from, size, cls) {
 }
 
 // ticks returns round numbers from 0 to max.
-function ticks(max) {
+export function ticks(max) {
   if (!(max > 0)) return [0];
   const raw = max / 5, p = 10 ** Math.floor(Math.log10(raw)), step = p * [1, 2, 5, 10].find(m => m * p >= raw);
   const out = [];

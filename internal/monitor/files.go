@@ -261,10 +261,7 @@ func (s *Server) onDisk(f *keptFile) (string, error) {
 	return path, nil
 }
 
-func (s *Server) expireFiles(ctx context.Context) {
-	if s.files.dir == "" {
-		return
-	}
+func (s *Server) expireKept(ctx context.Context) {
 	tidied := time.Now()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
@@ -275,7 +272,8 @@ func (s *Server) expireFiles(ctx context.Context) {
 		case <-tick.C:
 		}
 		s.files.name(s.atlas)
-		s.files.expire(func(id string) (int64, bool) {
+		s.talks.name(s.atlas)
+		start := func(id string) (int64, bool) {
 			c, err := s.hub.d.Lookup(id)
 			if err != nil {
 				return 0, false
@@ -284,7 +282,12 @@ func (s *Server) expireFiles(ctx context.Context) {
 				return t.UnixMilli(), true
 			}
 			return 0, true
-		})
+		}
+		s.talks.expire(start)
+		if s.files.dir == "" {
+			continue
+		}
+		s.files.expire(start)
 		if time.Since(tidied) > time.Minute {
 			s.files.tidy(time.Minute)
 			tidied = time.Now()
@@ -354,9 +357,7 @@ func (f *keptFile) view() FileView {
 		Name: f.Name, Type: f.Type, Kind: f.Kind, Size: f.Size, Why: f.Why, Log: f.by.ID,
 	}
 	v.From = f.peer
-	if p := strings.Split(f.Trace, "-"); len(p) >= 4 && len(p[1]) == 32 {
-		v.Trace = p[1]
-	}
+	v.Trace = traceIn(f.Trace)
 	return v
 }
 
