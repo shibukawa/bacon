@@ -18,7 +18,8 @@ func sigtrampCode() []byte {
 //	struct ucontext uc;      // 8: flags, link, stack_t(24), sigcontext(256), sigmask(8)
 //	struct siginfo info;     // 312
 //
-// The fxsave area lives above the frame and is pointed to by sc.fpstate.
+// The floating point state lives above the frame and is pointed to by
+// sc.fpstate (see fpFrame).
 const (
 	fPretcode  = 0
 	fUCFlags   = 8
@@ -27,9 +28,8 @@ const (
 	fSigmask   = 304
 	fInfo      = 312
 	frameSize  = fInfo + 128
-	fpSize     = 512
 	redZone    = 128
-	ucFPXState = 0 // no XSAVE area is provided
+	ucFPXState = 1 // UC_FP_XSTATE
 )
 
 // sigcontext register order: r8..r15, rdi, rsi, rbp, rbx, rdx, rax, rcx,
@@ -48,42 +48,54 @@ const (
 	scFpstate = scCR2 + 8
 )
 
-func putFxsave(b []byte, r *vm.Regs) {
+// With AVX the area is an XSAVE image. struct _fpx_sw_bytes in its unused
+// bytes says so, and a second magic number follows it.
+const (
+	swMagic1    = 464
+	swExtSize   = 468
+	swXfeatures = 472
+	swXsize     = 480
+	fpMagic1    = 0x46505853
+	fpMagic2    = 0x46505845
+	xfeatures   = 7 // x87, SSE, AVX
+	fpExtSize   = vm.XsaveSize + 4
+)
+
+// fpFrame returns the floating point state for a signal frame, and the
+// ucontext flags that describe it.
+func fpFrame(r *vm.Regs, avx bool) ([]byte, uint64) {
+	if !avx {
+		b := make([]byte, vm.FxsaveSize)
+		r.PutFxsave(b)
+		return b, 0
+	}
 	le := binary.LittleEndian
-	le.PutUint16(b[0:], uint16(r.FpCS[0]))       // FCW
-	le.PutUint16(b[2:], uint16(r.FpCS[0]>>16))   // FSW
-	b[4] = byte(r.FpCS[0] >> 32)                 // abridged FTW
-	le.PutUint16(b[6:], uint16(r.FpCS[0]>>48))   // FOP
-	le.PutUint64(b[8:], r.FpCS[1])               // FIP
-	le.PutUint64(b[16:], r.XmmCS[0])             // FDP
-	le.PutUint32(b[24:], uint32(r.XmmCS[1]))     // MXCSR
-	le.PutUint32(b[28:], uint32(r.XmmCS[1]>>32)) // MXCSR_MASK
-	for i := 0; i < 8; i++ {
-		le.PutUint64(b[32+16*i:], r.ST[i][0])
-		le.PutUint64(b[32+16*i+8:], r.ST[i][1])
-	}
-	for i := 0; i < 16; i++ {
-		le.PutUint64(b[160+16*i:], r.XMM[i][0])
-		le.PutUint64(b[160+16*i+8:], r.XMM[i][1])
-	}
+	b := make([]byte, fpExtSize)
+	r.PutXsave(b)
+	le.PutUint32(b[swMagic1:], fpMagic1)
+	le.PutUint32(b[swExtSize:], fpExtSize)
+	le.PutUint64(b[swXfeatures:], xfeatures)
+	le.PutUint32(b[swXsize:], vm.XsaveSize)
+	le.PutUint32(b[vm.XsaveSize:], fpMagic2)
+	return b, ucFPXState
 }
 
-func getFxsave(b []byte, r *vm.Regs) {
+// getFPFrame reads the state back. Like Linux it accepts a frame without the
+// XSAVE part, e.g. one copied by a program that does not know of it.
+func getFPFrame(r *vm.Regs, avx bool, read func(b []byte) error) error {
+	b := make([]byte, fpExtSize)
+	if err := read(b[:vm.FxsaveSize]); err != nil {
+		return err
+	}
 	le := binary.LittleEndian
-	r.FpCS[0] = uint64(le.Uint16(b[0:])) | uint64(le.Uint16(b[2:]))<<16 | uint64(b[4])<<32 | uint64(le.Uint16(b[6:]))<<48
-	r.FpCS[1] = le.Uint64(b[8:])
-	r.XmmCS[0] = le.Uint64(b[16:])
-	mask := le.Uint32(b[28:])
-	if mask == 0 {
-		mask = 0xFFFF
+	if avx && le.Uint32(b[swMagic1:]) == fpMagic1 && le.Uint32(b[swExtSize:]) == fpExtSize &&
+		le.Uint32(b[swXsize:]) == vm.XsaveSize && read(b) == nil && le.Uint32(b[vm.XsaveSize:]) == fpMagic2 {
+		r.GetXsave(b)
+		return nil
 	}
-	r.XmmCS[1] = uint64(le.Uint32(b[24:])&mask) | uint64(mask)<<32
-	for i := 0; i < 8; i++ {
-		r.ST[i] = [2]uint64{le.Uint64(b[32+16*i:]), le.Uint64(b[32+16*i+8:])}
-	}
-	for i := 0; i < 16; i++ {
-		r.XMM[i] = [2]uint64{le.Uint64(b[160+16*i:]), le.Uint64(b[160+16*i+8:])}
-	}
+	r.GetFxsave(b)
+	r.YMMH = [16][2]uint64{}
+	return nil
 }
 
 func (t *Thread) setupFrame(si SigInfo, act SigAction) error {
@@ -96,19 +108,18 @@ func (t *Thread) setupFrame(si SigInfo, act SigAction) error {
 	if act.Flags&SA_ONSTACK != 0 && t.altSize != 0 && t.altFlags&SS_DISABLE == 0 && !onStack {
 		sp = t.altSP + t.altSize
 	}
-	fpAddr := (sp - fpSize) &^ 63
+	fp, ucFlags := fpFrame(&r, t.vcpu.HasAVX())
+	fpAddr := (sp - uint64(len(fp))) &^ 63
 	frameAddr := ((fpAddr - frameSize) &^ 15) - 8 // as if pushed by a call
 
 	le := binary.LittleEndian
-	fp := make([]byte, fpSize)
-	putFxsave(fp, &r)
 	frame := make([]byte, frameSize)
 	restorer := t.P.k.sigreturnVA(t.P.MM)
 	if act.Flags&SA_RESTORER != 0 && act.Restorer != 0 {
 		restorer = act.Restorer
 	}
 	le.PutUint64(frame[fPretcode:], restorer)
-	le.PutUint64(frame[fUCFlags:], ucFPXState)
+	le.PutUint64(frame[fUCFlags:], ucFlags)
 	le.PutUint64(frame[fUCStack:], t.altSP)
 	flags := uint32(0)
 	if t.altSize == 0 || t.altFlags&SS_DISABLE != 0 {
@@ -184,10 +195,7 @@ func (t *Thread) sysRtSigreturn() uint64 {
 	r.RIP = le.Uint64(frame[scRIP:])
 	r.RFLAGS = cur.RFLAGS&^fixEflags | le.Uint64(frame[scEFLAGS:])&fixEflags
 	if fpAddr := le.Uint64(frame[scFpstate:]); fpAddr != 0 {
-		fp := make([]byte, fpSize)
-		if err := t.P.MM.CopyIn(fpAddr, fp); err == nil {
-			getFxsave(fp, &r)
-		}
+		getFPFrame(&r, t.vcpu.HasAVX(), func(b []byte) error { return t.P.MM.CopyIn(fpAddr, b) })
 	}
 	t.sigmask.Store(le.Uint64(frame[fSigmask:]) &^ unblockable)
 	ss := le.Uint64(frame[fUCStack:])

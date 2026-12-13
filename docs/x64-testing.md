@@ -56,6 +56,8 @@ go test -v -run X64 ./internal/vm
 
 - `TestX64Syscalls`: user-mode code issues `write` and `exit` via `SYSCALL`
   (trapped as `#UD`), and a `push` demand-faults the stack (`#PF`).
+- `TestX64CPUIDTellsTheTruth`, `TestX64AVXState`: the guest can execute the vector
+  extensions that CPUID offers, and its YMM registers are kept.
 - `TestX64Cancel`: a spinning vCPU is stopped with `WHvCancelRunVirtualProcessor`.
 
 If these fail, the error text names the WHP call and HRESULT, or the exit
@@ -77,6 +79,8 @@ Stress and semantics checks (signals, TLB shootdown, FPU state, epoll):
 bin\tct.exe run --rm -v %CD%\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/stress.c -o /tmp/s && gcc /t/epoll.c -o /tmp/e && /tmp/s && /tmp/e"
 ```
 
+`avx.c` checks that the YMM registers survive signals, fork and (with
+`TCT_VCPUS=2`) sharing virtual processors; build it like `stress.c`.
 `mmapcache.c` checks that mappings follow writes and truncation of a file.
 `threads.c` checks more threads than virtual processors. Set `TCT_VCPUS=2` to
 force sharing in any program.
@@ -103,7 +107,11 @@ running at the same time), each for a few minutes.
   pointers, SIGSEGV in libc), this assumption is the first suspect.
 - **#UD instruction bytes**: SYSCALL is recognized from the instruction bytes
   in the exception exit context, falling back to reading guest memory.
-- **No XSAVE**: CR4.OSXSAVE is off, so glibc/musl use SSE code paths and AVX is
-  unavailable to the guest. Programs built to require AVX (x86-64-v3) fail
-  with SIGILL.
+- **AVX**: the guest has AVX, AVX2 and FMA if the CPU has them and the hypervisor
+  can save their state (CR4.OSXSAVE on, XCR0 = 7). AVX-512, AVX10 and AMX are
+  hidden from CPUID, as tct does not save their registers: programs that require
+  them (x86-64-v4) fail with SIGILL. Without AVX, CPUID hides everything that
+  depends on it, because some programs (llama.cpp) look only at the feature bits
+  and not at OSXSAVE. `TestX64CPUIDTellsTheTruth` executes what CPUID offers.
+  Hiding AVX-512 has not been tried on a CPU that has it.
 - 32-bit code (`int 0x80`, compat mode) is not supported.

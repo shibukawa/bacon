@@ -14,6 +14,7 @@ var (
 	pGetCap   = dll.NewProc("WHvGetCapability")
 	pCreate   = dll.NewProc("WHvCreatePartition")
 	pSetProp  = dll.NewProc("WHvSetPartitionProperty")
+	pGetProp  = dll.NewProc("WHvGetPartitionProperty")
 	pSetup    = dll.NewProc("WHvSetupPartition")
 	pDelete   = dll.NewProc("WHvDeletePartition")
 	pCreateVp = dll.NewProc("WHvCreateVirtualProcessor")
@@ -84,6 +85,12 @@ func Present() bool {
 func (p *Partition) setProp(code uint32, b []byte) error {
 	r, _, _ := pSetProp.Call(p.h, uintptr(code), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
 	return check(fmt.Sprintf("WHvSetPartitionProperty(%#x)", code), r)
+}
+
+func (p *Partition) getProp(code uint32, b []byte) error {
+	var n uint32
+	r, _, _ := pGetProp.Call(p.h, uintptr(code), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), uintptr(unsafe.Pointer(&n)))
+	return check(fmt.Sprintf("WHvGetPartitionProperty(%#x)", code), r)
 }
 
 func (p *Partition) Close() {

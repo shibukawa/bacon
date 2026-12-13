@@ -68,6 +68,7 @@ const userFlags = 0x250DD5
 type machState struct {
 	vm      *kvm.VM
 	cpuid   []kvm.CPUIDEntry
+	avx     bool
 	ktabs   *amd64.Tables
 	stackPA []uint64 // per VP: the ring-0 stack page
 	vps     []kvmVP
@@ -82,10 +83,11 @@ type kvmVP struct {
 
 type vpState struct {
 	c        *kvm.VCPU
-	stack    []byte // host view of the VP's ring-0 stack page
-	inUser   bool   // stopped in user mode, not in the stub
-	canceled bool   // a cancel came while an exception was being reported
-	wantRoot uint64 // CR3 for the next Run (SetRoot)
+	stack    []byte     // host view of the VP's ring-0 stack page
+	inUser   bool       // stopped in user mode, not in the stub
+	xsave    *kvm.Xsave // for GetRegs and SetRegs, with AVX
+	canceled bool       // a cancel came while an exception was being reported
+	wantRoot uint64     // CR3 for the next Run (SetRoot)
 }
 
 // slotTable hands out KVM memory slots for windows.
@@ -120,6 +122,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return nil, err
 	}
 	bits := physBits(cpuid)
+	cpuid, avx := vectorCPUID(cpuid, !cfg.NoAVX)
 	if RAMBase+cfg.RAM > 1<<bits {
 		return nil, fmt.Errorf("RAM %d exceeds %d physical address bits", cfg.RAM, bits)
 	}
@@ -144,7 +147,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return nil, err
 	}
 	m := &Machine{
-		machState: machState{vm: v, cpuid: cpuid, vps: make([]kvmVP, cfg.VCPU)},
+		machState: machState{vm: v, cpuid: cpuid, avx: avx, vps: make([]kvmVP, cfg.VCPU)},
 		Mem:       mem,
 	}
 	m.slots = slotTable{next: slotFirst, byGPA: map[uint64]uint32{}}
@@ -179,6 +182,72 @@ func physBits(cpuid []kvm.CPUIDEntry) uint {
 		}
 	}
 	return 36
+}
+
+// HasAVX reports whether the guest can use AVX.
+func (m *Machine) HasAVX() bool { return m.avx }
+
+// vectorCPUID removes from the CPUID leaves the vector extensions whose
+// registers the guest cannot use: all but SSE, and AVX if the CPU has it and
+// want is set, which it reports.
+func vectorCPUID(cpuid []kvm.CPUIDEntry, want bool) ([]kvm.CPUIDEntry, bool) {
+	avx := false
+	for _, e := range cpuid {
+		if e.Function == 0xD && e.Index == 0 {
+			avx = want && e.EAX&xcr0AVX == xcr0AVX
+		}
+	}
+	bit := func(n ...uint) (m uint32) {
+		for _, i := range n {
+			m |= 1 << i
+		}
+		return m
+	}
+	// hide clears bits that need more than AVX, and others without AVX.
+	hide := func(reg *uint32, more, needAVX uint32) {
+		*reg &^= more
+		if !avx {
+			*reg &^= needAVX
+		}
+	}
+	out := make([]kvm.CPUIDEntry, 0, len(cpuid))
+	for _, e := range cpuid {
+		switch e.Function {
+		case 1:
+			hide(&e.ECX, 0, bit(12, 26, 27, 28, 29)) // FMA XSAVE OSXSAVE AVX F16C
+		case 7:
+			switch e.Index {
+			case 0:
+				// MPX; AVX512 F DQ IFMA PF ER CD BW VL
+				hide(&e.EBX, bit(14, 16, 17, 21, 26, 27, 28, 30, 31), bit(5)) // AVX2
+				// AVX512 VBMI VBMI2 VNNI BITALG VPOPCNTDQ
+				hide(&e.ECX, bit(1, 6, 11, 12, 14), bit(9, 10)) // VAES VPCLMULQDQ
+				// AVX512 4VNNIW 4FMAPS VP2INTERSECT FP16; AMX BF16 TILE INT8
+				hide(&e.EDX, bit(2, 3, 8, 22, 23, 24, 25), 0)
+			case 1:
+				// AVX512-BF16, AMX-FP16
+				hide(&e.EAX, bit(5, 21), bit(0, 1, 2, 4, 23)) // SHA512 SM3 SM4 AVX-VNNI AVX-IFMA
+				// AMX-COMPLEX, AVX10, APX
+				hide(&e.EDX, bit(8, 19, 21), bit(4, 5, 10)) // AVX-VNNI-INT8 NE-CONVERT VNNI-INT16
+			}
+		case 0xD: // XSAVE: the components and their sizes
+			switch {
+			case !avx || e.Index > 2:
+				continue
+			case e.Index == 0:
+				e.EAX, e.EBX, e.ECX, e.EDX = xcr0AVX, XsaveSize, XsaveSize, 0
+			case e.Index == 1:
+				e.EAX &^= bit(3, 4) // XSAVES, XFD
+				e.EBX, e.ECX, e.EDX = 0, 0, 0
+			}
+		case 0x1D, 0x1E, 0x24: // AMX, AVX10
+			continue
+		case 0x8000_0001:
+			hide(&e.ECX, 0, bit(11, 16)) // XOP FMA4
+		}
+		out = append(out, e)
+	}
+	return out, avx
 }
 
 // buildKernel puts the stub into guest memory and makes its page tables the
@@ -359,6 +428,15 @@ func (v *VCPU) initMode() error {
 	s.GDT = kvm.DTable{Base: vpVA(v.Index) + gdtOff, Limit: amd64.GDTLimit}
 	s.IDT = kvm.DTable{Base: idtVA, Limit: amd64.IDTLimit}
 	s.CR0, s.CR3, s.CR4, s.EFER = amd64.CR0, m.ktabs.Root, amd64.CR4, amd64.EFERSyscall
+	if m.avx {
+		s.CR4 |= amd64.CR4OSXSAVE
+		if v.xsave == nil {
+			v.xsave = new(kvm.Xsave)
+		}
+		if err := v.c.SetXCR0(xcr0AVX); err != nil {
+			return fmt.Errorf("kvm: XCR0: %w", err)
+		}
+	}
 	if err := v.c.SetSregs(&s); err != nil {
 		return fmt.Errorf("kvm: special registers: %w", err)
 	}
@@ -449,6 +527,14 @@ func (v *VCPU) GetRegs(r *Regs) error {
 		return err
 	}
 	r.FSBase, r.GSBase = s.FS.Base, s.GS.Base
+	if v.m.avx {
+		if err := v.c.GetXsave(v.xsave); err != nil {
+			return err
+		}
+		r.GetXsave(v.xsave[:])
+		return nil
+	}
+	r.YMMH = [16][2]uint64{}
 	var f kvm.FPU
 	if err := v.c.GetFPU(&f); err != nil {
 		return err
@@ -478,6 +564,10 @@ func (v *VCPU) SetRegs(r *Regs) error {
 	v.setUser(r.RIP, r.GPR[RSP], r.RFLAGS)
 	if err := v.setBases(&r.FSBase, &r.GSBase); err != nil {
 		return err
+	}
+	if v.m.avx {
+		r.PutXsave(v.xsave[:])
+		return v.c.SetXsave(v.xsave)
 	}
 	f := kvm.FPU{
 		FCW: uint16(r.FpCS[0]), FSW: uint16(r.FpCS[0] >> 16), FTWX: uint8(r.FpCS[0] >> 32), LastOpcode: uint16(r.FpCS[0] >> 48),

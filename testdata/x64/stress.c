@@ -144,7 +144,7 @@ int main(int argc, char **argv) {
   unsigned a, b, c, d;
   __cpuid(1, a, b, c, d);
   printf("  cpuid: osxsave=%d avx=%d sse4.2=%d\n", !!(c & bit_OSXSAVE), !!(c & bit_AVX), !!(c & bit_SSE4_2));
-  CHECK("cpuid: osxsave off", !(c & bit_OSXSAVE));
+  CHECK("cpuid: avx needs osxsave", !(c & bit_AVX) || (c & bit_OSXSAVE));
   printf("%d failed\n", failed);
   return failed != 0;
 }
