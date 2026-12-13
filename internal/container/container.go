@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -445,12 +446,21 @@ func sameWriter(a, b io.Writer) (same bool) {
 }
 
 func (c *Container) mountBinds() error {
-	for _, b := range c.Spec.Binds {
+	for _, b := range mountOrder(c.Spec.Binds) {
 		if err := c.bind(b); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// mountOrder sorts mounts like Docker: a directory comes before what is mounted
+// below it, which it would hide otherwise.
+func mountOrder(binds []Bind) []Bind {
+	depth := func(b Bind) int { return strings.Count(path.Clean("/"+b.Guest), "/") }
+	out := slices.Clone(binds)
+	slices.SortStableFunc(out, func(a, b Bind) int { return depth(a) - depth(b) })
+	return out
 }
 
 func (c *Container) unmountBinds() {
