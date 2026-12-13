@@ -28,8 +28,9 @@ const (
 )
 
 type machState struct {
-	Part *whp.Partition
-	avx  bool
+	Part   *whp.Partition
+	avx    bool
+	layout xsaveLayout
 }
 
 type vpState struct {
@@ -50,7 +51,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if RAMBase+cfg.RAM > 1<<uint(whp.IPABits()) {
 		return nil, fmt.Errorf("RAM %d too large", cfg.RAM)
 	}
-	part, avx, err := newPartition(cfg)
+	part, layout, err := newPartition(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -73,47 +74,84 @@ func NewMachine(cfg Config) (*Machine, error) {
 		mem.attachShared(cfg.Shared, top, part.MapGpa)
 	}
 	mem.setWindowHooks(part.MapGpa, part.UnmapGpa, top)
-	m := &Machine{machState: machState{Part: part, avx: avx}, Mem: mem}
+	m := &Machine{machState: machState{Part: part, avx: layout.why == nil, layout: layout}, Mem: mem}
 	m.vpPool.init(cfg.VCPU)
 	return m, nil
 }
 
 // newPartition creates the partition, with AVX if the hypervisor can save
 // its state. If it cannot, CPUID must not offer AVX: the guest would get #UD.
-func newPartition(cfg Config) (p *whp.Partition, avx bool, err error) {
+func newPartition(cfg Config) (*whp.Partition, xsaveLayout, error) {
 	const need = whp.XsaveSupport | whp.XsaveAVX
 	have := whp.XsaveFeatures()
-	if !cfg.NoAVX && have&need == need {
-		p, err = whp.NewPartition(cfg.VCPU, have&whp.XsaveAVXOnly)
+	var l xsaveLayout
+	switch {
+	case cfg.NoAVX:
+		l.why = errors.New("not wanted")
+	case have&need != need:
+		l.why = fmt.Errorf("XSAVE features %#x", have)
+	default:
+		p, err := whp.NewPartition(cfg.VCPU, have&whp.XsaveAVXOnly)
 		if err != nil {
-			return nil, false, err
+			return nil, l, err
 		}
-		if xsaveWorks(p) {
-			return p, true, nil
+		if l = probeXsave(p); l.why == nil {
+			return p, l, nil
 		}
 		p.Close()
 	}
-	p, err = whp.NewPartition(cfg.VCPU, have&whp.XsaveNoVector)
-	return p, false, err
+	p, err := whp.NewPartition(cfg.VCPU, have&whp.XsaveNoVector)
+	return p, l, err
 }
 
-// xsaveWorks enables AVX on VP 0 and checks that its XSAVE image has the
-// layout that GetRegs and SetRegs use.
-func xsaveWorks(p *whp.Partition) bool {
-	if p.SetRegs(0, []whp.Reg{whp.Cr4, whp.XCr0}, []uint64{amd64.CR4 | amd64.CR4OSXSAVE, xcr0AVX}) != nil {
-		return false
+// xsaveLayout describes the hypervisor's XSAVE images. They can have other
+// components behind the AVX state (shadow stacks), which the guest never uses.
+type xsaveLayout struct {
+	size  int
+	xcomp uint64 // XCOMP_BV
+	why   error  // why the guest has no AVX, or nil
+}
+
+// probeXsave enables AVX on VP 0 and checks that its XSAVE image has the
+// AVX state where GetRegs and SetRegs expect it.
+func probeXsave(p *whp.Partition) (l xsaveLayout) {
+	if l.why = p.SetRegs(0, []whp.Reg{whp.Cr4, whp.XCr0}, []uint64{amd64.CR4 | amd64.CR4OSXSAVE, xcr0AVX}); l.why != nil {
+		return l
 	}
-	b := newXsave()
-	n, err := p.GetXsave(0, b)
-	return err == nil && n == XsaveSize && binary.LittleEndian.Uint64(b[xcompBV:]) == xcompCompacted|xcr0AVX &&
-		p.SetXsave(0, b) == nil
+	b := newXsave(16 << 10)
+	if l.size, l.why = p.GetXsave(0, b); l.why != nil {
+		return l
+	}
+	l.xcomp = binary.LittleEndian.Uint64(b[xcompBV:])
+	// In the compacted format all three components must be there; in the
+	// standard one (0) the offsets are fixed.
+	const compact = xcompCompacted | xcr0AVX
+	if l.size < XsaveSize || l.size > len(b) || l.xcomp != 0 && l.xcomp&compact != compact {
+		l.why = fmt.Errorf("XSAVE image of %d bytes, XCOMP_BV %#x", l.size, l.xcomp)
+		return l
+	}
+	r := NewUserRegs(0, 0)
+	r.YMMH[0][0] = 1
+	b = b[:l.size]
+	l.put(&r, b)
+	if l.why = p.SetXsave(0, b); l.why != nil {
+		l.why = fmt.Errorf("%w (%d bytes, XCOMP_BV %#x)", l.why, l.size, l.xcomp)
+	}
+	return l
+}
+
+// put writes r's floating point state as the hypervisor wants it.
+func (l *xsaveLayout) put(r *Regs, b []byte) {
+	r.PutXsave(b)
+	binary.LittleEndian.PutUint64(b[xcompBV:], l.xcomp)
+	clear(b[XsaveSize:]) // the other components are in their initial state
 }
 
 // newXsave returns a buffer for an XSAVE image, aligned as XSAVE wants it.
-func newXsave() []byte {
-	b := make([]byte, XsaveSize+63)
-	off := -uintptr(unsafe.Pointer(&b[0])) & 63
-	return b[off : off+XsaveSize]
+func newXsave(size int) []byte {
+	b := make([]byte, size+63)
+	off := int(-uintptr(unsafe.Pointer(&b[0])) & 63)
+	return b[off : off+size]
 }
 
 // HasAVX reports whether the guest can use AVX.
@@ -134,7 +172,7 @@ func (v *VCPU) initMode() error {
 		vals[1] |= amd64.CR4OSXSAVE
 		names, vals = append(names, whp.XCr0), append(vals, xcr0AVX)
 		if v.xsave == nil {
-			v.xsave = newXsave()
+			v.xsave = newXsave(v.m.layout.size)
 		}
 	}
 	if err := p.SetRegs(v.Index, names, vals); err != nil {
@@ -227,8 +265,7 @@ func (v *VCPU) SetRegs(r *Regs) error {
 		if err := v.m.Part.SetRegs128(v.Index, wideNames[:2], wide); err != nil {
 			return err
 		}
-		r.PutXsave(v.xsave)
-		binary.LittleEndian.PutUint64(v.xsave[xcompBV:], xcompCompacted|xcr0AVX)
+		v.m.layout.put(r, v.xsave)
 		return v.m.Part.SetXsave(v.Index, v.xsave)
 	}
 	wide = append(wide, r.FpCS, r.XmmCS)

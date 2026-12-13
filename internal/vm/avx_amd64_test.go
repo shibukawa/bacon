@@ -170,8 +170,8 @@ func TestX64CPUIDTellsTheTruth(t *testing.T) {
 				t.Errorf("XCR0 = %#x, want 7", uint32(r.GPR[vm.RAX]))
 			}
 			if m.HasAVX() {
-				if d := s.cpuid(0xD, 0); d[eax] != 7 || d[edx] != 0 || d[ebx] != vm.XsaveSize || d[ecx] != vm.XsaveSize {
-					t.Errorf("CPUID leaf 0xD = %#x, want XCR0 = 7, size = %#x", d, vm.XsaveSize)
+				if d := s.cpuid(0xD, 0); d[eax]&7 != 7 || d[ebx] != vm.XsaveSize || d[ecx] < vm.XsaveSize {
+					t.Errorf("CPUID leaf 0xD = %#x, want at least 7 for XCR0, size = %#x", d, vm.XsaveSize)
 				}
 			}
 			maxSub := s.cpuid(7, 0)[eax]
@@ -198,7 +198,7 @@ func TestX64CPUIDTellsTheTruth(t *testing.T) {
 func TestX64AVXState(t *testing.T) {
 	s, m := newSnippets(t, false)
 	if !m.HasAVX() {
-		whptest.Skip(t, "needs AVX")
+		whptest.Skip(t, "needs AVX; the hypervisor says: ", vm.WhyNoAVX(m))
 	}
 	r := vm.NewUserRegs(codeBase, 0)
 	for i := range r.XMM {
