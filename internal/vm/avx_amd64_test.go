@@ -198,7 +198,7 @@ func TestX64CPUIDTellsTheTruth(t *testing.T) {
 func TestX64AVXState(t *testing.T) {
 	s, m := newSnippets(t, false)
 	if !m.HasAVX() {
-		t.Skip("no AVX here")
+		whptest.Skip(t, "needs AVX")
 	}
 	r := vm.NewUserRegs(codeBase, 0)
 	for i := range r.XMM {

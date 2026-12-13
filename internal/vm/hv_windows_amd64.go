@@ -82,7 +82,8 @@ func NewMachine(cfg Config) (*Machine, error) {
 // its state. If it cannot, CPUID must not offer AVX: the guest would get #UD.
 func newPartition(cfg Config) (p *whp.Partition, avx bool, err error) {
 	const need = whp.XsaveSupport | whp.XsaveAVX
-	if have := whp.XsaveFeatures(); !cfg.NoAVX && have&need == need {
+	have := whp.XsaveFeatures()
+	if !cfg.NoAVX && have&need == need {
 		p, err = whp.NewPartition(cfg.VCPU, have&whp.XsaveAVXOnly)
 		if err != nil {
 			return nil, false, err
@@ -92,7 +93,7 @@ func newPartition(cfg Config) (p *whp.Partition, avx bool, err error) {
 		}
 		p.Close()
 	}
-	p, err = whp.NewPartition(cfg.VCPU, 0)
+	p, err = whp.NewPartition(cfg.VCPU, have&whp.XsaveNoVector)
 	return p, false, err
 }
 

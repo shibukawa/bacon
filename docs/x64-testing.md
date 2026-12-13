@@ -113,5 +113,4 @@ running at the same time), each for a few minutes.
   them (x86-64-v4) fail with SIGILL. Without AVX, CPUID hides everything that
   depends on it, because some programs (llama.cpp) look only at the feature bits
   and not at OSXSAVE. `TestX64CPUIDTellsTheTruth` executes what CPUID offers.
-  Hiding AVX-512 has not been tried on a CPU that has it.
 - 32-bit code (`int 0x80`, compat mode) is not supported.

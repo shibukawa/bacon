@@ -22,11 +22,16 @@ const (
 	XsaveSupport = 1 << 0
 	XsaveAVX     = 1 << 2
 
-	// XsaveAVXOnly are the features that need no more state than AVX:
-	// XSAVE, XSAVEOPT, AVX, AVX2, FMA; XSAVEC; XGETBV with ECX=1; GFNI, VAES;
-	// VPCLMULQDQ; AVX-VNNI, AVX-IFMA, AVX-NE-CONVERT, AVX-VNNI-INT8/INT16.
-	// Not in it: MPX, AVX-512, AVX10, AMX, XSAVES.
-	XsaveAVXOnly = 0x1F | 1<<11 | 1<<13 | 3<<19 | 1<<22 | 0x1F<<30
+	// XsaveNoVector are the XSAVE instructions themselves: XSAVE, XSAVEOPT,
+	// XSAVEC, XSAVES, XGETBV with ECX=1. Other processor features depend on
+	// them: on a CPU with shadow stacks (Zen 3 and newer), for example,
+	// WHvSetupPartition fails without XSAVES. User mode cannot execute that.
+	XsaveNoVector = 3 | 7<<11
+
+	// XsaveAVXOnly adds the features that need no more state than AVX: AVX,
+	// AVX2, FMA; GFNI, VAES; VPCLMULQDQ; AVX-VNNI, AVX-IFMA, AVX-NE-CONVERT,
+	// AVX-VNNI-INT8/INT16. Not in it: MPX, AVX-512, AVX10, AMX.
+	XsaveAVXOnly = XsaveNoVector | 7<<2 | 3<<19 | 1<<22 | 0x1F<<30
 )
 
 // WHV_PROCESSOR_FEATURES bits of the instructions that use the AVX registers
