@@ -13,8 +13,7 @@ import (
 
 // network is a network as recorded by the daemon. It only carries the
 // metadata that clients expect: every container has its own network stack,
-// whatever it is connected to. Like containers, networks live as long as the
-// daemon.
+// whatever it is connected to.
 type network struct {
 	ID      string
 	Created time.Time
@@ -101,6 +100,11 @@ func (d *Daemon) createNetwork(req NetworkCreateRequest) (*network, error) {
 		}
 	}
 	d.networks[n.ID] = n
+	if err := d.saveNetworksLocked(); err != nil {
+		delete(d.networks, n.ID)
+		d.mu.Unlock()
+		return nil, err
+	}
 	d.mu.Unlock()
 	d.event("network", "create", n.ID, map[string]string{"name": n.Name, "type": n.Driver})
 	return n, nil
@@ -122,6 +126,11 @@ func (d *Daemon) removeNetwork(ref string) error {
 		return err
 	}
 	delete(d.networks, n.ID)
+	if err := d.saveNetworksLocked(); err != nil {
+		d.networks[n.ID] = n
+		d.mu.Unlock()
+		return err
+	}
 	d.mu.Unlock()
 	d.event("network", "destroy", n.ID, map[string]string{"name": n.Name, "type": n.Driver})
 	return nil
@@ -388,6 +397,7 @@ func (s *Server) networkEndpoint(w http.ResponseWriter, r *http.Request, f func(
 		writeErr(w, err)
 		return
 	}
+	c.update()
 	w.WriteHeader(200)
 }
 

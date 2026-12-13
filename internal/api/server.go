@@ -424,9 +424,6 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if cs := req.HostConfig.ConsoleSize; cs[0] > 0 {
-		c.rows, c.cols = uint16(cs[0]), uint16(cs[1])
-	}
 	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
 }
 
@@ -565,6 +562,10 @@ func matchFilters(c *Ctr, state string, f map[string][]string) bool {
 			switch k {
 			case "status":
 				ok = ok || v == state
+			case "health":
+				c.mu.Lock()
+				ok = ok || v == c.healthStatusLocked()
+				c.mu.Unlock()
 			case "name":
 				ok = ok || strings.Contains(c.Name, strings.TrimPrefix(v, "/"))
 			case "id":
@@ -610,6 +611,9 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	if c.state == "running" {
 		state["Pid"] = c.pid
 	}
+	if c.health != nil {
+		state["Health"] = c.health.snapshot()
+	}
 	c.mu.Unlock()
 	argv := c.argv()
 	path, args := "", []string{}
@@ -625,6 +629,9 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg.Hostname != "" {
 		cfgOut["Hostname"] = cfg.Hostname
+	}
+	if cfg.Healthcheck != nil {
+		cfgOut["Healthcheck"] = cfg.Healthcheck
 	}
 	portsOut := map[string]any{}
 	addrs := c.publishedAddrs()
@@ -765,7 +772,7 @@ func (s *Server) containerWait(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default: // not-running
-		if state == "running" || state == "created" {
+		if state == "running" {
 			select {
 			case <-exitCh:
 			case <-c.removed:
@@ -919,6 +926,7 @@ func (s *Server) containerRename(w http.ResponseWriter, r *http.Request) {
 	}
 	c.Name = name
 	s.D.mu.Unlock()
+	c.update()
 	w.WriteHeader(204)
 }
 

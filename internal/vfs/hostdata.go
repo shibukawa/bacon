@@ -147,6 +147,15 @@ func (h *HostData) Close() {
 	h.close()
 }
 
+// remove deletes the host file and closes it.
+func (h *HostData) remove() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	os.Remove(h.Path)
+	h.unlinked = true
+	h.close()
+}
+
 // acquire returns the open file with h.mu read-locked.
 func (h *HostData) acquire(write bool) (*os.File, error) {
 	for {
@@ -219,8 +228,8 @@ func (h *HostData) Size() int64 {
 }
 
 // Sync writes the file to disk. The container's writable layer is skipped:
-// its directory tree exists only in this process, so the layer cannot outlive
-// a crash anyway.
+// while the container runs, its directory tree exists only in this process, so
+// changes cannot outlive a crash anyway.
 func (h *HostData) Sync() error {
 	if h.private || !h.dirty.Swap(false) {
 		return nil

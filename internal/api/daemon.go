@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"os"
 	"path"
 	"sort"
 	"strconv"
@@ -40,10 +41,15 @@ type Daemon struct {
 	ports      map[string]string // published host address -> container ID
 	networks   map[string]*network
 	events     *broadcaster
+
+	lock io.Closer // on the containers on disk; nil: containers end with the daemon
 }
 
 func NewDaemon(store *image.Store) (*Daemon, error) {
 	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, networks: builtinNetworks(), events: newBroadcaster()}
+	if err := d.openState(); err != nil {
+		return nil, err
+	}
 	return d, d.newBuilder()
 }
 
@@ -61,7 +67,7 @@ type Ctr struct {
 	up      atomic.Bool // has active endpoints; set under d.mu
 
 	mu         sync.Mutex
-	shim       *shim.Shim    // from the first start until removal
+	shim       *shim.Shim    // from the first start by this daemon until removal
 	proc       *shim.Process // the main process, once started
 	state      string        // created, running, exited, removing
 	pid        int
@@ -72,6 +78,7 @@ type Ctr struct {
 	exitCh     chan struct{} // closed on exit; see nextExit
 	removed    chan struct{}
 	restarts   int
+	health     *Health // nil without a health check
 
 	stdinW     *io.PipeWriter // while running
 	out        *logBuffer
@@ -200,6 +207,10 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	if _, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop); err != nil {
 		return nil, badRequest(err.Error())
 	}
+	if err := validateHealthcheck(cfg.Healthcheck); err != nil {
+		return nil, badRequest(err.Error())
+	}
+	cfg.Healthcheck = mergeHealthcheck(cfg.Healthcheck, im.Config.Config.Healthcheck)
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
 	mounts, err := d.resolveMountsLocked(host)
@@ -219,12 +230,20 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	c.mounts, c.nets = mounts, d.endpointsLocked(host, netCfg)
 	d.containers[c.ID] = c
 	d.mu.Unlock()
+	c.mu.Lock()
+	err = c.saveLocked()
+	c.mu.Unlock()
+	if err != nil {
+		d.Remove(c, true)
+		return nil, err
+	}
 	d.event("container", "create", c.ID, map[string]string{"name": c.Name, "image": cfg.Image})
 	return c, nil
 }
 
 func (d *Daemon) newCtr(name string, cfg ContainerConfig, host HostConfig, im *image.Image) *Ctr {
 	return &Ctr{
+		rows: uint16(host.ConsoleSize[0]), cols: uint16(host.ConsoleSize[1]),
 		d: d, ID: newID(), Name: strings.TrimPrefix(name, "/"), Created: time.Now(),
 		Config: cfg, Host: host, Image: im, state: "created",
 		exitCh: make(chan struct{}), removed: make(chan struct{}), out: newLogBuffer(),
@@ -348,6 +367,7 @@ func (c *Ctr) Start() error {
 	}
 	err, c.exitCode = startError(err)
 	c.errMsg = err.Error()
+	c.updateLocked()
 	c.d.releasePorts(c)
 	c.out.endRun()
 	close(c.nextExitLocked()) // clients attach and wait before they start it
@@ -405,7 +425,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	}()
 	fresh := c.shim == nil || c.shim.Dead()
 	if fresh {
-		c.shim, err = shim.Launch(c.d.Store.Root, c.ID, shim.Label{
+		c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
 			Exe:  procname.ForImage(c.Config.Image, c.Image.Names),
 			Args: []string{"--name", c.Name, "--image", c.Config.Image, "--id", c.ID[:12]},
 		})
@@ -418,7 +438,11 @@ func (c *Ctr) startLocked(restore bool) error {
 	proc, err := c.shim.Start(spec, restore)
 	if err != nil {
 		if fresh {
-			c.shim.Close()
+			if c.kept() {
+				c.shim.Leave() // with the files of earlier runs
+			} else {
+				c.shim.Close()
+			}
 			c.shim = nil
 		}
 		return err
@@ -431,6 +455,8 @@ func (c *Ctr) startLocked(restore bool) error {
 	c.errMsg = ""
 	c.stdinW = stdinW
 	exitCh := c.nextExitLocked()
+	c.startHealthLocked()
+	c.updateLocked()
 	go func() {
 		<-proc.Ended()
 		c.out.release() // a stalled client must not keep the container running
@@ -445,6 +471,10 @@ func (c *Ctr) startLocked(restore bool) error {
 			c.errMsg = err.Error()
 		}
 		c.finishedAt = time.Now()
+		if c.health != nil {
+			c.health.Status = healthUnhealthy // like docker
+		}
+		c.updateLocked()
 		if stdinR != nil {
 			stdinW.Close()
 			stdinR.Close()
@@ -583,8 +613,16 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 	c.state = "removing"
 	sh := c.shim
 	c.mu.Unlock()
+	if c.kept() {
+		// First, so that it cannot come back with a part of its files.
+		os.Remove(d.ctrFile(c.ID))
+	}
 	if sh != nil {
 		sh.Close()
+	} else if c.kept() {
+		if err := shim.Remove(d.Store.Root, c.ID); err != nil {
+			fmt.Fprintf(os.Stderr, "tct: files of a removed container are left: %v\n", err)
+		}
 	}
 	d.mu.Lock()
 	delete(d.containers, c.ID)
@@ -616,7 +654,15 @@ func (c *Ctr) statusString() string {
 	defer c.mu.Unlock()
 	switch c.state {
 	case "running":
-		return "Up " + humanDuration(time.Since(c.startedAt))
+		s := "Up " + humanDuration(time.Since(c.startedAt))
+		switch st := c.healthStatusLocked(); st {
+		case healthNone:
+		case healthStarting:
+			s += " (health: starting)"
+		default:
+			s += " (" + st + ")"
+		}
+		return s
 	case "exited":
 		return fmt.Sprintf("Exited (%d) %s ago", c.exitCode, humanDuration(time.Since(c.finishedAt)))
 	case "created":

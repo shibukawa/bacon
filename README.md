@@ -48,8 +48,8 @@ refused, but containers can reach other services on the host's loopback address 
 
 Each container runs in a process named after its image, so Task Manager and other Windows tools
 show for example `nginx@container.exe`; the command line has the container's name and ID.
-`Get-Process *@container` lists them. Ending such a process stops the container and loses its
-writable layer. The names are hard links to `tct.exe` in `%USERPROFILE%\.tct\bin`.
+`Get-Process *@container` lists them. Ending such a process stops the container like
+a crash: files created, deleted or renamed since it last stopped are lost. The names are hard links to `tct.exe` in `%USERPROFILE%\.tct\bin`.
 
 The Linux processes inside are not Windows processes; `docker top` lists them and `docker stats`
 shows the CPU, memory and network use. Inside the container `ps`, `top`, `free`, `netstat` and `ss`
@@ -86,6 +86,21 @@ has it open; `tct serve` keeps it open.
 `tct serve` runs each container in a process of its own, so any number can run together, for
 example with `docker compose up`. Containers reach each other through published ports at
 `host.docker.internal`; service names are not resolved.
+
+Containers stay until `docker rm`, also when `tct serve` ends: the next one lists them as
+stopped, and `docker start` continues with their files. Containers that were running are killed
+when it ends. Their output (`docker logs`) is not kept, nor are containers with `--rm` and the
+files of those with an in-memory writable layer (`-l tct.memfs`, `--tmpfs /`). If Windows ends
+or the container's process crashes while the container runs, files it created since it was last
+stopped are lost.
+
+### Health checks
+
+`tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run
+--health-cmd` and the compose file, including the start period and start interval. The state
+appears in `docker ps` and `docker inspect`, and `depends_on: condition: service_healthy` and
+`docker compose up --wait` work. A check that times out is killed with its process group.
+`tct run` does not run health checks.
 
 ### Forking running containers
 

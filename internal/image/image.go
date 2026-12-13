@@ -55,6 +55,17 @@ func Open(root string) (*Store, error) {
 	return &Store{Root: root}, nil
 }
 
+// HealthConfig is a container health check (HEALTHCHECK). Zero values mean
+// "inherit" or "use the default".
+type HealthConfig struct {
+	Test          []string      `json:"Test,omitempty"`
+	Interval      time.Duration `json:"Interval,omitempty"`
+	Timeout       time.Duration `json:"Timeout,omitempty"`
+	StartPeriod   time.Duration `json:"StartPeriod,omitempty"`
+	StartInterval time.Duration `json:"StartInterval,omitempty"`
+	Retries       int           `json:"Retries,omitempty"`
+}
+
 // Config is the subset of the OCI image config we use.
 type Config struct {
 	Architecture string `json:"architecture"`
@@ -69,6 +80,8 @@ type Config struct {
 		Labels       map[string]string   `json:"Labels"`
 		StopSignal   string              `json:"StopSignal"`
 		Volumes      map[string]struct{} `json:"Volumes"`
+		Healthcheck  *HealthConfig       `json:"Healthcheck,omitempty"`
+		Shell        []string            `json:"Shell,omitempty"`
 	} `json:"config"`
 	RootFS struct {
 		Type    string   `json:"type"`
@@ -172,6 +185,11 @@ func (s *Store) Images() ([]*Image, error) {
 		}
 		var im Image
 		if json.Unmarshal(b, &im) == nil {
+			// Records written by older versions lack newer Config fields.
+			var cfg Config
+			if len(im.RawConfig) > 0 && json.Unmarshal(im.RawConfig, &cfg) == nil {
+				im.Config = cfg
+			}
 			out = append(out, &im)
 		}
 	}

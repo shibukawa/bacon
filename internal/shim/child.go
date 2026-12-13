@@ -27,12 +27,15 @@ type guest interface {
 	stats() Stats
 	checkpoint(newID string) error
 	ports() map[uint16]string
-	remove()
+	// end stops the container and, with remove or if it was not started
+	// with Keep, deletes its files.
+	end(remove bool)
 }
 
 type process interface {
 	pid() int
 	resize(rows, cols uint16)
+	killGroup()
 	// done is closed when the process ended.
 	done() <-chan struct{}
 	// wait returns the exit code of the ended process; for the main process
@@ -71,8 +74,8 @@ type servedProcess struct {
 	out  *sender
 }
 
-// serve handles messages until in ends, then removes the container. closing
-// is called in between.
+// serve handles messages until in ends, then ends the container. closing is
+// called in between.
 func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}}
 	// Signals and resizes take locks of the kernel. The loop below must go on
@@ -85,6 +88,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		}
 	}()
 	r := bufio.NewReader(in)
+	remove := false
 	for {
 		m, err := receive(r)
 		if err != nil {
@@ -116,9 +120,15 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			f = func() { g.signal(m.Signal) }
 		case opKill:
 			f = g.kill
+		case opRemove:
+			remove = true
 		case opResize:
 			if proc != nil {
 				f = func() { proc.resize(m.Rows, m.Cols) }
+			}
+		case opKillGroup:
+			if proc != nil {
+				go proc.killGroup()
 			}
 		case opData:
 			if p != nil {
@@ -146,7 +156,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 	}
 	closing()
 	s.stopOutput(false)
-	g.remove()
+	g.end(remove)
 }
 
 // checkpoint stops all threads of the container for a moment. That would fail
@@ -236,7 +246,12 @@ type realGuest struct {
 	// Read-locked while the kernel is in use, so that it is not torn down.
 	mu    sync.RWMutex
 	store *image.Store
-	c     *container.Container
+	c     *container.Container // with its files; stays after a stop, except with Spec.MemFS
+
+	keep    bool      // the files outlive this process
+	lock    io.Closer // on the container's directory, with keep
+	stopped bool      // the last run is over
+	unsaved bool      // the container ran since its tree was saved
 }
 
 func (g *realGuest) start(r *startRequest) (process, error) {
@@ -248,13 +263,26 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 			return nil, err
 		}
 		g.store = store
+		if r.Keep && g.lock == nil {
+			// The process of an earlier server may still be saving.
+			if g.lock, err = lockContainer(r.Root, r.ID); err != nil {
+				return nil, err
+			}
+			g.keep = true
+		}
 		if r.Restore {
 			if g.c, err = container.Restore(store, r.ID, r.Spec); err != nil {
 				return nil, err
 			}
-			return &mainProcess{execProcess{g.c.Init, g.c.TTY}, g, g.c.K}, nil
+			g.stopped, g.unsaved = false, true
+			return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
 		}
-		if g.c, err = container.Create(store, r.ID, r.Spec); err != nil {
+		if g.keep {
+			g.c, err = container.Open(store, r.ID, r.Spec)
+		} else {
+			g.c, err = container.Create(store, r.ID, r.Spec)
+		}
+		if err != nil {
 			return nil, err
 		}
 	} else {
@@ -263,7 +291,8 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 	if err := g.c.Start(); err != nil {
 		return nil, err
 	}
-	return &mainProcess{execProcess{g.c.Init, g.c.TTY}, g, g.c.K}, nil
+	g.stopped, g.unsaved = false, true
+	return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
 }
 
 // running returns the kernel if the container runs. The caller holds g.mu.
@@ -284,7 +313,7 @@ func (g *realGuest) exec(e container.ExecSpec) (process, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &execProcess{p, tty}, nil
+	return &execProcess{p, tty, g.c.K}, nil
 }
 
 func (g *realGuest) signal(sig int) {
@@ -340,7 +369,20 @@ func (g *realGuest) ports() map[uint16]string {
 	return nil
 }
 
-func (g *realGuest) remove() {
+// save writes the tree of the stopped container if it ran since the last time.
+// The caller holds g.mu.
+func (g *realGuest) save() {
+	if !g.keep || g.c == nil || g.c.Spec.MemFS || !g.stopped || !g.unsaved {
+		return
+	}
+	if err := g.c.Save(); err != nil {
+		fmt.Fprintf(os.Stderr, "tct: container %.12s: cannot save its files: %v\n", g.c.ID, err)
+		return
+	}
+	g.unsaved = false
+}
+
+func (g *realGuest) end(remove bool) {
 	g.mu.RLock()
 	var k *kernel.Kernel
 	if g.c != nil && g.c.M != nil {
@@ -353,8 +395,21 @@ func (g *realGuest) remove() {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	remove = remove || !g.keep
 	if g.c != nil {
+		g.c.Stop()
+		g.stopped = true
+		if !remove {
+			g.save()
+			// Much faster than leaving it to the end of the process.
+			g.c.Root.FS.CloseFiles()
+		}
 		g.c.Close()
+	}
+	if g.lock != nil {
+		g.lock.Close()
+	}
+	if remove && g.c != nil {
 		g.c.Remove()
 	}
 }
@@ -362,6 +417,7 @@ func (g *realGuest) remove() {
 type execProcess struct {
 	p   *kernel.Process
 	tty *kernel.TTY
+	k   *kernel.Kernel
 }
 
 func (p *execProcess) pid() int { return p.p.PID }
@@ -372,22 +428,39 @@ func (p *execProcess) resize(rows, cols uint16) {
 	}
 }
 
+func (p *execProcess) killGroup() { p.k.KillGroup(p.p) }
+
 func (p *execProcess) done() <-chan struct{} { return p.p.Done }
 func (p *execProcess) wait() int             { return p.p.ExitCode() }
 
 type mainProcess struct {
 	execProcess
 	g *realGuest
-	k *kernel.Kernel
 }
 
 func (p *mainProcess) done() <-chan struct{} { return p.k.Done() }
 
 func (p *mainProcess) wait() int {
+	// An exec may have started its process after the end of the container
+	// killed the others. No more can start once it is out of the way.
+	p.g.mu.Lock()
+	p.k.Kill()
+	p.g.mu.Unlock()
 	code := p.k.Wait()
 	p.g.mu.Lock()
-	p.g.c.Stop()
+	if p.g.c.Spec.MemFS { // its files end with the run and free their memory
+		p.g.c.Close()
+		p.g.c = nil
+	} else {
+		p.g.c.Stop()
+		p.g.stopped = true
+	}
 	p.g.mu.Unlock()
-	debug.FreeOSMemory() // the process stays until the container is removed
+	go func() { // nobody has to wait for it; see end
+		p.g.mu.Lock()
+		p.g.save()
+		p.g.mu.Unlock()
+		debug.FreeOSMemory() // the process stays until the container is removed
+	}()
 	return code
 }

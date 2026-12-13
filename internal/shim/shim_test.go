@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 	case "server": // of TestServerDies
 		os.Setenv(roleEnv, "shim")
 		Command = []string{os.Args[0]}
-		s, err := Launch(os.Args[1], "c1", Label{})
+		s, err := Launch(os.Args[1], "c1", false, Label{})
 		if err == nil {
 			_, err = s.Start(spec("wait"), false)
 		}
@@ -62,6 +62,7 @@ func spec(argv ...string) container.Spec {
 type fakeGuest struct {
 	mu   sync.Mutex
 	dir  string
+	keep bool
 	main *fakeProcess
 	runs int
 }
@@ -77,12 +78,13 @@ type fakeProcess struct {
 func (p *fakeProcess) pid() int                 { return p.id }
 func (p *fakeProcess) done() <-chan struct{}    { return p.ended }
 func (p *fakeProcess) wait() int                { return p.code }
+func (p *fakeProcess) killGroup()               { p.signals <- 9 }
 func (p *fakeProcess) resize(rows, cols uint16) { p.sizes <- [2]uint16{rows, cols} }
 
 func (g *fakeGuest) start(r *startRequest) (process, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.dir = filepath.Join(r.Root, "containers", r.ID)
+	g.dir, g.keep = filepath.Join(r.Root, "containers", r.ID), r.Keep
 	if err := os.MkdirAll(g.dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -174,11 +176,15 @@ func (g *fakeGuest) checkpoint(newID string) error {
 	}
 	return nil
 }
-func (g *fakeGuest) remove() { os.RemoveAll(g.dir) }
+func (g *fakeGuest) end(remove bool) {
+	if remove || !g.keep {
+		os.RemoveAll(g.dir)
+	}
+}
 
 func launch(t *testing.T) *Shim {
 	t.Helper()
-	s, err := Launch(t.TempDir(), "c1", Label{})
+	s, err := Launch(t.TempDir(), "c1", false, Label{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,6 +310,25 @@ func (w stalledWriter) Write(p []byte) (int, error) {
 	return 0, errors.New("gone")
 }
 
+func TestKillGroup(t *testing.T) {
+	s := launch(t)
+	main := start(t, s, spec("wait"))
+	e, err := s.Exec(container.ExecSpec{Argv: []string{"wait"}, Stdout: io.Discard, Stderr: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.KillGroup()
+	if code := result(t, e); code != 128+9 {
+		t.Errorf("exec ended with %d", code)
+	}
+	e.KillGroup() // too late, ignored
+	select {
+	case <-main.Ended():
+		t.Error("the main process ended too")
+	default:
+	}
+}
+
 // A client that does not read must not stop others, nor the container.
 func TestStalledReader(t *testing.T) {
 	s := launch(t)
@@ -387,6 +412,44 @@ func TestClose(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("files left:", err)
 	}
+}
+
+// With keep the files outlive the process, however it ends, until the
+// container is removed.
+func TestKeep(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "containers", "c1")
+	exists := func(want bool) {
+		t.Helper()
+		if _, err := os.Stat(dir); (err == nil) != want {
+			t.Error("files exist:", err == nil)
+		}
+	}
+	run := func() *Shim {
+		t.Helper()
+		s, err := Launch(root, "c1", true, Label{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		start(t, s, spec("wait"))
+		return s
+	}
+	run().Leave()
+	exists(true)
+	run().Terminate()
+	exists(true)
+	s := run()
+	s.Terminate()
+	s.Close()
+	exists(false)
+	run().Close()
+	exists(false)
+	run().Leave()
+	if err := Remove(root, "c1"); err != nil {
+		t.Error(err)
+	}
+	exists(false)
 }
 
 // Containers run at the same time, each in a process of its own.
@@ -495,7 +558,7 @@ func TestSenderFree(t *testing.T) {
 }
 
 func BenchmarkOutput(b *testing.B) {
-	s, err := Launch(b.TempDir(), "c1", Label{})
+	s, err := Launch(b.TempDir(), "c1", false, Label{})
 	if err != nil {
 		b.Fatal(err)
 	}
