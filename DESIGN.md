@@ -95,6 +95,7 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
   - モニターのログ表示 (`logBuffer.watch`) はコンテナを決して待たせず、追いつけない分を飛ばす。
 - **モニター**: `internal/monitor` が画面とデータを別のポートで出す。読み取り専用で、起動ごとのトークンを `Authorization` ヘッダで求める。設計は [docs/monitor.md](docs/monitor.md)。
 - **トレース**: ゲストが自分のループバックの 4317 / 4318 に接続し、待ち受けるプロセスがなければ、カーネルが `Kernel.HostPorts` の返す関数に接続を渡す (`hostsvc.go`)。`internal/otlp` が shim の中で OTLP を受け、上限の中に切り詰めた span だけを `opSpans` で送る。溢れた分は捨て、ゲストは待たせない。ホストのポートは使わず、通信量にも数えない。
+- **地図**: `monitor/moves.go` が span の木を「場所から場所への移動」に直し、`map.go` がコンテナの名前、IP、公開ポートから相手を探す。並べ方 (`layout.js`)、時間の引き伸ばし (`warp.js`)、描画 (`scene.js`) は画面の側にある。
 - **ファイル I/O の計測**: `ioCount` (`internal/kernel/iocount.go`) が、read / write、ページフォルト、共有マッピングの書き戻しで読み書きしたバイト数をプロセスとコンテナごとに数え、`/proc/<pid>/io`、`docker stats` の BLOCK I/O、モニターに出す。メモリ上のファイルとページキャッシュに当たった分は含まない。共有マッピングの書き戻しはどのプロセスの分か分からないので、コンテナの合計にだけ入る。
 
 - **コンテナ間の通信** (`internal/kernel/peers.go`、`dns.go`、`internal/api/peers.go`): コンテナごとに 10.89.0.0/16 の固有のアドレスを 1 つ持ち、削除まで変わらない。子は 127.0.0.1 の空きポートで他の子からの接続を待ち、宛先ポートと送信元を書いたヘッダの後に TCP 接続 1 本、または 2 つのコンテナ間の UDP データグラムを流す。

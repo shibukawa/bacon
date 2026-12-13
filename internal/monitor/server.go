@@ -77,8 +77,10 @@ func New(d *api.Daemon) *Server {
 	data("containers/{id}/env", ctr(s.env))
 	data("metrics", s.metrics)
 	data("stream", s.stream)
+	data("map", s.drawMap)
 	data("traces", s.listTraces)
 	data("traces/{id}", s.trace)
+	data("traces/{id}/moves", s.moves)
 	data("", func(w http.ResponseWriter, r *http.Request) error {
 		fail(w, 404, "no such resource")
 		return nil

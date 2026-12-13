@@ -192,6 +192,13 @@ The spans of a request are joined by the trace ID that the programs pass on, so 
 OpenTelemetry is missing. Only traces are used, not metrics and logs. The latest 50,000 spans are
 kept in memory.
 
+**Map.** The services stand on an isometric map, placed by who calls whom: from traces, and from
+`depends_on` and `links`. Requests move between them as coloured cubes in slow motion, 1/100 of the
+real speed unless you change it; up to 10 at a time. Click one to see its spans below, and drag
+along their axis to move it back and forth. A service that sends no traces, such as a database, is
+found by the address in the caller's span. Buildings can be dragged; the label
+`tct.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
+
 ### Health checks
 
 `tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run

@@ -17,6 +17,9 @@ var containerNet = netip.MustParsePrefix("10.89.0.0/16")
 
 const gatewayIP = "10.89.255.254" // host.docker.internal
 
+// GatewayIP is the address of the host in containers.
+const GatewayIP = gatewayIP
+
 // netRun is how others reach a running container.
 type netRun struct {
 	addr, token string

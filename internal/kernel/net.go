@@ -384,7 +384,7 @@ func (s *socket) Release() {
 	udp := s.udp
 	backlog := s.backlog
 	s.backlog = nil
-	tx := s.tx
+	tx, sending := s.tx, s.shutWr
 	s.tx = nil
 	s.mu.Unlock()
 	n := s.k.net()
@@ -417,8 +417,8 @@ func (s *socket) Release() {
 	}
 	if tx != nil {
 		close(tx)
-	} else if conn != nil {
-		conn.Close()
+	} else if conn != nil && !sending {
+		conn.Close() // else writeLoop does it, after the rest of the data
 	}
 	if ln != nil {
 		ln.Close()

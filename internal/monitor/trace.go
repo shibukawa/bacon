@@ -21,7 +21,7 @@ const (
 
 // origin is the container that sent a span. Unlike the content of the span it
 // is certain.
-type origin struct{ ID, Name string }
+type origin struct{ ID, Name, Project string }
 
 type record struct {
 	otlp.Span
@@ -42,6 +42,10 @@ type trace struct {
 	spans map[string]*record
 	size  int
 	sum   *Summary // nil after a change
+
+	first   int64  // version of traces when it came
+	changed int64  // and at the last change
+	seen    []road // nil after a change
 }
 
 // traces keeps the latest traces.
@@ -53,9 +57,14 @@ type traces struct {
 	size    int
 	dropped int
 	version int64 // changes with the content
+
+	roads map[road]bool // of traces that are gone
+	atlas string        // atlas.id that the roads of the traces are from
 }
 
-func newTraces() *traces { return &traces{byID: map[string]*list.Element{}, order: list.New()} }
+func newTraces() *traces {
+	return &traces{byID: map[string]*list.Element{}, order: list.New(), roads: map[road]bool{}}
+}
 
 func (t *traces) add(from origin, b otlp.Batch) {
 	t.mu.Lock()
@@ -65,7 +74,7 @@ func (t *traces) add(from origin, b otlp.Batch) {
 	for _, s := range b.Spans {
 		e := t.byID[s.Trace]
 		if e == nil {
-			e = t.order.PushBack(&trace{id: s.Trace, spans: map[string]*record{}})
+			e = t.order.PushBack(&trace{id: s.Trace, spans: map[string]*record{}, first: t.version})
 			t.byID[s.Trace] = e
 		}
 		tr := e.Value.(*trace)
@@ -79,13 +88,18 @@ func (t *traces) add(from origin, b otlp.Batch) {
 		n := s.Size()
 		tr.spans[s.ID] = &record{s, from}
 		tr.size += n
-		tr.sum = nil
+		tr.sum, tr.seen, tr.changed = nil, nil, t.version
 		t.spans++
 		t.size += n
 	}
 	for t.spans > maxSpans || t.size > maxTraceBytes {
 		old := t.order.Remove(t.order.Front()).(*trace)
 		delete(t.byID, old.id)
+		for _, r := range old.seen {
+			if len(t.roads) < maxRoads {
+				t.roads[r] = true
+			}
+		}
 		t.spans -= len(old.spans)
 		t.size -= old.size
 	}
@@ -310,7 +324,7 @@ func (t *traces) state() int64 {
 
 // receive is api.Daemon.OnSpans.
 func (t *traces) receive(c *api.Ctr, b otlp.Batch) {
-	t.add(origin{c.ID, c.Service()}, b)
+	t.add(origin{c.ID, c.Service(), c.Config.Labels["com.docker.compose.project"]}, b)
 }
 
 func (s *Server) listTraces(w http.ResponseWriter, r *http.Request) error {

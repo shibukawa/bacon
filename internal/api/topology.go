@@ -1,0 +1,66 @@
+package api
+
+import (
+	"net/netip"
+	"strings"
+)
+
+// Place is where a container stands among the others: what the map of the
+// monitor is drawn from.
+type Place struct {
+	ID, Name, Service, Project, Image string
+	Shape                             string // label tct.ui.shape
+	State                             string
+	IP                                netip.Addr
+	Networks                          []Presence
+	Needs                             []string // services of the project: depends_on of docker compose
+	Links                             []Link   // --link, and links of docker compose
+}
+
+// Link is another container and its name in this one.
+type Link struct{ ID, Name string }
+
+// Presence is how others on a network find the container.
+type Presence struct {
+	Network string   // ID
+	Names   []string // in lower case; nil on the default network
+}
+
+// Places returns all containers, the newest first.
+func (d *Daemon) Places() []Place {
+	var out []Place
+	for _, c := range d.list() {
+		i := c.Info()
+		p := Place{ID: c.ID, Name: c.Name, Service: c.Service(), Project: i.Project, Image: i.Image, State: i.State, Shape: c.Config.Labels["tct.ui.shape"]}
+		// SERVICE:CONDITION:RESTART,…
+		for s := range strings.SplitSeq(c.Config.Labels["com.docker.compose.depends_on"], ",") {
+			if s, _, _ = strings.Cut(s, ":"); s != "" {
+				p.Needs = append(p.Needs, s)
+			}
+		}
+		d.mu.Lock()
+		p.IP = c.ip
+		for _, ep := range c.nets {
+			n := d.networks[ep.networkID]
+			if n == nil || !n.connects() {
+				continue
+			}
+			pr := Presence{Network: n.ID}
+			if n.hasNames() {
+				pr.Names = c.namesIn(ep)
+			}
+			p.Networks = append(p.Networks, pr)
+			for _, l := range ep.Links {
+				target, alias := parseLink(l)
+				for _, o := range d.containers {
+					if o.is(target) {
+						p.Links = append(p.Links, Link{o.ID, strings.ToLower(alias)})
+					}
+				}
+			}
+		}
+		d.mu.Unlock()
+		out = append(out, p)
+	}
+	return out
+}
