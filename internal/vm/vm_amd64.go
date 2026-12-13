@@ -63,9 +63,14 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return nil, err
 	}
 	host := mem.HostAddr()
-	mem.SetCommitHook(func(off, size uint64) error {
-		return part.MapGpa(host+uintptr(off), RAMBase+off, size, whp.MapRead|whp.MapWrite|whp.MapExecute)
-	})
+	mem.setRAMHooks(func(off, size uint64) error {
+		err := part.MapGpa(host+uintptr(off), RAMBase+off, size, whp.MapRead|whp.MapWrite|whp.MapExecute)
+		if err == nil {
+			// Else the first access to each page costs some microseconds.
+			part.PopulateGpa(RAMBase+off, size)
+		}
+		return err
+	}, func(off, size uint64) error { return part.UnmapGpa(RAMBase+off, size) })
 	top := uint64(1) << uint(whp.IPABits())
 	if cfg.Shared != nil {
 		top = mem.attachShared(cfg.Shared, top, part.MapGpa)
@@ -77,6 +82,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 }
 
 func (m *Machine) Close() {
+	m.Mem.StopRelease()
 	m.Part.Close()
 	m.Mem.Close()
 }

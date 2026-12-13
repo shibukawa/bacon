@@ -17,7 +17,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -50,7 +52,8 @@ func Named() bool {
 
 // ForImage returns the name for containers of an image: the last part of its
 // repository, "nginx" for docker.io/library/nginx:alpine. ref is what the user
-// called the image, which may be an ID; names are the names it has.
+// called the image, which may be an ID; names are the names it has. Images made
+// for dev containers have names like "base", so those are marked.
 func ForImage(ref string, names []string) string {
 	name := image.NormalizeName(ref)
 	if !slices.Contains(names, name) {
@@ -60,9 +63,25 @@ func ForImage(ref string, names []string) string {
 		name = names[0]
 	}
 	name, _, _ = strings.Cut(name, "@")
-	name = name[strings.LastIndexByte(name, '/')+1:]
-	name, _, _ = strings.Cut(name, ":")
-	return name
+	repo, last := path.Split(name)
+	last, _, _ = strings.Cut(last, ":")
+	if m := devImage.FindStringSubmatch(last); m != nil {
+		return DevContainer(m[1])
+	}
+	if strings.HasSuffix(repo, "/devcontainers/") {
+		return DevContainer(last)
+	}
+	return last
+}
+
+// devImage matches images that the dev container tools build for a folder, to
+// add features or change the user's ID.
+var devImage = regexp.MustCompile(`^vsc-(.+)-[0-9a-f]{64}(-features)?(-uid)?$`)
+
+// DevContainer marks the name of a container that an editor works in.
+func DevContainer(name string) string {
+	const prefix = "devcontainer--"
+	return prefix + strings.TrimPrefix(name, prefix)
 }
 
 // clean makes name safe as the start of a file name.

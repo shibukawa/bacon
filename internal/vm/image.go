@@ -21,9 +21,9 @@ import (
 // MemImage describes saved guest RAM; the page contents are stored apart.
 type MemImage struct {
 	Size     uint64
-	Next     uint32   // frames ever handed out; contents of [0, Next) are saved
-	Free     []uint32 // free frames below Next
-	Ref      []uint32 // reference counts of [0, Next)
+	Chunks   []uint32 // the chunks that have memory, whose contents are saved
+	File     []bool   // whether each of them is for pages of the file cache
+	Ref      []uint32 // reference counts of all pages in them; 0: free
 	Img      []ImageFileImage
 	ImgPages int
 	ImgHits  uint64
@@ -62,10 +62,14 @@ func (m *PhysMem) Save(w io.Writer) (*MemImage, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	img := &MemImage{
-		Size: m.Size, Next: m.next,
-		Free:     append([]uint32(nil), m.free...),
-		Ref:      append([]uint32(nil), m.ref[:m.next]...),
-		ImgPages: m.imgPages, ImgHits: m.imgHits,
+		Size: m.Size, ImgPages: m.imgPages, ImgHits: m.imgHits,
+	}
+	for i := range m.chunks.c {
+		if c := &m.chunks.c[i]; c.used > 0 {
+			img.Chunks = append(img.Chunks, uint32(i))
+			img.File = append(img.File, c.owner == m.chunks.file)
+			img.Ref = append(img.Ref, m.ref[i*chunkPages:][:m.pagesIn(i)]...)
+		}
 	}
 	for id, f := range m.imgCache {
 		pages := make(map[uint64]uint64, len(f.pages))
@@ -82,15 +86,16 @@ func (m *PhysMem) Save(w io.Writer) (*MemImage, error) {
 			})
 		}
 	}
-	used := uint64(m.next) << arm64.PageShift
-	const step = 4 << 20
-	for off := uint64(0); off < used; off += step {
-		n := min(step, used-off)
-		if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Add(m.host, off)), n)); err != nil {
+	for _, i := range img.Chunks {
+		if _, err := w.Write(m.chunkBytes(int(i))); err != nil {
 			return nil, err
 		}
 	}
 	return img, nil
+}
+
+func (m *PhysMem) chunkBytes(i int) []byte {
+	return unsafe.Slice((*byte)(unsafe.Add(m.host, i*commitChunk)), m.pagesIn(i)*arm64.PageSize)
 }
 
 // Load fills fresh guest RAM from r as saved by Save. It returns the pages
@@ -103,26 +108,11 @@ func (m *PhysMem) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
 	}
 	m.imgMu.Lock()
 	m.mu.Lock()
-	used := uint64(img.Next) << arm64.PageShift
-	for m.committed < used {
-		if err := m.ensureCommitted(m.committed); err != nil {
-			m.mu.Unlock()
-			m.imgMu.Unlock()
-			return nil, err
-		}
-	}
-	if _, err := io.ReadFull(r, unsafe.Slice((*byte)(m.host), used)); err != nil {
+	if err := m.loadChunks(r, img); err != nil {
 		m.mu.Unlock()
 		m.imgMu.Unlock()
 		return nil, err
 	}
-	if extra := uint64(m.next) << arm64.PageShift; extra > used {
-		clear(unsafe.Slice((*byte)(unsafe.Add(m.host, used)), extra-used))
-	}
-	clear(m.ref)
-	copy(m.ref, img.Ref)
-	m.next = img.Next
-	m.free = append([]uint32(nil), img.Free...)
 	m.imgCache = make(map[uint64]*imageFile, len(img.Img))
 	for _, f := range img.Img {
 		pages := make(map[uint64]uint64, len(f.Pages))
@@ -163,4 +153,48 @@ func (m *PhysMem) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
 		moved[sp.PA] = pa
 	}
 	return moved, nil
+}
+
+// loadChunks replaces all pages by the saved ones. Called with m.mu held.
+func (m *PhysMem) loadChunks(r io.Reader, img *MemImage) error {
+	had := m.chunks.holes // what this machine has used so far
+	m.initChunks()
+	clear(m.ref)
+	t := &m.chunks
+	for i := range t.c {
+		if !had.has(i) {
+			t.holes.clear(i)
+			t.empty.set(i)
+		}
+	}
+	ref := img.Ref
+	for k, c := range img.Chunks {
+		i := int(c)
+		if t.holes.has(i) {
+			if err := m.commit(i); err != nil {
+				return err
+			}
+		}
+		if _, err := io.ReadFull(r, m.chunkBytes(i)); err != nil {
+			return err
+		}
+		ch, n := &t.c[i], m.pagesIn(i)
+		copy(m.ref[i*chunkPages:], ref[:n])
+		ref = ref[n:]
+		if ch.owner = t.anon; img.File[k] {
+			ch.owner = t.file
+		}
+		for p := range n {
+			if m.ref[i*chunkPages+p] > 0 {
+				ch.free[p/64] &^= 1 << (p % 64)
+				ch.used++
+			}
+		}
+		t.used += ch.used
+		t.empty.clear(i)
+		if ch.used < n {
+			t.setPartly(i)
+		}
+	}
+	return nil
 }

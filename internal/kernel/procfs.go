@@ -294,6 +294,18 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			p.mu.Unlock()
 			return own(tm)
 		})
+		// All processes of a container share their namespaces; programs
+		// compare these links to find out. There is no "user", as on a
+		// kernel without user namespaces.
+		m["ns"] = dirNode(func() map[string]*vfs.Inode {
+			nm := map[string]*vfs.Inode{}
+			for i, ns := range []string{"ipc", "mnt", "net", "pid", "uts"} {
+				l := symNode(func() string { return fmt.Sprintf("%s:[%d]", ns, 4026532000+i) })
+				l.Guard = guard
+				nm[ns] = l
+			}
+			return own(nm)
+		})
 		for _, name := range []string{"environ", "maps", "smaps", "smaps_rollup", "io", "exe", "cwd", "root"} {
 			m[name].Guard = guard
 		}

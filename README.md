@@ -48,7 +48,8 @@ refused, but containers can reach other services on the host's loopback address 
 name than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
 
 Each container runs in a process named after its image, so Task Manager and other Windows tools
-show for example `nginx@container.exe`; the command line has the container's name and ID.
+show for example `nginx@container.exe`; the command line has the container's name and ID. Dev
+containers are marked, as in `devcontainer--base@container.exe`.
 `Get-Process *@container` lists them. Ending such a process stops the container like
 a crash: files created, deleted or renamed since it last stopped are lost. The names are hard links to `tct.exe` in `%USERPROFILE%\.tct\bin`.
 
@@ -82,6 +83,11 @@ a page cache in a shared memory section that every container's VM maps read-only
 up to 1 GiB by default (`TCT_PAGECACHE_MB`, 0 disables it) and lasts while some tct process
 has it open; `tct serve` keeps it open.
 
+The memory of a container's process grows with what the programs in it use. Memory that they
+free goes back to Windows after about 3 to 10 seconds, so that a program that needs it again soon
+is not slowed down. It is returned in pieces of 2 MB that are entirely free, so somewhat more
+than the container uses stays with the process.
+
 ### Several containers
 
 `tct serve` runs each container in a process of its own, so any number can run together, for
@@ -101,6 +107,14 @@ when it ends. Their output (`docker logs`) is not kept, nor are containers with 
 files of those with an in-memory writable layer (`-l tct.memfs`, `--tmpfs /`). If Windows ends
 or the container's process crashes while the container runs, files it created since it was last
 stopped are lost.
+
+`docker cp` works with running and stopped containers, and with ones that were never started.
+
+Secrets (`file`, `environment`) and configs (`content`) of a compose file work. A `file` secret is a
+bind mount, so it has mode 777 in the container, which programs that check permissions, such as
+`ssh` with a private key, refuse. For a secret that only one user may read, use `environment` and
+set `mode`, `uid` and `gid` where the service uses it. Swarm (`docker secret`, `docker service`) is
+not supported.
 
 ### Monitor
 
@@ -191,8 +205,12 @@ Processes get Docker's default capabilities, and user changes, set-user-ID progr
 API. Set-user-ID bits and file capabilities on bind mounts have no effect.
 
 Files follow their owner, group and mode, and so do directories on the way to them. Files and
-directories of a bind mount belong to root with mode 755 until the container changes that, so a
-process of another user can read but not write there.
+directories of a bind mount belong to root with mode 777, as with Docker Desktop, so every user of
+the container can write there. In a named volume the mode is 755, so only root can write until the
+container changes that. Owners and modes that the container sets in either are lost when it stops.
+
+Git refuses to work in a directory of another user. In a bind mount, users other than root need
+`git config --global --add safe.directory DIR` once.
 
 ## Layout
 

@@ -63,6 +63,21 @@ type Phys interface {
 	SharedGet(k pcache.Key, load func([]byte)) (uint64, bool)
 }
 
+// spacer is implemented by a Phys that keeps the pages of each address space
+// together; see vm.PhysMem.NewSpace.
+type spacer interface {
+	NewSpace() (alloc func() (uint64, error), end func())
+}
+
+// spacePhys allocates pages for one address space.
+type spacePhys struct {
+	Phys
+	alloc func() (uint64, error)
+	end   func()
+}
+
+func (p *spacePhys) AllocPage() (uint64, error) { return p.alloc() }
+
 // PageKeyed is implemented by a mapping source whose page at off is
 // immutable image content that all containers can share. load fills the
 // key's bytes from that content (not from whatever the file holds later).
@@ -314,6 +329,13 @@ type AddressSpace struct {
 }
 
 func New(phys Phys, asid uint16) (*AddressSpace, error) {
+	if p, ok := phys.(*spacePhys); ok { // of the parent
+		phys = p.Phys
+	}
+	if s, ok := phys.(spacer); ok {
+		alloc, end := s.NewSpace()
+		phys = &spacePhys{phys, alloc, end}
+	}
 	t, err := pt.New(phys, false)
 	if err != nil {
 		return nil, err
@@ -910,6 +932,9 @@ func (as *AddressSpace) Release() {
 	as.tables.Free()
 	as.mu.Unlock()
 	as.ReleasePending()
+	if p, ok := as.phys.(*spacePhys); ok {
+		p.end()
+	}
 }
 
 // deferFree queues a page whose mapping was removed. It must not be reused
@@ -941,20 +966,41 @@ func (as *AddressSpace) MapFixedPage(va, pa uint64, prot int, name string) error
 	return err
 }
 
-// Uint32 returns a host pointer to the aligned guest word at va, faulting it
-// in (and breaking COW if write). The pointer stays valid while the page
-// stays mapped; use it only for short atomic operations.
-func (as *AddressSpace) Uint32(va uint64, write bool) (*uint32, error) {
+// word calls f with a host pointer to the aligned guest word at va, faulting it
+// in (and breaking COW if write). The pointer must not be used after f: once
+// the page is unmapped, its memory may be given back to Windows.
+func (as *AddressSpace) word(va uint64, write bool, f func(*uint32)) error {
 	if va&3 != 0 {
-		return nil, ErrInval
+		return ErrInval
 	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	h, err := as.resolve(va, write, true)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return (*uint32)(unsafe.Pointer(&h[0])), nil
+	f((*uint32)(unsafe.Pointer(&h[0])))
+	return nil
+}
+
+// Load32 atomically reads the aligned guest word at va.
+func (as *AddressSpace) Load32(va uint64) (v uint32, err error) {
+	err = as.word(va, false, func(p *uint32) { v = atomic.LoadUint32(p) })
+	return v, err
+}
+
+// Update32 atomically replaces the aligned guest word at va by f of it and
+// returns the old value.
+func (as *AddressSpace) Update32(va uint64, f func(uint32) uint32) (old uint32, err error) {
+	err = as.word(va, true, func(p *uint32) {
+		for {
+			old = atomic.LoadUint32(p)
+			if atomic.CompareAndSwapUint32(p, old, f(old)) {
+				return
+			}
+		}
+	})
+	return old, err
 }
 
 // PhysAddr returns the guest physical address backing va (0 if unmapped).

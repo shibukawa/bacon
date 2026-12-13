@@ -5,7 +5,6 @@ package kernel
 import (
 	"encoding/binary"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	. "github.com/shibukawa/tct/internal/linux"
@@ -100,12 +99,12 @@ func (t *Thread) futexWait(addr uint64, val uint32, bitset uint32, timeout time.
 	}
 	ft := &k.futex
 	ft.mu.Lock()
-	ptr, err := t.P.MM.Uint32(addr, false)
+	cur, err := t.P.MM.Load32(addr)
 	if err != nil {
 		ft.mu.Unlock()
 		return errno(EFAULT)
 	}
-	if atomic.LoadUint32(ptr) != val {
+	if cur != val {
 		ft.mu.Unlock()
 		return errno(EAGAIN)
 	}
@@ -182,11 +181,11 @@ func (t *Thread) sysFutex(uaddr uint64, op int, val uint32, utime, uaddr2 uint64
 		return uint64(k.futexWake(t.P, uaddr, int(val), bitset, private))
 	case FUTEX_REQUEUE, FUTEX_CMP_REQUEUE:
 		if cmd == FUTEX_CMP_REQUEUE {
-			ptr, err := t.P.MM.Uint32(uaddr, false)
+			cur, err := t.P.MM.Load32(uaddr)
 			if err != nil {
 				return errno(EFAULT)
 			}
-			if atomic.LoadUint32(ptr) != val3 {
+			if cur != val3 {
 				return errno(EAGAIN)
 			}
 		}
@@ -222,10 +221,6 @@ func (t *Thread) sysFutex(uaddr uint64, op int, val uint32, utime, uaddr2 uint64
 		ft.mu.Unlock()
 		return uint64(woken + moved)
 	case FUTEX_WAKE_OP:
-		ptr, err := t.P.MM.Uint32(uaddr2, true)
-		if err != nil {
-			return errno(EFAULT)
-		}
 		opop := (val3 >> 28) & 0xF
 		cmp := (val3 >> 24) & 0xF
 		oparg := (val3 >> 12) & 0xFFF
@@ -234,27 +229,24 @@ func (t *Thread) sysFutex(uaddr uint64, op int, val uint32, utime, uaddr2 uint64
 			oparg = 1 << (oparg & 31)
 			opop &= 7
 		}
-		var old uint32
-		for {
-			old = atomic.LoadUint32(ptr)
-			var nv uint32
+		if opop > 4 {
+			return errno(ENOSYS)
+		}
+		old, err := t.P.MM.Update32(uaddr2, func(old uint32) uint32 {
 			switch opop {
 			case 0:
-				nv = oparg
+				return oparg
 			case 1:
-				nv = old + oparg
+				return old + oparg
 			case 2:
-				nv = old | oparg
+				return old | oparg
 			case 3:
-				nv = old &^ oparg
-			case 4:
-				nv = old ^ oparg
-			default:
-				return errno(ENOSYS)
+				return old &^ oparg
 			}
-			if atomic.CompareAndSwapUint32(ptr, old, nv) {
-				break
-			}
+			return old ^ oparg
+		})
+		if err != nil {
+			return errno(EFAULT)
 		}
 		n := k.futexWake(t.P, uaddr, int(val), futexBitsetMatchAny, private)
 		so, sc := int32(old), int32(cmparg)

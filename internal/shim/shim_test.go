@@ -168,6 +168,22 @@ func (g *fakeGuest) run(id int, argv []string, stdin io.Reader, stdout, stderr i
 	return p, nil
 }
 
+// files answers with the request, then copies its input.
+func (g *fakeGuest) files(r *startRequest, f container.FilesRequest, stdin io.Reader, stdout, stderr io.Writer) process {
+	p := &filesProcess{ended: make(chan struct{})}
+	go func() {
+		defer close(p.ended)
+		fmt.Fprintf(stdout, "%s %s %s\n", r.ID, f.Op, f.Path)
+		if f.Op == container.FilesPut {
+			io.Copy(stdout, stdin)
+		} else {
+			fmt.Fprint(stderr, "ENOENT")
+			p.code = 1
+		}
+	}()
+	return p
+}
+
 func (g *fakeGuest) signal(sig int)               { g.main.signals <- sig }
 func (g *fakeGuest) kill()                        { g.main.signals <- 9 }
 func (g *fakeGuest) processes() []kernel.ProcInfo { return []kernel.ProcInfo{{PID: 1, Cmd: "init"}} }
@@ -238,6 +254,27 @@ func TestStreams(t *testing.T) {
 	}
 	if code := result(t, start(t, s, spec("cat"))); code != 3 {
 		t.Error("a process without stdin got one")
+	}
+}
+
+func TestFiles(t *testing.T) {
+	s := launch(t) // and nothing started
+	in := bytes.Repeat([]byte("0123456789abcdef"), 5*window/16)
+	var out, errs bytes.Buffer
+	p, err := s.Files(container.Spec{}, container.FilesRequest{Op: container.FilesPut, Path: "/d"}, bytes.NewReader(in), &out, &errs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := result(t, p); code != 0 || out.String() != "c1 put /d\n"+string(in) {
+		t.Error(code, out.Len())
+	}
+	out.Reset()
+	p, err = s.Files(container.Spec{}, container.FilesRequest{Op: container.FilesGet, Path: "/x"}, nil, &out, &errs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := result(t, p); code != 1 || errs.String() != "ENOENT" {
+		t.Error(code, errs.String())
 	}
 }
 

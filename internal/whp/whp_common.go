@@ -24,6 +24,7 @@ var (
 	pGetRegs  = dll.NewProc("WHvGetVirtualProcessorRegisters")
 	pMap      = dll.NewProc("WHvMapGpaRange")
 	pUnmap    = dll.NewProc("WHvUnmapGpaRange")
+	pAdvise   = dll.NewProc("WHvAdviseGpaRange")
 	pRun      = dll.NewProc("WHvRunVirtualProcessor")
 	pCancel   = dll.NewProc("WHvCancelRunVirtualProcessor")
 )
@@ -97,6 +98,19 @@ func (p *Partition) Close() {
 func (p *Partition) MapGpa(host uintptr, gpa, size uint64, flags uint32) error {
 	r, _, _ := pMap.Call(p.h, host, uintptr(gpa), uintptr(size), uintptr(flags))
 	return check("WHvMapGpaRange", r)
+}
+
+// PopulateGpa makes the hypervisor map all pages of a range at once, instead
+// of each when the guest first writes to it. It is only a hint.
+func (p *Partition) PopulateGpa(gpa, size uint64) error {
+	if err := pAdvise.Find(); err != nil {
+		return err
+	}
+	const populate, write = 0, 1
+	r := [2]uint64{gpa, size}
+	how := [2]uint32{0, write} // flags, access type
+	hr, _, _ := pAdvise.Call(p.h, uintptr(unsafe.Pointer(&r)), 1, populate, uintptr(unsafe.Pointer(&how)), unsafe.Sizeof(how))
+	return check("WHvAdviseGpaRange", hr)
 }
 
 func (p *Partition) UnmapGpa(gpa, size uint64) error {
