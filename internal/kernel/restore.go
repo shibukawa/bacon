@@ -27,7 +27,7 @@ type Checkpoint struct {
 // OpenCheckpoint reads the records of a checkpoint of size bytes.
 func OpenCheckpoint(r io.ReaderAt, size int64) (*Checkpoint, error) {
 	var tr [32]byte
-	if size < int64(len(ckMagic)+len(tr)) {
+	if size < ckHeader+int64(len(tr)) {
 		return nil, errors.New("kernel: not a checkpoint")
 	}
 	if _, err := r.ReadAt(tr[:], size-int64(len(tr))); err != nil {
@@ -38,7 +38,7 @@ func OpenCheckpoint(r io.ReaderAt, size int64) (*Checkpoint, error) {
 	}
 	le := binary.LittleEndian
 	ramLen, blobLen, gobLen := int64(le.Uint64(tr[0:])), int64(le.Uint64(tr[8:])), int64(le.Uint64(tr[16:]))
-	c := &Checkpoint{r: r, ramOff: int64(len(ckMagic)), ramLen: ramLen}
+	c := &Checkpoint{r: r, ramOff: ckHeader, ramLen: ramLen}
 	c.blobOff = c.ramOff + ramLen
 	gobOff := c.blobOff + blobLen
 	if gobOff+gobLen+int64(len(tr)) != size {

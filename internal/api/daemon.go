@@ -78,9 +78,10 @@ type Ctr struct {
 	run     *netRun     // while peers can connect; guarded by d.mu
 
 	mu         sync.Mutex
-	shim       *shim.Shim    // from the first start by this daemon until removal
-	proc       *shim.Process // the main process, once started
-	state      string        // created, running, exited, removing
+	ck         *shim.CheckpointFile // while Fork starts the copy
+	shim       *shim.Shim           // from the first start by this daemon until removal
+	proc       *shim.Process        // the main process, once started
+	state      string               // created, running, exited, removing
 	pid        int
 	exitCode   int
 	startedAt  time.Time
@@ -451,7 +452,7 @@ func (c *Ctr) startLocked(restore bool) error {
 		return err
 	}
 	c.out.begin()
-	proc, err := c.shim.Start(spec, restore)
+	proc, err := c.shim.StartWith(spec, restore, c.ck)
 	if err != nil {
 		if fresh {
 			if c.kept() {

@@ -217,9 +217,18 @@ func (s *Shim) call(m message, p *Process) (message, error) {
 //
 // With restore the container continues from the checkpoint written for it.
 func (s *Shim) Start(spec container.Spec, restore bool) (*Process, error) {
-	return s.start(message{
-		Op: opStart, Start: &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep},
-	}, spec.Stdin, spec.Stdout, spec.Stderr)
+	return s.StartWith(spec, restore, nil)
+}
+
+// StartWith is Start; with restore and ck, the process reads the checkpoint
+// through ck instead of opening it (see container.Checkpoint). The caller
+// still closes ck.
+func (s *Shim) StartWith(spec container.Spec, restore bool, ck *CheckpointFile) (*Process, error) {
+	r := &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep}
+	if restore && ck != nil && ck.h != 0 {
+		r.Checkpoint, _ = giveHandle(s.PID(), ck.h) // else it opens the file
+	}
+	return s.start(message{Op: opStart, Start: r}, spec.Stdin, spec.Stdout, spec.Stderr)
 }
 
 // Exec starts an additional process in the running container.
@@ -316,10 +325,30 @@ func (s *Shim) Processes() ([]kernel.ProcInfo, error) {
 }
 
 // Checkpoint writes the state of the running container for a copy, container
-// newID. The container pauses meanwhile.
-func (s *Shim) Checkpoint(newID string) error {
-	_, err := s.call(message{Op: opCheckpoint, NewID: newID}, nil)
-	return err
+// newID. The container pauses meanwhile. The result, which may be nil, goes
+// to StartWith of the copy's Shim; it must be closed.
+func (s *Shim) Checkpoint(newID string) (*CheckpointFile, error) {
+	r, err := s.call(message{Op: opCheckpoint, NewID: newID}, nil)
+	if err != nil || r.Handle == 0 {
+		return nil, err
+	}
+	h, err := takeHandle(s.PID(), r.Handle)
+	if err != nil {
+		return nil, nil // the copy opens the file; the child's handle leaks
+	}
+	return &CheckpointFile{h}, nil
+}
+
+// CheckpointFile is the open file of a checkpoint, which the copy reads
+// rather than opening it again (Windows; see container.Checkpoint).
+type CheckpointFile struct{ h uintptr }
+
+// Close may be called on nil.
+func (f *CheckpointFile) Close() {
+	if f != nil && f.h != 0 {
+		closeHandle(f.h)
+		f.h = 0
+	}
 }
 
 // Ports returns the host addresses that the container listens on for its
