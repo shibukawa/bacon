@@ -114,7 +114,7 @@ input[type=number] { font: inherit; color: inherit; background: var(--surface); 
 .traces .track { display: inline-block; width: 140px; height: 10px; margin-right: 10px; }
 .span { position: absolute; top: 0; bottom: 0; min-width: 2px; background: var(--s1); border-radius: 2px; }
 .span.err { background: var(--bad); }
-.tree { min-width: 700px; }
+.tree { min-width: 700px; overflow: hidden; }
 .span-row { display: grid; grid-template-columns: minmax(220px, 32%) 1fr; gap: 12px; align-items: center; height: 24px; padding: 0 6px; border-radius: 4px; cursor: pointer; }
 .span-row:hover { background: var(--page); }
 .span-row[aria-selected=true] { background: var(--grid); }
@@ -127,6 +127,27 @@ input[type=number] { font: inherit; color: inherit; background: var(--surface); 
 .span-name strong { font-weight: 600; }
 .value { position: absolute; top: 3px; font-size: 12px; color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .value.inside { background: var(--surface); color: var(--text); padding: 0 5px; border-radius: 3px; }
+.track.seek { cursor: ew-resize; touch-action: none; }
+.playhead { position: absolute; top: 0; width: 2px; height: 100vh; margin-left: -1px; background: var(--text); pointer-events: none; z-index: 1; }
+.map { display: grid; grid-template-columns: minmax(0, 1fr) 300px; height: max(360px, calc(100vh - 190px)); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin: 0 0 14px; }
+.map.low { height: max(320px, calc(100vh - 430px)); }
+.map-stage { position: relative; min-height: 0; }
+.map-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.map-zoom { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 6px; }
+.map-list { border-left: 1px solid var(--border); overflow: auto; }
+.map-list h2 { padding: 10px 12px 0; }
+.map-list .empty { padding: 12px; font-size: 13px; }
+.map-list .empty h1 { font-size: 15px; }
+.map-list button { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; text-align: left; border: 0; border-radius: 0; border-bottom: 1px solid var(--grid); padding: 6px 12px; background: none; }
+.map-list button:hover { background: var(--page); }
+.map-list button[aria-pressed=true] { background: var(--grid); }
+.map-list button:focus-visible { outline-offset: -2px; }
+.map-list small { display: block; color: var(--text2); }
+.map-name, .map-list small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-dot { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--axis); }
+input[type=range] { accent-color: var(--s1); vertical-align: middle; }
+.title input[type=range] { flex: 1 1 160px; align-self: center; }
+output { font-variant-numeric: tabular-nums; display: inline-block; min-width: 62px; }
 .detail h2 { margin: 0; overflow-wrap: anywhere; }
 .detail h3 { margin-top: 16px; }
 
@@ -138,6 +159,8 @@ dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 @media (max-width: 600px) {
   main { padding: 12px; }
   dl { grid-template-columns: 1fr; }
+  .map { grid-template-columns: minmax(0, 1fr); grid-template-rows: 60vh 200px; height: auto; }
+  .map-list { border-left: 0; border-top: 1px solid var(--border); }
   dd { margin-bottom: 6px; }
 }
 @media (forced-colors: active) { .line.s2 { stroke-dasharray: 5 3; } }

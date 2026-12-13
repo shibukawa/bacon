@@ -6,7 +6,7 @@ const ROWS = 1000; // shown at first, as every span is several elements
 const filter = { q: "", service: "", min_ms: "", error: false }; // stays when the page is left
 
 // Loader reads the data again when spans arrived, one request at a time.
-class Loader {
+export class Loader {
   constructor(path, show) {
     Object.assign(this, { path, show, abort: new AbortController() });
   }
@@ -33,7 +33,7 @@ class Loader {
   close() { this.abort.abort(); }
 }
 
-const help = () => h("div", { className: "empty" }, h("h1", {}, "No traces yet"),
+export const help = () => h("div", { className: "empty" }, h("h1", {}, "No traces yet"),
   h("p", {}, "Programs with OpenTelemetry appear here if they send to its default address in their container: ",
     h("code", {}, "localhost:4318"), " (HTTP) or ", h("code", {}, "localhost:4317"), " (gRPC)."),
   h("p", {}, "The connection is plain text. Go programs need ", h("code", {}, "WithInsecure()"), " or ", h("code", {}, "OTEL_EXPORTER_OTLP_INSECURE=true"), "."),
@@ -105,23 +105,32 @@ function ticks(max) {
   return out;
 }
 
-export class Trace {
-  constructor(id) {
-    this.id = id;
-    this.rows = ROWS;
-    this.name = h("h1", {}, "Trace");
-    this.sum = h("span", { className: "muted" });
+// Waterfall shows the spans of a trace, and details of the selected one in
+// detail. With onseek a moment can be chosen on the axis, see head.
+export class Waterfall {
+  constructor({ onshow, onseek } = {}) {
+    Object.assign(this, { onshow, onseek });
     this.note = h("p", { className: "muted", hidden: true });
     this.tree = h("div", { className: "tree", role: "listbox", ariaLabel: "Spans", onkeydown: e => this.key(e) });
     this.detail = h("section", { className: "card detail", hidden: true });
-    this.el = h("div", {}, h("div", { className: "title" }, h("a", { href: "#/traces" }, "← Traces"), this.name, this.sum), this.note,
-      h("section", { className: "card scroll" }, this.tree), this.detail);
-    document.title = "Trace – tct monitor";
-    this.loader = new Loader(() => "traces/" + id, (v, err) => this.show(v, err));
+    this.line = h("i", { className: "playhead", hidden: true });
+    this.el = h("div", {}, this.note, h("div", { className: "scroll" }, this.tree));
   }
 
-  update(v) { this.loader.update(v.Traces); }
-  close() { this.loader.close(); }
+  // open shows another trace, or none.
+  open(id) {
+    if (id === this.id) return;
+    this.close();
+    Object.assign(this, { id, trace: null, selected: null, rows: ROWS });
+    this.tree.replaceChildren();
+    this.note.hidden = this.detail.hidden = true;
+    if (!id) return;
+    this.loader = new Loader(() => "traces/" + id, (v, err) => this.show(v, err));
+    this.loader.load();
+  }
+
+  update(version) { this.loader?.update(version); }
+  close() { this.loader?.close(); this.loader = null; }
 
   show(v, err) {
     if (err) {
@@ -131,21 +140,32 @@ export class Trace {
     }
     if (this.trace && this.trace.Spans === v.Spans) return; // spans do not change
     this.trace = v;
-    document.title = v.Name + " – tct monitor";
-    setText(this.name, v.Name || "(no name)");
-    setText(this.sum, `${span(v.Ms)} · ${count(v.Spans, "span")} · ${count(v.Services.length, "service")}${v.Errors ? ` · ${v.Errors} with errors` : ""} · ${new Date(v.Start).toLocaleString()} · ${v.ID}`);
     this.note.hidden = !v.Missing;
     setText(this.note, `Spans marked with “?” belong to others that have not arrived (${v.Missing}). Those may still be under way, or their program does not send here.`);
     this.draw();
+    this.onshow?.(v);
+  }
+
+  // head marks a moment, in ms of the trace, or none for null.
+  head(t) {
+    this.line.hidden = t === null || !this.trace;
+    if (!this.line.hidden) this.line.style.left = Math.min(1, t / (this.trace.Ms || 1)) * 100 + "%";
   }
 
   draw() {
     const v = this.trace, all = v.Ms || 1, focus = this.tree.contains(document.activeElement);
-    const axis = h("div", { className: "span-row axis-row", ariaHidden: "true" }, h("span"), h("span", { className: "track" }, ticks(v.Ms).map(t => {
+    const track = h("span", { className: "track" }, ticks(v.Ms).map(t => {
       const el = h("span", { className: "tick" }, span(t));
       el.style.left = t / all * 100 + "%";
       return el;
-    })));
+    }), this.line);
+    const axis = h("div", { className: "span-row axis-row", ariaHidden: "true" }, h("span"), track);
+    if (this.onseek) {
+      const seek = e => { const b = track.getBoundingClientRect(); this.onseek((e.clientX - b.left) / b.width * all); };
+      track.classList.add("seek");
+      track.onpointerdown = e => { track.setPointerCapture(e.pointerId); seek(e); };
+      track.onpointermove = e => { if (e.buttons) seek(e); };
+    }
     this.tree.replaceChildren(axis, ...v.Tree.slice(0, this.rows).map((s, i) => {
       const from = s.At / all, size = s.Ms / all, value = h("span", { className: "value" }, span(s.Ms));
       // The value stands where there is room for it.
@@ -210,5 +230,27 @@ export class Trace {
       s.Links?.length > 0 && h("h3", {}, "Linked to"),
       ...(s.Links || []).map(l => h("p", {}, h("a", { href: "#/traces/" + l.Trace }, l.Trace))),
       s.Cut && h("p", { className: "muted" }, "Parts of this span were left out because it is very large.")));
+  }
+}
+
+export class Trace {
+  constructor(id) {
+    this.name = h("h1", {}, "Trace");
+    this.sum = h("span", { className: "muted" });
+    this.falls = new Waterfall({ onshow: v => this.show(v) });
+    this.falls.el.className = "card";
+    this.el = h("div", {}, h("div", { className: "title" }, h("a", { href: "#/traces" }, "← Traces"), this.name, this.sum, h("a", { href: "#/map/" + id }, "Show on the map")),
+      this.falls.el, this.falls.detail);
+    document.title = "Trace – tct monitor";
+    this.falls.open(id);
+  }
+
+  update(v) { this.falls.update(v.Traces); }
+  close() { this.falls.close(); }
+
+  show(v) {
+    document.title = v.Name + " – tct monitor";
+    setText(this.name, v.Name || "(no name)");
+    setText(this.sum, `${span(v.Ms)} · ${count(v.Spans, "span")} · ${count(v.Services.length, "service")}${v.Errors ? ` · ${v.Errors} with errors` : ""} · ${new Date(v.Start).toLocaleString()} · ${v.ID}`);
   }
 }

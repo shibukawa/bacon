@@ -41,7 +41,7 @@ func TestTraceTree(t *testing.T) {
 	} {
 		s := newTraces()
 		for _, x := range c.spans {
-			s.add(origin{"1", "web"}, otlp.Batch{Spans: []otlp.Span{x}})
+			s.add(origin{"1", "web", ""}, otlp.Batch{Spans: []otlp.Span{x}})
 		}
 		if got := tree(s, "t"); got != c.want {
 			t.Errorf("%s: %s, want %s", name, got, c.want)
@@ -51,12 +51,12 @@ func TestTraceTree(t *testing.T) {
 
 func TestTraceList(t *testing.T) {
 	s := newTraces()
-	s.add(origin{"1", "web"}, otlp.Batch{Spans: []otlp.Span{sp("t1", "a", "", 1000, 1010), sp("t2", "a", "", 1001, 1003)}})
+	s.add(origin{"1", "web", ""}, otlp.Batch{Spans: []otlp.Span{sp("t1", "a", "", 1000, 1010), sp("t2", "a", "", 1001, 1003)}})
 	b := sp("t1", "b", "a", 1002, 1030) // work after the answer
 	b.Error, b.Service = true, "api"
 	c := sp("t1", "c", "gone", 1004, 1005)
 	c.Service = "unknown_service:python"
-	s.add(origin{"2", "db"}, otlp.Batch{Spans: []otlp.Span{b, c}, Dropped: 3})
+	s.add(origin{"2", "db", ""}, otlp.Batch{Spans: []otlp.Span{b, c}, Dropped: 3})
 	l := s.list(traceFilter{limit: 10})
 	if len(l.Traces) != 2 || l.Total != 2 || l.Dropped != 3 || fmt.Sprint(l.Services) != "[api db web]" {
 		t.Fatalf("list %+v", l)

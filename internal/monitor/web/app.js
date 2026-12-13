@@ -3,6 +3,7 @@ import { get, lines, sleep, Locked } from "./api.js";
 import { newSpark, spark } from "./chart.js";
 import { tabs } from "./container.js";
 import { Traces, Trace } from "./traces.js";
+import { ServiceMap } from "./map.js";
 
 const main = document.getElementById("main"), connection = document.getElementById("connection");
 const HOUR = 3600000, SPARK = 5 * 60000;
@@ -134,15 +135,16 @@ const missing = () => ({
   el: h("p", { className: "empty" }, "This container does not exist. ", h("a", { href: "#/" }, "All containers")), update() {}, close() {},
 });
 
-// route shows the page for the address: #/, #/c/<container ID>/<tab>, #/traces
-// or #/traces/<trace ID>.
+// route shows the page for the address: #/, #/c/<container ID>/<tab>, #/traces,
+// #/traces/<trace ID>, #/map or #/map/<trace ID>.
 function route() {
   if (!rows) return;
   page?.close();
   const [, kind, id, tab] = location.hash.split("/");
   const c = id && rows.find(c => c.ID.startsWith(id));
-  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = (a.hash === "#/traces") === (kind === "traces") ? "page" : null;
-  page = kind === "traces" ? (/^[0-9a-f]{32}$/.test(id) ? new Trace(id) : new Traces()) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
+  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map"].includes(kind) ? "#/" + kind : "#/") ? "page" : null;
+  const trace = /^[0-9a-f]{32}$/.test(id) ? id : null;
+  page = kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
   main.replaceChildren(page.el);
   page.update(latest);
 }
