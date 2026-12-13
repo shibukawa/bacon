@@ -8,14 +8,20 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
+// eventLimit is how many past events docker events --since can show. Docker
+// keeps 256.
+const eventLimit = 1000
+
 type broadcaster struct {
 	mu   sync.Mutex
 	subs map[chan map[string]any]struct{}
+	past []map[string]any
 }
 
 func newBroadcaster() *broadcaster { return &broadcaster{subs: map[chan map[string]any]struct{}{}} }
@@ -23,12 +29,31 @@ func newBroadcaster() *broadcaster { return &broadcaster{subs: map[chan map[stri
 func (b *broadcaster) emit(ev map[string]any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if len(b.past) >= eventLimit {
+		b.past = slices.Delete(b.past, 0, len(b.past)-eventLimit+1)
+	}
+	b.past = append(b.past, ev)
 	for ch := range b.subs {
 		select {
 		case ch <- ev:
 		default:
 		}
 	}
+}
+
+// subscribe returns the past events and a channel with those that follow.
+func (b *broadcaster) subscribe() ([]map[string]any, chan map[string]any) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ch := make(chan map[string]any, 64)
+	b.subs[ch] = struct{}{}
+	return slices.Clone(b.past), ch
+}
+
+func (b *broadcaster) unsubscribe(ch chan map[string]any) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.subs, ch)
 }
 
 func (d *Daemon) event(typ, action, id string, attrs map[string]string) {
@@ -112,7 +137,47 @@ func matchEvent(ev map[string]any, f map[string][]string) bool {
 	return true
 }
 
+// parseTime reads the time formats of the Engine API, seconds since 1970 with
+// an optional fraction. The docker CLI converts others, such as 10m, to it.
+func parseTime(s string) (time.Time, error) {
+	sec, frac, _ := strings.Cut(s, ".")
+	n, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if frac == "" {
+		return time.Unix(n, 0), nil
+	}
+	ns, err := strconv.ParseUint((frac + "00000000")[:max(9, len(frac))], 10, 64)
+	if err != nil || len(frac) > 9 {
+		return time.Time{}, fmt.Errorf("bad fraction %q", frac)
+	}
+	return time.Unix(n, int64(ns)), nil
+}
+
+// timeRange returns the since and until parameters; zero means no limit.
+func timeRange(r *http.Request) (since, until time.Time, err error) {
+	for k, t := range map[string]*time.Time{"since": &since, "until": &until} {
+		v := r.URL.Query().Get(k)
+		if v == "" || v == "0" {
+			continue
+		}
+		if *t, err = parseTime(v); err != nil {
+			return since, until, badRequest(fmt.Sprintf("invalid value for %q: %q is not a Unix timestamp in seconds", k, v))
+		}
+	}
+	if !since.IsZero() && !until.IsZero() && until.Before(since) {
+		return since, until, badRequest("`since` time cannot be after `until` time")
+	}
+	return since, until, nil
+}
+
 func (s *Server) eventsH(w http.ResponseWriter, r *http.Request) {
+	since, until, err := timeRange(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	filters, err := parseFilters(r.URL.Query().Get("filters"))
 	if err != nil {
 		writeErr(w, badRequest("invalid filters: "+err.Error()))
@@ -122,31 +187,49 @@ func (s *Server) eventsH(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	ch := make(chan map[string]any, 64)
-	s.D.events.mu.Lock()
-	s.D.events.subs[ch] = struct{}{}
-	s.D.events.mu.Unlock()
-	defer func() {
-		s.D.events.mu.Lock()
-		delete(s.D.events.subs, ch)
-		s.D.events.mu.Unlock()
-	}()
+	past, ch := s.D.events.subscribe()
+	defer s.D.events.unsubscribe(ch)
+	var end <-chan time.Time // never, without until
+	if !until.IsZero() {
+		t := time.NewTimer(time.Until(until))
+		defer t.Stop()
+		end = t.C
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
 	fl, _ := w.(http.Flusher)
-	if fl != nil {
-		fl.Flush()
+	flush := func() {
+		if fl != nil {
+			fl.Flush()
+		}
 	}
 	enc := json.NewEncoder(w)
+	send := func(ev map[string]any) {
+		at := time.Unix(0, ev["timeNano"].(int64))
+		if !since.IsZero() && at.Before(since) || !until.IsZero() && at.After(until) || !matchEvent(ev, filters) {
+			return
+		}
+		enc.Encode(ev)
+	}
+	if !since.IsZero() || !until.IsZero() {
+		for _, ev := range past {
+			send(ev)
+		}
+	}
+	flush()
 	for {
 		select {
 		case ev := <-ch:
-			if !matchEvent(ev, filters) {
-				continue
-			}
-			enc.Encode(ev)
-			if fl != nil {
-				fl.Flush()
+			send(ev)
+			flush()
+		case <-end:
+			for { // what came just before the end
+				select {
+				case ev := <-ch:
+					send(ev)
+				default:
+					return
+				}
 			}
 		case <-r.Context().Done():
 			return
