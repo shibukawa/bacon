@@ -118,6 +118,17 @@ func TestArchiveErrors(t *testing.T) {
 	call(t, s, "PUT", "/containers/a/archive", "", 400)
 }
 
+func TestProcessName(t *testing.T) {
+	c := &Ctr{Image: &image.Image{Names: []string{"docker.io/library/node:22"}}, Config: ContainerConfig{Image: "node:22"}}
+	if n := c.processName(); n != "node" {
+		t.Error(n)
+	}
+	c.Config.Labels = map[string]string{"devcontainer.local_folder": `C:\p`}
+	if n := c.processName(); n != "devcontainer--node" {
+		t.Error(n)
+	}
+}
+
 func TestRelativeTarget(t *testing.T) {
 	for _, c := range [][3]string{
 		{"/etc/os-release", "/usr/lib/os-release", "../usr/lib/os-release"},

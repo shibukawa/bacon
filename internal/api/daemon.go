@@ -392,6 +392,16 @@ func startError(err error) (error, int) {
 	return &apiError{400, msg}, 128
 }
 
+// processName returns the name under which Windows shows the container.
+func (c *Ctr) processName() string {
+	name := procname.ForImage(c.Config.Image, c.Image.Names)
+	// VS Code, Zed and the dev container CLI find their containers by this label.
+	if _, ok := c.Config.Labels["devcontainer.local_folder"]; ok {
+		name = procname.DevContainer(name)
+	}
+	return name
+}
+
 // launchLocked starts the process that holds the container's files and runs it,
 // and reports whether there was none. The caller holds c.mu.
 func (c *Ctr) launchLocked() (fresh bool, err error) {
@@ -399,7 +409,7 @@ func (c *Ctr) launchLocked() (fresh bool, err error) {
 		return false, nil
 	}
 	c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
-		Exe:  procname.ForImage(c.Config.Image, c.Image.Names),
+		Exe:  c.processName(),
 		Args: []string{"--name", c.Name, "--image", c.Config.Image, "--id", c.ID[:12]},
 	})
 	if err != nil {

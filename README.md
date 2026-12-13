@@ -48,7 +48,8 @@ refused, but containers can reach other services on the host's loopback address 
 name than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
 
 Each container runs in a process named after its image, so Task Manager and other Windows tools
-show for example `nginx@container.exe`; the command line has the container's name and ID.
+show for example `nginx@container.exe`; the command line has the container's name and ID. Dev
+containers are marked, as in `devcontainer--base@container.exe`.
 `Get-Process *@container` lists them. Ending such a process stops the container like
 a crash: files created, deleted or renamed since it last stopped are lost. The names are hard links to `tct.exe` in `%USERPROFILE%\.tct\bin`.
 
