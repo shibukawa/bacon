@@ -32,7 +32,12 @@ type Span struct {
 	Events  []Event `json:",omitempty"`
 	Links   []Link  `json:",omitempty"`
 	Cut     bool    `json:",omitempty"` // something was left out because of the limits
+	From    *Sender `json:",omitempty"` // only of relayed spans
 }
+
+// Sender says where a program ran, as far as its SDK found out. Both may be
+// empty.
+type Sender struct{ Container, Host string }
 
 type Attr struct{ K, V string }
 
@@ -216,12 +221,17 @@ func convert(in *tracepb.Span, service, scope string) (Span, bool) {
 	return *s, true
 }
 
-// service returns the service.name of a resource.
-func service(attrs []*commonpb.KeyValue) string {
+// attribute returns the value of a text attribute, or "".
+func attribute(attrs []*commonpb.KeyValue, key string) string {
 	for _, kv := range attrs {
-		if kv.GetKey() == "service.name" {
+		if kv.GetKey() == key {
 			return kv.GetValue().GetStringValue()
 		}
 	}
 	return ""
+}
+
+func newSender(attrs []*commonpb.KeyValue) *Sender {
+	var c converter
+	return &Sender{c.text(attribute(attrs, "container.id"), maxName), c.text(attribute(attrs, "host.name"), maxName)}
 }

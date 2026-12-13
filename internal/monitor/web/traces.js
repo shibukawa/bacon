@@ -117,11 +117,11 @@ export class Waterfall {
     this.el = h("div", {}, this.note, h("div", { className: "scroll" }, this.tree));
   }
 
-  // open shows another trace, or none.
-  open(id) {
+  // open shows another trace, or none. An early one has no spans yet.
+  open(id, early) {
     if (id === this.id) return;
     this.close();
-    Object.assign(this, { id, trace: null, selected: null, rows: ROWS });
+    Object.assign(this, { id, early, trace: null, selected: null, rows: ROWS });
     this.tree.replaceChildren();
     this.note.hidden = this.detail.hidden = true;
     if (!id) return;
@@ -135,7 +135,7 @@ export class Waterfall {
   show(v, err) {
     if (err) {
       this.note.hidden = false;
-      setText(this.note, this.trace ? "This trace is no longer kept by tct serve." : "Cannot show this trace: " + err.message);
+      setText(this.note, this.trace ? "This trace is no longer kept by tct serve." : this.early ? "The spans have not arrived yet. SDKs send them some seconds after the end of a request." : "Cannot show this trace: " + err.message);
       return;
     }
     if (this.trace && this.trace.Spans === v.Spans) return; // spans do not change
@@ -221,9 +221,9 @@ export class Waterfall {
     const pairs = list => h("dl", {}, (list || []).flatMap(a => [h("dt", {}, a.K), h("dd", {}, h("code", {}, a.V))]));
     this.detail.hidden = false;
     this.detail.replaceChildren(h("div", {},
-      h("div", { className: "title" }, h("h2", {}, s.Service, " ", s.Name), h("a", { href: `#/c/${s.Container.slice(0, 12)}/logs` }, "Logs of " + s.ContainerName)),
+      h("div", { className: "title" }, h("h2", {}, s.Service, " ", s.Name), s.Container && h("a", { href: `#/c/${s.Container.slice(0, 12)}/logs` }, "Logs of " + s.ContainerName)),
       s.Error && h("p", {}, h("span", { className: "state bad" }, "✕"), " Error", s.Message && ": " + s.Message),
-      h("dl", {}, [["Start", "+" + span(s.At)], ["Duration", span(s.Ms)], ["Kind", s.Kind || "internal"], ["Container", s.ContainerName], ["Library", s.Scope || "–"], ["Span ID", s.ID]]
+      h("dl", {}, [["Start", "+" + span(s.At)], ["Duration", span(s.Ms)], ["Kind", s.Kind || "internal"], ["Container", s.Container ? s.ContainerName : "– (outside)"], ["Library", s.Scope || "–"], ["Span ID", s.ID]]
         .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
       s.Attrs?.length > 0 && h("h3", {}, "Attributes"), s.Attrs?.length > 0 && pairs(s.Attrs),
       ...(s.Events || []).flatMap(e => [h("h3", {}, `${e.Name || "Event"} at +${span(e.At)}`), pairs(e.Attrs)]),

@@ -135,6 +135,9 @@ func (h *hub) sample() {
 		}
 		go func() {
 			defer s.busy.Store(false)
+			if h.viewers.Load() > 0 {
+				c.Watch()
+			}
 			st, err := c.Stats()
 			if err != nil || st.Limit == 0 { // ending
 				return

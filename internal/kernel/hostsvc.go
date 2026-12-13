@@ -44,13 +44,21 @@ func (s *socket) connectHost(target *socket, sa sockAddr) uint64 {
 	return 0
 }
 
+// RelayName is the name of RelayAddr in containers. A collector that runs in a
+// container sends traces there: its own ports would be at the addresses that
+// other programs use.
+const RelayName = "otel.tct.internal"
+
+// RelayAddr always belongs to host code, see Kernel.HostPorts.
+var RelayAddr = netip.MustParseAddr("127.0.0.12")
+
 // hostPort returns the host code that answers connections to a port of the
 // container's own loopback address on which no program listens, or nil.
 func (k *Kernel) hostPort(dst netip.AddrPort) func(net.Conn) {
 	if k.HostPorts == nil || !dst.Addr().Unmap().IsLoopback() {
 		return nil
 	}
-	return k.HostPorts(dst.Port())
+	return k.HostPorts(netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port()))
 }
 
 // connectHostTCP connects s to host code for a port, see hostPort.

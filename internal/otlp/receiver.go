@@ -45,12 +45,16 @@ const (
 // Batch is a number of spans of one container.
 type Batch struct {
 	Spans   []Span
-	Dropped int `json:",omitempty"` // spans that were over a limit
+	Relayed bool `json:",omitempty"` // by the container, for others that Span.From names
+	Dropped int  `json:",omitempty"` // spans that were over a limit
 }
 
 // Receiver answers the programs of a container. They always get a success and
 // never wait for whoever takes the spans: what does not fit is dropped.
 type Receiver struct {
+	// Relay is set before the first use if whoever sends is a collector.
+	Relay bool
+
 	emit  func(Batch)
 	start sync.Once
 	grpc  chan net.Conn
@@ -238,13 +242,19 @@ func base64IDs(b []byte) ([]byte, error) {
 // add converts spans and puts them into the queue.
 func (r *Receiver) add(rs []*tracepb.ResourceSpans) {
 	for _, res := range rs {
-		name := service(res.GetResource().GetAttributes())
+		attrs := res.GetResource().GetAttributes()
+		name := attribute(attrs, "service.name")
+		var from *Sender
+		if r.Relay {
+			from = newSender(attrs)
+		}
 		for _, sc := range res.GetScopeSpans() {
 			for _, in := range sc.GetSpans() {
 				if !r.admit() {
 					continue
 				}
 				s, ok := convert(in, name, sc.GetScope().GetName())
+				s.From = from
 				r.mu.Lock()
 				if n := s.Size(); ok && r.size+n <= maxQueue {
 					r.queue = append(r.queue, s)
@@ -282,6 +292,7 @@ func (r *Receiver) next() (b Batch) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b.Dropped, r.dropped = r.dropped, 0
+	b.Relayed = r.Relay
 	n, size := 0, 0
 	for n < len(r.queue) && size < maxBatch {
 		size += r.queue[n].Size()

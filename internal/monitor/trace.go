@@ -20,8 +20,13 @@ const (
 )
 
 // origin is the container that sent a span. Unlike the content of the span it
-// is certain.
+// is certain, except for spans that a collector passed on. Those of programs
+// that run in no container have no ID.
 type origin struct{ ID, Name, Project string }
+
+func originOf(c *api.Ctr) origin {
+	return origin{c.ID, c.Service(), c.Config.Labels["com.docker.compose.project"]}
+}
 
 type record struct {
 	otlp.Span
@@ -320,11 +325,6 @@ func (t *traces) state() int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.version
-}
-
-// receive is api.Daemon.OnSpans.
-func (t *traces) receive(c *api.Ctr, b otlp.Batch) {
-	t.add(origin{c.ID, c.Service(), c.Config.Labels["com.docker.compose.project"]}, b)
 }
 
 func (s *Server) listTraces(w http.ResponseWriter, r *http.Request) error {

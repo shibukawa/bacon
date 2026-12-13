@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"runtime/debug"
 	"sync"
@@ -31,6 +33,8 @@ type guest interface {
 	ports() map[uint16]string
 	peerAddr() string
 	setPeers([]kernel.Peer)
+	// watch makes the kernel look for requests with traces for d.
+	watch(d time.Duration)
 	// end stops the container and, with remove or if it was not started
 	// with Keep, deletes its files.
 	end(remove bool)
@@ -70,16 +74,23 @@ type server struct {
 	mu    sync.Mutex
 	procs map[uint64]*servedProcess
 	otlp  *otlp.Receiver // for all runs of the container
+	relay *otlp.Receiver // for spans that a collector passes on
+	sight chan kernel.Sighting
 }
 
-// spans returns the receiver for traces of the container's programs.
-func (s *server) spans() *otlp.Receiver {
+// hostPorts is container.Spec.HostPorts: there are receivers for traces.
+func (s *server) hostPorts(dst netip.AddrPort) func(net.Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.otlp == nil {
-		s.otlp = otlp.NewReceiver(func(b otlp.Batch) { s.conn.send(message{Op: opSpans, Spans: &b}) })
+		emit := func(b otlp.Batch) { s.conn.send(message{Op: opSpans, Spans: &b}) }
+		s.otlp, s.relay = otlp.NewReceiver(emit), otlp.NewReceiver(emit)
+		s.relay.Relay = true
 	}
-	return s.otlp
+	if dst.Addr() == kernel.RelayAddr {
+		return s.relay.Port(dst.Port())
+	}
+	return s.otlp.Port(dst.Port())
 }
 
 type servedProcess struct {
@@ -93,7 +104,8 @@ type servedProcess struct {
 // serve handles messages until in ends, then ends the container. closing is
 // called in between.
 func serve(in io.Reader, out io.Writer, g guest, closing func()) {
-	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}}
+	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights)}
+	go passSightings(s.conn, s.sight)
 	// Signals and resizes take locks of the kernel. The loop below must go on
 	// in any case to notice the end of the server.
 	control := make(chan func(), 256)
@@ -138,6 +150,8 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			f = g.kill
 		case opPeers:
 			f = func() { g.setPeers(m.Peers) }
+		case opWatch:
+			f = func() { g.watch(watchTime) }
 		case opRemove:
 			remove = true
 		case opResize:
@@ -243,7 +257,13 @@ func (s *server) run(m message) {
 		sp := &m.Start.Spec
 		sp.Stdin, sp.Stdout, sp.Stderr = stdin, stdout, stderr
 		if m.Start.Spans {
-			sp.HostPorts = s.spans().Port
+			sp.HostPorts = s.hostPorts
+			sp.OnSighting = func(x kernel.Sighting) {
+				select {
+				case s.sight <- x:
+				default:
+				}
+			}
 		}
 		proc, err = s.g.start(m.Start)
 	} else if p.files {
@@ -403,6 +423,14 @@ func (g *realGuest) stats() (s Stats) {
 		s.Used, s.Limit = uint64(g.c.M.Mem.Used())*4096, g.c.M.Mem.Size
 	}
 	return s
+}
+
+func (g *realGuest) watch(d time.Duration) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		k.Watch(d)
+	}
 }
 
 func (g *realGuest) checkpoint(newID string) (uintptr, error) {

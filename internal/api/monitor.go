@@ -86,6 +86,14 @@ func (c *Ctr) Stats() (shim.Stats, error) {
 	return sh.Stats()
 }
 
+// Watch makes the container report requests with the ID of a trace for some
+// seconds.
+func (c *Ctr) Watch() {
+	if sh, err := c.running(); err == nil {
+		sh.Watch()
+	}
+}
+
 // Processes lists the processes of a running container.
 func (c *Ctr) Processes() ([]kernel.ProcInfo, error) {
 	sh, err := c.running()

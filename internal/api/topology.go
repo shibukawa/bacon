@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"net/netip"
 	"strings"
 )
@@ -10,7 +11,7 @@ import (
 type Place struct {
 	ID, Name, Service, Project, Image string
 	Shape                             string // label tct.ui.shape
-	State                             string
+	State, Hostname                   string
 	IP                                netip.Addr
 	Networks                          []Presence
 	Needs                             []string // services of the project: depends_on of docker compose
@@ -31,7 +32,7 @@ func (d *Daemon) Places() []Place {
 	var out []Place
 	for _, c := range d.list() {
 		i := c.Info()
-		p := Place{ID: c.ID, Name: c.Name, Service: c.Service(), Project: i.Project, Image: i.Image, State: i.State, Shape: c.Config.Labels["tct.ui.shape"]}
+		p := Place{ID: c.ID, Name: c.Name, Service: c.Service(), Project: i.Project, Image: i.Image, State: i.State, Shape: c.Config.Labels["tct.ui.shape"], Hostname: cmp.Or(c.Config.Hostname, c.ID[:12])}
 		// SERVICE:CONDITION:RESTART,…
 		for s := range strings.SplitSeq(c.Config.Labels["com.docker.compose.depends_on"], ",") {
 			if s, _, _ = strings.Cut(s, ":"); s != "" {

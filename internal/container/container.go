@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -67,7 +68,11 @@ type Spec struct {
 	// passed to a shim process (see package shim).
 	Prepare func(c *Container) error `json:"-"`
 	// HostPorts is kernel.Kernel.HostPorts.
-	HostPorts func(port uint16) func(net.Conn) `json:"-"`
+	HostPorts func(dst netip.AddrPort) func(net.Conn) `json:"-"`
+	// OnSighting is kernel.Kernel.OnSighting.
+	OnSighting func(kernel.Sighting) `json:"-"`
+	// DefaultEnv is for variables that neither the image nor Env sets.
+	DefaultEnv []string
 
 	Stdin      io.Reader `json:"-"`
 	Stdout     io.Writer `json:"-"`
@@ -231,7 +236,7 @@ func (c *Container) boot() error {
 	}
 	k.GPU = spec.GPU
 	k.Audio = spec.Audio
-	k.HostPorts = spec.HostPorts
+	k.HostPorts, k.OnSighting = spec.HostPorts, spec.OnSighting
 	k.Video = spec.Video
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
@@ -443,7 +448,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		return nil, err
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
-	c.K.HostPorts = spec.HostPorts
+	c.K.HostPorts, c.K.OnSighting = spec.HostPorts, spec.OnSighting
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err
@@ -608,6 +613,9 @@ func (c *Container) writeEtc() {
 	n := k.NetConfig()
 	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" +
 		n.IP.String() + "\t" + k.Hostname + "\n" + n.Gateway.String() + "\thost.docker.internal\n"
+	if k.HostPorts != nil {
+		hosts += kernel.RelayAddr.String() + "\t" + kernel.RelayName + "\n"
+	}
 	for _, h := range c.Spec.ExtraHosts {
 		hosts += extraHost(h, n.Gateway.String())
 	}
@@ -672,7 +680,7 @@ func (c *Container) env(extra []string, tty bool) []string {
 		env[k] = v
 	}
 	set("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-	for _, kv := range c.Spec.Image.Config.Config.Env {
+	for _, kv := range append(slices.Clone(c.Spec.DefaultEnv), c.Spec.Image.Config.Config.Env...) {
 		set(kv)
 	}
 	set("HOSTNAME=" + c.K.Hostname)

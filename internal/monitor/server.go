@@ -33,7 +33,10 @@ type Server struct {
 
 	hub    *hub
 	traces *traces
+	sights sights
 	mux    *http.ServeMux
+
+	relayed chan relayed
 }
 
 // New returns a server for the containers of d, which must not run yet. Run has
@@ -41,8 +44,8 @@ type Server struct {
 func New(d *api.Daemon) *Server {
 	b := make([]byte, 32)
 	rand.Read(b)
-	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux()}
-	d.OnSpans = s.traces.receive
+	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux(), relayed: make(chan relayed, 16)}
+	d.OnSpans, d.OnSightings = s.receive, s.sights.receive
 	web, _ := fs.Sub(webFiles, "web")
 	s.mux.Handle("GET /", http.FileServerFS(web))
 	data := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
@@ -89,7 +92,10 @@ func New(d *api.Daemon) *Server {
 }
 
 // Run measures the containers until ctx is done.
-func (s *Server) Run(ctx context.Context) { s.hub.run(ctx) }
+func (s *Server) Run(ctx context.Context) {
+	go s.sortRelayed(ctx)
+	s.hub.run(ctx)
+}
 
 func (s *Server) authorized(r *http.Request) bool {
 	t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -235,21 +241,33 @@ func (l *lines) flush() error {
 	return l.rc.Flush()
 }
 
-// stream sends the overview every second.
+// stream sends the overview every second, and sightings at once.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
 	s.hub.viewers.Add(1)
 	defer s.hub.viewers.Add(-1)
 	l := startLines(w)
 	tick := time.NewTicker(fastInterval)
 	defer tick.Stop()
+	seen, pos, stop := s.sights.follow()
+	defer stop()
+	maps := mapmaker{make: s.atlas}
 	for {
 		if l.write(s.overview()) != nil || l.flush() != nil {
 			return nil
 		}
-		select {
-		case <-tick.C:
-		case <-r.Context().Done():
-			return nil
+		for wait := true; wait; {
+			select {
+			case <-tick.C:
+				wait = false
+			case <-seen:
+				var news []sighted
+				news, pos = s.sights.after(pos)
+				if l.write(map[string]any{"Seen": maps.get().place(news)}) != nil || l.flush() != nil {
+					return nil
+				}
+			case <-r.Context().Done():
+				return nil
+			}
 		}
 	}
 }

@@ -2,7 +2,7 @@ import { h, setText, clock, count, span } from "./util.js";
 import { get } from "./api.js";
 import { Loader, Waterfall, help } from "./traces.js";
 import { layout } from "./layout.js";
-import { warp } from "./warp.js";
+import { warp, glimpse } from "./warp.js";
 import { Scene, rgb } from "./scene.js";
 
 // The colours have no meaning. They only let the eye follow a request.
@@ -10,6 +10,7 @@ const COLORS = ["#ff5d5d", "#ff9f1c", "#ffd60a", "#8ac926", "#1fc98b", "#19c3e6"
 const SHOWN = 10; // requests that move at the same time
 const PATIENCE = 6000; // ms to wait for missing spans; SDKs send every 5 s
 const STAY = 600; // ms at the end
+const LOST = 12000; // ms after which the spans of a request that was seen are not expected any more
 
 const stored = (k, v) => { try { return v === undefined ? JSON.parse(localStorage.getItem(k)) : localStorage.setItem(k, JSON.stringify(v)); } catch { return null; } };
 
@@ -121,27 +122,45 @@ export class ServiceMap {
   // arrive takes the moves of a trace that is new or got more spans.
   arrive(m) {
     const p = this.plays.find(p => p.id === m.ID);
+    if (p?.early && m.Missing && !m.Late) return this.wait(m);
     if (p) return this.grow(p, m);
     const k = this.known.get(m.ID);
     if (!k && !m.New && !this.waiting.has(m.ID)) return; // it is counted already, or older than this page
     if (k && k.hops >= m.Hops.length) return;
     if (this.known.size > 5000) this.known.clear();
-    if (m.Missing && !k) {
-      if (!this.waiting.has(m.ID)) this.waiting.set(m.ID, { m, until: performance.now() + PATIENCE });
-      else this.waiting.get(m.ID).m = m;
-      clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.giveUp(), PATIENCE);
-      return;
-    }
+    if (m.Missing && !k && !m.Late) return this.wait(m);
     this.waiting.delete(m.ID);
     this.known.set(m.ID, { hops: m.Hops.length });
     if (this.paused || this.plays.length >= SHOWN) { if (!k) this.missed++; return; }
     this.start(m);
   }
 
+  // wait keeps the moves of a trace until its other spans are there.
+  wait(m) {
+    const w = this.waiting.get(m.ID);
+    if (w) { w.m = m; return; }
+    this.waiting.set(m.ID, { m, until: performance.now() + PATIENCE });
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.giveUp(), PATIENCE);
+  }
+
+  // seen takes requests that have just arrived somewhere. They are on the map
+  // at once, and wait where they are for their spans.
+  seen(list) {
+    if (this.paused) return;
+    for (const s of list) {
+      let p = this.plays.find(p => p.id === s.Trace);
+      if (p && !p.early || !p && (this.known.has(s.Trace) || this.plays.length >= SHOWN)) continue;
+      const all = [...(p?.early || []), s].sort((a, b) => a.At - b.At), m = glimpse(s.Trace, all);
+      if (p) Object.assign(p, { m, w: warp(m, this.slow) }); else p = this.start(m);
+      p.early = all;
+      p.until = performance.now() + LOST;
+    }
+  }
+
   giveUp() {
     const now = performance.now();
-    for (const [id, w] of this.waiting) if (w.until <= now + 50) { this.waiting.delete(id); this.arrive({ ...w.m, Missing: 0, New: true }); }
+    for (const [id, w] of this.waiting) if (w.until <= now + 50) { this.waiting.delete(id); this.arrive({ ...w.m, Late: true, New: true }); }
     if (this.waiting.size && !this.closed) this.timer = setTimeout(() => this.giveUp(), 500);
     this.kick();
   }
@@ -149,6 +168,11 @@ export class ServiceMap {
   // grow goes on with more spans at the same moment of the request.
   grow(p, m) {
     const t = p.w.time(p.s) + p.m.Start - m.Start;
+    this.waiting.delete(m.ID);
+    if (p.early) {
+      p.early = null;
+      if (p.id === this.selected) setText(this.title, m.Name || "(no name)");
+    }
     this.known.set(m.ID, { hops: m.Hops.length });
     if (m.Spans === p.m.Spans) return;
     p.m = m;
@@ -179,7 +203,11 @@ export class ServiceMap {
     stored("tct-map-speed", +this.speed.value);
     const n = this.slow;
     setText(this.speedText, n < 1.05 ? "real time" : "1/" + (n < 10 ? n.toFixed(1) : Math.round(n)));
-    for (const p of this.plays) { const t = p.w.time(p.s); p.w = warp(p.m, n); p.s = p.w.screen(t); }
+    for (const p of this.plays) {
+      const t = p.w.time(p.s);
+      p.w = warp(p.m, n);
+      p.s = p.early ? p.w.arrived : p.w.screen(t);
+    }
     this.kick();
   }
 
@@ -188,18 +216,20 @@ export class ServiceMap {
     this.selected = id;
     this.detail.hidden = !id;
     this.stage.parentElement.classList.toggle("low", !!id); // leaves room for the spans
-    this.falls.open(id);
+    const early = this.plays.some(p => p.id === id && p.early);
+    this.falls.open(id, early);
     this.showList();
     this.kick();
     if (!id) return;
     this.full.href = "#/traces/" + id;
     const t = this.latest?.find(t => t.ID === id);
-    setText(this.title, t ? t.Name || "(no name)" : "");
+    setText(this.title, t ? t.Name || "(no name)" : early ? "A request under way" : "");
     if (play && !this.plays.some(p => p.id === id)) await this.replay();
   }
 
   async replay() {
     const id = this.selected;
+    if (this.plays.some(p => p.id === id && p.early)) return;
     let m;
     try { m = await get(`traces/${id}/moves`); } catch (e) { return this.say("This trace is no longer kept by tct serve."); }
     if (this.selected !== id || this.closed) return;
@@ -213,7 +243,7 @@ export class ServiceMap {
   async jump(t) {
     this.setPaused(true);
     const p = this.plays.find(p => p.id === this.selected) || await this.replay();
-    if (!p) return;
+    if (!p || p.early) return;
     p.s = Math.min(p.w.total, p.w.screen(Math.max(0, Math.min(p.m.Ms, t))));
     this.kick();
   }
@@ -289,8 +319,8 @@ export class ServiceMap {
     const dt = Math.max(0, Math.min(100, now - this.last));
     const n = this.plays.length;
     if (!this.paused) {
-      for (const p of this.plays) p.s += dt;
-      this.plays = this.plays.filter(p => p.s < p.w.total + STAY);
+      for (const p of this.plays) p.s = p.early ? Math.min(p.s + dt, p.w.arrived) : p.s + dt;
+      this.plays = this.plays.filter(p => p.early ? now < p.until : p.s < p.w.total + STAY);
     }
     const gliding = this.scene.move(dt);
     this.frame(now);
@@ -310,7 +340,8 @@ export class ServiceMap {
       }
     }
     if (this.scene.lines) this.scene.draw(packets, stays, { selected: this.selected, jump: this.paused ? null : now });
-    const p = this.plays.find(p => p.id === this.selected);
+    const p = this.plays.find(p => p.id === this.selected && !p.early);
+    this.seek.disabled = !p;
     this.falls.head(p ? p.w.time(Math.min(p.s, p.w.total)) : null);
     if (p) {
       const t = p.w.time(Math.min(p.s, p.w.total));

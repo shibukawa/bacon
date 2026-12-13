@@ -168,6 +168,7 @@ async function run() {
       const last = Math.max(0, ...[...measured.values()].map(l => l.at(-1)?.t || 0));
       for (const [id, ps] of Object.entries(await get("metrics?since=" + last))) merge(id, ps);
       await lines("stream", null, v => {
+        if (v.Seen) return page?.seen?.(v.Seen);
         connection.textContent = "";
         const first = !rows;
         cpus = v.CPUs;

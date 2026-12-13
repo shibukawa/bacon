@@ -4,6 +4,21 @@
 const LONGEST = 5000; // ms on the screen without an event
 const shortest = slow => Math.min(800, 8 * slow); // ms on the screen for a way
 
+// glimpse makes moves from requests that were seen when they arrived, sorted
+// by time. Nothing has ended yet, as far as that is known.
+export function glimpse(id, seen) {
+  const t0 = seen[0].At, end = seen.at(-1).At - t0 + 1000, Visits = [], Hops = [];
+  const visit = (Node, Start) => Visits.push({ Node, Name: "waiting for spans", Start, End: end }) - 1;
+  for (const s of seen) {
+    const at = s.At - t0;
+    let by = Visits.findLastIndex(v => v.Node === s.From);
+    if (by < 0 && !s.From.startsWith("outside:")) by = visit(s.From, at);
+    const i = visit(s.To, at);
+    Hops.push({ By: by, Visit: i, From: s.From, To: s.To, Sent: at, Done: end });
+  }
+  return { ID: id, Name: "", Start: t0, Ms: end, Spans: 0, Visits, Hops };
+}
+
 // warp plans how a trace is played at 1/slow of its speed. A way between two
 // places is too short to be seen, so it takes longer than it did; a long time
 // without any event takes less. There is one plan for the whole trace, which
@@ -61,6 +76,8 @@ export function warp(m, slow) {
   const find = (list, x) => { let lo = 0, hi = list.length - 1; while (lo < hi) { const k = (lo + hi) >> 1; if (list[k] >= x) hi = k; else lo = k + 1; } return lo; };
   return {
     ways, spots, total: s,
+    // arrived is when the last request is where it goes to.
+    arrived: Math.max(0, ...ways.filter(w => !w.back).map(w => w.to)),
     // time is the time in the trace at a time on the screen.
     time(x) {
       const i = find(after, x);

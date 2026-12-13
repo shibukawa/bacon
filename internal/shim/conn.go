@@ -49,6 +49,7 @@ type message struct {
 	Addr   string                  `json:",omitempty"` // reply to Start: where peers connect
 	Peers  []kernel.Peer           `json:",omitempty"` // with opPeers
 	Spans  *otlp.Batch             `json:",omitempty"` // with opSpans
+	Seen   []kernel.Sighting       `json:",omitempty"` // with opSeen
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -79,6 +80,8 @@ const (
 	opExit   = "exit"   // process ID ended
 
 	opSpans = "spans" // traces that programs sent; only with startRequest.Spans
+	opWatch = "watch" // look for requests with traces for watchTime; has no reply
+	opSeen  = "seen"  // such requests
 
 	opKillGroup = "killgroup" // process ID, started by opExec, and its children
 
