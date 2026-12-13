@@ -107,7 +107,7 @@ func TestSaveLoadFile(t *testing.T) {
 	}
 	mapped := vm.FilesMapped() - before
 	t.Logf("%d chunks mapped from the file", mapped)
-	if runtime.GOOS == "darwin" && mapped == 0 {
+	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && mapped == 0 {
 		t.Error("no chunk was mapped")
 	}
 	for i, pa := range pas {
@@ -124,5 +124,18 @@ func TestSaveLoadFile(t *testing.T) {
 	f.ReadAt(again, vm.SaveAlign)
 	if !bytes.Equal(saved, again) {
 		t.Error("writes to the loaded memory changed the file")
+	}
+	// As container.Restore does: the file goes while it is mapped.
+	f.Close()
+	if err := os.Remove(f.Name()); err != nil {
+		t.Errorf("remove the mapped file: %v", err)
+	}
+	if _, err := os.Stat(f.Name()); err == nil {
+		t.Error("the mapped file is still there")
+	}
+	for i, pa := range pas {
+		if dst.Mem.Page(pa)[0] != byte(i)^0xff {
+			t.Fatalf("page %d lost after the file was removed", i)
+		}
 	}
 }
