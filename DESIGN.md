@@ -28,6 +28,7 @@ dockless (macOS / Hypervisor.framework) と同じ方式を Windows on ARM64 で�
 cmd/tct            CLI (tct run / pull / serve …)
 internal/whp       WinHvPlatform.dll バインディング (ARM64 / x64)
 internal/hvf       Hypervisor.framework バインディング (macOS)
+internal/cfunc     macOS のライブラリの呼び出し (cgo なし、purego)
 internal/kvm       /dev/kvm バインディング (Linux x86-64)
 internal/vm        パーティション・vCPU・ゲスト物理メモリ・ステージ1ページテーブル・EL1 ベクタ
 internal/loader    ELF ローダ (静的/PIE/動的 ld.so)、auxv、初期スタック

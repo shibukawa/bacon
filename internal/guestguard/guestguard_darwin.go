@@ -1,75 +1,111 @@
 package guestguard
 
-/*
-#include <libproc.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/proc_info.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-
-// tct_tcp_owner returns the process that has a TCP socket from local to
-// remote open (ports in host order, addresses as 16 bytes, IPv4 mapped), 0 if
-// none is visible to us, -1 on error.
-static int tct_tcp_owner(int lport, const unsigned char *laddr, int rport, const unsigned char *raddr) {
-	int n = proc_listallpids(NULL, 0);
-	if (n <= 0) return -1;
-	n += 64;
-	pid_t *pids = calloc(n, sizeof(pid_t));
-	if (!pids) return -1;
-	n = proc_listallpids(pids, n * sizeof(pid_t));
-	int found = 0;
-	for (int i = 0; i < n && !found; i++) {
-		pid_t pid = pids[i];
-		int sz = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
-		if (sz <= 0) continue; // gone, or another user's
-		struct proc_fdinfo *fds = malloc(sz);
-		if (!fds) continue;
-		sz = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, sz);
-		for (int j = 0; j < sz / (int)PROC_PIDLISTFD_SIZE; j++) {
-			if (fds[j].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
-			struct socket_fdinfo si;
-			if (proc_pidfdinfo(pid, fds[j].proc_fd, PROC_PIDFDSOCKETINFO, &si, sizeof si) != sizeof si) continue;
-			if (si.psi.soi_kind != SOCKINFO_TCP) continue;
-			struct in_sockinfo *in = &si.psi.soi_proto.pri_tcp.tcpsi_ini;
-			if (ntohs(in->insi_lport) != lport || ntohs(in->insi_fport) != rport) continue;
-			unsigned char l[16], r[16];
-			if (in->insi_vflag & INI_IPV4) {
-				static const unsigned char mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
-				memcpy(l, mapped, 12); memcpy(l + 12, &in->insi_laddr.ina_46.i46a_addr4, 4);
-				memcpy(r, mapped, 12); memcpy(r + 12, &in->insi_faddr.ina_46.i46a_addr4, 4);
-			} else {
-				memcpy(l, &in->insi_laddr.ina_6, 16);
-				memcpy(r, &in->insi_faddr.ina_6, 16);
-			}
-			if (memcmp(l, laddr, 16) == 0 && memcmp(r, raddr, 16) == 0) {
-				found = pid;
-				break;
-			}
-		}
-		free(fds);
-	}
-	free(pids);
-	return found;
-}
-
-*/
-import "C"
-
 import (
+	"encoding/binary"
 	"errors"
 	"net/netip"
 	"unsafe"
+
+	"github.com/shibukawa/tct/internal/cfunc"
 )
+
+var (
+	procListAllPIDs = cfunc.New("", "proc_listallpids")
+	procPIDInfo     = cfunc.New("", "proc_pidinfo")
+	procPIDFDInfo   = cfunc.New("", "proc_pidfdinfo")
+)
+
+// From <sys/proc_info.h>.
+const (
+	procPIDListFDs      = 1 // PROC_PIDLISTFDS
+	procPIDFDSocketInfo = 3 // PROC_PIDFDSOCKETINFO
+	fdTypeSocket        = 2 // PROX_FDTYPE_SOCKET
+	sockInfoTCP         = 2 // SOCKINFO_TCP
+	iniIPv4             = 1 // INI_IPV4
+)
+
+// fdInfo is struct proc_fdinfo.
+type fdInfo struct {
+	fd     int32
+	fdType uint32
+}
+
+// socketFDInfo is struct socket_fdinfo, with names for the fields used here.
+type socketFDInfo struct {
+	_    [24]byte    // pfi: struct proc_fileinfo
+	_    [136]byte   // psi.soi_stat: struct vinfo_stat
+	_    [48]byte    // soi_so .. soi_oobmark
+	_    [2][24]byte // soi_rcv, soi_snd: struct sockbuf_info
+	kind int32
+	_    uint32
+	// soi_proto, a union; for TCP it starts with a struct in_sockinfo.
+	foreignPort [4]byte // an int that holds the port in network order
+	localPort   [4]byte
+	_           [16]byte // insi_gencnt, insi_flags, insi_flow
+	vflag       uint8
+	_           [7]byte
+	foreignAddr [16]byte // IPv4 addresses are in the last 4 bytes
+	localAddr   [16]byte
+	_           [464]byte // the rest of the largest member, struct un_sockinfo
+}
+
+// proc_pidfdinfo fails with a smaller buffer and returns the size of the
+// struct, which ownerPID checks.
+var _ [792]byte = [unsafe.Sizeof(socketFDInfo{})]byte{}
+
+// endpoints returns the two ends of a TCP socket, IPv4 addresses mapped.
+func (s *socketFDInfo) endpoints() (local, foreign netip.AddrPort) {
+	end := func(addr [16]byte, port [4]byte) netip.AddrPort {
+		if s.vflag&iniIPv4 != 0 {
+			copy(addr[:], "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff")
+		}
+		return netip.AddrPortFrom(netip.AddrFrom16(addr), binary.BigEndian.Uint16(port[:]))
+	}
+	return end(s.localAddr, s.localPort), end(s.foreignAddr, s.foreignPort)
+}
 
 // ownerPID finds the process owning the connection local->remote as seen
 // from the client side. It returns 0 if no process (that we may inspect) has
 // it open.
 func ownerPID(local, remote netip.AddrPort) (uint32, error) {
-	l, r := local.Addr().As16(), remote.Addr().As16()
-	pid := C.tct_tcp_owner(C.int(local.Port()), (*C.uchar)(unsafe.Pointer(&l[0])), C.int(remote.Port()), (*C.uchar)(unsafe.Pointer(&r[0])))
-	if pid < 0 {
-		return 0, errors.New("cannot list processes")
+	local = netip.AddrPortFrom(netip.AddrFrom16(local.Addr().As16()), local.Port())
+	remote = netip.AddrPortFrom(netip.AddrFrom16(remote.Addr().As16()), remote.Port())
+	errList := errors.New("cannot list processes")
+	r, _ := procListAllPIDs.Call(0, 0)
+	n := int(int32(r))
+	if n <= 0 {
+		return 0, errList
 	}
-	return uint32(pid), nil
+	pids := make([]int32, n+64)
+	r, _ = procListAllPIDs.Call(uintptr(unsafe.Pointer(&pids[0])), uintptr(len(pids)*4))
+	if n = int(int32(r)); n <= 0 {
+		return 0, errList
+	}
+	var fds []fdInfo
+	si := new(socketFDInfo)
+	for _, pid := range pids[:min(n, len(pids))] {
+		r, _ := procPIDInfo.Call(uintptr(pid), procPIDListFDs, 0, 0, 0)
+		size := int(int32(r))
+		if size < int(unsafe.Sizeof(fdInfo{})) {
+			continue // gone, or another user's
+		}
+		if n := size / int(unsafe.Sizeof(fdInfo{})); n > len(fds) {
+			fds = make([]fdInfo, n)
+		}
+		r, _ = procPIDInfo.Call(uintptr(pid), procPIDListFDs, 0, uintptr(unsafe.Pointer(&fds[0])), uintptr(len(fds))*unsafe.Sizeof(fds[0]))
+		got := max(int(int32(r)), 0) / int(unsafe.Sizeof(fdInfo{}))
+		for _, fd := range fds[:min(got, len(fds))] {
+			if fd.fdType != fdTypeSocket {
+				continue
+			}
+			r, _ := procPIDFDInfo.Call(uintptr(pid), uintptr(fd.fd), procPIDFDSocketInfo, uintptr(unsafe.Pointer(si)), unsafe.Sizeof(*si))
+			if int32(r) != int32(unsafe.Sizeof(*si)) || si.kind != sockInfoTCP {
+				continue
+			}
+			if l, f := si.endpoints(); l == local && f == remote {
+				return uint32(pid), nil
+			}
+		}
+	}
+	return 0, nil
 }

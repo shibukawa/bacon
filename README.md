@@ -29,13 +29,22 @@ go build -o bin/tct.exe ./cmd/tct
 
 ### macOS (experimental)
 
-On Apple Silicon (macOS 13+), tct runs linux/arm64 images on Hypervisor.framework. It needs
-the Xcode command line tools (cgo) and must be signed with the hypervisor entitlement:
+On Apple Silicon (macOS 13+), tct runs linux/arm64 images on Hypervisor.framework. It must be
+signed with the hypervisor entitlement:
 
 ```
 go build -o bin/tct ./cmd/tct
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/tct
 go test -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
+```
+
+Sound and the GPU need cgo, so a full build takes the Xcode command line tools. Everything else
+calls macOS without cgo: with `CGO_ENABLED=0` no C compiler is needed, and another OS can build
+tct for macOS (signing is still done on a Mac). In such a build containers hear silence, what they
+play is discarded, and `--gpus` has no Vulkan:
+
+```
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/tct ./cmd/tct
 ```
 
 `tct run`, `tct build`, `tct serve` (with the Docker CLI), `tct fork`, the shared page cache and
@@ -312,6 +321,7 @@ Git refuses to work in a directory of another user. In a bind mount, users other
 cmd/tct              CLI (run, build, pull, images, serve, fork, rootfs)
 internal/whp         WinHvPlatform.dll bindings (common + arm64/amd64 definitions)
 internal/hvf         Hypervisor.framework bindings (macOS)
+internal/cfunc       calls to macOS libraries without cgo (purego)
 internal/kvm         /dev/kvm bindings (Linux, x86-64)
 internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go,
                      one hv_<os>_<arch>.go per hypervisor)
