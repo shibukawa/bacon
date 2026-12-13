@@ -222,6 +222,8 @@ by default, since such files may have private data. They stay on this machine, i
 temporary directory, and are deleted with the log of the container from that time, with the
 container, or when `tct serve` ends. Connections with TLS and HTTP/2 are not read.
 
+[examples/share](examples/share) is a small file sharing service to try this with.
+
 ### Health checks
 
 `tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run

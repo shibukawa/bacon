@@ -1,0 +1,74 @@
+# A service to upload and share files, to try the monitor of tct with. See
+# README.md.
+name: share
+
+x-app: &app
+  build: .
+  image: tct-example-share
+  labels: &labels
+    tct.otel: "1" # send traces to the monitor
+
+services:
+  web:
+    <<: *app
+    command: web.py
+    ports: ["127.0.0.1:8080:80"]
+    environment:
+      STORAGE_URL: http://storage
+      INSPECTOR: inspector:50051
+    depends_on:
+      session: { condition: service_healthy }
+      cache: { condition: service_healthy }
+      storage: { condition: service_healthy }
+      inspector: { condition: service_started }
+    healthcheck: &health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 20s
+      start_interval: 1s
+
+  storage:
+    <<: *app
+    command: storage.py
+    environment:
+      SLOW_MS: "40" # like a disk far away, so that the cache is worth it
+    volumes: ["files:/files"]
+    healthcheck: *health
+
+  inspector:
+    <<: *app
+    command: inspector.py
+
+  # Who is logged in, and shared links. These must survive a restart.
+  session:
+    image: redis:8-alpine
+    command: redis-server --appendonly yes
+    volumes: ["sessions:/data"]
+    labels: { tct.ui.shape: db }
+    healthcheck: &redis
+      test: ["CMD", "redis-cli", "ping"]
+      start_period: 20s
+      interval: 10s
+      timeout: 3s
+      start_interval: 1s
+
+  # Lists of files and small files. These can be lost at any time.
+  cache:
+    image: redis:8-alpine
+    command: redis-server --save "" --maxmemory 32mb --maxmemory-policy allkeys-lru
+    labels: { tct.ui.shape: cache }
+    healthcheck: *redis
+
+  # Uses the service all the time: docker compose --profile traffic up
+  visitor:
+    <<: *app
+    command: visitor.py
+    profiles: [traffic]
+    environment: { WEB_URL: "http://web" }
+    depends_on:
+      web: { condition: service_healthy }
+
+volumes:
+  files:
+  sessions:
