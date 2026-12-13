@@ -27,6 +27,51 @@ export function json(s) {
   return out.join("");
 }
 
+// graphql lays out a document that is in one line. Others are as the program
+// has them, without a common indent.
+export function graphql(s) {
+  if (s.trim().includes("\n")) {
+    const lines = s.replaceAll("\r\n", "\n").replace(/^\s*\n/, "").trimEnd().split("\n");
+    const indents = lines.filter(l => l.trim()).map(l => l.search(/\S/));
+    if (indents[0] === 0) indents.shift(); // the first line starts at the quote
+    const indent = lines[0].search(/\S/) ? Math.min(...indents) : indents.at(-1) || 0;
+    return lines.map(l => l.slice(Math.min(indent, Math.max(0, l.search(/\S/))))).join("\n");
+  }
+  let out = "", depth = 0, round = 0, before = "";
+  const line = () => { out = out.trimEnd() + "\n" + "  ".repeat(Math.max(0, depth)); };
+  for (const t of s.match(/"""[^]*?(?:"""|$)|"(?:[^"\\]|\\[^])*"?|\.\.\.|[\w.+-]+|[^\s,]/g) || []) {
+    if (round > 0) { // arguments and variables stay in the line
+      if (/^[)\]}]$/.test(t)) round--;
+      else if (/^[\w"+\-$[{]/.test(t) && /^[\w")\]}!*]/.test(before)) out += ", ";
+      if (/^[([{]$/.test(t)) round++;
+      out += t === ":" ? ": " : t === "=" ? " = " : t;
+    } else if (t === "{") {
+      out = out.trimEnd() + (out.trim() ? " {" : "{");
+      depth++;
+      line();
+    } else if (t === "}") {
+      depth--;
+      line();
+      out += t;
+      line();
+    } else if (t === "(") {
+      round++;
+      out += t;
+    } else if (t === ":" || t === "@") {
+      out += t === ":" ? ": " : " @";
+    } else if (/^(:|@|\.\.\.)$/.test(before)) {
+      out += (t === "on" ? " " : "") + t;
+    } else if (before === "on" || !depth) {
+      out += (out && !/\s$/.test(out) ? " " : "") + t;
+    } else {
+      line();
+      out += t;
+    }
+    before = t;
+  }
+  return out.trim();
+}
+
 export function hex(b) {
   const out = [];
   for (let i = 0; i < b.length; i += 16) {

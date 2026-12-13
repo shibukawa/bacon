@@ -133,7 +133,7 @@ func (t *trace) moves(resolve resolver) Moves {
 			break
 		}
 		node, p := r.from.key(), parent(r)
-		v := Visit{Node: node, Span: r.ID, Name: r.Name, Start: at(r.Start), End: at(r.End), Error: r.Error}
+		v := Visit{Node: node, Span: r.ID, Name: first(t.gql[r.ID].label(), r.Name), Start: at(r.Start), End: at(r.End), Error: t.failed(r)}
 		switch {
 		case r.Kind == "consumer":
 			q := p

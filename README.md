@@ -200,6 +200,11 @@ Other requests at the same time have a part in it; their number is shown. To loo
 with another tool as well, such as Jaeger on this machine, use
 `tct serve -otlp http://127.0.0.1:4318`.
 
+Requests with GraphQL, which are all a `POST` to the same path, are named after the operation, like
+`query GetUser`. Their errors are marked, although the answer has the status 200, and the document is shown
+in lines. This comes from the spans of GraphQL libraries (tried with Apollo Server and Strawberry), so
+their instrumentation has to be on.
+
 The spans of a request are joined by the trace ID that the programs pass on, so a service without
 OpenTelemetry is missing. Only traces are used, not metrics and logs. The latest 50,000 spans are
 kept in memory.

@@ -46,7 +46,8 @@ type trace struct {
 	id    string
 	spans map[string]*record
 	size  int
-	sum   *Summary // nil after a change
+	sum   *Summary            // nil after a change
+	gql   map[string]*GraphQL // made with sum
 
 	first   int64  // version of traces when it came
 	changed int64  // and at the last change
@@ -121,6 +122,7 @@ type Summary struct {
 	Errors   int      // spans with errors
 	Services []string // sorted
 	Missing  int      // parents that were not received
+	Request  string   `json:",omitempty"` // name of the span, if Name is what GraphQL tells
 }
 
 // SpanView is a span of a trace as the page shows it.
@@ -129,6 +131,7 @@ type SpanView struct {
 	Depth         int
 	Orphan        bool `json:",omitempty"` // its parent was not received
 	Name, Kind    string
+	Label         string `json:",omitempty"` // tells more than Name
 	Service       string
 	Container     string // ID
 	ContainerName string
@@ -141,6 +144,7 @@ type SpanView struct {
 	Links         []otlp.Link
 	Cut           bool      `json:",omitempty"`
 	Used          *UsedView `json:",omitempty"`
+	GraphQL       *GraphQL  `json:",omitempty"`
 }
 
 // UsedView is what the whole container used during the span.
@@ -239,10 +243,14 @@ func (t *trace) summary() *Summary {
 	}
 	rs, _ := arrange(t.spans)
 	start, end := t.span()
-	s := &Summary{ID: t.id, Name: rs[0].Name, Service: rs[0].service(), Start: start / msec, Ms: float64(end-start) / msec, Spans: len(rs)}
+	t.gql = t.graphQL(rs)
+	s := &Summary{ID: t.id, Name: first(t.gql[rs[0].ID].label(), rs[0].Name), Service: rs[0].service(), Start: start / msec, Ms: float64(end-start) / msec, Spans: len(rs)}
+	if s.Name != rs[0].Name {
+		s.Request = rs[0].Name
+	}
 	missing := map[string]bool{}
 	for _, r := range rs {
-		if r.Error {
+		if t.failed(r) {
 			s.Errors++
 		}
 		if r.Parent != "" && t.spans[r.Parent] == nil {
@@ -257,7 +265,15 @@ func (t *trace) summary() *Summary {
 	return s
 }
 
+// failed reports whether there was an error. The status of a request with
+// GraphQL does not tell.
+func (t *trace) failed(r *record) bool {
+	g := t.gql[r.ID]
+	return r.Error || g != nil && len(g.Errors) > 0
+}
+
 func (t *trace) view() []SpanView {
+	t.summary() // finds the operations
 	rs, depth := arrange(t.spans)
 	start, _ := t.span()
 	at := func(ns int64) float64 { return float64(ns-start) / msec }
@@ -266,7 +282,8 @@ func (t *trace) view() []SpanView {
 		v := SpanView{
 			ID: r.ID, Parent: r.Parent, Depth: depth[i], Orphan: r.Parent != "" && t.spans[r.Parent] == nil,
 			Name: r.Name, Kind: r.Kind, Service: r.service(), Container: r.from.ID, ContainerName: r.from.Name, Scope: r.Scope,
-			At: at(r.Start), Ms: float64(r.End-r.Start) / msec, Error: r.Error, Message: r.Message,
+			At: at(r.Start), Ms: float64(r.End-r.Start) / msec, Error: t.failed(r), Message: r.Message,
+			Label: t.gql[r.ID].label(), GraphQL: t.gql[r.ID],
 			Attrs: r.Attrs, Links: r.Links, Cut: r.Cut,
 		}
 		if u := r.Used; u != nil {
@@ -307,7 +324,7 @@ func (t *traces) list(f traceFilter) traceList {
 			services[n] = true
 		}
 		if f.service != "" && !slices.Contains(s.Services, f.service) || s.Ms < f.minMs || f.errors && s.Errors == 0 ||
-			text != "" && !strings.Contains(strings.ToLower(s.Name), text) && !strings.HasPrefix(s.ID, text) {
+			text != "" && !strings.Contains(strings.ToLower(s.Name+"\n"+s.Request), text) && !strings.HasPrefix(s.ID, text) {
 			continue
 		}
 		if l.Found++; len(l.Traces) < f.limit {
