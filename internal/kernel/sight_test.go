@@ -16,10 +16,20 @@ const aTrace, aSpan = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
 
 func sniff(s *sniffer, pieces ...string) (out []string) {
 	for _, p := range pieces {
-		s.feed([]byte(p), func(t, p string) { out = append(out, t+"/"+p) })
+		s.feed([]byte(p), func(x Sighting) { out = append(out, x.Trace+"/"+x.Parent) })
 	}
 	return out
 }
+
+// sniffAsks is sniff with what the requests ask for.
+func sniffAsks(s *sniffer, pieces ...string) (out []string) {
+	for _, p := range pieces {
+		s.feed([]byte(p), func(x Sighting) { out = append(out, asked(x.Trace+"/"+x.Parent, x.Method, x.Path)) })
+	}
+	return out
+}
+
+func asked(id, method, path string) string { return id + " " + method + " " + path }
 
 func TestTraceparent(t *testing.T) {
 	for v, want := range map[string]bool{
@@ -54,13 +64,14 @@ func TestSniffer(t *testing.T) {
 			if kind < 2 { // HTTP/1.0 has no chunks
 				minor = r.Intn(2)
 			}
-			fmt.Fprintf(&b, "%s /%s HTTP/1.%d\r\nHost: x\r\n", []string{"GET", "POST", "DELETE"}[r.Intn(3)], strings.Repeat("p", r.Intn(40)), minor)
+			method, path := []string{"GET", "POST", "DELETE"}[r.Intn(3)], "/"+strings.Repeat("p", r.Intn(maxSightPath))
+			fmt.Fprintf(&b, "%s %s%s HTTP/1.%d\r\nHost: x\r\n", method, path, []string{"", "?", "?q=/healthz?" + strings.Repeat("q", r.Intn(1000))}[r.Intn(3)], minor)
 			if r.Intn(4) == 0 {
 				fmt.Fprintf(&b, "Cookie: %s\r\n", strings.Repeat("c", r.Intn(40000)))
 			}
 			if traced {
 				fmt.Fprintf(&b, "%s:%s00-%032x-%016x-01\r\n", []string{"traceparent", "Traceparent", "TRACEPARENT"}[r.Intn(3)], []string{"", " ", "\t "}[r.Intn(3)], i+1, i+1)
-				want = append(want, fmt.Sprintf("%032x/%016x", i+1, i+1))
+				want = append(want, asked(fmt.Sprintf("%032x/%016x", i+1, i+1), method, path))
 			}
 			// A body that looks like a request must not count.
 			body := strings.Repeat("GET / HTTP/1.1\r\ntraceparent: 00-"+aTrace+"-"+aSpan+"-01\r\n\r\n", r.Intn(4))
@@ -89,7 +100,7 @@ func TestSniffer(t *testing.T) {
 			}
 			io.Copy(io.Discard, q.Body)
 			if v := q.Header.Get("traceparent"); v != "" {
-				ref = append(ref, v[3:35]+"/"+v[36:52])
+				ref = append(ref, asked(v[3:35]+"/"+v[36:52], q.Method, q.URL.Path))
 			}
 		}
 		if !slices.Equal(ref, want) {
@@ -100,8 +111,21 @@ func TestSniffer(t *testing.T) {
 			n := min(len(in), 1+r.Intn(most))
 			pieces, in = append(pieces, in[:n]), in[n:]
 		}
-		if got := sniff(&sniffer{}, pieces...); !slices.Equal(got, want) {
+		if got := sniffAsks(&sniffer{}, pieces...); !slices.Equal(got, want) {
 			t.Fatalf("run %d: %q, want %q", run, got, want)
+		}
+	}
+}
+
+func TestPathOf(t *testing.T) {
+	long := "/" + strings.Repeat("a", maxSightPath-9) + "/healthz"
+	for target, want := range map[string]string{
+		"/healthz": "/healthz", "/healthz?full=1": "/healthz", "/?next=http://x/healthz": "/", "/a://b/c": "/a://b/c",
+		"http://me:secret@api:80/healthz?x": "/healthz", "http://api": "", "api:443": "", "*": "", "": "", "?": "",
+		long: long, long + "y": "", // not cut, as that would look like a health check
+	} {
+		if got := pathOf([]byte(target)); string(got) != want {
+			t.Errorf("%q: %q, want %q", target, got, want)
 		}
 	}
 }
@@ -137,9 +161,9 @@ func FuzzSniffer(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte, size uint16) {
 		s := &sniffer{}
 		for n := int(size) + 1; len(b) > 0; b = b[min(n, len(b)):] {
-			s.feed(b[:min(n, len(b))], func(tr, p string) {
-				if len(tr) != 32 || len(p) != 16 {
-					t.Error(tr, p)
+			s.feed(b[:min(n, len(b))], func(x Sighting) {
+				if len(x.Trace) != 32 || len(x.Parent) != 16 || len(x.Method) > maxSightMethod || len(x.Path) > maxSightPath {
+					t.Errorf("%+v", x)
 				}
 			})
 		}
@@ -151,6 +175,6 @@ func BenchmarkSniffer(b *testing.B) {
 	b.ReportAllocs()
 	s := &sniffer{}
 	for b.Loop() {
-		s.feed(q, func(string, string) {})
+		s.feed(q, func(Sighting) {})
 	}
 }

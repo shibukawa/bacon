@@ -473,8 +473,9 @@ func (s *socket) readLoop(c net.Conn) {
 			}
 			if watch {
 				if s.k.watched() {
-					sn.feed(buf[:n], func(trace, parent string) {
-						s.k.OnSighting(Sighting{trace, parent, preciseNow(), s.remote.ap.Addr().Unmap()})
+					sn.feed(buf[:n], func(x Sighting) {
+						x.At, x.From = preciseNow(), s.remote.ap.Addr().Unmap()
+						s.k.OnSighting(x)
 					})
 				} else if sn.state != snLost {
 					sn.lose()

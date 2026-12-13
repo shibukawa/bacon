@@ -265,8 +265,8 @@ func (l *lines) flush() error {
 	return l.rc.Flush()
 }
 
-// stream sends the overview every second, and sightings at once. With ?files=1
-// files are kept meanwhile.
+// stream sends the overview every second, and sightings at once; those of
+// health checks only with ?health=1. With ?files=1 files are kept meanwhile.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
 	if r.URL.Query().Get("files") == "1" {
 		s.files.wanted.Add(1)
@@ -280,6 +280,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
 	seen, pos, stop := s.sights.follow()
 	defer stop()
 	maps := mapmaker{make: s.atlas}
+	all, checks := showHealth(r), healthSights{}
 	for {
 		if l.write(s.overview()) != nil || l.flush() != nil {
 			return nil
@@ -291,6 +292,12 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
 			case <-seen:
 				var news []sighted
 				news, pos = s.sights.after(pos)
+				if !all {
+					news = checks.pass(maps.get(), news)
+				}
+				if len(news) == 0 {
+					continue
+				}
 				if l.write(map[string]any{"Seen": maps.get().place(news)}) != nil || l.flush() != nil {
 					return nil
 				}

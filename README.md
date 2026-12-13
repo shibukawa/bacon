@@ -209,8 +209,8 @@ kept in memory.
 real speed unless you change it; up to 10 at a time. Click one to see its spans below, and drag
 along their axis to move it back and forth. A service that sends no traces, such as a database, is
 found by the address in the caller's span. A request appears at once when it goes from one container
-to another with HTTP/1 and a `traceparent` header, and waits there until its spans arrive. tct looks for
-that header only while the page is open. Buildings can be dragged; the label
+to another with HTTP or gRPC and a `traceparent` header, and waits there until its spans arrive. tct looks for
+that header, and the method and path next to it, only while the page is open. Buildings can be dragged; the label
 `tct.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
 
 **Files.** With "Keep files" on the Files page, tct keeps the files that containers receive and send

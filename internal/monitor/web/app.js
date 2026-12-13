@@ -5,6 +5,7 @@ import { tabs } from "./container.js";
 import { Traces, Trace } from "./traces.js";
 import { ServiceMap } from "./map.js";
 import { Files, FileView, keeping } from "./files.js";
+import { healthQuery } from "./health.js";
 
 const main = document.getElementById("main"), connection = document.getElementById("connection");
 const HOUR = 3600000, SPARK = 5 * 60000;
@@ -167,7 +168,7 @@ function lock() {
 }
 
 let streaming; // can be aborted to connect again
-addEventListener("keepfiles", () => streaming?.abort());
+for (const e of ["keepfiles", "healthchecks"]) addEventListener(e, () => streaming?.abort());
 
 async function run() {
   for (;;) {
@@ -175,7 +176,7 @@ async function run() {
     try {
       const last = Math.max(0, ...[...measured.values()].map(l => l.at(-1)?.t || 0));
       for (const [id, ps] of Object.entries(await get("metrics?since=" + last))) merge(id, ps);
-      await lines(keeping() ? "stream?files=1" : "stream", streaming.signal, v => {
+      await lines(`stream?files=${keeping() ? 1 : 0}&health=${healthQuery()}`, streaming.signal, v => {
         if (v.Seen) return page?.seen?.(v.Seen);
         connection.textContent = "";
         const first = !rows;

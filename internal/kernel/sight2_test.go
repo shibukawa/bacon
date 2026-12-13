@@ -66,7 +66,7 @@ func traceparent(n int) string { return fmt.Sprintf("00-%032x-%016x-01", n, n) }
 // random pieces, also when the connection is not followed from the start.
 func TestHTTP2Sniffer(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
-	joined := 0
+	joined, asks := 0, 0
 	for run := range 3000 {
 		c := newH2Client()
 		if r.Intn(3) == 0 {
@@ -75,6 +75,7 @@ func TestHTTP2Sniffer(t *testing.T) {
 		type request struct {
 			at  int // bytes before it
 			id  string
+			ask string
 			old bool // has the value of an earlier request
 		}
 		var want []request
@@ -94,7 +95,8 @@ func TestHTTP2Sniffer(t *testing.T) {
 				c.fr.WriteRawFrame(0x20, 0xff, 7, []byte("an extension"))
 			default:
 				at := c.b.Len()
-				fields := []hpack.HeaderField{{Name: ":method", Value: "POST"}, {Name: ":path", Value: fmt.Sprintf("/svc/m%d", r.Intn(5))}, {Name: ":scheme", Value: "http"}}
+				method, path := []string{"GET", "POST", "HEAD"}[r.Intn(3)], []string{"/", "/index.html", "/healthz", "/grpc.health.v1.Health/Check", "/" + strings.Repeat("~", r.Intn(maxSightPath))}[r.Intn(5)]
+				fields := []hpack.HeaderField{{Name: ":method", Value: method}, {Name: ":path", Value: path + []string{"", "?" + strings.Repeat("|", r.Intn(3000))}[r.Intn(2)]}, {Name: ":scheme", Value: "http"}}
 				if r.Intn(3) == 0 {
 					fields = append(fields, hpack.HeaderField{Name: "cookie", Value: strings.Repeat("c", r.Intn(30000)), Sensitive: r.Intn(2) == 0})
 				}
@@ -104,7 +106,7 @@ func TestHTTP2Sniffer(t *testing.T) {
 						n++
 					}
 					fields = append(fields, hpack.HeaderField{Name: "traceparent", Value: traceparent(n), Sensitive: r.Intn(4) == 0})
-					want = append(want, request{at, fmt.Sprintf("%032x/%016x", n, n), old})
+					want = append(want, request{at, fmt.Sprintf("%032x/%016x", n, n), method + " " + path, old})
 				} else if r.Intn(3) == 0 {
 					fields = append(fields, hpack.HeaderField{Name: "traceparent", Value: strings.TrimSuffix(traceparent(999), "1") + "0"})
 				}
@@ -130,10 +132,10 @@ func TestHTTP2Sniffer(t *testing.T) {
 		}
 		var all []string
 		for _, q := range want {
-			all = append(all, q.id)
+			all = append(all, q.id+" "+q.ask)
 		}
 		in := c.b.String()
-		if got := sniff(&sniffer{}, pieces(in)...); !slices.Equal(got, all) {
+		if got := sniffAsks(&sniffer{}, pieces(in)...); !slices.Equal(got, all) {
 			t.Fatalf("run %d: %q, want %q", run, got, all)
 		}
 
@@ -143,12 +145,16 @@ func TestHTTP2Sniffer(t *testing.T) {
 			continue
 		}
 		s := &sniffer{state: snLost}
-		got := sniff(s, append([]string{in[from : from+frameHead]}, pieces(in[from+frameHead:])...)...)
+		got := sniffAsks(s, append([]string{in[from : from+frameHead]}, pieces(in[from+frameHead:])...)...)
 		for _, q := range want {
 			if q.at < from {
 				continue
 			}
-			if len(got) > 0 && got[0] == q.id {
+			// What was in the table before is not known, but never wrong.
+			if len(got) > 0 && (got[0] == q.id+" "+q.ask || got[0] == asked(q.id, "", "")) {
+				if got[0] != asked(q.id, "", "") {
+					asks++
+				}
 				got = got[1:]
 				joined++
 			} else if !q.old { // its value may be in the table, from before
@@ -156,13 +162,13 @@ func TestHTTP2Sniffer(t *testing.T) {
 			}
 		}
 		// Headers after a body cannot be told from a request if that came before.
-		got = slices.DeleteFunc(got, func(s string) bool { return s == fmt.Sprintf("%032x/%016x", 1000, 1000) })
+		got = slices.DeleteFunc(got, func(s string) bool { return strings.HasPrefix(s, fmt.Sprintf("%032x/%016x", 1000, 1000)) })
 		if len(got) > 0 {
 			t.Fatalf("run %d from %d: also found %q", run, from, got)
 		}
 	}
-	if joined < 1000 {
-		t.Errorf("only %d requests were found from the middle on", joined)
+	if joined < 1000 || asks < joined/2 {
+		t.Errorf("only %d requests were found from the middle on, and the path of %d", joined, asks)
 	}
 }
 
@@ -205,6 +211,38 @@ func TestHTTP2SnifferLost(t *testing.T) {
 	}
 }
 
+// TestHTTP2Asks has names in all forms, which the encoder of x/net does not use.
+func TestHTTP2Asks(t *testing.T) {
+	str := func(huff bool, s string) string {
+		b := []byte(s)
+		if huff {
+			b = hpack.AppendHuffmanString(nil, s)
+		}
+		if len(b) > 126 {
+			t.Fatal("too long for this test")
+		}
+		return string(append([]byte{byte(len(b)) | map[bool]byte{true: 0x80}[huff]}, b...))
+	}
+	for _, huff := range []bool{false, true} {
+		tp := "\x00" + str(huff, "traceparent") + str(huff, traceparent(1))
+		for name, x := range map[string]struct{ block, method, path string }{
+			"new names":   {"\x00" + str(huff, ":method") + str(huff, "HEAD") + "\x10" + str(huff, ":path") + str(huff, "/healthz?a") + tp, "HEAD", "/healthz"},
+			"known names": {"\x02" + str(huff, "PUT") + "\x04" + str(huff, "/a") + tp, "PUT", "/a"},
+			"static":      {"\x82\x85" + tp, "GET", "/index.html"},
+			"last":        {tp + "\x83\x84", "POST", "/"},
+			"no method":   {"\x04" + str(huff, "/healthz") + tp, "", ""},
+			"long method": {"\x02" + str(huff, strings.Repeat("A", maxSightMethod+1)) + "\x84" + tp, "", ""},
+			"no path":     {"\x82\xbe" + tp, "", ""}, // it was sent before
+		} {
+			got, ok := (&http2Sniffer{}).read([]byte(x.block))
+			want := Sighting{Trace: fmt.Sprintf("%032x", 1), Parent: fmt.Sprintf("%016x", 1), Method: x.method, Path: x.path}
+			if !ok || got != want {
+				t.Errorf("%s: %+v %v, want %+v", name, got, ok, want)
+			}
+		}
+	}
+}
+
 func FuzzHTTP2Sniffer(f *testing.F) {
 	c := newH2Client()
 	c.headers(rand.New(rand.NewSource(3)), 1, false, hpack.HeaderField{Name: "traceparent", Value: traceparent(1)}, hpack.HeaderField{Name: "a", Value: "b", Sensitive: true})
@@ -220,9 +258,9 @@ func FuzzHTTP2Sniffer(f *testing.F) {
 			s.feed([]byte(http2.ClientPreface), nil)
 		}
 		for n := int(size) + 1; len(b) > 0; b = b[min(n, len(b)):] {
-			s.feed(b[:min(n, len(b))], func(tr, p string) {
-				if len(tr) != 32 || len(p) != 16 {
-					t.Error(tr, p)
+			s.feed(b[:min(n, len(b))], func(x Sighting) {
+				if len(x.Trace) != 32 || len(x.Parent) != 16 || len(x.Method) > maxSightMethod || len(x.Path) > maxSightPath {
+					t.Errorf("%+v", x)
 				}
 			})
 			if s.h2 != nil && len(s.h2.block) > maxHTTP2Block {
@@ -247,6 +285,6 @@ func BenchmarkHTTP2Sniffer(b *testing.B) {
 	b.ReportAllocs()
 	s := &sniffer{state: snLost}
 	for i := 0; b.Loop(); i++ {
-		s.feed(in[i%100], func(string, string) {})
+		s.feed(in[i%100], func(Sighting) {})
 	}
 }

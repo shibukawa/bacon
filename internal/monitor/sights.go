@@ -76,6 +76,73 @@ func (s *sights) after(pos int) ([]sighted, int) {
 	return append([]sighted(nil), s.last[max(0, len(s.last)-(s.end-pos)):]...), s.end
 }
 
+// healthSights keeps back what is seen of health checks, for a page that does
+// not show them.
+//
+// A request for /healthz can also be a part of another request, and only the
+// spans tell that for sure. Until they come, the other sightings of the trace
+// do: what a health check caused comes from a container that it reached, so a
+// sighting from anywhere else belongs to a request that is more than a health
+// check. Then the page gets all of the trace, also what was kept back. If
+// there is none, the request appears when its spans arrive.
+type healthSights struct {
+	// The newest traces are in now. It becomes old when it is full.
+	now, old map[string]*healthSight
+}
+
+type healthSight struct {
+	shown   bool            // it is not a health check
+	reached map[string]bool // keys of places that the check came to
+	kept    []sighted
+}
+
+const (
+	maxHealthSights = 1000 // traces in each of now and old
+	maxKept         = 20   // sightings of a trace
+)
+
+// pass returns what the page gets, now that l was seen.
+func (h *healthSights) pass(a *atlas, l []sighted) (out []sighted) {
+	for _, x := range l {
+		t := h.trace(x.Trace)
+		if t.shown {
+			out = append(out, x)
+			continue
+		}
+		from, to := a.at(x.From), x.by.key()
+		if !t.reached[from] && !asksHealth(x.Method, x.Path) {
+			out = append(append(out, t.kept...), x)
+			*t = healthSight{shown: true}
+			continue
+		}
+		if from != to { // else what it causes cannot be told from its siblings
+			if t.reached == nil {
+				t.reached = map[string]bool{}
+			}
+			t.reached[to] = true
+		}
+		if len(t.kept) < maxKept {
+			t.kept = append(t.kept, x)
+		}
+	}
+	return out
+}
+
+func (h *healthSights) trace(id string) *healthSight {
+	t := h.now[id]
+	if t != nil {
+		return t
+	}
+	if t = h.old[id]; t == nil {
+		t = &healthSight{}
+	}
+	if h.now == nil || len(h.now) == maxHealthSights {
+		h.now, h.old = map[string]*healthSight{}, h.now
+	}
+	h.now[id] = t
+	return t
+}
+
 // place turns sightings into ways on the map.
 func (a *atlas) place(l []sighted) []Sight {
 	out := []Sight{}
