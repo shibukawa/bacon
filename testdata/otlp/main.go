@@ -1,7 +1,7 @@
 // Command otlp sends a span to each default address of OpenTelemetry, as a
 // program in a container. With "listen" it listens on one of them itself. With
 // "collect" it is a collector, which has the ports of the receiver itself and
-// passes a span on, and then a web server on port 80.
+// passes a span on, and then a web server on port 80 and gRPC on port 81.
 package main
 
 import (
@@ -20,6 +20,8 @@ import (
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -43,6 +45,14 @@ func collect() {
 		}
 		go http.Serve(ln, own)
 	}
+	ln, err := net.Listen("tcp", ":81")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	g := grpc.NewServer()
+	healthpb.RegisterHealthServer(g, health.NewServer())
+	go g.Serve(ln)
 	m := request("passedon")
 	m.ResourceSpans[0].Resource = &resourcepb.Resource{Attributes: []*commonpb.KeyValue{
 		{Key: "host.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "elsewhere"}}},

@@ -36,17 +36,19 @@ func (k *Kernel) watched() bool {
 
 var watchEpoch = time.Now()
 
-// sniffer reads the requests of an HTTP/1 connection as far as that is needed
-// to find their traceparent headers. The zero value is for a new connection.
+// sniffer reads the requests of an HTTP connection as far as that is needed to
+// find their traceparent headers. The zero value is for a new connection.
 //
 // The connections of other protocols, and those that were not followed from
-// the start, are looked at only where data that arrived starts like a request.
+// the start, are looked at only where data that arrived starts like a request
+// or a frame of HTTP/2.
 type sniffer struct {
 	state   sniffState
 	line    []byte // the start of one that has not arrived completely
 	left    uint64 // of the body or chunk
 	chunked bool
-	found   bool // in this request
+	found   bool          // in this request
+	h2      *http2Sniffer // has the rest of the connection if it is not nil
 }
 
 type sniffState uint8
@@ -70,12 +72,21 @@ func (s *sniffer) lose() { *s = sniffer{state: snLost} }
 // feed reads what arrived and calls found for each request with a trace.
 func (s *sniffer) feed(b []byte, found func(trace, parent string)) {
 	if s.state == snLost {
-		if !startsRequest(b) {
+		if startsFrame(b) {
+			*s = sniffer{h2: &http2Sniffer{}}
+		} else if startsRequest(b) {
+			*s = sniffer{}
+		} else {
 			return
 		}
-		*s = sniffer{}
 	}
 	for len(b) > 0 {
+		if s.h2 != nil {
+			if !s.h2.feed(b, found) {
+				s.lose()
+			}
+			return
+		}
 		switch s.state {
 		case snBody, snChunk:
 			n := min(s.left, uint64(len(b)))
@@ -128,6 +139,10 @@ func (s *sniffer) readLine(line []byte, found func(trace, parent string)) {
 	case snRequest:
 		if len(line) == 0 {
 			return // allowed between requests
+		}
+		if string(line) == http2Preface {
+			s.h2 = &http2Sniffer{left: len(http2Rest)}
+			return
 		}
 		if !startsRequest(line) || !bytes.HasSuffix(line, []byte(" HTTP/1.1")) && !bytes.HasSuffix(line, []byte(" HTTP/1.0")) {
 			s.lose()
