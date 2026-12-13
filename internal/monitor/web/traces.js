@@ -1,3 +1,4 @@
+import { graphql } from "./text.js";
 import { h, setText, clock, count, span, bytes, percent } from "./util.js";
 import { get } from "./api.js";
 import { HealthBox, healthQuery } from "./health.js";
@@ -92,7 +93,7 @@ export class Traces {
     this.body.replaceChildren(...v.Traces.map(t => h("tr", {},
       h("td", { className: "time", title: new Date(t.Start).toLocaleString() }, clock(t.Start, true)),
       h("td", { className: "request" }, (t.Errors > 0 || t.Failed) && h("span", { className: "state bad", title: t.Errors ? count(t.Errors, "span") + " with errors" : "Failed" }, "✕"),
-        h("a", { href: "#/traces/" + t.ID }, t.Name || "(no name)"), " ", h("span", { className: "muted" }, t.Service, t.Health && " · health check")),
+        h("a", { href: "#/traces/" + t.ID, title: t.Request || "" }, t.Name || "(no name)"), " ", h("span", { className: "muted" }, t.Service, t.Health && " · health check")),
       h("td", { className: "services" }, t.Services.join(", ")),
       h("td", { className: "num" }, t.Spans),
       h("td", { className: "num" }, h("span", { className: "track" }, bar(0, max ? t.Ms / max : 0)), span(t.Ms)))));
@@ -101,7 +102,7 @@ export class Traces {
 }
 
 // bar is a piece of a track; from and size are parts of its width.
-function bar(from, size, cls) {
+export function bar(from, size, cls) {
   const el = h("i", { className: "span " + (cls || "") });
   el.style.left = from * 100 + "%";
   el.style.width = size * 100 + "%";
@@ -109,7 +110,7 @@ function bar(from, size, cls) {
 }
 
 // ticks returns round numbers from 0 to max.
-function ticks(max) {
+export function ticks(max) {
   if (!(max > 0)) return [0];
   const raw = max / 5, p = 10 ** Math.floor(Math.log10(raw)), step = p * [1, 2, 5, 10].find(m => m * p >= raw);
   const out = [];
@@ -185,9 +186,9 @@ export class Waterfall {
       if (from + size < 1 - room) value.style.left = `calc(${(from + size) * 100}% + 6px)`;
       else if (from > room) value.style.right = `calc(${(1 - from) * 100}% + 6px)`;
       else { value.style.right = "4px"; value.classList.add("inside"); }
-      const label = h("span", { className: "span-name", title: `${s.Service}  ${s.Name}` },
+      const label = h("span", { className: "span-name", title: [s.Service, s.Label, s.Name].filter(Boolean).join("  ") },
         s.Orphan && h("span", { className: "muted", title: "The span it belongs to has not arrived" }, "? "),
-        s.Error && h("span", { className: "state bad" }, "✕"), h("strong", {}, s.Service), " " + s.Name);
+        s.Error && h("span", { className: "state bad" }, "✕"), h("strong", {}, s.Service), " " + (s.Label || s.Name), s.Label && h("span", { className: "muted" }, " " + s.Name));
       label.style.paddingLeft = Math.min(s.Depth, 20) * 14 + "px";
       const row = h("div", { className: "span-row", role: "option", tabIndex: -1, onclick: () => this.select(i) }, label,
         h("span", { className: "track" }, bar(from, size, s.Error ? "err" : ""), value));
@@ -234,9 +235,11 @@ export class Waterfall {
     const pairs = list => h("dl", {}, (list || []).flatMap(a => [h("dt", {}, a.K), h("dd", {}, h("code", {}, a.V))]));
     this.detail.hidden = false;
     this.detail.replaceChildren(h("div", {},
-      h("div", { className: "title" }, h("h2", {}, s.Service, " ", s.Name), s.Container && h("a", { href: `#/c/${s.Container.slice(0, 12)}/logs` }, "Logs of " + s.ContainerName)),
+      h("div", { className: "title" }, h("h2", {}, s.Service, " ", s.Label || s.Name), s.Container && h("a", { href: `#/c/${s.Container.slice(0, 12)}/logs` }, "Logs of " + s.ContainerName)),
       s.Error && h("p", {}, h("span", { className: "state bad" }, "✕"), " Error", s.Message && ": " + s.Message),
-      h("dl", {}, [["Start", "+" + span(s.At)], ["Duration", span(s.Ms)], ["Kind", s.Kind || "internal"], ["Container", s.Container ? s.ContainerName : "– (outside)"], ["Library", s.Scope || "–"], ["Span ID", s.ID]]
+      s.GraphQL?.Errors?.length > 0 && h("h3", {}, "Errors in GraphQL"), ...(s.GraphQL?.Errors || []).map(e => h("pre", { className: "source" }, e)),
+      s.GraphQL?.Documents?.length > 0 && h("h3", {}, "GraphQL"), ...(s.GraphQL?.Documents || []).map(d => h("pre", { className: "source" }, graphql(d))),
+      h("dl", {}, [...(s.Label ? [["Span", s.Name]] : []), ["Start", "+" + span(s.At)], ["Duration", span(s.Ms)], ["Kind", s.Kind || "internal"], ["Container", s.Container ? s.ContainerName : "– (outside)"], ["Library", s.Scope || "–"], ["Span ID", s.ID]]
         .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
       s.Used && h("h3", {}, "The whole container meanwhile"),
       s.Used && h("dl", {}, [["CPU", `${span(s.Used.CPU)} (${percent(s.Used.CPU / (s.Ms || 1))} of one CPU)`],

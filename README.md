@@ -200,6 +200,11 @@ Other requests at the same time have a part in it; their number is shown. To loo
 with another tool as well, such as Jaeger on this machine, use
 `tct serve -otlp http://127.0.0.1:4318`.
 
+Requests with GraphQL, which are all a `POST` to the same path, are named after the operation, like
+`query GetUser`. Their errors are marked, although the answer has the status 200, and the document is shown
+in lines. This comes from the spans of GraphQL libraries (tried with Apollo Server and Strawberry), so
+their instrumentation has to be on.
+
 The spans of a request are joined by the trace ID that the programs pass on, so a service without
 OpenTelemetry is missing. Only traces are used, not metrics and logs. The latest 50,000 spans are
 kept in memory.
@@ -221,6 +226,13 @@ text and images as well, and any file can be saved. HTML is shown as text and ne
 by default, since such files may have private data. They stay on this machine, in memory and in a
 temporary directory, and are deleted with the log of the container from that time, with the
 container, or when `tct serve` ends. Connections with TLS and HTTP/2 are not read.
+
+**Messages.** With "Keep messages" on the Messages page, tct keeps the requests with JSON-RPC, and
+those that are answered with a stream: server-sent events or JSON in lines, like those of MCP servers
+and language models. Each message has the time it arrived and the pause before it, also while the
+stream goes on, so you see when the first answer came and where it stopped for a while. Tokens
+can be joined within a time that you choose, and the whole text is there as well. Errors are marked,
+although the status is 200. The same rules apply as for files, but messages are only kept in memory.
 
 [examples/share](examples/share) is a small file sharing service to try this with.
 

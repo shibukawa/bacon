@@ -105,6 +105,14 @@ func (c *Ctr) KeepFiles(dir string) {
 	}
 }
 
+// KeepTalks makes the container pass on the messages of JSON-RPC and streams,
+// see shim.Shim.KeepTalks.
+func (c *Ctr) KeepTalks() {
+	if sh, err := c.running(); err == nil {
+		sh.KeepTalks()
+	}
+}
+
 // process returns the process of the container, which is there until the
 // container is removed, or nil.
 func (c *Ctr) process() *shim.Shim {

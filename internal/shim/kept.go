@@ -15,6 +15,18 @@ func (s *Shim) OnFile(f func(httptap.File)) {
 // in dir, with the names of httptap.Name.
 func (s *Shim) KeepFiles(dir string) { s.conn.send(message{Op: opKeep, Dir: dir}) }
 
+// OnTalk sets who gets the pieces of talks while KeepTalks is called. f must not
+// block.
+func (s *Shim) OnTalk(f func(httptap.Talk)) {
+	s.mu.Lock()
+	s.onTalk = f
+	s.mu.Unlock()
+}
+
+// KeepTalks makes the container pass on talks for some seconds. Whoever is
+// interested calls it every second.
+func (s *Shim) KeepTalks() { s.conn.send(message{Op: opTalks}) }
+
 // ForgetFiles drops the files that are in memory.
 func (s *Shim) ForgetFiles() { s.conn.send(message{Op: opKeep}) }
 

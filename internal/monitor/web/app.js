@@ -5,6 +5,7 @@ import { tabs } from "./container.js";
 import { Traces, Trace } from "./traces.js";
 import { ServiceMap } from "./map.js";
 import { Files, FileView, keeping } from "./files.js";
+import { Messages, Conversation, listening } from "./messages.js";
 
 const main = document.getElementById("main"), connection = document.getElementById("connection");
 const HOUR = 3600000, SPARK = 5 * 60000;
@@ -140,15 +141,17 @@ const missing = () => ({
 });
 
 // route shows the page for the address: #/, #/c/<container ID>/<tab>, #/traces,
-// #/traces/<trace ID>, #/map, #/map/<trace ID>, #/files or #/files/<file ID>.
+// #/traces/<trace ID>, #/map, #/map/<trace ID>, #/files,
+// #/files/<file ID>, #/messages or #/messages/<ID>.
 function route() {
   if (!rows) return;
   page?.close();
   const [, kind, id, tab] = location.hash.split("/");
   const c = id && rows.find(c => c.ID.startsWith(id));
-  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map", "files"].includes(kind) ? "#/" + kind : "#/") ? "page" : null;
+  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map", "files", "messages"].includes(kind) ? "#/" + kind : "#/") ? "page" : null;
   const trace = /^[0-9a-f]{32}$/.test(id) ? id : null;
-  page = kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind === "files" ? (/^[0-9a-f]+-\d+$/.test(id) ? new FileView(id) : new Files()) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
+  const kept = /^[0-9a-f]+-\d+$/.test(id);
+  page = kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind === "files" ? (kept ? new FileView(id) : new Files()) : kind === "messages" ? (kept ? new Conversation(id) : new Messages()) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
   main.replaceChildren(page.el);
   page.update(latest);
 }
@@ -167,7 +170,7 @@ function lock() {
 }
 
 let streaming; // can be aborted to connect again
-addEventListener("keepfiles", () => streaming?.abort());
+addEventListener("keeping", () => streaming?.abort());
 
 async function run() {
   for (;;) {
@@ -175,7 +178,7 @@ async function run() {
     try {
       const last = Math.max(0, ...[...measured.values()].map(l => l.at(-1)?.t || 0));
       for (const [id, ps] of Object.entries(await get("metrics?since=" + last))) merge(id, ps);
-      await lines(keeping() ? "stream?files=1" : "stream", streaming.signal, v => {
+      await lines("stream?" + new URLSearchParams({ ...(keeping() && { files: 1 }), ...(listening() && { messages: 1 }) }), streaming.signal, v => {
         if (v.Seen) return page?.seen?.(v.Seen);
         connection.textContent = "";
         const first = !rows;
