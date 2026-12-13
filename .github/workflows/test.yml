@@ -1,0 +1,71 @@
+name: test
+
+on:
+  push:
+    branches: [main, claude/ci-tests]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TCT_HOME: ${{ github.workspace }}\.tct-home
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Is there a hypervisor?
+        id: whp
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Format-List Name, NumberOfLogicalProcessors
+          "HypervisorPlatform: " + (Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform).State
+          Add-Type -Namespace Win32 -Name Whp -MemberDefinition @'
+          [DllImport("WinHvPlatform.dll")]
+          public static extern int WHvGetCapability(int code, out long value, int size, out int written);
+          '@
+          $present = $false
+          try {
+            [long]$value = 0; [int]$written = 0
+            $hr = [Win32.Whp]::WHvGetCapability(0, [ref]$value, 8, [ref]$written)
+            "WHvGetCapability: hr 0x{0:x8}, present {1}" -f $hr, $value
+            $present = $hr -eq 0 -and $value -ne 0
+          } catch { "WinHvPlatform.dll: $_" }
+          "present=$($present.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+
+      - run: go vet ./...
+      - run: go build -o tct.exe ./cmd/tct
+
+      - name: Run a container
+        if: steps.whp.outputs.present == 'true'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          foreach ($i in 'alpine', 'redis:alpine', 'python:3-alpine') { .\tct.exe pull $i }
+          .\tct.exe run --rm alpine uname -a
+          exit $LASTEXITCODE
+
+      - name: Tests
+        if: always()
+        shell: pwsh
+        run: go test -v ./... 2>&1 | Tee-Object test.log | Select-String '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'; exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-log-${{ matrix.os }}
+          path: test.log
