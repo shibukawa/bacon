@@ -39,8 +39,9 @@ go test -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
 
 `tct run`, `tct build`, `tct serve` (with the Docker CLI), `tct fork`, the shared page cache and
 bind mounts following host changes work, and container processes show up in `ps` and Activity
-Monitor as `IMAGE@container`. Not yet on macOS: sound output (it is discarded), GPUs, and
-writing events to the system log.
+Monitor as `IMAGE@container`. Sound plays and records through Core Audio; macOS asks once whether
+the terminal may use the microphone. Not yet on macOS: recording what the host plays (it records
+silence), GPUs, and writing events to the system log.
 
 ## Usage
 
