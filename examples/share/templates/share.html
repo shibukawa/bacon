@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block main %}
+<p>Anybody with this address can download <b>{{ file.name }}</b> for a day:</p>
+<p><a href="{{ url }}">{{ url }}</a></p>
+<p><a href="/">Back to the files</a></p>
+{% endblock %}

@@ -234,6 +234,8 @@ stream goes on, so you see when the first answer came and where it stopped for a
 can be joined within a time that you choose, and the whole text is there as well. Errors are marked,
 although the status is 200. The same rules apply as for files, but messages are only kept in memory.
 
+[examples/share](examples/share) is a small file sharing service to try this with.
+
 ### Health checks
 
 `tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run
