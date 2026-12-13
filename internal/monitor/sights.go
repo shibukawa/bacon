@@ -95,7 +95,7 @@ func (a *atlas) place(l []sighted) []Sight {
 // at returns the place of the running container with an address, or "".
 func (a *atlas) at(ip netip.Addr) string {
 	for _, p := range a.places {
-		if p.State == "running" && p.IP == ip {
+		if p.State == "running" && p.Has(ip) {
 			return placeKey(p.Project, p.Service)
 		}
 	}

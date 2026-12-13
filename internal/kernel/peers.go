@@ -27,12 +27,85 @@ import (
 // also has the token of the container. Only processes whose container shares a
 // network with it get to know that.
 
-// Peer is a container that can be reached, or the container itself.
+// Peer is an address of a container that can be reached, or of the container
+// itself. One with several addresses has a Peer for each.
 type Peer struct {
 	IP    netip.Addr
 	Names []string `json:",omitempty"` // for the DNS server, in lower case
 	Addr  string   `json:",omitempty"` // loopback address of its process; empty for the container itself
 	Token string   `json:",omitempty"`
+
+	// Only for the container itself: the length of the subnet's prefix (0: 16)
+	// and the address of the host there, if it is not only NetConfig.Gateway.
+	Bits    int        `json:",omitempty"`
+	Gateway netip.Addr `json:",omitzero"`
+}
+
+// ownAddr is an address of the container.
+type ownAddr struct {
+	netip.Prefix            // not masked
+	gateway      netip.Addr // the host; may be invalid
+}
+
+// ownAddrs returns the addresses of the container itself.
+func ownAddrs(peers []Peer) []ownAddr {
+	var own []ownAddr
+	for _, p := range peers {
+		if p.Addr != "" || !p.IP.IsValid() {
+			continue
+		}
+		bits := p.Bits
+		if bits == 0 {
+			bits = 16
+		}
+		own = append(own, ownAddr{netip.PrefixFrom(p.IP, bits), p.Gateway})
+	}
+	return own
+}
+
+// isLocal reports whether a refers to this container.
+func (n *NetConfig) isLocal(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsLoopback() || a.IsUnspecified() || n.isOwn(a)
+}
+
+// isOwn reports whether a is one of the addresses of the container.
+func (n *NetConfig) isOwn(a netip.Addr) bool {
+	a = a.Unmap()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return a == n.IP || slices.ContainsFunc(n.own, func(o ownAddr) bool { return o.Addr() == a })
+}
+
+// isHost reports whether a is the host as seen from the container.
+func (n *NetConfig) isHost(a netip.Addr) bool {
+	a = a.Unmap()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.isHostLocked(a)
+}
+
+func (n *NetConfig) isHostLocked(a netip.Addr) bool {
+	return a == n.Gateway || slices.ContainsFunc(n.own, func(o ownAddr) bool { return o.gateway == a })
+}
+
+// sourceFor returns the container's address on the network that a is on, or
+// its main address. Peers always use this one, so that the two ends agree on
+// the network although it is not part of the header.
+func (n *NetConfig) sourceFor(a netip.Addr) netip.Addr {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.sourceForLocked(a)
+}
+
+func (n *NetConfig) sourceForLocked(a netip.Addr) netip.Addr {
+	a = a.Unmap()
+	for _, o := range n.own {
+		if o.Contains(a) {
+			return o.Addr()
+		}
+	}
+	return n.IP
 }
 
 // NetworkSpec connects a container to others.
@@ -103,8 +176,8 @@ func (n *NetConfig) PeerAddr() string {
 	return n.peerLn.Addr().String()
 }
 
-// SetPeers replaces the containers that can be reached. TCP connections that
-// are already open stay.
+// SetPeers replaces the containers that can be reached and the addresses of
+// the container itself. TCP connections that are already open stay.
 func (n *NetConfig) SetPeers(peers []Peer) {
 	byIP, names := map[netip.Addr]Peer{}, map[string][]netip.Addr{}
 	for _, p := range peers {
@@ -125,7 +198,7 @@ func (n *NetConfig) SetPeers(peers []Peer) {
 			n.dropLinkLocked(l)
 		}
 	}
-	n.peers, n.names = byIP, names
+	n.peers, n.names, n.own = byIP, names, ownAddrs(peers)
 }
 
 // CloseNetwork ends what JoinNetwork started.
@@ -136,19 +209,21 @@ func (n *NetConfig) CloseNetwork() {
 		return
 	}
 	n.peerLn.Close()
-	n.peerLn, n.joined, n.peers, n.names = nil, false, nil, nil
+	n.peerLn, n.joined, n.peers, n.names, n.own = nil, false, nil, nil, nil
 	for l := range n.links {
 		n.dropLinkLocked(l)
 	}
 }
 
 // peer finds the container with address a. inNet reports whether a belongs to
-// the container network, so that it must not be looked for elsewhere.
+// a container network, so that it must not be looked for elsewhere.
 func (n *NetConfig) peer(a netip.Addr) (p Peer, ok, inNet bool) {
 	a = a.Unmap()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.joined || a == n.Gateway || !netip.PrefixFrom(n.IP, 16).Contains(a) {
+	// All networks without a subnet of their own share that of the gateway.
+	if !n.joined || n.isHostLocked(a) || !netip.PrefixFrom(n.Gateway, 16).Contains(a) &&
+		!slices.ContainsFunc(n.own, func(o ownAddr) bool { return o.Contains(a) }) {
 		return Peer{}, false, false
 	}
 	p, ok = n.peers[a]
@@ -201,7 +276,7 @@ func (k *Kernel) acceptPeer(c net.Conn, token []byte) {
 	status := byte(peerOK)
 	switch kind {
 	case peerTCP:
-		if l = n.findListener(netip.AddrPortFrom(n.IP, port)); l == nil {
+		if l = n.findListener(netip.AddrPortFrom(n.sourceFor(src.Addr()), port)); l == nil {
 			status = peerRefused
 		}
 	case peerUDP:
@@ -285,7 +360,7 @@ func (k *Kernel) sendPeer(srcPort uint16, dst netip.AddrPort, data []byte) error
 			return EHOSTUNREACH
 		}
 		l = n.addLinkLocked(ip)
-		src := netip.AddrPortFrom(n.IP, 0)
+		src := netip.AddrPortFrom(n.sourceForLocked(ip), 0)
 		go func() {
 			c, err := dialPeer(p, peerUDP, src, 0)
 			if err != nil {
@@ -354,7 +429,7 @@ func (k *Kernel) receivePeer(from netip.AddrPort, port uint16, data []byte) {
 	la := s.local.ap.Addr().Unmap()
 	other := s.state == ssConnected && netip.AddrPortFrom(s.remote.ap.Addr().Unmap(), s.remote.ap.Port()) != from
 	s.mu.Unlock()
-	if other || la.IsValid() && !la.IsUnspecified() && la != n.IP {
+	if other || la.IsValid() && !la.IsUnspecified() && !n.isOwn(la) {
 		return
 	}
 	s.deliver(from, data)

@@ -187,11 +187,11 @@ func (v *VCPU) decode(t *Trap, e exception) error {
 		t.Addr = e.cr2
 		t.Write = a.errcode&2 != 0
 		t.Exec = a.errcode&0x10 != 0
-		if a.errcode&8 != 0 { // reserved bit set in a paging entry
-			t.Kind = TrapSegv
-		} else {
-			t.Kind = TrapPageFault
+		if a.errcode&8 != 0 {
+			// A reserved bit is set in a paging entry: not the program's fault.
+			return fmt.Errorf("vcpu %d: page table entry with reserved bits: %s addr=%#x (physical address too large for this CPU?)", v.Index, t.Info, t.Addr)
 		}
+		t.Kind = TrapPageFault
 	case excGeneralProtect, excStackFault, excSegmentNotPres, excBoundRange, excOverflow, excInvalidTSS:
 		// No fault address is known (e.g. a non-canonical pointer).
 		t.Kind = TrapSegv

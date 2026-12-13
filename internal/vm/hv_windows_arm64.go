@@ -80,7 +80,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	}, func(off, size uint64) error { return part.UnmapGpa(RAMBase+off, size) })
 	top := uint64(1) << uint(whp.IPABits())
 	if cfg.Shared != nil {
-		top = mem.attachShared(cfg.Shared, top, part.MapGpa)
+		mem.attachShared(cfg.Shared, top, part.MapGpa)
 	}
 	mem.setWindowHooks(part.MapGpa, part.UnmapGpa, top)
 	m := &Machine{machState: machState{Part: part}, Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(ipa))}

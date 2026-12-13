@@ -21,16 +21,30 @@ type sharedPages struct {
 	mapped     map[uint64]bool // chunk index
 }
 
-// attachShared places c's pages below top and returns the new top for the
-// other host windows.
-func (m *PhysMem) attachShared(c *pcache.Cache, top uint64, mapFn func(uintptr, uint64, uint64, uint32) error) uint64 {
+// attachShared places c's pages right above RAM, if there is room below top
+// for them and some host windows, which go above them (setWindowHooks).
+//
+// They must not go to the end of the address space: a CPU may accept fewer
+// physical address bits than the hypervisor reports. AMD CPUs with memory
+// encryption take one for the encryption bit and reserve some more, and a
+// hypervisor below KVM (WSL, cloud machines) can hide that. Page table
+// entries with such addresses fault as having reserved bits set.
+func (m *PhysMem) attachShared(c *pcache.Cache, top uint64, mapFn func(uintptr, uint64, uint64, uint32) error) {
 	host, size := c.DataHost()
-	base := (top - size) &^ (1<<30 - 1)
-	if base <= m.Base+m.Size+1<<30 {
-		return top // no room in the guest physical address space
+	base := m.aboveRAM()
+	if base+size+1<<30 > top {
+		return // no room in the guest physical address space
 	}
 	m.shared = &sharedPages{c: c, base: base, size: size, host: host, mapFn: mapFn, mapped: map[uint64]bool{}}
-	return base
+}
+
+// aboveRAM returns the first GB boundary after RAM and the shared pages.
+func (m *PhysMem) aboveRAM() uint64 {
+	end := m.Base + m.Size
+	if s := m.shared; s != nil {
+		end = s.base + s.size
+	}
+	return (end + 1<<30 - 1) &^ (1<<30 - 1)
 }
 
 // sharedIndex returns the cache page at pa.
