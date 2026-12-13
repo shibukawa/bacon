@@ -61,7 +61,8 @@ func (f *Func) Addr() uintptr {
 //go:uintptrescapes
 func (f *Func) Call(args ...uintptr) (r uintptr, errno syscall.Errno) {
 	r, _, e := purego.SyscallN(f.Addr(), args...)
-	return r, syscall.Errno(e)
+	// purego loads errno, a C int, as 64 bits, so the upper half is garbage.
+	return r, syscall.Errno(uint32(e))
 }
 
 // CallVariadic calls a function declared as f(a, b, ...) with one variable
