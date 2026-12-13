@@ -163,7 +163,13 @@ func TestCheckpointRedis(t *testing.T) {
 		t.Skip("cannot start a container here:", err)
 	}
 	defer c.Close()
-	time.Sleep(time.Second)
+	// Loading the modules of the image can take more than a second.
+	for end := time.Now().Add(20 * time.Second); run(t, c, "redis-cli", "ping") != "PONG"; {
+		if time.Now().After(end) {
+			t.Fatalf("redis did not start (log %q)", out.String())
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if got := run(t, c, "redis-cli", "set", "seed", "hello"); got != "OK" {
 		t.Fatalf("set: %q (log %q)", got, out.String())
 	}

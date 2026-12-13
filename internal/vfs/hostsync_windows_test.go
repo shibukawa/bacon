@@ -40,6 +40,22 @@ func (r *recorder) take() string {
 	}
 }
 
+// changes returns notifications without the ones that only show steps of a
+// single change by a Windows program. os.WriteFile truncates and then writes,
+// and Windows may report that in two batches, so that both states are seen:
+// "modified a,modified a", or "created b,modified b" for a new file.
+func changes(log string) string {
+	var out []string
+	for _, e := range strings.Split(log, ",") {
+		if n := len(out); n > 0 && e == out[n-1] ||
+			n > 0 && strings.HasPrefix(e, "modified ") && out[n-1] == "created "+strings.TrimPrefix(e, "modified ") {
+			continue
+		}
+		out = append(out, e)
+	}
+	return strings.Join(out, ",")
+}
+
 func watched(t *testing.T, only string) (string, *Inode, *recorder) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a"), []byte("old"), 0o644)
@@ -67,11 +83,15 @@ func contents(n *Inode) string {
 func TestWatchHostChanges(t *testing.T) {
 	dir, root, r := watched(t, "")
 	a := root.Child("a")
-	expect := func(what, want string) {
+	expect := func(what string, want ...string) {
 		t.Helper()
-		if got := r.take(); got != want {
-			t.Errorf("%s: got %q, want %q", what, got, want)
+		got := changes(r.take())
+		for _, w := range want {
+			if got == w {
+				return
+			}
 		}
+		t.Errorf("%s: got %q, want %q", what, got, want[0])
 	}
 	mtime := a.Mtime
 	os.WriteFile(filepath.Join(dir, "a"), []byte("new text"), 0o644)
@@ -108,7 +128,9 @@ func TestWatchHostChanges(t *testing.T) {
 		t.Error("sub/x is not visible")
 	}
 	os.RemoveAll(filepath.Join(dir, "sub"))
-	expect("remove tree", "removed x,removed sub")
+	// The notification for sub from the creation of x may come only after
+	// RemoveAll. Then sub goes from the tree first, and x with it unreported.
+	expect("remove tree", "removed x,removed sub", "removed sub")
 }
 
 // TestWatchHostOwn checks that changes by guests are not reported.
@@ -177,7 +199,7 @@ func TestWatchHostOwn(t *testing.T) {
 	w.WriteAt([]byte("guest"), 0)
 	time.Sleep(5 * time.Millisecond)
 	os.WriteFile(filepath.Join(dir, "a"), []byte("host"), 0o644)
-	if got := r.take(); got != "modified a" {
+	if got := changes(r.take()); got != "modified a" {
 		t.Errorf("host after guest: %q", got)
 	}
 }
