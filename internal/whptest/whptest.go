@@ -1,20 +1,16 @@
-//go:build windows
-
 // Package whptest is for tests that run containers or virtual processors.
 package whptest
 
 import (
 	"os"
 	"testing"
-
-	"github.com/shibukawa/tct/internal/whp"
 )
 
 // Need skips the test unless the hypervisor can be used.
 func Need(t testing.TB) {
 	t.Helper()
-	if !whp.Present() {
-		Skip(t, "needs the Windows Hypervisor Platform")
+	if why := missing(); why != "" {
+		Skip(t, why)
 	}
 }
 

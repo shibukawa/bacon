@@ -1,5 +1,3 @@
-//go:build windows
-
 package shim
 
 import (
@@ -16,10 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/windows"
-
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 )
 
 // The tests start this program again as the child. It serves a fakeGuest, so
@@ -168,16 +165,39 @@ func (g *fakeGuest) run(id int, argv []string, stdin io.Reader, stdout, stderr i
 	return p, nil
 }
 
+// files answers with the request, then copies its input.
+func (g *fakeGuest) files(r *startRequest, f container.FilesRequest, stdin io.Reader, stdout, stderr io.Writer) process {
+	p := &filesProcess{ended: make(chan struct{})}
+	go func() {
+		defer close(p.ended)
+		fmt.Fprintf(stdout, "%s %s %s\n", r.ID, f.Op, f.Path)
+		if f.Op == container.FilesPut {
+			io.Copy(stdout, stdin)
+		} else {
+			fmt.Fprint(stderr, "ENOENT")
+			p.code = 1
+		}
+	}()
+	return p
+}
+
 func (g *fakeGuest) signal(sig int)               { g.main.signals <- sig }
 func (g *fakeGuest) kill()                        { g.main.signals <- 9 }
 func (g *fakeGuest) processes() []kernel.ProcInfo { return []kernel.ProcInfo{{PID: 1, Cmd: "init"}} }
 func (g *fakeGuest) stats() Stats                 { return Stats{Used: 1, Limit: 2} }
-func (g *fakeGuest) ports() map[uint16]string     { return map[uint16]string{80: "127.0.0.1:1234"} }
-func (g *fakeGuest) checkpoint(newID string) error {
-	if newID == "bad" {
-		return errors.New("cannot copy")
+func (g *fakeGuest) watch(time.Duration)          {}
+func (g *fakeGuest) used(a, b int64) *otlp.Used {
+	if b-a < 10 {
+		return nil
 	}
-	return nil
+	return &otlp.Used{CPU: b - a}
+}
+func (g *fakeGuest) ports() map[uint16]string { return map[uint16]string{80: "127.0.0.1:1234"} }
+func (g *fakeGuest) checkpoint(newID string) (uintptr, error) {
+	if newID == "bad" {
+		return 0, errors.New("cannot copy")
+	}
+	return 0, nil
 }
 func (g *fakeGuest) end(remove bool) {
 	if remove || !g.keep {
@@ -241,6 +261,27 @@ func TestStreams(t *testing.T) {
 	}
 }
 
+func TestFiles(t *testing.T) {
+	s := launch(t) // and nothing started
+	in := bytes.Repeat([]byte("0123456789abcdef"), 5*window/16)
+	var out, errs bytes.Buffer
+	p, err := s.Files(container.Spec{}, container.FilesRequest{Op: container.FilesPut, Path: "/d"}, bytes.NewReader(in), &out, &errs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := result(t, p); code != 0 || out.String() != "c1 put /d\n"+string(in) {
+		t.Error(code, out.Len())
+	}
+	out.Reset()
+	p, err = s.Files(container.Spec{}, container.FilesRequest{Op: container.FilesGet, Path: "/x"}, nil, &out, &errs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := result(t, p); code != 1 || errs.String() != "ENOENT" {
+		t.Error(code, errs.String())
+	}
+}
+
 func TestOutputOrder(t *testing.T) {
 	s := launch(t)
 	var out bytes.Buffer
@@ -285,6 +326,9 @@ func TestControl(t *testing.T) {
 	}
 	if st, err := s.Stats(); err != nil || st != (Stats{Used: 1, Limit: 2}) {
 		t.Error("stats:", st, err)
+	}
+	if u, err := s.UsedIn([][2]int64{{5, 25}, {5, 6}}); err != nil || len(u) != 2 || *u[0] != (otlp.Used{CPU: 20}) || u[1] != nil {
+		t.Error("used:", u, err)
 	}
 	var out bytes.Buffer
 	e, err := s.Exec(container.ExecSpec{Argv: []string{"size"}, Stdout: &out, Stderr: &out})
@@ -495,18 +539,17 @@ func TestServerDies(t *testing.T) {
 	}
 	var pid uint32
 	_, scanErr := fmt.Fscan(stdout, &pid)
-	var child windows.Handle
+	var waitChild func(time.Duration) error
 	if scanErr == nil {
-		child, err = windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+		waitChild, err = watchProcess(pid)
 	}
 	cmd.Process.Kill() // no chance to clean up
 	cmd.Wait()
 	if scanErr != nil || err != nil {
 		t.Fatal("server:", scanErr, err)
 	}
-	defer windows.CloseHandle(child)
-	if ev, err := windows.WaitForSingleObject(child, 20_000); ev != windows.WAIT_OBJECT_0 {
-		t.Fatal("the child outlives the server:", ev, err)
+	if err := waitChild(20 * time.Second); err != nil {
+		t.Fatal("the child outlives the server:", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "containers", "c1")); !os.IsNotExist(err) {
 		t.Error("files left:", err)
@@ -530,10 +573,10 @@ func TestCheckpointAndPorts(t *testing.T) {
 	if m, err := s.Ports(); err != nil || m[80] != "127.0.0.1:1234" {
 		t.Errorf("ports: %v, %v", m, err)
 	}
-	if err := s.Checkpoint("c2"); err != nil {
+	if _, err := s.Checkpoint("c2"); err != nil {
 		t.Error(err)
 	}
-	if err := s.Checkpoint("bad"); err == nil || err.Error() != "cannot copy" {
+	if _, err := s.Checkpoint("bad"); err == nil || err.Error() != "cannot copy" {
 		t.Errorf("error: %v", err)
 	}
 }

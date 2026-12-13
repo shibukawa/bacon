@@ -1,10 +1,9 @@
-//go:build windows
-
 package kernel
 
 import (
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	. "github.com/shibukawa/tct/internal/linux"
 	"github.com/shibukawa/tct/internal/mm"
@@ -21,6 +20,7 @@ import (
 type ioCount struct {
 	callsRead, callsWrite ioDir
 	filesRead, filesWrite ioDir
+	faults                atomic.Int64 // ns for reading files in page faults; only of the container
 }
 
 type ioDir struct{ bytes, count atomic.Uint64 }
@@ -40,7 +40,10 @@ func (p *Process) fileWrote(n int) { p.io.filesWrite.add(n); p.k.io.filesWrite.a
 
 // setMM gives the process its own address space.
 func (p *Process) setMM(as *mm.AddressSpace) {
-	as.SetReadHook(p.fileRead)
+	as.SetReadHook(func(n int, d time.Duration) {
+		p.fileRead(n)
+		p.k.io.faults.Add(int64(d))
+	})
 	p.MM = as
 }
 

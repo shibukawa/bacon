@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 // Checkpoints (container fork). Kernel.Checkpoint stops every guest thread
@@ -43,7 +41,7 @@ import (
 const ckMagic = "TCTCKPT1"
 
 // ckVersion changes whenever the records change incompatibly.
-const ckVersion = 2
+const ckVersion = 4
 
 // Output streams of checkpointed host output (ckOps.Output).
 const (
@@ -457,25 +455,29 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 		return err
 	}
 	defer k.thaw()
+	// The header is as long as saved memory must be aligned, so that a
+	// copy can map it (vm.PhysMem.Load).
 	bw := bufio.NewWriterSize(w, 1<<20)
 	cw := &countWriter{w: bw}
-	if _, err := io.WriteString(cw, ckMagic); err != nil {
+	hdr := make([]byte, ckHeader)
+	copy(hdr, ckMagic)
+	if _, err := cw.Write(hdr); err != nil {
 		return err
 	}
 	mem, err := k.M.Mem.Save(cw)
 	if err != nil {
 		return err
 	}
-	ramLen := cw.n - int64(len(ckMagic))
+	ramLen := cw.n - ckHeader
 	s := newSaver(k, o, cw)
 	if err := s.run(mem); err != nil {
 		return err
 	}
-	blobLen := cw.n - ramLen - int64(len(ckMagic))
+	blobLen := cw.n - ramLen - ckHeader
 	if err := gob.NewEncoder(cw).Encode(s.img); err != nil {
 		return err
 	}
-	gobLen := cw.n - blobLen - ramLen - int64(len(ckMagic))
+	gobLen := cw.n - blobLen - ramLen - ckHeader
 	var tr [32]byte
 	binary.LittleEndian.PutUint64(tr[0:], uint64(ramLen))
 	binary.LittleEndian.PutUint64(tr[8:], uint64(blobLen))
@@ -486,6 +488,10 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 	}
 	return bw.Flush()
 }
+
+// ckHeader is the length of the header: the magic and padding up to where
+// the saved memory starts.
+const ckHeader = vm.SaveAlign
 
 type countWriter struct {
 	w io.Writer
@@ -556,6 +562,11 @@ func (s *saver) fail(format string, args ...any) {
 }
 
 func (s *saver) run(mem *vm.MemImage) (err error) {
+	defer func() {
+		if werr := s.fs.Wait(); err == nil {
+			err = werr
+		}
+	}()
 	defer func() {
 		if r := recover(); r != nil {
 			e, ok := r.(errSave)
@@ -754,7 +765,7 @@ func (s *saver) proc(p *Process) int {
 	}
 	timers := p.timers
 	if p.itimer != nil {
-		r.ItimerLeft = max(time.Until(p.itimerNext), time.Nanosecond)
+		r.ItimerLeft = max(p.itimerNext-monotonicNow(), time.Nanosecond)
 		r.ItimerIval = p.itimerIval
 	}
 	p.mu.Unlock()
@@ -854,7 +865,7 @@ func (s *saver) timerTable(t *timerTable) *ckTimerTab {
 			Value: pt.value, Interval: pt.interval, Overrun: pt.overrun, Armed: pt.armed,
 		}
 		if pt.armed {
-			ct.Left = max(time.Until(pt.next), 0)
+			ct.Left = max(pt.next-monotonicNow(), 0)
 		}
 		pt.mu.Unlock()
 		r.Timers = append(r.Timers, ct)
@@ -1041,7 +1052,7 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 		defer o.mu.Unlock()
 		r := &ckTimerFD{Clock: o.clock, Interval: o.interval, Expired: o.expired, Armed: o.timer != nil}
 		if r.Armed {
-			r.Left = max(time.Until(o.next), 0)
+			r.Left = max(o.next-monotonicNow(), 0)
 		}
 		return ckOps{Kind: okTimer, Timer: r}
 	case *signalFD:

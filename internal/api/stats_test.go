@@ -1,5 +1,3 @@
-//go:build windows
-
 package api
 
 import (
@@ -7,6 +5,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/shibukawa/tct/internal/hostos"
 
 	"github.com/shibukawa/tct/internal/shim"
 )
@@ -40,9 +40,9 @@ func TestStatsCPU(t *testing.T) {
 }
 
 func TestSystemCPU(t *testing.T) {
-	a := systemCPU()
+	a := hostos.SystemCPU()
 	time.Sleep(200 * time.Millisecond)
-	got := time.Duration(systemCPU()-a) / time.Duration(runtime.NumCPU())
+	got := time.Duration(hostos.SystemCPU()-a) / time.Duration(runtime.NumCPU())
 	if got < 100*time.Millisecond || got > 2*time.Second {
 		t.Errorf("%v passed on each processor in 200ms", got)
 	}

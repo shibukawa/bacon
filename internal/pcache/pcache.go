@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package pcache is a page cache shared by all tct processes (containers)
 // of one image store: pages of image layer files, which never change, are
 // kept once in a named shared memory section that every container's VM
@@ -28,7 +26,6 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unsafe"
 )
@@ -76,24 +73,13 @@ const (
 	stValid   = 2
 )
 
-var (
-	k32                  = syscall.NewLazyDLL("kernel32.dll")
-	pCreateFileMapping   = k32.NewProc("CreateFileMappingW")
-	pMapViewOfFile       = k32.NewProc("MapViewOfFile")
-	pCreateMutex         = k32.NewProc("CreateMutexW")
-	pReleaseMutex        = k32.NewProc("ReleaseMutex")
-	pOpenProcess         = k32.NewProc("OpenProcess")
-	pGetProcessTimes     = k32.NewProc("GetProcessTimes")
-	pGetCurrentProcessID = k32.NewProc("GetCurrentProcessId")
-)
-
 // Cache is this process's view of the shared cache.
 type Cache struct {
 	base   unsafe.Pointer // the view
 	size   uint64
 	npages uint32
 	data   unsafe.Pointer // first data page
-	mutex  syscall.Handle
+	mutex  osLock
 	slot   int
 
 	mu    sync.Mutex
@@ -147,7 +133,7 @@ func Default(root string) *Cache {
 func Open(root string, size uint64) (*Cache, error) {
 	h := fnv.New64a()
 	h.Write([]byte(root))
-	name := fmt.Sprintf("Local\\tct-pcache-%016x", h.Sum64())
+	name := fmt.Sprintf("tct-pcache-%016x", h.Sum64())
 	npages := uint32(size / PageSize)
 	if npages < 512 {
 		return nil, errors.New("pcache: too small")
@@ -158,30 +144,28 @@ func Open(root string, size uint64) (*Cache, error) {
 	dataOff := (bktOff + uint64(nbuckets)*4 + 2<<20 - 1) &^ (2<<20 - 1)
 	total := dataOff + uint64(npages)*PageSize
 
-	mname, _ := syscall.UTF16PtrFromString(name + "-lock")
-	mh, _, err := pCreateMutex.Call(0, 0, uintptr(unsafe.Pointer(mname)))
-	if mh == 0 {
-		return nil, fmt.Errorf("pcache: CreateMutex: %w", err)
+	mutex, err := newLock(name + "-lock")
+	if err != nil {
+		return nil, err
 	}
-	c := &Cache{mutex: syscall.Handle(mh), slot: -1, refs: map[uint32]int{}, byKey: map[Key]uint32{}}
+	c := &Cache{mutex: mutex, slot: -1, refs: map[uint32]int{}, byKey: map[Key]uint32{}}
 	c.lock()
 	defer c.unlock()
-	sname, _ := syscall.UTF16PtrFromString(name)
-	const pageReadWrite = 0x04
-	sh, _, err := pCreateFileMapping.Call(uintptr(syscall.InvalidHandle), 0, pageReadWrite,
-		uintptr(total>>32), uintptr(total&0xFFFFFFFF), uintptr(unsafe.Pointer(sname)))
-	if sh == 0 {
-		syscall.CloseHandle(c.mutex)
-		return nil, fmt.Errorf("pcache: CreateFileMapping: %w", err)
+	base, err := mapShared(name, total)
+	if err != nil {
+		c.mutex.close()
+		return nil, err
 	}
-	const fileMapAllAccess = 0xF001F
-	v, _, err := pMapViewOfFile.Call(sh, fileMapAllAccess, 0, 0, 0)
-	if v == 0 {
-		syscall.CloseHandle(syscall.Handle(sh))
-		syscall.CloseHandle(c.mutex)
-		return nil, fmt.Errorf("pcache: MapViewOfFile: %w", err)
+	c.base = base
+	if sharedPersists && c.u64(hMagic) == magic && !c.anyAlive() {
+		// Left by processes that have all ended (shared memory outlives
+		// them on this OS): start afresh, which also frees its memory.
+		if base, err = recreateShared(name, total, base); err != nil {
+			c.mutex.close()
+			return nil, err
+		}
+		c.base = base
 	}
-	c.base = *(*unsafe.Pointer)(unsafe.Pointer(&v))
 	if c.u64(hMagic) != magic {
 		// First user (with the lock held): lay it out.
 		*c.p32(hPages) = npages
@@ -200,20 +184,6 @@ func Open(root string, size uint64) (*Cache, error) {
 		return nil, err
 	}
 	return c, nil
-}
-
-// lock takes the cross-process mutex. A Windows mutex belongs to the thread
-// that took it, and only that thread can release it, so the goroutine stays
-// on its thread until unlock: released from another thread, the mutex would
-// stay taken and block every process using the cache.
-func (c *Cache) lock() {
-	runtime.LockOSThread()
-	syscall.WaitForSingleObject(c.mutex, syscall.INFINITE) // also WAIT_ABANDONED: ours now
-}
-
-func (c *Cache) unlock() {
-	pReleaseMutex.Call(uintptr(c.mutex))
-	runtime.UnlockOSThread()
 }
 
 func (c *Cache) p32(off uint64) *uint32 { return (*uint32)(unsafe.Add(c.base, off)) }
@@ -237,43 +207,33 @@ func (c *Cache) keyOf(i uint32) Key {
 	return Key{c.u64(e + eLayer), c.u64(e + eOff), c.u32(e + eN)}
 }
 
-// processAlive reports whether pid is still the process that created slot
-// (same creation time).
-func processAlive(pid uint32, created uint64) bool {
-	const queryLimited = 0x1000
-	h, _, _ := pOpenProcess.Call(queryLimited|syscall.SYNCHRONIZE, 0, uintptr(pid))
-	if h == 0 {
-		return false
-	}
-	defer syscall.CloseHandle(syscall.Handle(h))
-	if ev, _ := syscall.WaitForSingleObject(syscall.Handle(h), 0); ev == syscall.WAIT_OBJECT_0 {
-		return false
-	}
-	return processCreated(uintptr(h)) == created
-}
-
-func processCreated(h uintptr) uint64 {
-	var ct, et, kt, ut syscall.Filetime
-	pGetProcessTimes.Call(h, uintptr(unsafe.Pointer(&ct)), uintptr(unsafe.Pointer(&et)), uintptr(unsafe.Pointer(&kt)), uintptr(unsafe.Pointer(&ut)))
-	return uint64(ct.HighDateTime)<<32 | uint64(ct.LowDateTime)
-}
-
 // takeSlot claims a process slot, clearing those of dead processes. Called
 // with the lock held.
 func (c *Cache) takeSlot() error {
 	c.reapSlots()
-	pid, _, _ := pGetCurrentProcessID.Call()
-	self, _ := syscall.GetCurrentProcess()
+	pid, created := self()
 	for i := 0; i < maxSlots; i++ {
 		s := uint64(hSlots + i*slotSize)
 		if c.u32(s) == 0 {
-			*c.p32(s) = uint32(pid)
-			*c.p64(s + 8) = processCreated(uintptr(self))
+			*c.p32(s) = pid
+			*c.p64(s + 8) = created
 			c.slot = i
 			return nil
 		}
 	}
 	return errors.New("pcache: no free process slot")
+}
+
+// anyAlive reports whether a process that took a slot still runs. Called
+// with the lock held.
+func (c *Cache) anyAlive() bool {
+	for i := 0; i < maxSlots; i++ {
+		s := uint64(hSlots + i*slotSize)
+		if pid := c.u32(s); pid != 0 && processAlive(pid, c.u64(s+8)) {
+			return true
+		}
+	}
+	return false
 }
 
 // reapSlots frees the slots (and pins) of processes that are gone. Called

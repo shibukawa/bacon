@@ -1,5 +1,3 @@
-//go:build windows
-
 package vm
 
 import (
@@ -92,20 +90,25 @@ func (p *vpPool) get(cancel func(uint32)) uint32 {
 	}
 }
 
-// acquireIndex takes a VP from the pool (blocking).
-func (m *Machine) acquireIndex() (uint32, error) {
-	idx := m.get(func(i uint32) { m.Part.Cancel(i) })
-	return idx, nil
+// acquire takes a VP from the pool (blocking) for v and binds it (see
+// bindVP).
+func (m *Machine) acquire(v *VCPU) error {
+	idx := m.get(func(i uint32) { m.cancelVP(i) })
+	if err := m.bindVP(v, idx); err != nil {
+		m.put(idx)
+		return err
+	}
+	atomic.StoreUint32(&v.Index, idx)
+	return nil
 }
 
 // AcquireVCPU takes a VP from the pool (blocking) and prepares it for user
 // mode.
 func (m *Machine) AcquireVCPU() (*VCPU, error) {
-	idx, err := m.acquireIndex()
-	if err != nil {
+	v := &VCPU{m: m}
+	if err := m.acquire(v); err != nil {
 		return nil, err
 	}
-	v := &VCPU{m: m, Index: idx}
 	if err := v.initMode(); err != nil {
 		v.Release()
 		return nil, err
@@ -117,6 +120,7 @@ func (m *Machine) AcquireVCPU() (*VCPU, error) {
 func (v *VCPU) Release() {
 	if !v.parked {
 		v.parked = true
+		v.m.unbindVP(v)
 		v.m.put(v.Index)
 	}
 }
@@ -141,11 +145,9 @@ func (v *VCPU) Unpark() error {
 	if !v.parked {
 		return nil
 	}
-	idx, err := v.m.acquireIndex()
-	if err != nil {
+	if err := v.m.acquire(v); err != nil {
 		return err
 	}
-	atomic.StoreUint32(&v.Index, idx)
 	v.parked = false
 	v.root = 0
 	v.FlushGen = ^uint64(0)
@@ -158,7 +160,7 @@ func (v *VCPU) Unpark() error {
 // Cancel makes a running vCPU leave the guest. It may be called from other
 // threads; hitting a VP that has just changed hands is harmless, because
 // every thread tolerates spurious cancels.
-func (v *VCPU) Cancel() error { return v.m.Part.Cancel(atomic.LoadUint32(&v.Index)) }
+func (v *VCPU) Cancel() error { return v.m.cancelVP(atomic.LoadUint32(&v.Index)) }
 
 // NumVP returns the number of virtual processors of the partition.
 func (m *Machine) NumVP() uint32 { return m.n }

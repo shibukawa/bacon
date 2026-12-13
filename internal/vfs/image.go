@@ -1,10 +1,12 @@
 package vfs
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -69,6 +71,7 @@ type FSImage struct {
 	Seq      uint64
 	Dev      uint64
 	ReadOnly bool
+	HostPerm uint32
 }
 
 // Saver saves trees. The source must not change meanwhile.
@@ -89,8 +92,25 @@ type Saver struct {
 	img    Image
 	inodes map[*Inode]int
 	datas  map[Data]int
+	cloned map[string]bool // writable layers copied as a whole, by directory
 	fss    map[*FS]int
+
+	copies  chan copyJob // to the goroutines that copy files; see Wait
+	copying sync.WaitGroup
+	copyMu  sync.Mutex
+	copyErr error
 }
+
+// copyJob copies the host file h to path.
+type copyJob struct {
+	h    *HostData
+	path string
+}
+
+// copyWorkers is how many files are copied at once. Creating files costs
+// most (on Windows about 80µs each, and the file system lets few run at
+// once), so a few in parallel save a fifth to a third.
+const copyWorkers = 8
 
 func (s *Saver) init() {
 	if s.inodes == nil {
@@ -116,7 +136,7 @@ func (s *Saver) FS(fs *FS) int {
 	if u, ok := s.Upper[fs.Upper]; ok {
 		upper = u
 	}
-	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly})
+	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm})
 	id := len(s.img.FSs)
 	s.fss[fs] = id
 	return id
@@ -263,28 +283,82 @@ func (s *Saver) hostData(h *HostData) (DataImage, error) {
 		return r, fmt.Errorf("vfs: no writable layer to copy %s into", h.Path)
 	}
 	r.Path = filepath.Join(dir, filepath.Base(h.Path))
-	f, err := openHost(r.Path, os.O_RDWR|os.O_CREATE|os.O_TRUNC)
+	// The container is stopped, and its files have everything written to
+	// them: where the system can, the first file of a writable layer copies
+	// all of it at once. Unlinked files are not in it.
+	src := filepath.Dir(h.Path)
+	cloned, tried := s.cloned[src]
+	if !tried {
+		err := cloneDir(src, dir)
+		if err != nil && !errors.Is(err, errors.ErrUnsupported) {
+			return r, err
+		}
+		cloned = err == nil
+		if s.cloned == nil {
+			s.cloned = map[string]bool{}
+		}
+		s.cloned[src] = cloned
+	}
+	if cloned && !r.Unlinked {
+		return r, nil
+	}
+	if s.copies == nil {
+		s.copies = make(chan copyJob)
+		for range copyWorkers {
+			s.copying.Add(1)
+			go s.copyFiles()
+		}
+	}
+	s.copies <- copyJob{h, r.Path}
+	return r, nil
+}
+
+// Wait waits for the files being copied and returns the first error. It
+// must be called after saving, before the files may change.
+func (s *Saver) Wait() error {
+	if s.copies != nil {
+		close(s.copies)
+		s.copying.Wait()
+		s.copies = nil
+	}
+	return s.copyErr
+}
+
+func (s *Saver) copyFiles() {
+	defer s.copying.Done()
+	buf := make([]byte, 1<<20)
+	for j := range s.copies {
+		if err := copyHost(j.h, j.path, buf); err != nil {
+			s.copyMu.Lock()
+			if s.copyErr == nil {
+				s.copyErr = err
+			}
+			s.copyMu.Unlock()
+		}
+	}
+}
+
+func copyHost(h *HostData, path string, buf []byte) error {
+	f, err := openHost(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return r, err
+		return err
 	}
 	defer f.Close()
-	buf := make([]byte, 1<<20)
 	for off := int64(0); ; {
 		n, rerr := h.ReadAt(buf, off)
 		if n > 0 {
 			if _, err := f.WriteAt(buf[:n], off); err != nil {
-				return r, err
+				return err
 			}
 			off += int64(n)
 		}
 		if rerr == io.EOF || n == 0 {
-			break
+			return nil
 		}
 		if rerr != nil {
-			return r, rerr
+			return rerr
 		}
 	}
-	return r, nil
 }
 
 // Loader builds trees from an Image.
@@ -320,7 +394,7 @@ func (l *Loader) FS(id int) *FS {
 		return fs
 	}
 	r := l.Img.FSs[id-1]
-	fs := &FS{Upper: r.Upper, Dev: r.Dev, ReadOnly: r.ReadOnly}
+	fs := &FS{Upper: r.Upper, Dev: r.Dev, ReadOnly: r.ReadOnly, HostPerm: r.HostPerm}
 	fs.seq.Store(r.Seq)
 	l.fss[id-1] = fs
 	return fs
@@ -358,6 +432,12 @@ func (l *Loader) Inode(id int) (*Inode, error) {
 	var err error
 	if n.Data, err = l.Data(r.Data); err != nil {
 		return nil, err
+	}
+	if h, ok := n.Data.(*HostData); ok && h.private && h.fs == nil {
+		h.fs = n.FS
+		if h.f != nil {
+			n.FS.track(h)
+		}
 	}
 	if n.Parent, err = l.Inode(r.Parent); err != nil {
 		return nil, err
@@ -404,11 +484,17 @@ func (l *Loader) Data(id int) (Data, error) {
 		h := &HostData{Path: r.Path, size: r.Size, unlinked: r.Unlinked}
 		h.touched.Store(r.Touched)
 		if r.Private {
-			f, err := openHost(r.Path, os.O_RDWR)
-			if err != nil {
-				return nil, err
+			// Files of the writable layer are opened on first use, like
+			// those of a container that starts again; only unlinked ones,
+			// which have no name to the guest, must be open.
+			h.private = true
+			if r.Unlinked {
+				f, err := openHost(r.Path, os.O_RDWR)
+				if err != nil {
+					return nil, err
+				}
+				h.f, h.writable = f, true
 			}
-			h.f, h.writable, h.private = f, true, true
 		}
 		d = h
 	default:

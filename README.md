@@ -12,7 +12,8 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
   execute `hvc`.
 - **x86-64**: guest code runs at CPL 3 with no ring-0 code at all. EFER.SCE is cleared so
   `syscall` raises `#UD`, and all exception vectors exit to the host. Tested on one AMD Zen 2
-  machine so far; see [docs/x64-testing.md](docs/x64-testing.md).
+  machine so far; see [docs/x64-testing.md](docs/x64-testing.md). On Linux (KVM) a small
+  ring-0 stub reports exceptions and system calls instead; see below.
 
 ## Requirements
 
@@ -25,6 +26,50 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 ```
 go build -o bin/tct.exe ./cmd/tct
 ```
+
+### macOS (experimental)
+
+On Apple Silicon (macOS 13+), tct runs linux/arm64 images on Hypervisor.framework. It needs
+the Xcode command line tools (cgo) and must be signed with the hypervisor entitlement:
+
+```
+go build -o bin/tct ./cmd/tct
+codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/tct
+go test -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
+```
+
+`tct run`, `tct build`, `tct serve` (with the Docker CLI), `tct fork`, the shared page cache and
+bind mounts following host changes work, and container processes show up in `ps` and Activity
+Monitor as `IMAGE@container`. Sound plays and records through Core Audio; macOS asks once whether
+the terminal may use the microphone. `tct run --gpus all` gives Vulkan programs the GPU through
+Mesa's Venus driver, virglrenderer and MoltenVK (experimental; build virglrenderer with
+`tools/darwin/build-virglrenderer.sh`, see [docs/gpu.md](docs/gpu.md#macos-vulkan)). Not yet on
+macOS: recording what the host plays (it records silence), and writing events to the system log.
+
+### Linux (experimental)
+
+On x86-64 Linux, tct runs linux/amd64 images on KVM, as an ordinary user: it only needs to open
+`/dev/kvm`. On most distributions that takes membership of the `kvm` group
+(`sudo usermod -aG kvm $USER`, then log in again).
+
+```
+go build -o bin/tct ./cmd/tct
+```
+
+KVM delivers guest exceptions to the guest instead of to the host process, so each container's
+address spaces share a ring-0 stub in their top 512 GB, out of reach of user mode: an IDT whose
+entries and the `syscall` entry report to the host with an `out` instruction (see
+[DESIGN.md](DESIGN.md)). `tct run`, `tct build`, `tct serve` with the Docker API, `tct fork`, the
+shared page cache and bind mounts following host changes (inotify) work. Container processes show
+up in `ps` and `top` as `IMAGE@container`. The Engine API refuses connections from containers by
+finding the process behind each connection in `/proc`. Images are stored under `~/.tct`.
+
+The shared page cache is a memfd. The kernel frees it when the last tct process that uses it ends.
+
+Not yet on Linux: arm64 hosts, sound output (it is discarded), GPUs and video codecs, and an
+event log. Each exit from the guest costs what the host's CPU and mitigations make it cost: a
+system call took 7 µs on a Zen 5 laptop whose kernel puts an IBPB on every VM exit (VMScape,
+SRSO).
 
 ## Usage
 
@@ -48,7 +93,8 @@ refused, but containers can reach other services on the host's loopback address 
 name than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
 
 Each container runs in a process named after its image, so Task Manager and other Windows tools
-show for example `nginx@container.exe`; the command line has the container's name and ID.
+show for example `nginx@container.exe`; the command line has the container's name and ID. Dev
+containers are marked, as in `devcontainer--base@container.exe`.
 `Get-Process *@container` lists them. Ending such a process stops the container like
 a crash: files created, deleted or renamed since it last stopped are lost. The names are hard links to `tct.exe` in `%USERPROFILE%\.tct\bin`.
 
@@ -74,13 +120,18 @@ Host hardware is available to containers that ask for it:
 ```
 tct run --device /dev/snd ...          # sound: PulseAudio and ALSA, see docs/audio.md
 tct run --device /dev/video10 ...      # H.264/HEVC codecs of any GPU, see docs/video.md
-tct run --gpus all ...                 # CUDA, see docs/gpu.md
+tct run --gpus all ...                 # CUDA (Windows) or Vulkan (macOS), see docs/gpu.md
 ```
 
 Containers share the memory of unmodified image file pages (executables, libraries) through
 a page cache in a shared memory section that every container's VM maps read-only. It holds
 up to 1 GiB by default (`TCT_PAGECACHE_MB`, 0 disables it) and lasts while some tct process
 has it open; `tct serve` keeps it open.
+
+The memory of a container's process grows with what the programs in it use. Memory that they
+free goes back to Windows after about 3 to 10 seconds, so that a program that needs it again soon
+is not slowed down. It is returned in pieces of 2 MB that are entirely free, so somewhat more
+than the container uses stays with the process.
 
 ### Several containers
 
@@ -104,6 +155,17 @@ files of those with an in-memory writable layer (`-l tct.memfs`, `--tmpfs /`). I
 or the container's process crashes while the container runs, files it created since it was last
 stopped are lost.
 
+`docker logs` and `docker events` take `--since` and `--until`, logs also `-t`, and events
+`--filter`. A container's latest 32 MB of output and the latest 1000 events are kept in memory.
+
+`docker cp` works with running and stopped containers, and with ones that were never started.
+
+Secrets (`file`, `environment`) and configs (`content`) of a compose file work. A `file` secret is a
+bind mount, so it has mode 777 in the container, which programs that check permissions, such as
+`ssh` with a private key, refuse. For a secret that only one user may read, use `environment` and
+set `mode`, `uid` and `gid` where the service uses it. Swarm (`docker secret`, `docker service`) is
+not supported.
+
 ### Monitor
 
 `tct serve` has a built-in web page that shows the containers, their logs, process trees,
@@ -120,6 +182,36 @@ machine are allowed) and `-ui off` turns it off. The page only reads. It needs t
 connect to it. Values of environment variables are hidden until you show them, but logs and
 command lines appear as they are. Containers never wait for the page: if it cannot keep up
 with the output, it says where some is missing. Measurements are kept in memory only.
+
+**Traces.** Programs that use [OpenTelemetry](https://opentelemetry.io/) appear under Traces: each
+request with the services it went through and the time spent in each. No collector is needed. tct
+receives what they send to the default address of the SDKs, `localhost:4318` (HTTP) or
+`localhost:4317` (gRPC) inside the container, unless a program of the container listens there. The
+connection is plain text, as with a local collector: the exporters of Go use TLS unless the program
+asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set. If
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set to another address, the traces go there and not to the page. If
+that is a collector in a container, let it also export to `http://otel.tct.internal:4318` (or `:4317`
+for gRPC). For a program whose SDK is installed but sends nothing, the label `tct.otel=1` sets the
+usual `OTEL_*` variables, except those that the image or you set.
+
+Spans of at least 10 ms that run while the page is open also show the CPU time and the file I/O of
+the **whole container** during the span, which tells computing from reading files and from waiting.
+Other requests at the same time have a part in it; their number is shown. To look at the traces
+with another tool as well, such as Jaeger on this machine, use
+`tct serve -otlp http://127.0.0.1:4318`.
+
+The spans of a request are joined by the trace ID that the programs pass on, so a service without
+OpenTelemetry is missing. Only traces are used, not metrics and logs. The latest 50,000 spans are
+kept in memory.
+
+**Map.** The services stand on an isometric map, placed by who calls whom: from traces, and from
+`depends_on` and `links`. Requests move between them as coloured cubes in slow motion, 1/100 of the
+real speed unless you change it; up to 10 at a time. Click one to see its spans below, and drag
+along their axis to move it back and forth. A service that sends no traces, such as a database, is
+found by the address in the caller's span. A request appears at once when it goes from one container
+to another with HTTP/1 and a `traceparent` header, and waits there until its spans arrive. tct looks for
+that header only while the page is open. Buildings can be dragged; the label
+`tct.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
 
 ### Health checks
 
@@ -193,17 +285,25 @@ Processes get Docker's default capabilities, and user changes, set-user-ID progr
 API. Set-user-ID bits and file capabilities on bind mounts have no effect.
 
 Files follow their owner, group and mode, and so do directories on the way to them. Files and
-directories of a bind mount belong to root with mode 755 until the container changes that, so a
-process of another user can read but not write there.
+directories of a bind mount belong to root with mode 777, as with Docker Desktop, so every user of
+the container can write there. In a named volume the mode is 755, so only root can write until the
+container changes that. Owners and modes that the container sets in either are lost when it stops.
+
+Git refuses to work in a directory of another user. In a bind mount, users other than root need
+`git config --global --add safe.directory DIR` once.
 
 ## Layout
 
 ```
 cmd/tct              CLI (run, build, pull, images, serve, fork, rootfs)
 internal/whp         WinHvPlatform.dll bindings (common + arm64/amd64 definitions)
-internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go)
+internal/hvf         Hypervisor.framework bindings (macOS)
+internal/kvm         /dev/kvm bindings (Linux, x86-64)
+internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go,
+                     one hv_<os>_<arch>.go per hypervisor)
+internal/hostos      small OS-dependent helpers (process groups, locks, private files)
 internal/arm64       ARM64 stage-1 page tables, instruction encoders
-internal/amd64       x86-64 4-level page tables
+internal/amd64       x86-64 4-level page tables, the ring-0 stub for KVM
 internal/pt          selects the page table implementation for the build
 internal/linux       Linux ABI constants (syscall numbers and open flags per arch)
 internal/mm          address spaces: VMAs, demand paging, COW, mmap

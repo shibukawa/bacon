@@ -1,5 +1,3 @@
-//go:build windows
-
 package build
 
 import (
@@ -649,8 +647,8 @@ func (c *copier) copyInfo(sn, dn *vfs.Inode) {
 
 // ---- archives (ADD) ----
 
-// decompress returns the contents of a possibly compressed stream.
-func decompress(r io.Reader) (io.Reader, error) {
+// Decompress returns the contents of a possibly compressed stream.
+func Decompress(r io.Reader) (io.Reader, error) {
 	br := bufio.NewReader(r)
 	magic, _ := br.Peek(6)
 	switch {
@@ -676,7 +674,7 @@ func (e *Engine) unpack(srcRoot *vfs.Inode, src string, t *tree, dest string, o 
 	if n == nil || !n.IsReg() || n.Data == nil {
 		return false, nil
 	}
-	open := func() (io.Reader, error) { return decompress(io.NewSectionReader(n.Data, 0, n.Size())) }
+	open := func() (io.Reader, error) { return Decompress(io.NewSectionReader(n.Data, 0, n.Size())) }
 	r, err := open()
 	if err != nil {
 		return false, nil

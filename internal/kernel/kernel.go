@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package kernel implements the Linux system call interface for guest
 // programs running at EL0 in a WHP partition.
 package kernel
@@ -8,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"runtime"
 	"strings"
@@ -30,11 +30,20 @@ type Kernel struct {
 	Trace       io.Writer // strace-like output when non-nil
 	TraceFaults bool
 	Events      winevent.Container // who the events of processes are about
-	GPU         bool               // provide /dev/dxg; set before SetupMounts
-	Audio       AudioMode          // provide /dev/snd; set before SetupMounts
-	Video       bool               // provide the codec devices; set before SetupMounts
-	Boot        time.Time
-	bootID      string // /proc/sys/kernel/random/boot_id, fixed for this kernel
+	GPU         bool               // provide the GPU (/dev/dxg or /dev/dri); set before SetupMounts
+	// HostPorts returns host code for an address of the loopback network on
+	// which no program of the container listens, or nil.
+	HostPorts func(dst netip.AddrPort) func(net.Conn)
+	// OnSighting is called while the kernel is watched, see Watch. It must not
+	// block. Set it before the first process starts.
+	OnSighting func(Sighting)
+	watchUntil atomic.Int64 // ns after watchEpoch; 0: not watched
+	usageLog   usageLog
+
+	Audio  AudioMode // provide /dev/snd; set before SetupMounts
+	Video  bool      // provide the codec devices; set before SetupMounts
+	Boot   time.Time
+	bootID string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
 	mu      sync.Mutex
 	procs   map[int]*Process
@@ -199,7 +208,7 @@ type Process struct {
 	rlimits       map[int][2]uint64
 	itimer        *time.Timer
 	itimerGen     uint64        // identifies the current itimer
-	itimerNext    time.Time     // when it fires next
+	itimerNext    time.Duration // when it fires next
 	itimerIval    time.Duration // its interval
 	start         time.Time
 	ctty          atomic.Pointer[TTY] // controlling terminal
@@ -823,8 +832,11 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 		return EINTR
 	}
 	var tc <-chan time.Time
+	var tm *time.Timer
+	var end time.Duration
 	if timeout >= 0 {
-		tm := time.NewTimer(timeout)
+		end = monotonicAfter(timeout)
+		tm = time.NewTimer(timeout)
 		defer tm.Stop()
 		tc = tm.C
 	}
@@ -846,6 +858,12 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 			}
 			return t.unpark(nil)
 		case <-tc:
+			// Go's timers go by a coarse clock and may be early by a step
+			// of it. The guest can see that.
+			if left := end - monotonicNow(); left > 0 {
+				tm.Reset(left)
+				continue
+			}
 			return t.unpark(ETIMEDOUT)
 		case <-want:
 			// Another thread needs a VP; ours is idle.

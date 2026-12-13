@@ -1,5 +1,3 @@
-//go:build windows
-
 package build
 
 import (
@@ -156,7 +154,7 @@ func (e *Engine) contextTree(r io.Reader) (*tree, error) {
 		t.close()
 		return nil, err
 	}
-	dec, err := decompress(r)
+	dec, err := Decompress(r)
 	if err != nil {
 		return fail(err)
 	}

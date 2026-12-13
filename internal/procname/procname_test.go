@@ -1,14 +1,14 @@
-//go:build windows
-
 package procname
 
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestForImage(t *testing.T) {
+	hash := strings.Repeat("0a", 32)
 	for _, c := range []struct {
 		ref   string
 		names []string
@@ -19,6 +19,9 @@ func TestForImage(t *testing.T) {
 		{"localhost:5000/team/my-app_x.y:1", []string{"localhost:5000/team/my-app_x.y:1"}, "my-app_x.y"},
 		{"sha256:0b68d5fc1c2e", []string{"docker.io/library/redis:alpine"}, "redis"},
 		{"0b68d5fc1c2e", nil, "image"},
+		{"mcr.microsoft.com/devcontainers/base:debian", []string{"mcr.microsoft.com/devcontainers/base:debian"}, "devcontainer--base"},
+		{"vsc-my-app-" + hash + "-features-uid", []string{"docker.io/library/vsc-my-app-" + hash + "-features-uid:latest"}, "devcontainer--my-app"},
+		{"vsc-tool", []string{"docker.io/library/vsc-tool:latest"}, "vsc-tool"},
 		{"x", []string{`evil/..\..\a b"&c`}, ".._.._a_b__c"},
 	} {
 		if got := clean(ForImage(c.ref, c.names)); got != c.want {

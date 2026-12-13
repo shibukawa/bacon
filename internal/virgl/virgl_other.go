@@ -1,0 +1,19 @@
+//go:build !(darwin && cgo)
+
+package virgl
+
+// Supported reports whether this build can drive virglrenderer.
+const Supported = false
+
+func Init() error                                                      { return ErrUnavailable }
+func Capset(uint32) []byte                                             { return nil }
+func CreateContext(uint32, uint32, string, func(uint32, uint64)) error { return ErrUnavailable }
+func DestroyContext(uint32)                                            {}
+func Submit(uint32, []byte) error                                      { return ErrUnavailable }
+func CreateFence(uint32, uint32, uint64) error                         { return ErrUnavailable }
+func CreateBlob(uint32, uint32, uint32, uint32, uint64, uint64) error  { return ErrUnavailable }
+func Attach(uint32, uint32)                                            {}
+func Detach(uint32, uint32)                                            {}
+func Map(uint32) (uintptr, uint64, error)                              { return 0, 0, ErrUnavailable }
+func Unmap(uint32)                                                     {}
+func Unref(uint32)                                                     {}

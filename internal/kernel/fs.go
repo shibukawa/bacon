@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 import (
@@ -187,8 +185,14 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		return devFile{devFull{}, n}, nil
 	case major == 1 && (minor == 8 || minor == 9):
 		return devFile{devRandom{}, n}, nil
-	case major == 10 && minor == dxgMinor && t.P.k.GPU:
+	case major == 10 && minor == dxgMinor && t.P.k.GPU && dxgSupported:
 		return devFile{newDxgFile(), n}, nil
+	case major == drmMajor && minor == renderMinor && t.P.k.GPU && !dxgSupported:
+		ops, err := t.P.k.openRenderNode()
+		if err != nil {
+			return nil, err
+		}
+		return devFile{ops, n}, nil
 	case major == videoMajor && t.P.k.video != nil:
 		ops, err := t.P.k.openVideo(minor)
 		if err != nil {
@@ -1664,6 +1668,7 @@ func (t *Thread) sysFsync(fd int) error {
 	if f.Inode == nil || !f.Inode.IsReg() && !f.Inode.IsDir() {
 		return EINVAL
 	}
+	defer t.cpu.enter(t.cpu.enter(cpuFile))
 	if o := t.P.k.sharedObject(f.Inode); o != nil {
 		o.WriteBack()
 	}

@@ -1,5 +1,3 @@
-//go:build windows
-
 package api
 
 import (
@@ -203,7 +201,7 @@ func (c *Ctr) monitorHealth(sh *shim.Shim, main *shim.Process, argv []string, st
 		status = c.health.Status
 		c.mu.Unlock()
 		if changed {
-			c.d.event("container", "health_status: "+status, c.ID, map[string]string{"name": c.Name, "image": c.Config.Image})
+			c.event("health_status: "+status, nil)
 		}
 	}
 }

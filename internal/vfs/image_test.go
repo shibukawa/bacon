@@ -52,6 +52,9 @@ func TestSaveLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	newProc := NewDir(NewFS(""), 0o555)
 	l := &Loader{
 		Img:  s.Image(),

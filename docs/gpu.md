@@ -85,3 +85,72 @@ Recent GPUs need a newer runtime than Ubuntu 24.04 ships.
 
 `testdata/gpu`: `dxg_generic.py` (any vendor), `cuda_basic.py`, `cuda_bench.py`, `torch_train.py`. `dxgtrace.c` is an `LD_PRELOAD`
 logger that records the ioctls under WSL2 for comparison; `TCT_TRACE_DXG=1` prints tct's.
+
+## macOS: Vulkan
+
+On macOS, `tct run --gpus all IMAGE ...` gives Vulkan programs the Apple GPU. The image brings
+Mesa (`mesa-vulkan-drivers` in Debian and Ubuntu, 25.0 or newer); tct brings virglrenderer.
+
+```
+Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> tct
+  -> virglrenderer -> virgl_render_server -> Vulkan loader -> MoltenVK -> Metal
+```
+
+- `/dev/dri/renderD128` (`internal/kernel/virtgpu.go`) implements the virtio-gpu DRM ioctls Venus
+  uses. There is no virtio device: tct passes the command streams straight to virglrenderer
+  (`internal/virgl`, loaded with dlopen, so tct builds without it). sysfs describes the node as a
+  platform device, which is how libdrm finds it.
+- Blob resources (the command ring, Vulkan memory that the host can see) are shared memory that
+  virglrenderer maps into tct. tct maps them into the guest as windows (`internal/vm/window.go`).
+  Their sizes are rounded up to the 16 KiB host page, and newer Mesa is told that alignment.
+- There are no DRM syncobjs, so Mesa simulates them with the sync files that EXECBUFFER returns.
+  tct signals those from virglrenderer's fence callbacks.
+- Each open of the node is one Venus context in virglrenderer's render server, which starts a
+  worker process per context.
+
+### Setup
+
+```
+brew install molten-vk vulkan-loader vulkan-headers meson ninja
+tools/darwin/build-virglrenderer.sh ~/tct-virgl
+export TCT_VIRGL_LIB=~/tct-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ beside tct's bin/
+tct run --rm --gpus all IMAGE vulkaninfo --summary
+```
+
+The render server comes from `../libexec` beside the library, or from `$RENDER_SERVER_EXEC_PATH`.
+It opens `libvulkan` by name, so tct sets `DYLD_FALLBACK_LIBRARY_PATH` to include Homebrew's
+`lib` unless it is already set.
+
+### Results
+
+Apple M2, macOS 27.2, MoltenVK and Vulkan loader from Homebrew, `debian:trixie-slim` with Mesa
+25.0.7. The guest sees `Virtio-GPU Venus (Apple M2)`, Vulkan 1.2.
+
+`testdata/gpu/vk_compute.c` (4M invocations of 1000 LCG steps each, every result checked on the
+CPU), two runs each:
+
+| | MoltenVK on the host | Venus in tct | llvmpipe in tct |
+|---|---|---|---|
+| compute | 131-161 Gsteps/s | 130-155 Gsteps/s | 4.6 Gsteps/s |
+| empty submit + wait | 18-21 us | 170 us | 42 us |
+
+Work on the GPU runs as fast as on the host. Each submission costs about 150 us more.
+
+llama.cpp `llama-bench` (build 06e5baa, Qwen2.5 0.5B Instruct Q4_K_M, `-ngl 99`), tokens/s:
+
+| | Metal on the host | Vulkan (MoltenVK) on the host | Venus in tct |
+|---|---|---|---|
+| pp512 | 2789 | 1613 | 1609 |
+| tg128 | 146 | 56.7 | 56.8 |
+
+In tct, llama.cpp runs as fast as its Vulkan backend does natively on the host. That backend is
+slower than its Metal one on Apple GPUs; the gap comes from MoltenVK, not from tct.
+
+### Limits
+
+- Compute and offscreen rendering only. There is no display (no WSI surface or swapchain).
+- Vulkan 1.2 and the features MoltenVK has. Mesa 25.0 or newer is needed in the image.
+- Each submission costs about 150 us more than on the host (see above).
+- Only Venus: no OpenGL (virgl), and no DRM syncobjs.
+- Like `--gpus` on Windows, the container reaches the host's GPU driver through the render server.
+  Use it for trusted images only.

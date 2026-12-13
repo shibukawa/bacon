@@ -42,6 +42,16 @@ export function duration(sec) {
   return Math.floor(m / 60) + " h " + (m % 60) + " min";
 }
 
+export const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+// span formats a time in milliseconds that may be very short.
+export function span(ms) {
+  if (ms === 0) return "0 ms";
+  if (Math.abs(ms) < 1) return Math.round(ms * 1000) + " µs";
+  if (Math.abs(ms) < 1000) return +ms.toPrecision(3) + " ms";
+  return ms < 60000 ? +(ms / 1000).toPrecision(3) + " s" : duration(ms / 1000);
+}
+
 const two = n => String(n).padStart(2, "0");
 
 export function clock(ms, withMs) {

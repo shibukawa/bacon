@@ -1,5 +1,3 @@
-//go:build windows
-
 package api
 
 import (
@@ -211,5 +209,49 @@ func TestLogWatcher(t *testing.T) {
 	l.write(1, []byte("next run"))
 	if e, ok, skipped, _ := f.read(); !ok || skipped || string(e.data) != "next run" {
 		t.Errorf("next run: %q, ok %v, skipped %v", e.data, ok, skipped)
+	}
+}
+
+func TestLogTimes(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 60, time.UTC)
+	at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
+	l := newLogBuffer()
+	for i, e := range []logEntry{
+		{stream: 1, data: []byte("a\nb\n")}, {stream: 1, data: []byte("c")}, {stream: 2, data: []byte("err\n")},
+		{stream: 1, data: []byte("c\n")}, {stream: 1, data: []byte("d\n")},
+	} {
+		e.at = at(i)
+		l.entries = append(l.entries, e)
+		l.end += e.cost()
+	}
+	var none time.Time
+	const stamp = "2026-01-02T03:04:0"
+	for _, tc := range []struct {
+		tail         int
+		since, until time.Time
+		stamps       bool
+		out, errs    string
+	}{
+		{-1, none, none, false, "a\nb\ncc\nd\n", "err\n"},
+		{0, none, none, false, "", ""},
+		{-1, at(3), none, false, "c\nd\n", ""},
+		{-1, at(1), at(2), false, "c", "err\n"},
+		{1, none, at(0), false, "b\n", ""}, // the last line of that time
+		{1, at(5), none, false, "", ""},
+		{-1, none, none, true,
+			stamp + "5.000000060Z a\n" + stamp + "5.000000060Z b\n" + stamp + "6.000000060Z cc\n" + stamp + "9.000000060Z d\n",
+			stamp + "7.000000060Z err\n"},
+		{1, none, none, true, stamp + "9.000000060Z d\n", ""},
+	} {
+		f := l.logs(tc.tail, tc.since, tc.until, tc.stamps)
+		f.finish()
+		var out, errs bytes.Buffer
+		if err := f.copy(context.Background(), &out, &errs); err != nil {
+			t.Fatal(err)
+		}
+		f.close()
+		if out.String() != tc.out || errs.String() != tc.errs {
+			t.Errorf("%+v:\n%q %q", tc, out.String(), errs.String())
+		}
 	}
 }

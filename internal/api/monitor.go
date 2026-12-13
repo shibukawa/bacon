@@ -1,14 +1,14 @@
-//go:build windows
-
 package api
 
 import (
+	"cmp"
 	"context"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 	"github.com/shibukawa/tct/internal/shim"
 )
 
@@ -42,6 +42,12 @@ func (c *Ctr) Info() Info {
 		i.Health = h
 	}
 	return i
+}
+
+// Service is the short name of the container: its service of docker compose, or
+// its name. It takes no locks.
+func (c *Ctr) Service() string {
+	return cmp.Or(c.Config.Labels["com.docker.compose.service"], c.Name)
 }
 
 // Port is a published port.
@@ -79,6 +85,23 @@ func (c *Ctr) Stats() (shim.Stats, error) {
 		return shim.Stats{}, err
 	}
 	return sh.Stats()
+}
+
+// Watch makes the container report requests with the ID of a trace for some
+// seconds.
+func (c *Ctr) Watch() {
+	if sh, err := c.running(); err == nil {
+		sh.Watch()
+	}
+}
+
+// UsedIn returns what the container used in some times, see shim.Shim.UsedIn.
+func (c *Ctr) UsedIn(times [][2]int64) ([]*otlp.Used, error) {
+	sh, err := c.running()
+	if err != nil {
+		return nil, err
+	}
+	return sh.UsedIn(times)
 }
 
 // Processes lists the processes of a running container.

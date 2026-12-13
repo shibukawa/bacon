@@ -1,5 +1,3 @@
-//go:build windows
-
 package api
 
 import (
@@ -109,6 +107,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /containers/{id}/logs", s.containerLogs)
 	m.HandleFunc("GET /containers/{id}/top", s.containerTop)
 	m.HandleFunc("GET /containers/{id}/stats", s.containerStats)
+	m.HandleFunc("HEAD /containers/{id}/archive", s.archiveStat)
+	m.HandleFunc("GET /containers/{id}/archive", s.archiveGet)
+	m.HandleFunc("PUT /containers/{id}/archive", s.archivePut)
 	m.HandleFunc("DELETE /containers/{id}", s.containerDelete)
 	m.HandleFunc("POST /containers/{id}/exec", s.execCreate)
 	m.HandleFunc("POST /containers/{id}/fork", s.containerFork)
@@ -195,36 +196,6 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		"Plugins":        map[string]any{"Volume": []string{"local"}, "Network": []string{"bridge"}, "Log": []string{"json-file"}},
 		"RegistryConfig": map[string]any{"IndexConfigs": map[string]any{}, "InsecureRegistryCIDRs": []string{}},
 	})
-}
-
-func (s *Server) eventsH(w http.ResponseWriter, r *http.Request) {
-	ch := make(chan map[string]any, 64)
-	s.D.events.mu.Lock()
-	s.D.events.subs[ch] = struct{}{}
-	s.D.events.mu.Unlock()
-	defer func() {
-		s.D.events.mu.Lock()
-		delete(s.D.events.subs, ch)
-		s.D.events.mu.Unlock()
-	}()
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
-	fl, _ := w.(http.Flusher)
-	if fl != nil {
-		fl.Flush()
-	}
-	enc := json.NewEncoder(w)
-	for {
-		select {
-		case ev := <-ch:
-			enc.Encode(ev)
-			if fl != nil {
-				fl.Flush()
-			}
-		case <-r.Context().Done():
-			return
-		}
-	}
 }
 
 // ---- images ----
@@ -514,10 +485,7 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 		if !matchFilters(c, state, filters) {
 			continue
 		}
-		labels := c.Config.Labels
-		if labels == nil {
-			labels = map[string]string{}
-		}
+		labels := merged(c.Image.Config.Config.Labels, c.Config.Labels)
 		out = append(out, map[string]any{
 			"Id": c.ID, "Names": []string{"/" + c.Name}, "Image": c.Config.Image, "ImageID": c.Image.ID,
 			"Command": cmdString(c), "Created": c.Created.Unix(), "Ports": c.ports(), "Labels": labels,
@@ -576,7 +544,7 @@ func matchFilters(c *Ctr, state string, f map[string][]string) bool {
 			case "id":
 				ok = ok || strings.HasPrefix(c.ID, v)
 			case "label":
-				ok = ok && hasLabel(c.Config.Labels, v)
+				ok = ok && hasLabel(merged(c.Image.Config.Config.Labels, c.Config.Labels), v)
 			default:
 				ok = true
 			}
@@ -625,15 +593,18 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	if len(argv) > 0 {
 		path, args = argv[0], argv[1:]
 	}
-	cfg := c.Config
+	cfg := c.effective()
 	cfgOut := map[string]any{
 		"Hostname": c.ID[:12], "User": cfg.User, "AttachStdin": cfg.AttachStdin, "AttachStdout": cfg.AttachStdout,
 		"AttachStderr": cfg.AttachStderr, "Tty": cfg.Tty, "OpenStdin": cfg.OpenStdin, "StdinOnce": cfg.StdinOnce,
-		"Env": append(append([]string{}, c.Image.Config.Config.Env...), cfg.Env...), "Cmd": cfg.Cmd,
+		"Env": cfg.Env, "Cmd": cfg.Cmd, "ExposedPorts": cfg.ExposedPorts, "Volumes": cfg.Volumes,
 		"Image": cfg.Image, "WorkingDir": cfg.WorkingDir, "Entrypoint": cfg.Entrypoint, "Labels": cfg.Labels,
 	}
 	if cfg.Hostname != "" {
 		cfgOut["Hostname"] = cfg.Hostname
+	}
+	if cfg.StopSignal != "" {
+		cfgOut["StopSignal"] = cfg.StopSignal
 	}
 	if cfg.Healthcheck != nil {
 		cfgOut["Healthcheck"] = cfg.Healthcheck
@@ -943,9 +914,18 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	follow := qbool(r, "follow")
 	wantOut, wantErr := qbool(r, "stdout"), qbool(r, "stderr")
-	tail := -1
-	if t := r.URL.Query().Get("tail"); t != "" && t != "all" {
-		tail, _ = strconv.Atoi(t)
+	if !wantOut && !wantErr {
+		writeErr(w, badRequest("Bad parameters: you must choose at least one stream"))
+		return
+	}
+	tail, err := strconv.Atoi(r.URL.Query().Get("tail"))
+	if err != nil {
+		tail = -1 // "all" or nothing
+	}
+	since, until, err := timeRange(r)
+	if err != nil {
+		writeErr(w, err)
+		return
 	}
 	tty := c.Config.Tty
 	w.Header().Set("Content-Type", "application/vnd.docker.multiplexed-stream")
@@ -965,12 +945,15 @@ func (s *Server) containerLogs(w http.ResponseWriter, r *http.Request) {
 	stdout := muxWriter{&mu, flushW, 1, tty}
 	stderr := muxWriter{&mu, flushW, 2, tty}
 	c.mu.Lock()
-	f := c.out.follow(tail, false)
+	f := c.out.logs(tail, since, until, qbool(r, "timestamps"))
 	if !follow || c.state != "running" {
 		f.finish()
 	}
 	c.mu.Unlock()
 	defer f.close()
+	if follow && !until.IsZero() {
+		defer time.AfterFunc(time.Until(until), f.finish).Stop()
+	}
 	f.copy(r.Context(), pick(stdout, wantOut), pick(stderr, wantErr))
 }
 

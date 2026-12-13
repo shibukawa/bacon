@@ -1,5 +1,3 @@
-//go:build windows
-
 package main
 
 import (
@@ -14,9 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-	"unsafe"
 
-	"golang.org/x/sys/windows"
+	"github.com/shibukawa/tct/internal/hostos"
 
 	"github.com/shibukawa/tct/internal/api"
 	"github.com/shibukawa/tct/internal/guestguard"
@@ -50,7 +47,7 @@ func serveUI(d *api.Daemon, addr string) error {
 	}
 	s := monitor.New(d)
 	b, _ := json.Marshal(uiInfo{ln.Addr().String(), s.Token})
-	if err := writePrivate(uiFile(d.Store.Root), b); err != nil {
+	if err := hostos.WritePrivate(uiFile(d.Store.Root), b); err != nil {
 		ln.Close()
 		return err
 	}
@@ -59,40 +56,6 @@ func serveUI(d *api.Daemon, addr string) error {
 	go s.Run(context.Background())
 	go srv.Serve(guestguard.Listener(ln, os.Stderr))
 	return nil
-}
-
-// writePrivate replaces a file with one that only the user and the system can
-// read, also where the folder is open to others.
-func writePrivate(name string, b []byte) error {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return err
-	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;SY)(A;;FA;;;" + user.User.Sid.String() + ")")
-	if err != nil {
-		return err
-	}
-	tmp := fmt.Sprintf("%s.%d", name, os.Getpid())
-	p, err := windows.UTF16PtrFromString(tmp)
-	if err != nil {
-		return err
-	}
-	os.Remove(tmp) // the access rights are only set on new files
-	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(*sa))
-	h, err := windows.CreateFile(p, windows.GENERIC_WRITE, 0, sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		return &os.PathError{Op: "create", Path: tmp, Err: err}
-	}
-	f := os.NewFile(uintptr(h), tmp)
-	_, err = f.Write(b)
-	if err = errors.Join(err, f.Close()); err == nil {
-		err = os.Rename(tmp, name)
-	}
-	if err != nil {
-		os.Remove(tmp)
-	}
-	return err
 }
 
 // cmdUI opens the monitor of the running `tct serve` in the browser.
@@ -112,11 +75,7 @@ func cmdUI(args []string) int {
 		fmt.Println(url)
 		return 0
 	}
-	p, err := windows.UTF16PtrFromString(url)
-	if err == nil {
-		err = windows.ShellExecute(0, nil, p, nil, nil, windows.SW_SHOWNORMAL)
-	}
-	if err != nil {
+	if err := hostos.OpenURL(url); err != nil {
 		fmt.Fprintln(os.Stderr, "tct: ui: cannot open the browser:", err)
 		return 1
 	}

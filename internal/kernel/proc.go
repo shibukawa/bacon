@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 import (
@@ -722,14 +720,14 @@ func (t *Thread) readTimeout(ts uint64) (time.Duration, error) {
 
 type deadline struct {
 	forever bool
-	at      time.Time
+	at      time.Duration // monotonicNow
 }
 
 func deadlineFrom(d time.Duration) deadline {
 	if d < 0 {
 		return deadline{forever: true}
 	}
-	return deadline{at: time.Now().Add(d)}
+	return deadline{at: monotonicAfter(d)}
 }
 
 // remaining returns -1 for forever, 0 when expired.
@@ -737,7 +735,7 @@ func (d deadline) remaining() time.Duration {
 	if d.forever {
 		return -1
 	}
-	r := time.Until(d.at)
+	r := d.at - monotonicNow()
 	if r <= 0 {
 		return 0
 	}

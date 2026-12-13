@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 import (
@@ -27,7 +25,7 @@ type posixTimer struct {
 	tid      int
 	value    uint64
 	interval time.Duration
-	next     time.Time
+	next     time.Duration // monotonicNow
 	timer    *time.Timer
 	overrun  int
 	armed    bool
@@ -54,13 +52,18 @@ func (pt *posixTimer) fire() {
 		pt.mu.Unlock()
 		return
 	}
+	if left := pt.next - monotonicNow(); left > 0 && pt.timer != nil { // see Thread.Block
+		pt.timer.Reset(left)
+		pt.mu.Unlock()
+		return
+	}
 	if pt.interval > 0 {
-		pt.next = pt.next.Add(pt.interval)
-		d := time.Until(pt.next)
+		pt.next += pt.interval
+		d := pt.next - monotonicNow()
 		for d < 0 {
 			pt.overrun++
-			pt.next = pt.next.Add(pt.interval)
-			d = time.Until(pt.next)
+			pt.next += pt.interval
+			d = pt.next - monotonicNow()
 		}
 		pt.timer = time.AfterFunc(d, pt.fire)
 	} else {
@@ -128,7 +131,7 @@ func (pt *posixTimer) spec() []byte {
 	le.PutUint64(b[0:], uint64(pt.interval/time.Second))
 	le.PutUint64(b[8:], uint64(pt.interval%time.Second))
 	if pt.armed {
-		rem := time.Until(pt.next)
+		rem := pt.next - monotonicNow()
 		if rem <= 0 {
 			rem = 1
 		}
@@ -168,7 +171,7 @@ func (t *Thread) sysTimerSettime(id, flags int, newv, oldv uint64) uint64 {
 			}
 		}
 		pt.armed = true
-		pt.next = time.Now().Add(value)
+		pt.next = monotonicAfter(value)
 		pt.timer = time.AfterFunc(value, pt.fire)
 	}
 	return 0

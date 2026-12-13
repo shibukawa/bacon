@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package shim runs a container in a process of its own and controls it from
 // the API server.
 //
@@ -27,6 +25,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 )
 
 // message is sent in both directions. ID names a request or a container
@@ -36,17 +35,23 @@ type message struct {
 	ID uint64 `json:",omitempty"`
 
 	// Requests, answered by opReply with the same ID.
-	Start *startRequest       `json:",omitempty"`
-	Exec  *container.ExecSpec `json:",omitempty"`
-	Stdin bool                `json:",omitempty"` // with Start and Exec: opData follows
-	Error string              `json:",omitempty"`
-	PID   int                 `json:",omitempty"` // reply to Start and Exec
-	Procs []kernel.ProcInfo   `json:",omitempty"` // reply to opTop
-	Stats *Stats              `json:",omitempty"` // reply to opStats
-	NewID string              `json:",omitempty"` // with opCheckpoint
-	Ports map[uint16]string   `json:",omitempty"` // reply to opPorts
-	Addr  string              `json:",omitempty"` // reply to Start: where peers connect
-	Peers []kernel.Peer       `json:",omitempty"` // with opPeers
+	Start  *startRequest           `json:",omitempty"`
+	Exec   *container.ExecSpec     `json:",omitempty"`
+	Files  *container.FilesRequest `json:",omitempty"` // with Start, which says how to open the container
+	Stdin  bool                    `json:",omitempty"` // with Start and Exec: opData follows
+	Error  string                  `json:",omitempty"`
+	PID    int                     `json:",omitempty"` // reply to Start and Exec
+	Procs  []kernel.ProcInfo       `json:",omitempty"` // reply to opTop
+	Stats  *Stats                  `json:",omitempty"` // reply to opStats
+	NewID  string                  `json:",omitempty"` // with opCheckpoint
+	Handle uint64                  `json:",omitempty"` // reply to opCheckpoint: of the open checkpoint file, in the child
+	Ports  map[uint16]string       `json:",omitempty"` // reply to opPorts
+	Addr   string                  `json:",omitempty"` // reply to Start: where peers connect
+	Peers  []kernel.Peer           `json:",omitempty"` // with opPeers
+	Spans  *otlp.Batch             `json:",omitempty"` // with opSpans
+	Seen   []kernel.Sighting       `json:",omitempty"` // with opSeen
+	Times  [][2]int64              `json:",omitempty"` // with opUsed: starts and ends in Unix ns
+	Used   []*otlp.Used            `json:",omitempty"` // reply to opUsed
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -62,10 +67,12 @@ type message struct {
 const (
 	opStart      = "start" // run the container's main process
 	opExec       = "exec"
+	opFiles      = "files"
 	opTop        = "top"
 	opStats      = "stats"
 	opCheckpoint = "checkpoint" // write the state for a copy
 	opPorts      = "ports"
+	opUsed       = "used"   // what the container used in some times, as far as it was watched
 	opRemove     = "remove" // delete the files at the end; has no reply
 	opReply      = "reply"
 	opPeers      = "peers" // replaces the other containers that can be reached; has no reply
@@ -74,6 +81,10 @@ const (
 	opKill   = "kill"   // all processes
 	opResize = "resize" // terminal of process ID
 	opExit   = "exit"   // process ID ended
+
+	opSpans = "spans" // traces that programs sent; only with startRequest.Spans
+	opWatch = "watch" // look for requests with traces for watchTime; has no reply
+	opSeen  = "seen"  // such requests
 
 	opKillGroup = "killgroup" // process ID, started by opExec, and its children
 
@@ -89,7 +100,12 @@ type startRequest struct {
 	Spec    container.Spec
 	Trace   bool
 	Restore bool // continue from the checkpoint written for ID
-	Keep    bool // the files outlive this process, unless opRemove comes
+	// Checkpoint is a handle of the open checkpoint file in the child, or
+	// 0: then it opens the file.
+	Checkpoint uint64 `json:",omitempty"`
+	Keep       bool   // the files outlive this process, unless opRemove comes
+	Spans      bool   // receive traces from the programs
+	ForwardTo  string `json:",omitempty"` // URL that gets these traces too, or only this URL without Spans
 }
 
 // Stats is the resource use of a container.

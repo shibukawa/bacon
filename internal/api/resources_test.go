@@ -1,5 +1,3 @@
-//go:build windows
-
 package api
 
 import (
@@ -9,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -81,13 +80,21 @@ func TestVolumes(t *testing.T) {
 	if l := v["Labels"].(map[string]any); l["project"] != "p" || l["volume"] != "data" {
 		t.Error("labels:", l)
 	}
-	call(t, s, "POST", "/volumes/create", `{"Name":"P_DATA"}`, 409)
+	// Names that differ in case only are one directory where the file
+	// system ignores case (Windows, macOS), two elsewhere.
+	all := []string{"old", "other", "p_data"}
+	if caseInsensitive(t, root) {
+		call(t, s, "POST", "/volumes/create", `{"Name":"P_DATA"}`, 409)
+	} else {
+		call(t, s, "POST", "/volumes/create", `{"Name":"P_DATA"}`, 201)
+		all = []string{"P_DATA", "old", "other", "p_data"}
+	}
 	// A volume directory of an older version.
 	os.MkdirAll(filepath.Join(root, "volumes", "old", "_data"), 0o755)
 	call(t, s, "GET", "/volumes/old", "", 200)
 
 	for f, want := range map[string][]string{
-		`{}`: {"old", "other", "p_data"},
+		`{}`: all,
 		`{"label":{"project=p":true,"volume":true}}`:        {"p_data"},
 		`{"label":["project=p"]}`:                           {"p_data"},
 		`{"label":{"project=p":true,"volume=logs":true}}`:   {},
@@ -115,7 +122,11 @@ func TestVolumeNames(t *testing.T) {
 	root := t.TempDir()
 	s := testServer(t, root)
 	call(t, s, "POST", "/volumes/create", `{"Name":"keep"}`, 201)
-	for _, n := range []string{"..", ".", `a\b`, "a/b", "NUL", "keep."} {
+	bad := []string{"..", ".", `a\b`, "a/b", "keep."}
+	if runtime.GOOS == "windows" {
+		bad = append(bad, "NUL") // a device there
+	}
+	for _, n := range bad {
 		b, _ := json.Marshal(map[string]string{"Name": n})
 		call(t, s, "POST", "/volumes/create", string(b), 400)
 		if err := s.D.removeVolume(n); !isNotFound(err) {
@@ -240,4 +251,15 @@ func TestDefaultNetworks(t *testing.T) {
 			t.Errorf("mode %q: %v", mode, nets)
 		}
 	}
+}
+
+// caseInsensitive reports whether the file system of dir ignores the case of names.
+func caseInsensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "case"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(filepath.Join(dir, "case"))
+	_, err := os.Stat(filepath.Join(dir, "CASE"))
+	return err == nil
 }

@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 import (
@@ -294,6 +292,18 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			p.mu.Unlock()
 			return own(tm)
 		})
+		// All processes of a container share their namespaces; programs
+		// compare these links to find out. There is no "user", as on a
+		// kernel without user namespaces.
+		m["ns"] = dirNode(func() map[string]*vfs.Inode {
+			nm := map[string]*vfs.Inode{}
+			for i, ns := range []string{"ipc", "mnt", "net", "pid", "uts"} {
+				l := symNode(func() string { return fmt.Sprintf("%s:[%d]", ns, 4026532000+i) })
+				l.Guard = guard
+				nm[ns] = l
+			}
+			return own(nm)
+		})
 		for _, name := range []string{"environ", "maps", "smaps", "smaps_rollup", "io", "exe", "cwd", "root"} {
 			m[name].Guard = guard
 		}
@@ -564,9 +574,6 @@ func (k *Kernel) SetupMounts() {
 	chr("urandom", 1, 9, 0o666)
 	chr("tty", 5, 0, 0o666)
 	chr("console", 5, 1, 0o620)
-	if k.GPU {
-		chr("dxg", 10, dxgMinor, 0o666)
-	}
 	if k.Audio != AudioNone {
 		k.setupAudio(dev)
 	}
@@ -600,6 +607,9 @@ func (k *Kernel) SetupMounts() {
 	sys.Child("fs").SetChild("cgroup", cg)
 	if k.Video {
 		k.setupVideo(dev, sys)
+	}
+	if k.GPU {
+		k.setupGPU(dev, sys)
 	}
 	vfs.Mount(sysMount, sys)
 

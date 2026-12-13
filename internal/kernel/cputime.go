@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 import (
@@ -23,13 +21,17 @@ const (
 	cpuReady                // could run, but waits for a VP
 	cpuUser                 // in the guest
 	cpuSys                  // in this kernel
+	cpuFile                 // likewise, for a file of the host
 )
 
-// cpuTimes is an amount of CPU time.
-type cpuTimes struct{ user, sys time.Duration }
+// cpuTimes is an amount of CPU time. file is the part of sys that went into
+// files of the host, which is mostly waiting.
+type cpuTimes struct{ user, sys, file time.Duration }
 
-func (a cpuTimes) add(b cpuTimes) cpuTimes { return cpuTimes{a.user + b.user, a.sys + b.sys} }
-func (a cpuTimes) total() time.Duration    { return a.user + a.sys }
+func (a cpuTimes) add(b cpuTimes) cpuTimes {
+	return cpuTimes{a.user + b.user, a.sys + b.sys, a.file + b.file}
+}
+func (a cpuTimes) total() time.Duration { return a.user + a.sys }
 
 // cpuClock measures one thread. Only the thread changes the mode.
 type cpuClock struct {
@@ -62,6 +64,8 @@ func (c *cpuClock) at(now time.Time) cpuTimes {
 		return c.spent.add(cpuTimes{user: d})
 	case cpuSys:
 		return c.spent.add(cpuTimes{sys: d})
+	case cpuFile:
+		return c.spent.add(cpuTimes{sys: d, file: d})
 	}
 	return c.spent
 }
@@ -132,6 +136,7 @@ func (k *Kernel) cpuTimes() cpuTimes {
 // Usage is the resource use of a container.
 type Usage struct {
 	UserNs, SysNs    int64 // CPU time since it started
+	FileNs           int64 // the part of SysNs for files of the host
 	Threads          int
 	RxBytes, TxBytes uint64 // traffic with the host and beyond
 	RxReads, TxSends uint64 // pieces it came and went in
@@ -143,7 +148,7 @@ type Usage struct {
 // Usage returns the resource use of the container.
 func (k *Kernel) Usage() Usage {
 	c := k.cpuTimes()
-	u := Usage{UserNs: int64(c.user), SysNs: int64(c.sys)}
+	u := Usage{UserNs: int64(c.user), SysNs: int64(c.sys), FileNs: int64(c.file) + k.io.faults.Load()}
 	k.mu.Lock()
 	u.Threads = len(k.threads)
 	k.mu.Unlock()

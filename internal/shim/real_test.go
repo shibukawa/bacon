@@ -1,12 +1,12 @@
-//go:build windows
-
 package shim
 
 import (
 	"archive/tar"
 	"bytes"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -21,6 +21,7 @@ import (
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 	"github.com/shibukawa/tct/internal/whptest"
 )
 
@@ -338,4 +339,222 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.w.Write(p)
+}
+
+// TestRealFiles copies files into and out of a container before its first
+// start, while it runs, and after its end.
+func TestRealFiles(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "keepfs", tar.Header{Typeflag: tar.TypeDir, Name: "img/", Mode: 0o755})
+	t.Setenv(roleEnv, "real")
+	host := t.TempDir()
+	s, err := Launch(store.Root, strings.Repeat("a", 64), true, Label{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	spec := container.Spec{Image: im, Cmd: []string{"/keepfs", "wait", "/img/late"}, RAM: 256 << 20, Binds: []container.Bind{{Host: host, Guest: "/img/bind"}}}
+	files := func(op, path string, in io.Reader) (string, string) {
+		t.Helper()
+		var out, errs bytes.Buffer
+		p, err := s.Files(spec, container.FilesRequest{Op: op, Path: path}, in, &out, &errs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result(t, p)
+		return out.String(), errs.String()
+	}
+	put := func(dir, name string) {
+		t.Helper()
+		var b bytes.Buffer
+		tw := tar.NewWriter(&b)
+		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o640, Size: int64(len(name))})
+		io.WriteString(tw, name)
+		tw.Close()
+		if _, e := files(container.FilesPut, dir, &b); e != "" {
+			t.Fatal(dir, name, e)
+		}
+	}
+	want := func(path string) {
+		t.Helper()
+		out, e := files(container.FilesGet, path, nil)
+		if e != "" {
+			t.Fatal(path, e)
+		}
+		tr := tar.NewReader(strings.NewReader(out))
+		h, err := tr.Next()
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		if b, _ := io.ReadAll(tr); string(b) != h.Name || !strings.HasSuffix(path, "/"+h.Name) {
+			t.Errorf("%s: %s contains %q", path, h.Name, b)
+		}
+	}
+
+	put("/img", "created")
+	put("/img/bind", "bound")
+	if b, _ := os.ReadFile(filepath.Join(host, "bound")); string(b) != "bound" {
+		t.Errorf("bind mount of a stopped container: %q", b)
+	}
+	out := &readyWriter{ready: make(chan struct{})}
+	spec.Stdout, spec.Stderr = out, out
+	p := start(t, s, spec)
+	waitFor(t, "the container", out.ready)
+	want("/img/created")
+	put("/img", "running")
+	want("/img/running")
+	want("/img/bind/bound")
+	s.Kill()
+	result(t, p)
+	put("/img", "stopped")
+	if _, e := files(container.FilesStat, "/img/none", nil); e != "ENOENT" {
+		t.Errorf("missing file: %q", e)
+	}
+	// All of them are there in a new process.
+	s.Leave()
+	if s, err = Launch(store.Root, strings.Repeat("a", 64), true, Label{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"created", "running", "stopped"} {
+		want("/img/" + f)
+	}
+}
+
+// TestSpans sends traces from a container to the default addresses of
+// OpenTelemetry.
+func TestSpans(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "otlp")
+	t.Setenv(roleEnv, "real")
+	run := func(receive bool, argv ...string) (string, []otlp.Span) {
+		s, err := Launch(store.Root, strings.Repeat("c1", 32), false, Label{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		got := make(chan otlp.Batch, 10)
+		if receive {
+			s.OnSpans(func(b otlp.Batch) { got <- b })
+		}
+		var out bytes.Buffer
+		p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/otlp"}, argv...), RAM: 256 << 20, Stdout: &out, Stderr: &out}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-p.Done()
+		var spans []otlp.Span
+		for {
+			select {
+			case b := <-got:
+				spans = append(spans, b.Spans...)
+				continue
+			case <-time.After(300 * time.Millisecond):
+			}
+			return out.String(), spans
+		}
+	}
+
+	out, spans := run(true)
+	if want := "http localhost 200 \"\"\nhttp 127.0.0.1 200 \"\"\nhttp [::1] 200 \"\"\ngrpc <nil>\n"; out != want {
+		t.Errorf("output %q, want %q", out, want)
+	}
+	if len(spans) != 4 {
+		t.Errorf("%d spans: %+v", len(spans), spans)
+	}
+	for _, s := range spans {
+		// 300 µs of work could not be measured with a coarse clock.
+		if d := time.Duration(s.End - s.Start); d < 300*time.Microsecond || d > 50*time.Millisecond || d%time.Millisecond == 0 {
+			t.Errorf("span of %v", d)
+		}
+		if off := time.Since(time.Unix(0, s.End)); off < -20*time.Millisecond || off > time.Minute {
+			t.Errorf("span ended %v ago", off)
+		}
+	}
+	// A program of the container comes first.
+	out, spans = run(true, "listen")
+	if !strings.HasPrefix(out, "http localhost 200 \"own\"\nhttp 127.0.0.1 200 \"own\"\n") || len(spans) == 0 || spans[len(spans)-1].Name != "grpc-req" {
+		t.Errorf("with its own listener: %q, %+v", out, spans)
+	}
+	if out, _ := run(false); strings.Count(out, "connection refused") != 4 {
+		t.Errorf("without a receiver: %q", out)
+	}
+}
+
+// TestCollector passes a span on from a container that listens on the ports of
+// the receiver, and looks for requests with a trace.
+func TestCollector(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "otlp")
+	t.Setenv(roleEnv, "real")
+	s, err := Launch(store.Root, strings.Repeat("c2", 32), false, Label{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, seen := make(chan otlp.Batch, 10), make(chan []kernel.Sighting, 10)
+	s.OnSpans(func(b otlp.Batch) { got <- b })
+	s.OnSightings(func(l []kernel.Sighting) { seen <- l })
+	out := &readyWriter{ready: make(chan struct{})}
+	p, err := s.Start(container.Spec{
+		Image: im, Cmd: []string{"/otlp", "collect"}, RAM: 256 << 20, Stdout: out, Stderr: out, Publish: map[uint16]string{80: "127.0.0.1:0"},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the collector", out.ready)
+	select {
+	case b := <-got:
+		if !b.Relayed || len(b.Spans) != 1 || b.Spans[0].Name != "passedon" || b.Spans[0].From == nil || b.Spans[0].From.Host != "elsewhere" {
+			t.Errorf("%+v", b)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the span did not arrive")
+	}
+
+	ports, err := s.Ports()
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(n int) {
+		q, _ := http.NewRequest("GET", "http://"+ports[80]+"/", nil)
+		q.Header.Set("traceparent", fmt.Sprintf("00-%032x-%016x-01", n, n))
+		res, err := http.DefaultClient.Do(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(b) != "own" {
+			t.Errorf("answer %q", b)
+		}
+	}
+	get(1) // nobody looks yet
+	s.Watch()
+	// The answer to another request shows that the container is watched.
+	if _, err := s.Stats(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	start := time.Now()
+	get(2) // on the same connection
+	select {
+	case l := <-seen:
+		x := l[0]
+		if len(l) != 1 || x.Trace != fmt.Sprintf("%032x", 2) || x.Parent != fmt.Sprintf("%016x", 2) || x.From != kernel.NewNetConfig().Gateway {
+			t.Errorf("%+v", l)
+		}
+		if d := time.Unix(0, x.At).Sub(start); d < -time.Millisecond || d > time.Second {
+			t.Errorf("seen after %v", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the request was not seen")
+	}
+	time.Sleep(50 * time.Millisecond)
+	end := time.Now()
+	used, err := s.UsedIn([][2]int64{{start.UnixNano(), end.UnixNano()}, {start.Add(-time.Hour).UnixNano(), end.UnixNano()}})
+	if err != nil || used[0] == nil || used[0].CPU <= 0 || used[0].CPU > int64(end.Sub(start))*int64(runtime.NumCPU()) || used[1] != nil {
+		t.Errorf("used %+v, %v", used, err)
+	}
+	s.Kill()
+	<-p.Done()
 }

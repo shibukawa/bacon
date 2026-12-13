@@ -3,6 +3,7 @@ package mm_test
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vm"
@@ -329,7 +330,12 @@ func TestUsage(t *testing.T) {
 func TestReadHook(t *testing.T) {
 	_, as := newAS(t)
 	read := 0
-	as.SetReadHook(func(n int) { read += n })
+	as.SetReadHook(func(n int, d time.Duration) {
+		read += n
+		if d < 0 || d > time.Minute {
+			t.Error("took", d)
+		}
+	})
 	file := &memFile{b: make([]byte, 4*4096)}
 	addr, err := as.Mmap(0, 4*4096, mm.PROT_READ, mm.MAP_PRIVATE, file, 0, nil, "")
 	if err != nil {

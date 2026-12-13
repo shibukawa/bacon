@@ -4,33 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"syscall"
 	"unsafe"
 
 	"github.com/shibukawa/tct/internal/arm64"
 	"github.com/shibukawa/tct/internal/pcache"
 )
 
-var (
-	kernel32         = syscall.NewLazyDLL("kernel32.dll")
-	procVirtualAlloc = kernel32.NewProc("VirtualAlloc")
-	procVirtualFree  = kernel32.NewProc("VirtualFree")
-)
-
-const (
-	memCommit     = 0x1000
-	memReserve    = 0x2000
-	memRelease    = 0x8000
-	pageReadWrite = 0x04
-)
-
 var ErrNoMem = errors.New("vm: out of guest memory")
-
-// commitChunk is the granularity at which reserved guest RAM is backed by
-// real memory. The whole region is reserved up front (cheap address space),
-// but committed 2 MiB at a time as the high-water mark grows, so an idle
-// container charges only the memory it has actually touched.
-const commitChunk = 2 << 20
 
 // PhysMem is guest RAM: one host allocation mapped at guest PA Base.
 // Pages are handed out individually and reference counted so that
@@ -40,73 +20,56 @@ type PhysMem struct {
 	Size uint64
 	host unsafe.Pointer
 
-	mu        sync.Mutex
-	free      []uint32 // free page frame numbers (relative)
-	next      uint32   // first never-used frame
-	ref       []uint32
-	committed uint64 // bytes of the region committed so far (chunk-aligned)
+	mu     sync.Mutex
+	ref    []uint32   // by page frame number (relative)
+	chunks chunkTable // which pages are free; see chunks.go
 
 	imgMu    sync.Mutex            // taken before mu
 	imgCache map[uint64]*imageFile // file id -> shared read-only pages
 	imgPages int                   // pages in imgCache
 	imgHits  uint64                // reuses of a cached page (pages saved)
 
-	// onCommit maps a freshly committed [off, off+size) host range into the
-	// partition's guest physical address space. Guest RAM must be mapped
-	// chunk by chunk because WHvMapGpaRange locks the host pages.
-	onCommit func(off, size uint64) error
+	mapFn, unmapFn func(off, size uint64) error // see setRAMHooks
 
 	// Windows expose host memory that is not guest RAM; see window.go.
 	windows winTable
 	shared  *sharedPages // pages of the cross-container cache; see shared.go
+
+	// kernelEntry is the top-level page table entry that every address
+	// space shares, for a ring-0 stub (amd64.KernelHalf); 0 if none.
+	kernelEntry uint64
 }
+
+// KernelEntry implements amd64.KernelHalf.
+func (m *PhysMem) KernelEntry() uint64 { return m.kernelEntry }
 
 func NewPhysMem(base, size uint64) (*PhysMem, error) {
-	// Reserve the whole region; commit lazily in AllocPage.
-	h, _, err := procVirtualAlloc.Call(0, uintptr(size), memReserve, pageReadWrite)
-	if h == 0 {
-		return nil, fmt.Errorf("VirtualAlloc(reserve %d): %w", size, err)
+	// Reserve the whole region; AllocPage commits what is needed.
+	h, err := hostReserve(size)
+	if err != nil {
+		return nil, err
 	}
-	return &PhysMem{
-		Base: base, Size: size, host: *(*unsafe.Pointer)(unsafe.Pointer(&h)),
+	m := &PhysMem{
+		Base: base, Size: size, host: h,
 		ref: make([]uint32, size/arm64.PageSize), imgCache: map[uint64]*imageFile{},
-	}, nil
+	}
+	m.initChunks()
+	return m, nil
 }
 
-// ensureCommitted makes sure the chunk holding relative offset off is backed.
-// Called with m.mu held.
-func (m *PhysMem) ensureCommitted(off uint64) error {
-	if off < m.committed {
-		return nil
-	}
-	end := (off/commitChunk + 1) * commitChunk
-	if end > m.Size {
-		end = m.Size
-	}
-	addr := unsafe.Add(m.host, m.committed)
-	r, _, err := procVirtualAlloc.Call(uintptr(addr), uintptr(end-m.committed), memCommit, pageReadWrite)
-	if r == 0 {
-		return fmt.Errorf("VirtualAlloc(commit %d): %w", end-m.committed, err)
-	}
-	start := m.committed
-	m.committed = end
-	if m.onCommit != nil {
-		if err := m.onCommit(start, end-start); err != nil {
-			return err
-		}
-	}
-	return nil
+// setRAMHooks installs the functions that put [off, off+size) of guest RAM into
+// the partition's guest physical address space and take it out. Must be called
+// before the first AllocPage.
+func (m *PhysMem) setRAMHooks(mapFn, unmapFn func(off, size uint64) error) {
+	m.mapFn, m.unmapFn = mapFn, unmapFn
 }
-
-// SetCommitHook installs the GPA-mapping callback. Must be set before the
-// first AllocPage.
-func (m *PhysMem) SetCommitHook(fn func(off, size uint64) error) { m.onCommit = fn }
 
 func (m *PhysMem) HostAddr() uintptr { return uintptr(m.host) }
 
 func (m *PhysMem) Close() {
+	m.StopRelease()
 	if m.host != nil {
-		procVirtualFree.Call(uintptr(m.host), 0, memRelease)
+		hostRelease(m.host, m.Size)
 		m.host = nil
 	}
 }
@@ -134,30 +97,25 @@ func (m *PhysMem) Page(pa uint64) []byte {
 // AllocPage returns a zeroed page with one reference. When memory runs out it
 // takes pages back from the file page cache.
 func (m *PhysMem) AllocPage() (uint64, error) {
+	return m.alloc(func() *pageOwner { return m.chunks.anon })
+}
+
+// alloc calls owner with m.mu held.
+func (m *PhysMem) alloc(owner func() *pageOwner) (uint64, error) {
 	for {
-		pa, err := m.allocPage()
+		pa, err := m.allocPage(owner)
 		if err == nil || !m.reclaim() {
 			return pa, err
 		}
 	}
 }
 
-func (m *PhysMem) allocPage() (uint64, error) {
+func (m *PhysMem) allocPage(owner func() *pageOwner) (uint64, error) {
 	m.mu.Lock()
-	var pfn uint32
-	if n := len(m.free); n > 0 {
-		pfn = m.free[n-1]
-		m.free = m.free[:n-1]
-	} else if uint64(m.next) < m.Size/arm64.PageSize {
-		pfn = m.next
-		if err := m.ensureCommitted(uint64(pfn) << arm64.PageShift); err != nil {
-			m.mu.Unlock()
-			return 0, err
-		}
-		m.next++
-	} else {
+	pfn, err := m.takePage(owner())
+	if err != nil {
 		m.mu.Unlock()
-		return 0, ErrNoMem
+		return 0, err
 	}
 	m.ref[pfn] = 1
 	m.mu.Unlock()
@@ -212,7 +170,7 @@ func (m *PhysMem) FreePage(pa uint64) {
 	}
 	m.ref[pfn]--
 	if m.ref[pfn] == 0 {
-		m.free = append(m.free, pfn)
+		m.putPage(pfn)
 	}
 	m.mu.Unlock()
 }
@@ -221,7 +179,7 @@ func (m *PhysMem) FreePage(pa uint64) {
 func (m *PhysMem) Used() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return int(m.next) - len(m.free)
+	return m.chunks.used
 }
 
 // imageFile holds the cached pages of one file.
@@ -256,7 +214,7 @@ func (m *PhysMem) ImageGet(id, off uint64, load func([]byte)) (uint64, error) {
 	gen := f.gen
 	m.imgMu.Unlock()
 
-	pa, err := m.AllocPage() // ref = 1: the caller's mapping
+	pa, err := m.alloc(func() *pageOwner { return m.chunks.file }) // ref = 1: the caller's mapping
 	for err == nil {
 		load(m.Page(pa))
 		m.imgMu.Lock()
@@ -366,7 +324,7 @@ func (m *PhysMem) reclaim() bool {
 				continue
 			}
 			m.ref[pfn] = 0
-			m.free = append(m.free, pfn)
+			m.putPage(pfn)
 			delete(f.pages, o)
 			m.imgPages--
 			if freed++; freed == reclaimBatch {

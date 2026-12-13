@@ -1,5 +1,3 @@
-//go:build windows
-
 package shim
 
 import (
@@ -11,13 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 
-	"golang.org/x/sys/windows"
+	"github.com/shibukawa/tct/internal/hostos"
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 	"github.com/shibukawa/tct/internal/procname"
 )
 
@@ -46,6 +44,42 @@ type Shim struct {
 	calls  map[uint64]chan message
 	procs  map[uint64]*Process
 	err    error // why no more requests are possible
+	spans  func(otlp.Batch)
+
+	sightings func([]kernel.Sighting)
+	forwardTo string
+}
+
+// OnSpans makes the container receive traces from its programs, from the next
+// Start on, and passes them to f. f must not block.
+func (s *Shim) OnSpans(f func(otlp.Batch)) {
+	s.mu.Lock()
+	s.spans = f
+	s.mu.Unlock()
+}
+
+// ForwardTo makes the process of the container also send the traces to url (see
+// otlp.ForwardURL), from the next Start on.
+func (s *Shim) ForwardTo(url string) {
+	s.mu.Lock()
+	s.forwardTo = url
+	s.mu.Unlock()
+}
+
+// UsedIn returns what the container used in some times, as starts and ends in
+// Unix ns. Those that are not known are nil.
+func (s *Shim) UsedIn(times [][2]int64) ([]*otlp.Used, error) {
+	r, err := s.call(message{Op: opUsed, Times: times}, nil)
+	if err == nil && len(r.Used) != len(times) {
+		err = errors.New("the process of the container gave a wrong answer")
+	}
+	return r.Used, err
+}
+
+func (s *Shim) onSpans() func(otlp.Batch) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.spans
 }
 
 // Process is a process in the container that was started from the server.
@@ -84,7 +118,7 @@ func Launch(root, id string, keep bool, l Label) (*Shim, error) {
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	// Ctrl+C in a console must reach only the server.
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
+	hostos.Detach(cmd)
 	s := &Shim{
 		root: root, id: id, keep: keep, cmd: cmd, stderr: &tailWriter{w: os.Stderr}, dead: make(chan struct{}),
 		calls: map[uint64]chan message{}, procs: map[uint64]*Process{},
@@ -154,6 +188,21 @@ func (s *Shim) read(stdout io.Reader) {
 }
 
 func (s *Shim) handle(m message) {
+	if m.Op == opSpans {
+		if f := s.onSpans(); f != nil && m.Spans != nil {
+			f(*m.Spans)
+		}
+		return
+	}
+	if m.Op == opSeen {
+		s.mu.Lock()
+		f := s.sightings
+		s.mu.Unlock()
+		if f != nil {
+			f(m.Seen)
+		}
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m.Op == opReply {
@@ -220,9 +269,21 @@ func (s *Shim) call(m message, p *Process) (message, error) {
 //
 // With restore the container continues from the checkpoint written for it.
 func (s *Shim) Start(spec container.Spec, restore bool) (*Process, error) {
-	return s.start(message{
-		Op: opStart, Start: &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep},
-	}, spec.Stdin, spec.Stdout, spec.Stderr)
+	return s.StartWith(spec, restore, nil)
+}
+
+// StartWith is Start; with restore and ck, the process reads the checkpoint
+// through ck instead of opening it (see container.Checkpoint). The caller
+// still closes ck.
+func (s *Shim) StartWith(spec container.Spec, restore bool, ck *CheckpointFile) (*Process, error) {
+	r := &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep, Spans: s.onSpans() != nil}
+	s.mu.Lock()
+	r.ForwardTo = s.forwardTo
+	s.mu.Unlock()
+	if restore && ck != nil && ck.h != 0 {
+		r.Checkpoint, _ = giveHandle(s.PID(), ck.h) // else it opens the file
+	}
+	return s.start(message{Op: opStart, Start: r}, spec.Stdin, spec.Stdout, spec.Stderr)
 }
 
 // Exec starts an additional process in the running container.
@@ -319,10 +380,30 @@ func (s *Shim) Processes() ([]kernel.ProcInfo, error) {
 }
 
 // Checkpoint writes the state of the running container for a copy, container
-// newID. The container pauses meanwhile.
-func (s *Shim) Checkpoint(newID string) error {
-	_, err := s.call(message{Op: opCheckpoint, NewID: newID}, nil)
-	return err
+// newID. The container pauses meanwhile. The result, which may be nil, goes
+// to StartWith of the copy's Shim; it must be closed.
+func (s *Shim) Checkpoint(newID string) (*CheckpointFile, error) {
+	r, err := s.call(message{Op: opCheckpoint, NewID: newID}, nil)
+	if err != nil || r.Handle == 0 {
+		return nil, err
+	}
+	h, err := takeHandle(s.PID(), r.Handle)
+	if err != nil {
+		return nil, nil // the copy opens the file; the child's handle leaks
+	}
+	return &CheckpointFile{h}, nil
+}
+
+// CheckpointFile is the open file of a checkpoint, which the copy reads
+// rather than opening it again (Windows; see container.Checkpoint).
+type CheckpointFile struct{ h uintptr }
+
+// Close may be called on nil.
+func (f *CheckpointFile) Close() {
+	if f != nil && f.h != 0 {
+		closeHandle(f.h)
+		f.h = 0
+	}
 }
 
 // Ports returns the host addresses that the container listens on for its

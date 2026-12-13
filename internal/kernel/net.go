@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 import (
@@ -269,6 +267,8 @@ type socket struct {
 	backlog   []*socket
 	hostLn    net.Listener
 	hostServe func(net.Conn) // answered by the host (ServeUnix)
+	hostPeer  bool           // connected to host code by connectHostTCP: no network traffic
+	incoming  bool           // accepted from outside of the container
 	bound     *vfs.Inode
 
 	// datagram
@@ -380,7 +380,7 @@ func (s *socket) Release() {
 	udp := s.udp
 	backlog := s.backlog
 	s.backlog = nil
-	tx := s.tx
+	tx, sending := s.tx, s.shutWr
 	s.tx = nil
 	s.mu.Unlock()
 	n := s.k.net()
@@ -413,8 +413,8 @@ func (s *socket) Release() {
 	}
 	if tx != nil {
 		close(tx)
-	} else if conn != nil {
-		conn.Close()
+	} else if conn != nil && !sending {
+		conn.Close() // else writeLoop does it, after the rest of the data
 	}
 	if ln != nil {
 		ln.Close()
@@ -440,6 +440,8 @@ func (s *socket) attachConn(c net.Conn) {
 
 func (s *socket) readLoop(c net.Conn) {
 	buf := make([]byte, 64<<10)
+	watch := s.incoming && s.k.OnSighting != nil
+	var sn sniffer
 	for {
 		// Back-pressure.
 		for s.rx.space() <= 0 {
@@ -459,8 +461,17 @@ func (s *socket) readLoop(c net.Conn) {
 		}
 		n, err := c.Read(buf)
 		if n > 0 {
-			if s.family != AF_UNIX {
+			if s.family != AF_UNIX && !s.hostPeer {
 				s.k.traffic.rx(n)
+			}
+			if watch {
+				if s.k.watched() {
+					sn.feed(buf[:n], func(trace, parent string) {
+						s.k.OnSighting(Sighting{trace, parent, preciseNow(), s.remote.ap.Addr().Unmap()})
+					})
+				} else if sn.state != snLost {
+					sn.lose()
+				}
 			}
 			s.rx.mu.Lock()
 			s.rx.data = append(s.rx.data, buf[:n]...)
@@ -485,7 +496,7 @@ func (s *socket) readLoop(c net.Conn) {
 func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
 	for b := range tx {
 		n, err := c.Write(b)
-		if s.family != AF_UNIX {
+		if s.family != AF_UNIX && !s.hostPeer {
 			s.k.traffic.tx(n)
 		}
 		s.mu.Lock()
@@ -857,6 +868,7 @@ func (s *socket) accepted(c net.Conn, remote netip.AddrPort) bool {
 		ns.local.ap = netip.AddrPortFrom(s.k.net().sourceFor(remote.Addr()), s.local.ap.Port())
 	}
 	ns.remote = sockAddr{family: s.family, ap: remote}
+	ns.incoming = s.family != AF_UNIX
 	ns.attachConn(c)
 	s.mu.Lock()
 	if s.state != ssListening {
@@ -1049,6 +1061,11 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	dns := n.isDNS(dst)
 	if n.isLocal(dst.Addr()) && !dns {
 		l := n.findListener(dst)
+		if l == nil || dst.Addr().Unmap() == RelayAddr {
+			if serve := t.P.k.hostPort(dst); serve != nil {
+				return t.connectHostTCP(s, serve, sa)
+			}
+		}
 		if l == nil {
 			return errno(ECONNREFUSED)
 		}

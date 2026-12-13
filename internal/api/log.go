@@ -1,5 +1,3 @@
-//go:build windows
-
 package api
 
 import (
@@ -62,6 +60,9 @@ type follower struct {
 	l        *logBuffer
 	attached bool
 	watching bool          // see watch
+	stamps   bool          // start each line with its time
+	since    time.Time     // skip what is older, unless zero
+	until    time.Time     // skip what is newer, unless zero
 	wake     chan struct{} // there may be more to read
 
 	// Protected by l.mu.
@@ -192,6 +193,33 @@ func (l *logBuffer) follow(tail int, attached bool) *follower {
 	return l.followLocked(tail, attached)
 }
 
+// logs returns a follower for docker logs. The last lines are counted among
+// those of the wanted time. Output belongs to the time when it was written,
+// also if it does not start at the beginning of a line.
+func (l *logBuffer) logs(tail int, since, until time.Time, stamps bool) *follower {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := l.followLocked(min(tail, 0), false)
+	f.since, f.until, f.stamps = since, until, stamps
+	if tail > 0 {
+		es := l.entries
+		if !since.IsZero() || !until.IsZero() {
+			es = nil
+			for _, e := range l.entries {
+				if f.wants(e.at) {
+					es = append(es, e)
+				}
+			}
+		}
+		f.past = tailLines(es, tail)
+	}
+	return f
+}
+
+func (f *follower) wants(at time.Time) bool {
+	return (f.since.IsZero() || !at.Before(f.since)) && (f.until.IsZero() || !at.After(f.until))
+}
+
 func (l *logBuffer) followLocked(tail int, attached bool) *follower {
 	f := &follower{
 		l: l, attached: attached, wake: make(chan struct{}, 1), last: -1,
@@ -274,6 +302,7 @@ func (f *follower) read() (e logEntry, ok, skipped, ended bool) {
 // copy writes the output until the follower ends, a write fails or ctx is
 // done. A nil writer discards its stream.
 func (f *follower) copy(ctx context.Context, stdout, stderr io.Writer) error {
+	var midLine [3]bool // by stream
 	for {
 		e, ok, skipped, ended := f.read()
 		if skipped {
@@ -281,6 +310,7 @@ func (f *follower) copy(ctx context.Context, stdout, stderr io.Writer) error {
 			if w == nil {
 				w = stdout
 			}
+			midLine = [3]bool{}
 			if w != nil {
 				if _, err := io.WriteString(w, skipNotice); err != nil {
 					return err
@@ -293,8 +323,13 @@ func (f *follower) copy(ctx context.Context, stdout, stderr io.Writer) error {
 			if e.stream == 2 {
 				w = stderr
 			}
-			if w != nil {
-				if _, err := w.Write(e.data); err != nil {
+			if w != nil && len(e.data) > 0 && f.wants(e.at) {
+				data := e.data
+				if f.stamps {
+					data = stamp(data, e.at, midLine[e.stream])
+					midLine[e.stream] = data[len(data)-1] != '\n'
+				}
+				if _, err := w.Write(data); err != nil {
 					return err
 				}
 			}
@@ -308,6 +343,20 @@ func (f *follower) copy(ctx context.Context, stdout, stderr io.Writer) error {
 			}
 		}
 	}
+}
+
+// stamp puts the time before each line that starts in p, in Docker's format.
+func stamp(p []byte, at time.Time, midLine bool) []byte {
+	prefix := at.UTC().Format("2006-01-02T15:04:05.000000000Z07:00 ")
+	var out []byte
+	for line := range bytes.Lines(p) {
+		if !midLine {
+			out = append(out, prefix...)
+		}
+		out = append(out, line...)
+		midLine = false
+	}
+	return out
 }
 
 // tailLines returns a copy of the last n lines. An entry can hold many lines

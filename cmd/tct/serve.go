@@ -1,18 +1,19 @@
-//go:build windows
-
 package main
 
 import (
 	"flag"
 	"fmt"
-	"github.com/shibukawa/tct/internal/pcache"
 	"net"
 	"net/http"
 	"os"
 	"strings"
 
+	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/tct/internal/pcache"
+
 	"github.com/shibukawa/tct/internal/api"
 	"github.com/shibukawa/tct/internal/guestguard"
+	"github.com/shibukawa/tct/internal/otlp"
 )
 
 func cmdServe(args []string) int {
@@ -20,7 +21,16 @@ func cmdServe(args []string) int {
 	host := fs.String("H", "tcp://127.0.0.1:2375", "listen address (tcp://HOST:PORT)")
 	trace := fs.Bool("trace", false, "log API requests")
 	ui := fs.String("ui", defaultUI, "listen address of the monitor (HOST:PORT, only on this machine), or off")
+	forward := fs.String("otlp", "", "also send the traces of containers to this address, like http://127.0.0.1:4318")
 	fs.Parse(args)
+	if *forward != "" {
+		url, err := otlp.ForwardURL(*forward)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tct: -otlp:", err)
+			return 2
+		}
+		*forward = url
+	}
 	d, err := api.NewDaemon(openStore())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tct:", err)
@@ -29,6 +39,7 @@ func cmdServe(args []string) int {
 	// Keep the shared page cache alive between container runs: its section
 	// lasts while some process has it open.
 	pcache.Default(d.Store.Root)
+	d.ForwardTo = *forward
 	if *trace {
 		d.Trace = os.Stderr
 	}
@@ -39,7 +50,7 @@ func cmdServe(args []string) int {
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "tct: Docker Engine API listening on tcp://%s\n", ln.Addr())
-	fmt.Fprintf(os.Stderr, "tct: use it with: set DOCKER_HOST=tcp://%s\n", ln.Addr())
+	fmt.Fprintf(os.Stderr, "tct: use it with: %s DOCKER_HOST=tcp://%s\n", hostos.SetEnvCommand, ln.Addr())
 	if *ui != "off" {
 		if err := serveUI(d, *ui); err != nil { // not needed to run containers
 			fmt.Fprintln(os.Stderr, "tct: the monitor is not available:", err)

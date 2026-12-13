@@ -1,5 +1,3 @@
-//go:build windows
-
 package api
 
 import (
@@ -19,6 +17,10 @@ var (
 )
 
 const gatewayIP = "10.89.255.254" // host.docker.internal
+
+// GatewayIP is the address of the host in containers. Networks with a subnet
+// have another one too, see Presence.
+const GatewayIP = gatewayIP
 
 // ipamPool returns the IPv4 entry of the IPAM configuration, if any, and its
 // masked subnet.

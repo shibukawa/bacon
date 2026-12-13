@@ -1,5 +1,3 @@
-//go:build windows && arm64
-
 package vm
 
 import (
@@ -7,13 +5,31 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync/atomic"
-	"syscall"
-	"unsafe"
 
 	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/whp"
 )
+
+// This file is the hypervisor-independent part of an arm64 machine. Each
+// hypervisor provides the rest in hv_<GOOS>_arm64.go (WHP: windows,
+// Hypervisor.framework: darwin):
+//
+//	type machState struct   // embedded in Machine
+//	type vpState struct     // embedded in VCPU
+//	func NewMachine(Config) (*Machine, error)
+//	func (*Machine) Close()
+//	func (*Machine) bindVP(v *VCPU, idx uint32) error // v's thread takes VP idx (pool)
+//	func (*Machine) unbindVP(v *VCPU)                 // before the VP goes back to the pool
+//	func (*Machine) cancelVP(idx uint32) error        // from any thread
+//	func (*VCPU) hvInit() error                       // before initMode loads the EL1 registers
+//	func (*VCPU) getRegs(names []reg, vals []uint64) error
+//	func (*VCPU) setRegs(names []reg, vals []uint64) error
+//	func (*VCPU) getQ(*[32][2]uint64) error
+//	func (*VCPU) setQ(*[32][2]uint64) error
+//	func (*VCPU) GuestCounter() (uint64, error)
+//	func (*VCPU) hvPastHvc()                          // resume after the stub's hvc (resumeStub)
+//	func (*VCPU) hvRun(*vpExit) error
+//
+// The guest physical memory of PhysMem is the host memory of hostmem_*.go.
 
 const (
 	// Kernel stub, mapped through TTBR1 (EL1 only).
@@ -32,9 +48,39 @@ const (
 
 func perVCPUVA(i uint32) uint64 { return perVCPUBase + uint64(i)*perVCPUSize }
 
-// Machine is one partition: RAM, kernel stub, and a pool of vCPUs.
+// reg names a vCPU register independently of the hypervisor.
+type reg uint8
+
+const (
+	rX0  reg = iota // rX0+n is Xn, n < 31
+	rSP0 reg = iota + 30
+	rSP1
+	rPC
+	rPSTATE
+	rELR1
+	rSPSR1
+	rESR1
+	rFAR1
+	rTPIDR0
+	rTPIDR1
+	rFPCR
+	rFPSR
+	rSCTLR1
+	rTCR1
+	rMAIR1
+	rCPACR1
+	rTTBR0
+	rTTBR1
+	rVBAR1
+	rCNTKCTL1
+	numRegs
+)
+
+func rX(n int) reg { return rX0 + reg(n) }
+
+// Machine is one VM: RAM, kernel stub, and a pool of vCPUs.
 type Machine struct {
-	Part  *whp.Partition
+	machState
 	Mem   *PhysMem
 	ktabs *arm64.Tables
 	tcr   uint64
@@ -42,52 +88,6 @@ type Machine struct {
 	vpPool
 	scratchPA []uint64 // per-vCPU scratch page physical address
 	vecPA     []uint64 // per-vCPU vector page physical address
-}
-
-func NewMachine(cfg Config) (*Machine, error) {
-	if !whp.Present() {
-		return nil, errors.New("Windows Hypervisor Platform is not available (enable the \"Windows Hypervisor Platform\" optional feature)")
-	}
-	if cfg.RAM == 0 {
-		cfg.RAM = 1 << 30
-	}
-	if cfg.VCPU == 0 {
-		cfg.VCPU = 32
-	}
-	ipa := whp.IPABits()
-	if RAMBase+cfg.RAM > 1<<uint(ipa) {
-		return nil, fmt.Errorf("RAM %d exceeds %d-bit IPA", cfg.RAM, ipa)
-	}
-	part, err := whp.NewPartition(cfg.VCPU)
-	if err != nil {
-		return nil, err
-	}
-	mem, err := NewPhysMem(RAMBase, cfg.RAM)
-	if err != nil {
-		part.Close()
-		return nil, err
-	}
-	host := mem.HostAddr()
-	mem.SetCommitHook(func(off, size uint64) error {
-		return part.MapGpa(host+uintptr(off), RAMBase+off, size, whp.MapRead|whp.MapWrite|whp.MapExecute)
-	})
-	top := uint64(1) << uint(whp.IPABits())
-	if cfg.Shared != nil {
-		top = mem.attachShared(cfg.Shared, top, part.MapGpa)
-	}
-	mem.setWindowHooks(part.MapGpa, part.UnmapGpa, top)
-	m := &Machine{Part: part, Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(ipa))}
-	m.vpPool.init(cfg.VCPU)
-	if err := m.buildKernel(cfg.VCPU); err != nil {
-		m.Close()
-		return nil, err
-	}
-	return m, nil
-}
-
-func (m *Machine) Close() {
-	m.Part.Close()
-	m.Mem.Close()
 }
 
 // buildKernel creates the TTBR1 tables with the vector/flush page and an
@@ -156,10 +156,10 @@ func (m *Machine) buildKernel(nvp uint32) error {
 
 // VCPU is one virtual processor bound to a guest thread.
 type VCPU struct {
+	vpState
 	m       *Machine
 	Index   uint32
 	root    uint64
-	ctx     whp.ExitContext
 	scratch []byte // host view of this vCPU's scratch page
 	vec     []byte // host view of this vCPU's vector page
 
@@ -177,6 +177,8 @@ type VCPU struct {
 	saved    Regs
 }
 
+var modeNames = []reg{rSCTLR1, rTCR1, rMAIR1, rCPACR1, rTTBR1, rVBAR1, rSP1, rTPIDR1, rCNTKCTL1}
+
 // initMode loads the system registers for EL0 execution. It also (re)binds
 // the per-vCPU scratch page, because Unpark may move the vCPU to a new VP
 // index with its own scratch page.
@@ -185,24 +187,11 @@ func (v *VCPU) initMode() error {
 	v.scratch = m.Mem.Page(m.scratchPA[v.Index])
 	v.vec = m.Mem.Page(m.vecPA[v.Index])
 	v.leaveStub()
-	// Secondary VPs start parked (waiting for PSCI CPU_ON); wake it.
-	var act [1]uint64
-	if err := m.Part.GetRegs(v.Index, []whp.Reg{whp.InternalActivityState}, act[:]); err == nil && act[0] != 0 {
-		if err := m.Part.SetRegs(v.Index, []whp.Reg{whp.InternalActivityState}, []uint64{0}); err != nil {
-			return err
-		}
+	if err := v.hvInit(); err != nil {
+		return err
 	}
-	return m.Part.SetRegs(v.Index,
-		[]whp.Reg{whp.SctlrEl1, whp.TcrEl1, whp.MairEl1, whp.CpacrEl1, whp.Ttbr1El1, whp.VbarEl1, whp.SpEl1, whp.TpidrEl1, whp.CntkctlEl1},
+	return v.setRegs(modeNames,
 		[]uint64{arm64.SCTLR, m.tcr, arm64.MAIR, arm64.CPACR, m.ktabs.Root, perVCPUVA(v.Index), perVCPUVA(v.Index) + perVCPUSize, perVCPUVA(v.Index) + scratchOff, 0x3})
-}
-
-// GuestCounter returns the partition's virtual counter (CNTVCT_EL0) as of
-// the vCPU's last exit. The vCPU must be stopped.
-func (v *VCPU) GuestCounter() (uint64, error) {
-	var c [1]uint64
-	err := v.m.Part.GetRegs(v.Index, []whp.Reg{whp.CntvctEl0}, c[:])
-	return c[0], err
 }
 
 // SetRoot switches the address space (TTBR0_EL1 value from mm).
@@ -218,11 +207,9 @@ func (v *VCPU) leaveStub() {
 	v.stubbed, v.hasRet = false, false
 }
 
-var procFlushInstructionCache = syscall.NewLazyDLL("kernel32.dll").NewProc("FlushInstructionCache")
-
 // resumeStub lets a stubbed vCPU continue after its hvc without writing
-// registers: the requests go to the scratch page and the hvc is replaced
-// by a branch to the stub's post-hvc path, which restores it.
+// registers: the requests go to the scratch page and the stub's post-hvc
+// path, where the vCPU continues, applies them.
 func (v *VCPU) resumeStub(flush bool) {
 	le := binary.LittleEndian
 	var flags uint64
@@ -239,11 +226,7 @@ func (v *VCPU) resumeStub(flush bool) {
 		v.root = v.wantRoot
 	}
 	le.PutUint64(v.scratch[arm64.ScratchFlags:], flags)
-	site := unsafe.Pointer(&v.vec[arm64.VCPUSiteOff])
-	atomic.StoreUint32((*uint32)(site), arm64.VCPUSiteJmp)
-	// Clean and invalidate to the point of unification for all cores (the
-	// VP may run anywhere); entering the guest synchronizes the context.
-	procFlushInstructionCache.Call(^uintptr(0), uintptr(site), 4)
+	v.hvPastHvc()
 	v.leaveStub()
 }
 
@@ -270,29 +253,21 @@ func (r *Regs) SetRet(v uint64) { r.X[0] = v }
 func (r *Regs) SetTLS(v uint64) { r.TPIDR = v }
 func (r *Regs) TLS() uint64     { return r.TPIDR }
 
-var gpNames = func() []whp.Reg {
-	n := make([]whp.Reg, 0, 36)
+var gpNames = func() []reg {
+	n := make([]reg, 0, 36)
 	for i := 0; i < 31; i++ {
-		n = append(n, whp.Xn(i))
+		n = append(n, rX(i))
 	}
-	return append(n, whp.SpEl0, whp.ElrEl1, whp.SpsrEl1, whp.TpidrEl0, whp.Fpcr, whp.Fpsr)
+	return append(n, rSP0, rELR1, rSPSR1, rTPIDR0, rFPCR, rFPSR)
 }()
 
-var setNames = append(append([]whp.Reg{}, gpNames...), whp.Pc, whp.Pstate)
-
-var fpNames = func() []whp.Reg {
-	n := make([]whp.Reg, 32)
-	for i := range n {
-		n[i] = whp.Qn(i)
-	}
-	return n
-}()
+var setNames = append(append([]reg{}, gpNames...), rPC, rPSTATE)
 
 // GetRegs reads the full EL0 context. Valid while stopped in an exception
 // taken from EL0 (PC/PSTATE come from ELR/SPSR).
 func (v *VCPU) GetRegs(r *Regs) error {
 	vals := make([]uint64, len(gpNames))
-	if err := v.m.Part.GetRegs(v.Index, gpNames, vals); err != nil {
+	if err := v.getRegs(gpNames, vals); err != nil {
 		return err
 	}
 	copy(r.X[:], vals[:31])
@@ -300,7 +275,7 @@ func (v *VCPU) GetRegs(r *Regs) error {
 	if v.hasRet {
 		r.X[0] = v.ret // returned, but the stub has not loaded it yet
 	}
-	return v.m.Part.GetRegs128(v.Index, fpNames, r.V[:])
+	return v.getQ(&r.V)
 }
 
 // SetRegs loads a full EL0 context; the next Run enters EL0 at r.PC.
@@ -312,27 +287,43 @@ func (v *VCPU) SetRegs(r *Regs) error {
 	// re-execute the vector's hvc and report the old exception again.
 	vals = append(vals, r.PC, r.PSTATE)
 	v.leaveStub()
-	if err := v.m.Part.SetRegs(v.Index, setNames, vals); err != nil {
+	if err := v.setRegs(setNames, vals); err != nil {
 		return err
 	}
-	return v.m.Part.SetRegs128(v.Index, fpNames, r.V[:])
+	return v.setQ(&r.V)
 }
 
 // UserSP returns the EL0 stack pointer.
 func (v *VCPU) UserSP() (uint64, error) {
 	var sp [1]uint64
-	err := v.m.Part.GetRegs(v.Index, []whp.Reg{whp.SpEl0}, sp[:])
+	err := v.getRegs([]reg{rSP0}, sp[:])
 	return sp[0], err
 }
 
 // archTrap holds the raw exception state.
 type archTrap struct {
 	esr, far, elr, spsr uint64
-	x0                  uint64
+	x                   [9]uint64 // X0..X8 at the hvc
 	vector              uint16
 }
 
-var excNames = []whp.Reg{whp.EsrEl1, whp.FarEl1, whp.ElrEl1, whp.SpsrEl1}
+var excNames = []reg{rESR1, rFAR1, rELR1, rSPSR1}
+
+// exitKind is what made hvRun return.
+type exitKind int
+
+const (
+	exitHvc      exitKind = iota // an hvc: imm and x are set
+	exitCanceled                 // Cancel, or a spurious stop
+	exitOther                    // unexpected; desc says what
+)
+
+type vpExit struct {
+	kind exitKind
+	imm  uint16
+	x    [9]uint64
+	desc string
+}
 
 // Run enters the guest. flush requests a TLB/I-cache invalidation first.
 // It returns the next trap taken from EL0.
@@ -341,29 +332,29 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 		v.resumeStub(flush)
 		flush = false
 	} else if v.root != v.wantRoot {
-		if err := v.m.Part.SetRegs(v.Index, []whp.Reg{whp.Ttbr0El1}, []uint64{v.wantRoot}); err != nil {
+		if err := v.setRegs([]reg{rTTBR0}, []uint64{v.wantRoot}); err != nil {
 			return err
 		}
 		v.root = v.wantRoot
 	}
 	if flush {
 		// Enter at the EL1 flush routine, which erets to ELR/SPSR.
-		if err := v.m.Part.SetRegs(v.Index, []whp.Reg{whp.Pc, whp.Pstate}, []uint64{FlushVA, 0x3C5}); err != nil {
+		if err := v.setRegs([]reg{rPC, rPSTATE}, []uint64{FlushVA, 0x3C5}); err != nil {
 			return err
 		}
 	}
 	for {
-		if err := v.m.Part.Run(v.Index, &v.ctx); err != nil {
+		var e vpExit
+		if err := v.hvRun(&e); err != nil {
 			return err
 		}
-		switch v.ctx.Reason() {
-		case whp.ExitHypercall:
-			vector := v.ctx.HvcImm()
-			if vector != arm64.VecLowerA64Sync {
+		switch e.kind {
+		case exitHvc:
+			if e.imm != arm64.VecLowerA64Sync {
 				// An exception from inside the EL1 stub itself: unexpected.
 				var vals [4]uint64
-				v.m.Part.GetRegs(v.Index, excNames, vals[:])
-				return fmt.Errorf("vcpu %d: exception in EL1 stub (vector %d, esr=%#x elr=%#x far=%#x)", v.Index, vector, vals[0], vals[2], vals[1])
+				v.getRegs(excNames, vals[:])
+				return fmt.Errorf("vcpu %d: exception in EL1 stub (vector %d, esr=%#x elr=%#x far=%#x)", v.Index, e.imm, vals[0], vals[2], vals[1])
 			}
 			// The fast sync stub wrote the trap cause to the scratch page.
 			le := binary.LittleEndian
@@ -372,8 +363,8 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 				elr:    le.Uint64(v.scratch[arm64.ScratchELR:]),
 				spsr:   le.Uint64(v.scratch[arm64.ScratchSPSR:]),
 				far:    le.Uint64(v.scratch[arm64.ScratchFAR:]),
-				x0:     v.ctx.HvcX(0),
-				vector: vector,
+				x:      e.x,
+				vector: e.imm,
 			}
 			if v.emulate(&a) {
 				// Handled transparently: resume after the instruction.
@@ -386,12 +377,12 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 			v.decode(t)
 			v.stubbed = true
 			return nil
-		case whp.ExitCanceled:
+		case exitCanceled:
 			// Stopped asynchronously. If it was running user code, make
 			// ELR/SPSR describe the interrupted EL0 state so that GetRegs,
 			// signal delivery and the flush routine (which erets) resume there.
 			var st [2]uint64
-			if err := v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Pc, whp.Pstate}, st[:]); err != nil {
+			if err := v.getRegs([]reg{rPC, rPSTATE}, st[:]); err != nil {
 				return err
 			}
 			if st[1]&0xF != 0 {
@@ -400,13 +391,12 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 				// here would lose a pending syscall or a TLB flush.
 				continue
 			}
-			if err := v.m.Part.SetRegs(v.Index, []whp.Reg{whp.ElrEl1, whp.SpsrEl1}, st[:]); err != nil {
+			if err := v.setRegs([]reg{rELR1, rSPSR1}, st[:]); err != nil {
 				return err
 			}
 			return ErrCanceled
 		default:
-			return fmt.Errorf("vcpu %d: unexpected exit %#x at pc=%#x cpsr=%#x (gpa=%#x syndrome=%#x)",
-				v.Index, v.ctx.Reason(), v.ctx.Pc(), v.ctx.Cpsr(), v.ctx.Gpa(), v.ctx.Syndrome())
+			return fmt.Errorf("vcpu %d: %s", v.Index, e.desc)
 		}
 	}
 }
@@ -421,11 +411,8 @@ func (v *VCPU) decode(t *Trap) {
 	case arm64.ECSVC64:
 		t.Kind = TrapSyscall
 		t.PC = a.elr - 4
-		x := v.ctx
-		t.Nr = x.HvcX(8)
-		for i := range t.Args {
-			t.Args[i] = x.HvcX(i)
-		}
+		t.Nr = a.x[8]
+		copy(t.Args[:], a.x[:])
 	case arm64.ECDAbortLower, arm64.ECIAbortLower:
 		fsc := arm64.AbortFSC(a.esr)
 		t.Addr = a.far
@@ -484,7 +471,7 @@ func (v *VCPU) emulate(a *archTrap) bool {
 		val = 0x410FD4F0 // MIDR: generic
 	}
 	if rt != 31 {
-		v.m.Part.SetRegs(v.Index, []whp.Reg{whp.Xn(rt)}, []uint64{val})
+		v.setRegs([]reg{rX(rt)}, []uint64{val})
 	}
 	return true
 }
@@ -492,9 +479,7 @@ func (v *VCPU) emulate(a *archTrap) bool {
 // ResumeAt resumes EL0 at pc with pstate.
 func (v *VCPU) ResumeAt(pc, pstate uint64) error {
 	v.leaveStub()
-	return v.m.Part.SetRegs(v.Index,
-		[]whp.Reg{whp.Pc, whp.Pstate, whp.ElrEl1, whp.SpsrEl1},
-		[]uint64{pc, pstate, pc, pstate})
+	return v.setRegs([]reg{rPC, rPSTATE, rELR1, rSPSR1}, []uint64{pc, pstate, pc, pstate})
 }
 
 // FinishSyscall moves a context read during system call t past the SVC
@@ -508,9 +493,7 @@ func (v *VCPU) ReturnSyscall(t *Trap, ret uint64) error {
 		return nil
 	}
 	a := &t.arch
-	return v.m.Part.SetRegs(v.Index,
-		[]whp.Reg{whp.Pc, whp.Pstate, whp.X0, whp.ElrEl1, whp.SpsrEl1},
-		[]uint64{a.elr, a.spsr, ret, a.elr, a.spsr})
+	return v.setRegs([]reg{rPC, rPSTATE, rX0, rELR1, rSPSR1}, []uint64{a.elr, a.spsr, ret, a.elr, a.spsr})
 }
 
 // Resume re-executes the trapping instruction (after a fixed fault).
@@ -527,8 +510,7 @@ func (v *VCPU) RestartSyscall(t *Trap) error {
 	pc := t.arch.elr - 4
 	// Also PSTATE: after a fast ReturnSyscall the vCPU is still in the stub.
 	v.leaveStub()
-	return v.m.Part.SetRegs(v.Index,
-		[]whp.Reg{whp.X0, whp.Pc, whp.Pstate, whp.ElrEl1, whp.SpsrEl1}, []uint64{t.Args[0], pc, t.arch.spsr, pc, t.arch.spsr})
+	return v.setRegs([]reg{rX0, rPC, rPSTATE, rELR1, rSPSR1}, []uint64{t.Args[0], pc, t.arch.spsr, pc, t.arch.spsr})
 }
 
 // SetSyscallRet overrides the result register.
@@ -537,13 +519,13 @@ func (v *VCPU) SetSyscallRet(ret uint64) error {
 		v.ret, v.hasRet = ret, true
 		return nil
 	}
-	return v.m.Part.SetRegs(v.Index, []whp.Reg{whp.X0}, []uint64{ret})
+	return v.setRegs([]reg{rX0}, []uint64{ret})
 }
 
 // DebugState describes where the vCPU is (for diagnostics).
 func (v *VCPU) DebugState() string {
 	vals := make([]uint64, 5)
-	v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Pc, whp.Pstate, whp.ElrEl1, whp.EsrEl1, whp.SpEl0}, vals)
+	v.getRegs([]reg{rPC, rPSTATE, rELR1, rESR1, rSP0}, vals)
 	return fmt.Sprintf("pc=%#x pstate=%#x elr=%#x esr=%#x sp0=%#x", vals[0], vals[1], vals[2], vals[3], vals[4])
 }
 

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/shibukawa/tct/internal/pcache"
@@ -61,6 +62,30 @@ type Phys interface {
 	// SharedGet returns a read-only page of the cross-container page
 	// cache (false: not available), with a reference for the mapping.
 	SharedGet(k pcache.Key, load func([]byte)) (uint64, bool)
+}
+
+// spacer is implemented by a Phys that keeps the pages of each address space
+// together; see vm.PhysMem.NewSpace.
+type spacer interface {
+	NewSpace() (alloc func() (uint64, error), end func())
+}
+
+// spacePhys allocates pages for one address space.
+type spacePhys struct {
+	Phys
+	alloc func() (uint64, error)
+	end   func()
+}
+
+func (p *spacePhys) AllocPage() (uint64, error) { return p.alloc() }
+
+// KernelEntry passes on the page tables shared by all address spaces, if
+// the memory has them (amd64.KernelHalf).
+func (p *spacePhys) KernelEntry() uint64 {
+	if k, ok := p.Phys.(interface{ KernelEntry() uint64 }); ok {
+		return k.KernelEntry()
+	}
+	return 0
 }
 
 // PageKeyed is implemented by a mapping source whose page at off is
@@ -305,7 +330,7 @@ type AddressSpace struct {
 
 	rss, peakRSS int // present pages, and the most there have been
 
-	onRead func(n int) // see SetReadHook
+	onRead func(n int, d time.Duration) // see SetReadHook
 
 	// TLBGen is bumped whenever a mapping is removed or restricted; vCPUs
 	// running this address space must invalidate their TLB when it changes.
@@ -314,6 +339,13 @@ type AddressSpace struct {
 }
 
 func New(phys Phys, asid uint16) (*AddressSpace, error) {
+	if p, ok := phys.(*spacePhys); ok { // of the parent
+		phys = p.Phys
+	}
+	if s, ok := phys.(spacer); ok {
+		alloc, end := s.NewSpace()
+		phys = &spacePhys{phys, alloc, end}
+	}
 	t, err := pt.New(phys, false)
 	if err != nil {
 		return nil, err
@@ -680,21 +712,23 @@ func (as *AddressSpace) HandleFault(va uint64, write, exec bool) FaultResult {
 }
 
 func (as *AddressSpace) readPage(f Backing, b []byte, off int64) {
+	start := time.Now()
 	f.ReadAt(b, off)
 	if !inMemory(f) {
-		as.fileRead()
+		as.fileRead(start)
 	}
 }
 
-func (as *AddressSpace) fileRead() {
+func (as *AddressSpace) fileRead(start time.Time) {
 	if as.onRead != nil {
-		as.onRead(PageSize)
+		as.onRead(PageSize, time.Since(start))
 	}
 }
 
 // SetReadHook makes the address space report how many bytes it reads from
-// files for page faults. f must not use the address space.
-func (as *AddressSpace) SetReadHook(f func(n int)) {
+// files for page faults, and how long that takes. f must not use the address
+// space.
+func (as *AddressSpace) SetReadHook(f func(n int, d time.Duration)) {
 	as.mu.Lock()
 	as.onRead = f
 	as.mu.Unlock()
@@ -714,12 +748,13 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 		var sw uint64
 		if v.Shared != nil {
 			var read bool
+			start := time.Now()
 			pa, read, err = v.Shared.page((v.Off + page - v.Start) / PageSize)
 			if err != nil {
 				return FaultOOM
 			}
 			if read {
-				as.fileRead()
+				as.fileRead(start)
 			}
 			sw = pt.SwShared
 		} else if spa, ok := as.sharedFilePage(v, page, write); ok {
@@ -910,6 +945,9 @@ func (as *AddressSpace) Release() {
 	as.tables.Free()
 	as.mu.Unlock()
 	as.ReleasePending()
+	if p, ok := as.phys.(*spacePhys); ok {
+		p.end()
+	}
 }
 
 // deferFree queues a page whose mapping was removed. It must not be reused
@@ -941,20 +979,41 @@ func (as *AddressSpace) MapFixedPage(va, pa uint64, prot int, name string) error
 	return err
 }
 
-// Uint32 returns a host pointer to the aligned guest word at va, faulting it
-// in (and breaking COW if write). The pointer stays valid while the page
-// stays mapped; use it only for short atomic operations.
-func (as *AddressSpace) Uint32(va uint64, write bool) (*uint32, error) {
+// word calls f with a host pointer to the aligned guest word at va, faulting it
+// in (and breaking COW if write). The pointer must not be used after f: once
+// the page is unmapped, its memory may be given back to Windows.
+func (as *AddressSpace) word(va uint64, write bool, f func(*uint32)) error {
 	if va&3 != 0 {
-		return nil, ErrInval
+		return ErrInval
 	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	h, err := as.resolve(va, write, true)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return (*uint32)(unsafe.Pointer(&h[0])), nil
+	f((*uint32)(unsafe.Pointer(&h[0])))
+	return nil
+}
+
+// Load32 atomically reads the aligned guest word at va.
+func (as *AddressSpace) Load32(va uint64) (v uint32, err error) {
+	err = as.word(va, false, func(p *uint32) { v = atomic.LoadUint32(p) })
+	return v, err
+}
+
+// Update32 atomically replaces the aligned guest word at va by f of it and
+// returns the old value.
+func (as *AddressSpace) Update32(va uint64, f func(uint32) uint32) (old uint32, err error) {
+	err = as.word(va, true, func(p *uint32) {
+		for {
+			old = atomic.LoadUint32(p)
+			if atomic.CompareAndSwapUint32(p, old, f(old)) {
+				return
+			}
+		}
+	})
+	return old, err
 }
 
 // PhysAddr returns the guest physical address backing va (0 if unmapped).
@@ -967,6 +1026,15 @@ func (as *AddressSpace) PhysAddr(va uint64) uint64 {
 	}
 	d := as.tables.Lookup(va)
 	return pt.OA(d) | va&pageMask
+}
+
+// SharedAt reports whether va lies in a MAP_SHARED mapping, whose pages
+// other address spaces can map too.
+func (as *AddressSpace) SharedAt(va uint64) bool {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	v := as.find(va)
+	return v != nil && v.Shared != nil
 }
 
 // DiscardPages drops the pages in a range (MADV_DONTNEED); they are
@@ -1186,8 +1254,9 @@ func (as *AddressSpace) sharedFilePage(v *VMA, page uint64, write bool) (uint64,
 		return 0, false
 	}
 	return as.phys.SharedGet(k, func(b []byte) {
+		start := time.Now()
 		load(b)
-		as.fileRead()
+		as.fileRead(start)
 	})
 }
 

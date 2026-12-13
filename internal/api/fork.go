@@ -1,5 +1,3 @@
-//go:build windows
-
 package api
 
 import (
@@ -12,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/shibukawa/tct/internal/container"
 )
 
 // ForkRequest is the body of POST /containers/{id}/fork.
@@ -63,13 +63,18 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 	if !running {
 		return nil, conflict(fmt.Sprintf("Container %s is not running", src.ID[:12]))
 	}
-	if err := sh.Checkpoint(c.ID); err != nil {
+	ck, err := sh.Checkpoint(c.ID)
+	if err != nil {
+		os.Remove(container.CheckpointPath(d.Store, c.ID)) // if the shim ended halfway
 		os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
 		return nil, &apiError{500, "fork: " + err.Error()}
 	}
 	// Locked until the copy is known, so that its end is handled after that.
 	c.mu.Lock()
-	err := c.startLocked(true)
+	c.ck = ck
+	err = c.startLocked(true)
+	c.ck = nil
+	ck.Close()
 	if err == nil {
 		d.mu.Lock()
 		if d.byNameLocked(name) != nil { // taken meanwhile
@@ -92,12 +97,13 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 			d.mu.Lock()
 			d.releaseIPsLocked(c)
 			d.mu.Unlock()
+			os.Remove(container.CheckpointPath(d.Store, c.ID)) // not restored
 			os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
 		}
 		return nil, err
 	}
-	d.event("container", "create", c.ID, map[string]string{"name": c.Name, "image": cfg.Image, "forkedFrom": src.ID})
-	d.event("container", "start", c.ID, map[string]string{"name": c.Name})
+	c.event("create", map[string]string{"forkedFrom": src.ID})
+	c.event("start", nil)
 	return c, nil
 }
 

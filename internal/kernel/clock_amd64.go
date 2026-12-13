@@ -1,10 +1,6 @@
-//go:build windows
-
 package kernel
 
 import (
-	"time"
-
 	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vm"
 )
@@ -14,7 +10,7 @@ import (
 type kclock struct{}
 
 func (kclock) mono() uint64 { return uint64(monotonicNow()) }
-func (kclock) real() uint64 { return uint64(time.Now().UnixNano()) }
+func (kclock) real() uint64 { return uint64(preciseNow()) }
 
 // sample is called after VM exits until calibrated() (nothing to do here).
 func (kclock) sample(*vm.VCPU)  {}

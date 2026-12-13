@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package container assembles a container (root file system, mounts,
 // configuration) from an image and runs it on a kernel instance.
 package container
@@ -7,8 +5,11 @@ package container
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -29,6 +30,10 @@ type Bind struct {
 	Host     string
 	Guest    string
 	ReadOnly bool
+	// OwnerOnly lets only root write until the container changes the owner or
+	// mode, as in a new Docker volume. Other bind mounts are open to all
+	// users, as with Docker Desktop.
+	OwnerOnly bool `json:",omitempty"`
 }
 
 // Spec and ExecSpec are also sent to the process that runs the container
@@ -49,7 +54,7 @@ type Spec struct {
 	ExtraHosts    []string
 	Trace         io.Writer `json:"-"`
 	RAM           uint64
-	GPU           bool                // expose the host GPUs through /dev/dxg
+	GPU           bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
 	Publish       map[uint16]string   // container TCP port -> host listen address
 	MemFS         bool                // keep the writable layer in memory; discard on stop
 	Audio         kernel.AudioMode    // set by AddDevice
@@ -62,6 +67,12 @@ type Spec struct {
 	// process starts (image builds add their mounts here). It is not
 	// passed to a shim process (see package shim).
 	Prepare func(c *Container) error `json:"-"`
+	// HostPorts is kernel.Kernel.HostPorts.
+	HostPorts func(dst netip.AddrPort) func(net.Conn) `json:"-"`
+	// OnSighting is kernel.Kernel.OnSighting.
+	OnSighting func(kernel.Sighting) `json:"-"`
+	// DefaultEnv is for variables that neither the image nor Env sets.
+	DefaultEnv []string
 
 	Stdin      io.Reader `json:"-"`
 	Stdout     io.Writer `json:"-"`
@@ -82,6 +93,8 @@ type Container struct {
 	store  string // image store root (selects the shared page cache)
 
 	unwatch []func() // stop following changes of bind mounts by Windows programs
+
+	mountpoints []*vfs.Inode // of bind mounts
 }
 
 // layerID is the store-wide id of a layer for the shared page cache: the
@@ -190,6 +203,14 @@ func Open(store *image.Store, id string, spec Spec) (_ *Container, err error) {
 // boot creates the VM and kernel on the container's root.
 func (c *Container) boot() error {
 	spec := &c.Spec
+	if spec.GPU && !kernel.GPUSupported {
+		return errors.New("GPU devices are not supported on this OS yet")
+	}
+	if spec.GPU {
+		if err := kernel.InitGPU(); err != nil {
+			return err
+		}
+	}
 	vcpus := defaultVCPUs()
 	if n, err := strconv.Atoi(os.Getenv("TCT_VCPUS")); err == nil && n > 0 {
 		vcpus = uint32(n) // for testing: few VPs force threads to share them
@@ -215,16 +236,15 @@ func (c *Container) boot() error {
 	}
 	k.GPU = spec.GPU
 	k.Audio = spec.Audio
+	k.HostPorts, k.OnSighting = spec.HostPorts, spec.OnSighting
 	k.Video = spec.Video
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
 		k.NetConfig().Publish[port] = addr
 	}
-	for _, b := range spec.Binds {
-		if err := c.bind(b); err != nil {
-			c.shutdownVM()
-			return err
-		}
+	if err := c.mountBinds(); err != nil {
+		c.shutdownVM()
+		return err
 	}
 	if err := c.setupAudio(); err != nil {
 		c.shutdownVM()
@@ -268,6 +288,7 @@ func (c *Container) shutdownVM() {
 		stop()
 	}
 	c.unwatch = nil
+	c.unmountBinds()
 	if c.M != nil {
 		if c.K != nil {
 			c.K.CloseAudio()
@@ -302,8 +323,13 @@ func (c *Container) Remove() {
 	os.RemoveAll(c.Dir)
 }
 
-// CheckpointPath is where Checkpoint puts the checkpoint for container id.
+// CheckpointPath is where Checkpoint puts the checkpoint for container id:
+// in memory where the system has a place for it (memCheckpointDir), else in
+// the container's directory.
 func CheckpointPath(store *image.Store, id string) string {
+	if dir := memCheckpointDir(); dir != "" {
+		return filepath.Join(dir, id+".checkpoint")
+	}
 	return filepath.Join(store.Root, "containers", id, "checkpoint")
 }
 
@@ -311,19 +337,23 @@ func CheckpointPath(store *image.Store, id string) string {
 // newID, to CheckpointPath(store, newID) (see Restore). c is paused while it
 // is written, then continues. Its writable layer on disk is copied into the
 // copy's directory meanwhile; an in-memory one goes into the checkpoint.
-func (c *Container) Checkpoint(store *image.Store, newID string) (err error) {
+//
+// On Windows it returns a handle of the checkpoint file that stays open, for
+// Restore in the copy's process (see ckfile_windows.go); else 0. A handle
+// that is not handed on must be closed with CloseCheckpoint.
+func (c *Container) Checkpoint(store *image.Store, newID string) (keep uintptr, err error) {
 	if c.K == nil || !c.K.Running() {
-		return fmt.Errorf("container %s is not running", c.ID[:12])
+		return 0, fmt.Errorf("container %s is not running", c.ID[:12])
 	}
 	dir := filepath.Join(store.Root, "containers", newID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return 0, err
 	}
 	upper := map[string]string{}
 	if !c.Spec.MemFS {
 		u := filepath.Join(dir, "upper")
 		if err := os.MkdirAll(u, 0o755); err != nil {
-			return err
+			return 0, err
 		}
 		upper[filepath.Join(c.Dir, "upper")] = u
 	}
@@ -331,19 +361,24 @@ func (c *Container) Checkpoint(store *image.Store, newID string) (err error) {
 	for _, f := range c.layers {
 		layers[f] = f.Name()
 	}
-	f, err := os.Create(CheckpointPath(store, newID))
+	f, err := createCheckpoint(CheckpointPath(store, newID))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() {
+		if err == nil {
+			keep = keepCheckpoint(f)
+		}
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
 		if err != nil {
+			CloseCheckpoint(keep)
+			keep = 0
 			os.Remove(f.Name())
 		}
 	}()
-	return c.K.Checkpoint(f, kernel.CheckpointOptions{
+	return 0, c.K.Checkpoint(f, kernel.CheckpointOptions{
 		Upper: upper, Layers: layers, TTY: c.TTY,
 		Output: func(w io.Writer) int {
 			switch {
@@ -361,17 +396,17 @@ func (c *Container) Checkpoint(store *image.Store, newID string) (err error) {
 // and runs it: it continues from the state of the checkpointed container.
 // spec gives what the copy does differently (published ports, output
 // streams); its image must be the checkpointed container's. The checkpoint
-// file is removed.
-func Restore(store *image.Store, id string, spec Spec) (_ *Container, err error) {
+// file is removed. ck is the open checkpoint file if the process has it
+// (Checkpoint), else nil; Restore closes it.
+func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Container, err error) {
 	path := CheckpointPath(store, id)
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+	f := ck
+	if f == nil {
+		if f, err = os.Open(path); err != nil {
+			return nil, err
+		}
 	}
-	defer func() {
-		f.Close()
-		os.Remove(path)
-	}()
+	defer removeCheckpoint(f, path)
 	fi, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -411,6 +446,7 @@ func Restore(store *image.Store, id string, spec Spec) (_ *Container, err error)
 		return nil, err
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
+	c.K.HostPorts, c.K.OnSighting = spec.HostPorts, spec.OnSighting
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err
@@ -456,6 +492,31 @@ func sameWriter(a, b io.Writer) (same bool) {
 	return a != nil && a == b
 }
 
+func (c *Container) mountBinds() error {
+	for _, b := range mountOrder(c.Spec.Binds) {
+		if err := c.bind(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mountOrder sorts mounts like Docker: a directory comes before what is mounted
+// below it, which it would hide otherwise.
+func mountOrder(binds []Bind) []Bind {
+	depth := func(b Bind) int { return strings.Count(path.Clean("/"+b.Guest), "/") }
+	out := slices.Clone(binds)
+	slices.SortStableFunc(out, func(a, b Bind) int { return depth(a) - depth(b) })
+	return out
+}
+
+func (c *Container) unmountBinds() {
+	for _, mp := range c.mountpoints {
+		vfs.Unmount(mp)
+	}
+	c.mountpoints = nil
+}
+
 func (c *Container) bind(b Bind) error {
 	src, err := vfs.NewHostDir(b.Host)
 	if err != nil {
@@ -470,11 +531,15 @@ func (c *Container) bind(b Bind) error {
 		return c.bindFile(b)
 	}
 	src.FS.ReadOnly = b.ReadOnly
+	if !b.OwnerOnly {
+		src.ShareHost()
+	}
 	mp, err := c.MkdirAll(b.Guest)
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
 	}
 	vfs.Mount(mp, src)
+	c.mountpoints = append(c.mountpoints, mp)
 	c.watch(src, "")
 	return nil
 }
@@ -482,6 +547,9 @@ func (c *Container) bind(b Bind) error {
 // watch makes the container see changes by Windows programs in the bind mount
 // src, or of only one file in it.
 func (c *Container) watch(src *vfs.Inode, only string) {
+	if c.M == nil {
+		return // mounted only to copy files
+	}
 	stop, err := vfs.WatchHost(src, only, c.K.HostChanged)
 	if err != nil {
 		// Not every network file system can do it.
@@ -502,6 +570,9 @@ func (c *Container) bindFile(b Bind) error {
 		return err
 	}
 	parent.FS.ReadOnly = b.ReadOnly
+	if !b.OwnerOnly {
+		parent.ShareHost()
+	}
 	n := parent.Child(filepath.Base(b.Host))
 	if n == nil {
 		return fmt.Errorf("bind %s: not found", b.Host)
@@ -513,8 +584,8 @@ func (c *Container) bindFile(b Bind) error {
 
 // MkdirAll returns the directory at p, creating missing ones.
 func (c *Container) MkdirAll(p string) (*vfs.Inode, error) {
-	w := vfs.Walker{Root: c.K.Root}
-	cur := c.K.Root
+	w := vfs.Walker{Root: c.Root}
+	cur := c.Root
 	for _, part := range strings.Split(path.Clean("/"+p), "/") {
 		if part == "" {
 			continue
@@ -540,6 +611,9 @@ func (c *Container) writeEtc() {
 	n := k.NetConfig()
 	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" +
 		n.IP.String() + "\t" + k.Hostname + "\n" + n.Gateway.String() + "\thost.docker.internal\n"
+	if k.HostPorts != nil {
+		hosts += kernel.RelayAddr.String() + "\t" + kernel.RelayName + "\n"
+	}
 	for _, h := range c.Spec.ExtraHosts {
 		hosts += extraHost(h, n.Gateway.String())
 	}
@@ -604,7 +678,7 @@ func (c *Container) env(extra []string, tty bool) []string {
 		env[k] = v
 	}
 	set("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-	for _, kv := range c.Spec.Image.Config.Config.Env {
+	for _, kv := range append(slices.Clone(c.Spec.DefaultEnv), c.Spec.Image.Config.Config.Env...) {
 		set(kv)
 	}
 	set("HOSTNAME=" + c.K.Hostname)
@@ -678,8 +752,8 @@ func (c *Container) resolveUser(u string) (uint32, uint32, string, error) {
 }
 
 func (c *Container) readEtc(p string, fn func([]string)) {
-	w := vfs.Walker{Root: c.K.Root}
-	n, err := w.Lookup(c.K.Root, p, true)
+	w := vfs.Walker{Root: c.Root}
+	n, err := w.Lookup(c.Root, p, true)
 	if err != nil || n.Data == nil {
 		return
 	}

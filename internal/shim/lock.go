@@ -1,5 +1,3 @@
-//go:build windows
-
 package shim
 
 import (
@@ -10,30 +8,22 @@ import (
 	"path/filepath"
 	"time"
 
-	"golang.org/x/sys/windows"
+	"github.com/shibukawa/tct/internal/hostos"
 )
 
 // ErrLocked means that another process holds a lock.
-var ErrLocked = errors.New("in use by another tct process")
+var ErrLocked = hostos.ErrLocked
 
 // Lock creates the file path and opens it for this process alone, until it is
 // closed or the process ends. It waits for another holder at most for wait.
 func Lock(path string, wait time.Duration) (io.Closer, error) {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
 	for deadline := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
-		h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil,
-			windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		f, err := hostos.OpenExclusive(path)
 		if err == nil {
-			return os.NewFile(uintptr(h), path), nil
+			return f, nil
 		}
-		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-			return nil, &os.PathError{Op: "lock", Path: path, Err: err}
-		}
-		if time.Now().After(deadline) {
-			return nil, &os.PathError{Op: "lock", Path: path, Err: ErrLocked}
+		if !errors.Is(err, ErrLocked) || time.Now().After(deadline) {
+			return nil, err
 		}
 	}
 }

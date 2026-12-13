@@ -2,11 +2,14 @@ import { h, setText, bytes, rate, percent } from "./util.js";
 import { get, lines, sleep, Locked } from "./api.js";
 import { newSpark, spark } from "./chart.js";
 import { tabs } from "./container.js";
+import { Traces, Trace } from "./traces.js";
+import { ServiceMap } from "./map.js";
 
 const main = document.getElementById("main"), connection = document.getElementById("connection");
 const HOUR = 3600000, SPARK = 5 * 60000;
 
 let rows = null; // containers; null until known
+let latest = null; // of the stream
 let cpus = 0;
 let page = null;
 const measured = new Map(); // points by container ID
@@ -132,14 +135,18 @@ const missing = () => ({
   el: h("p", { className: "empty" }, "This container does not exist. ", h("a", { href: "#/" }, "All containers")), update() {}, close() {},
 });
 
-// route shows the page for the address: #/ or #/c/<container ID>/<tab>.
+// route shows the page for the address: #/, #/c/<container ID>/<tab>, #/traces,
+// #/traces/<trace ID>, #/map or #/map/<trace ID>.
 function route() {
   if (!rows) return;
   page?.close();
   const [, kind, id, tab] = location.hash.split("/");
   const c = id && rows.find(c => c.ID.startsWith(id));
-  page = kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
+  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map"].includes(kind) ? "#/" + kind : "#/") ? "page" : null;
+  const trace = /^[0-9a-f]{32}$/.test(id) ? id : null;
+  page = kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
   main.replaceChildren(page.el);
+  page.update(latest);
 }
 
 function merge(id, more) {
@@ -161,13 +168,15 @@ async function run() {
       const last = Math.max(0, ...[...measured.values()].map(l => l.at(-1)?.t || 0));
       for (const [id, ps] of Object.entries(await get("metrics?since=" + last))) merge(id, ps);
       await lines("stream", null, v => {
+        if (v.Seen) return page?.seen?.(v.Seen);
         connection.textContent = "";
         const first = !rows;
         cpus = v.CPUs;
         rows = v.Containers;
+        latest = v;
         for (const c of rows) if (c.Last) merge(c.ID, [c.Last]);
         for (const id of measured.keys()) if (!rows.some(c => c.ID === id)) measured.delete(id);
-        if (first) route(); else page.update();
+        if (first) route(); else page.update(v);
       });
     } catch (e) {
       if (e instanceof Locked) return lock();

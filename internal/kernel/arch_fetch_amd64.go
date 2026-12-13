@@ -1,5 +1,3 @@
-//go:build windows && amd64
-
 package kernel
 
 // attachFetch lets the vCPU read instruction bytes from the thread's

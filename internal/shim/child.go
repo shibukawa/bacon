@@ -1,5 +1,3 @@
-//go:build windows
-
 package shim
 
 import (
@@ -7,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"runtime/debug"
 	"sync"
@@ -15,20 +15,29 @@ import (
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 )
 
 // guest is the container in the child process. Tests replace it.
 type guest interface {
 	start(r *startRequest) (process, error)
 	exec(e container.ExecSpec) (process, error)
+	files(r *startRequest, f container.FilesRequest, stdin io.Reader, stdout, stderr io.Writer) process
 	signal(sig int)
 	kill()
 	processes() []kernel.ProcInfo
 	stats() Stats
-	checkpoint(newID string) error
+	// checkpoint returns a handle of the checkpoint file for the server
+	// to take over, or 0 (see container.Checkpoint).
+	checkpoint(newID string) (uintptr, error)
 	ports() map[uint16]string
 	peerAddr() string
 	setPeers([]kernel.Peer)
+	// watch makes the kernel look for requests with traces for d.
+	watch(d time.Duration)
+	// used returns what the container used between two times (Unix ns), or
+	// nil if that is not known.
+	used(start, end int64) *otlp.Used
 	// end stops the container and, with remove or if it was not started
 	// with Keep, deletes its files.
 	end(remove bool)
@@ -67,19 +76,67 @@ type server struct {
 
 	mu    sync.Mutex
 	procs map[uint64]*servedProcess
+	otlp  *otlp.Receiver // for all runs of the container
+	relay *otlp.Receiver // for spans that a collector passes on
+	sight chan kernel.Sighting
+	spans bool // the server wants them
+}
+
+// receive makes the receivers for traces, for all runs of the container.
+//
+// All spans that a collector passes on come from somewhere else, perhaps even
+// from the receiver that is forwarded to. So they are not forwarded.
+func (s *server) receive(r *startRequest) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.spans = r.Spans
+	if s.otlp != nil {
+		return
+	}
+	emit := func(b otlp.Batch) {
+		s.mu.Lock()
+		spans := s.spans
+		s.mu.Unlock()
+		if !spans {
+			return
+		}
+		for i := range b.Spans {
+			if x := &b.Spans[i]; !b.Relayed {
+				x.Used = s.g.used(x.Start, x.End)
+			}
+		}
+		s.conn.send(message{Op: opSpans, Spans: &b})
+	}
+	s.otlp, s.relay = otlp.NewReceiver(emit), otlp.NewReceiver(emit)
+	s.relay.Relay = true
+	if r.ForwardTo != "" {
+		s.otlp.Forward = otlp.NewForwarder(r.ForwardTo, func(err error) {
+			fmt.Fprintf(os.Stderr, "tct: traces of container %.12s are not forwarded: %v\n", r.ID, err)
+		}).Add
+	}
+}
+
+// hostPorts is container.Spec.HostPorts.
+func (s *server) hostPorts(dst netip.AddrPort) func(net.Conn) {
+	if dst.Addr() == kernel.RelayAddr {
+		return s.relay.Port(dst.Port())
+	}
+	return s.otlp.Port(dst.Port())
 }
 
 type servedProcess struct {
-	proc process // nil until started
-	main bool
-	in   *receiver
-	out  *sender
+	proc  process // nil until started
+	main  bool
+	files bool // copies files; does not end with the container
+	in    *receiver
+	out   *sender
 }
 
 // serve handles messages until in ends, then ends the container. closing is
 // called in between.
 func serve(in io.Reader, out io.Writer, g guest, closing func()) {
-	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}}
+	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights)}
+	go passSightings(s.conn, s.sight)
 	// Signals and resizes take locks of the kernel. The loop below must go on
 	// in any case to notice the end of the server.
 	control := make(chan func(), 256)
@@ -105,7 +162,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		s.mu.Unlock()
 		var f func()
 		switch m.Op {
-		case opStart, opExec:
+		case opStart, opExec, opFiles:
 			go s.run(m)
 		case opTop:
 			go func() { s.conn.send(message{Op: opReply, ID: m.ID, Procs: g.processes()}) }()
@@ -118,12 +175,22 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			go s.checkpoint(m)
 		case opPorts:
 			go func() { s.conn.send(message{Op: opReply, ID: m.ID, Ports: g.ports()}) }()
+		case opUsed:
+			go func() {
+				r := message{Op: opReply, ID: m.ID}
+				for _, x := range m.Times {
+					r.Used = append(r.Used, g.used(x[0], x[1]))
+				}
+				s.conn.send(r)
+			}()
 		case opSignal:
 			f = func() { g.signal(m.Signal) }
 		case opKill:
 			f = g.kill
 		case opPeers:
 			f = func() { g.setPeers(m.Peers) }
+		case opWatch:
+			f = func() { g.watch(watchTime) }
 		case opRemove:
 			remove = true
 		case opResize:
@@ -160,6 +227,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 	}
 	closing()
 	s.stopOutput(false)
+	s.stopFiles()
 	g.end(remove)
 }
 
@@ -167,9 +235,9 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 // with one that waits for a slow reader of its output.
 func (s *server) checkpoint(m message) {
 	s.freeOutput(true)
-	err := s.g.checkpoint(m.NewID)
+	h, err := s.g.checkpoint(m.NewID)
 	s.freeOutput(false)
-	r := message{Op: opReply, ID: m.ID}
+	r := message{Op: opReply, ID: m.ID, Handle: uint64(h)}
 	if err != nil {
 		r.Error = err.Error()
 	}
@@ -190,15 +258,27 @@ func (s *server) stopOutput(execOnly bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, p := range s.procs {
-		if !execOnly || !p.main {
+		if !execOnly || !p.main && !p.files {
 			p.out.stop()
+		}
+	}
+}
+
+// stopFiles ends the input of copies into the container, which would wait for
+// the server forever.
+func (s *server) stopFiles() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.procs {
+		if p.files {
+			p.in.finish()
 		}
 	}
 }
 
 // run starts a process and reports its end.
 func (s *server) run(m message) {
-	p := &servedProcess{main: m.Op == opStart, in: newReceiver(s.conn, m.ID), out: newSender(s.conn, m.ID)}
+	p := &servedProcess{main: m.Op == opStart, files: m.Op == opFiles, in: newReceiver(s.conn, m.ID), out: newSender(s.conn, m.ID)}
 	s.mu.Lock()
 	s.procs[m.ID] = p
 	s.mu.Unlock()
@@ -209,13 +289,25 @@ func (s *server) run(m message) {
 	stdout, stderr := streamWriter{p.out, 1}, streamWriter{p.out, 2}
 	var proc process
 	var err error
+	if m.Start != nil && m.Start.Trace {
+		m.Start.Spec.Trace = os.Stderr
+	}
 	if p.main {
 		sp := &m.Start.Spec
 		sp.Stdin, sp.Stdout, sp.Stderr = stdin, stdout, stderr
-		if m.Start.Trace {
-			sp.Trace = os.Stderr
+		if m.Start.Spans || m.Start.ForwardTo != "" {
+			s.receive(m.Start)
+			sp.HostPorts = s.hostPorts
+			sp.OnSighting = func(x kernel.Sighting) {
+				select {
+				case s.sight <- x:
+				default:
+				}
+			}
 		}
 		proc, err = s.g.start(m.Start)
+	} else if p.files {
+		proc = s.g.files(m.Start, *m.Files, stdin, stdout, stderr)
 	} else {
 		m.Exec.Stdin, m.Exec.Stdout, m.Exec.Stderr = stdin, stdout, stderr
 		proc, err = s.g.exec(*m.Exec)
@@ -266,32 +358,12 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.c == nil {
-		store, err := image.Open(r.Root)
-		if err != nil {
+		if err := g.open(r); err != nil {
 			return nil, err
-		}
-		g.store = store
-		if r.Keep && g.lock == nil {
-			// The process of an earlier server may still be saving.
-			if g.lock, err = lockContainer(r.Root, r.ID); err != nil {
-				return nil, err
-			}
-			g.keep = true
 		}
 		if r.Restore {
-			if g.c, err = container.Restore(store, r.ID, r.Spec); err != nil {
-				return nil, err
-			}
 			g.stopped, g.unsaved = false, true
 			return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
-		}
-		if g.keep {
-			g.c, err = container.Open(store, r.ID, r.Spec)
-		} else {
-			g.c, err = container.Create(store, r.ID, r.Spec)
-		}
-		if err != nil {
-			return nil, err
 		}
 	} else {
 		g.c.Spec = r.Spec
@@ -301,6 +373,40 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 	}
 	g.stopped, g.unsaved = false, true
 	return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
+}
+
+// open sets g.c; with r.Restore it runs then. The caller holds g.mu.
+func (g *realGuest) open(r *startRequest) error {
+	store, err := image.Open(r.Root)
+	if err != nil {
+		return err
+	}
+	g.store = store
+	if r.Keep && g.lock == nil {
+		// The process of an earlier server may still be saving.
+		if g.lock, err = lockContainer(r.Root, r.ID); err != nil {
+			return err
+		}
+		g.keep = true
+	}
+	var c *container.Container
+	switch {
+	case r.Restore:
+		var ck *os.File
+		if r.Checkpoint != 0 {
+			ck = os.NewFile(uintptr(r.Checkpoint), container.CheckpointPath(store, r.ID))
+		}
+		c, err = container.Restore(store, r.ID, r.Spec, ck)
+	case g.keep:
+		c, err = container.Open(store, r.ID, r.Spec)
+	default:
+		c, err = container.Create(store, r.ID, r.Spec)
+	}
+	if err != nil {
+		return err
+	}
+	g.c = c
+	return nil
 }
 
 // running returns the kernel if the container runs. The caller holds g.mu.
@@ -359,11 +465,30 @@ func (g *realGuest) stats() (s Stats) {
 	return s
 }
 
-func (g *realGuest) checkpoint(newID string) error {
+func (g *realGuest) watch(d time.Duration) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		k.Watch(d)
+	}
+}
+
+func (g *realGuest) used(start, end int64) *otlp.Used {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		if u, ok := k.UsedIn(start, end); ok {
+			return (*otlp.Used)(&u)
+		}
+	}
+	return nil
+}
+
+func (g *realGuest) checkpoint(newID string) (uintptr, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	if g.running() == nil {
-		return errors.New("container is not running")
+		return 0, errors.New("container is not running")
 	}
 	return g.c.Checkpoint(g.store, newID)
 }

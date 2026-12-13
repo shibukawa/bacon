@@ -1,9 +1,8 @@
-//go:build windows
-
 // Package procname lets the processes that run containers show up in Task
-// Manager, Get-Process and the like under the name of their image, such as
-// "nginx@container.exe". Windows takes that name from the executable file, so
-// they are started through hard links to tct.exe.
+// Manager, Get-Process, Activity Monitor, ps and the like under the name of
+// their image, such as "nginx@container.exe" ("nginx@container" outside
+// Windows). Systems take that name from the executable file, so they are
+// started through hard links to tct.
 //
 // tct.exe must not get a version resource with a FileDescription: Task Manager
 // would show that, the same for all links, instead of the file name.
@@ -17,18 +16,20 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/shibukawa/tct/internal/image"
 )
 
-// '@' cannot occur in a repository name and, unlike parentheses, needs no
-// quoting in cmd, PowerShell or a POSIX shell.
-const suffix = "@container.exe"
+// The names end in suffix (suffix_*.go). '@' cannot occur in a repository
+// name and, unlike parentheses, needs no quoting in cmd, PowerShell or a
+// POSIX shell.
 
-// Exe returns the path of this program under the name "NAME@container.exe",
+// Exe returns the path of this program under the name "NAME"+suffix,
 // creating the link if needed below root, the image store. The name is only
 // cosmetic, so if that fails it returns the path of this program itself.
 func Exe(root, name string) (string, error) {
@@ -50,7 +51,8 @@ func Named() bool {
 
 // ForImage returns the name for containers of an image: the last part of its
 // repository, "nginx" for docker.io/library/nginx:alpine. ref is what the user
-// called the image, which may be an ID; names are the names it has.
+// called the image, which may be an ID; names are the names it has. Images made
+// for dev containers have names like "base", so those are marked.
 func ForImage(ref string, names []string) string {
 	name := image.NormalizeName(ref)
 	if !slices.Contains(names, name) {
@@ -60,9 +62,25 @@ func ForImage(ref string, names []string) string {
 		name = names[0]
 	}
 	name, _, _ = strings.Cut(name, "@")
-	name = name[strings.LastIndexByte(name, '/')+1:]
-	name, _, _ = strings.Cut(name, ":")
-	return name
+	repo, last := path.Split(name)
+	last, _, _ = strings.Cut(last, ":")
+	if m := devImage.FindStringSubmatch(last); m != nil {
+		return DevContainer(m[1])
+	}
+	if strings.HasSuffix(repo, "/devcontainers/") {
+		return DevContainer(last)
+	}
+	return last
+}
+
+// devImage matches images that the dev container tools build for a folder, to
+// add features or change the user's ID.
+var devImage = regexp.MustCompile(`^vsc-(.+)-[0-9a-f]{64}(-features)?(-uid)?$`)
+
+// DevContainer marks the name of a container that an editor works in.
+func DevContainer(name string) string {
+	const prefix = "devcontainer--"
+	return prefix + strings.TrimPrefix(name, prefix)
 }
 
 // clean makes name safe as the start of a file name.

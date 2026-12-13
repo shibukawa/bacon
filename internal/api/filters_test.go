@@ -1,10 +1,10 @@
-//go:build windows
-
 package api
 
 import (
 	"reflect"
 	"testing"
+
+	"github.com/shibukawa/tct/internal/image"
 )
 
 func TestParseFilters(t *testing.T) {
@@ -51,7 +51,7 @@ func TestClaimPorts(t *testing.T) {
 }
 
 func TestContainerLabelFilter(t *testing.T) {
-	c := &Ctr{Name: "web", Config: ContainerConfig{Labels: map[string]string{"project": "a", "service": "web"}}}
+	c := &Ctr{Name: "web", Image: &image.Image{}, Config: ContainerConfig{Labels: map[string]string{"project": "a", "service": "web"}}}
 	for _, tc := range []struct {
 		f    map[string][]string
 		want bool
