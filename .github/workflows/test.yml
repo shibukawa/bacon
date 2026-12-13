@@ -44,6 +44,12 @@ jobs:
       - run: go build -o tct.exe ./cmd/tct
       - run: go vet ./...
 
+      - name: Probe (temporary)
+        if: matrix.containers
+        run: |
+          (Get-CimInstance Win32_Processor).Name
+          go test -v -run TestProbeSetup ./internal/whp
+
       - name: Run a container
         if: matrix.containers
         run: |
