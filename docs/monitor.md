@@ -72,7 +72,7 @@ Portainer のような監視コンテナに `docker.sock` を渡す必要はな�
 | 通信量 | コンテナ全体の `traffic` | ソケットごとの累計 |
 | ファイル I/O | `/proc/<pid>/io` は 0 固定 | `ioCount` (回数、バイト)。時間は段階 3 で足す |
 | プロセス一覧 | `ProcInfo` (PID, 親, UID, Cmd, Start, CPU) | 状態、スレッド数、RSS、I/O、fd 数 |
-| ログ | 時刻がない (`logEntry`) | `at time.Time`。まだ対応していない `docker logs -t` と `--since` の土台にもなる |
+| ログ | 時刻がない (`logEntry`) | `at time.Time`。`docker logs` の `-t`、`--since`、`--until` もこれを使う |
 
 `ioCount` は Process と Kernel に持つ。数える場所:
 

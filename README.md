@@ -102,6 +102,9 @@ files of those with an in-memory writable layer (`-l tct.memfs`, `--tmpfs /`). I
 or the container's process crashes while the container runs, files it created since it was last
 stopped are lost.
 
+`docker logs` and `docker events` take `--since` and `--until`, logs also `-t`, and events
+`--filter`. A container's latest 32 MB of output and the latest 1000 events are kept in memory.
+
 ### Monitor
 
 `tct serve` has a built-in web page that shows the containers, their logs, process trees,
