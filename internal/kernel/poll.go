@@ -628,7 +628,7 @@ type timerFD struct {
 	clock    int
 	timer    *time.Timer
 	interval time.Duration
-	next     time.Time
+	next     time.Duration // monotonicNow
 	expired  uint64
 	q        WaitQueue
 }
@@ -671,16 +671,21 @@ func (tf *timerFD) Read(t *Thread, f *File, p []byte) (int, error) {
 
 func (tf *timerFD) fire() {
 	tf.mu.Lock()
+	if left := tf.next - monotonicNow(); left > 0 && tf.timer != nil { // see Thread.Block
+		tf.timer.Reset(left)
+		tf.mu.Unlock()
+		return
+	}
 	tf.expired++
 	if tf.interval > 0 {
-		tf.next = tf.next.Add(tf.interval)
-		d := time.Until(tf.next)
+		tf.next += tf.interval
+		d := tf.next - monotonicNow()
 		if d < 0 {
 			// Catch up on missed intervals.
 			missed := uint64(-d/tf.interval) + 1
 			tf.expired += missed - 1
-			tf.next = tf.next.Add(time.Duration(missed-1) * tf.interval)
-			d = time.Until(tf.next)
+			tf.next += time.Duration(missed-1) * tf.interval
+			d = tf.next - monotonicNow()
 			if d < 0 {
 				d = 0
 			}
@@ -724,7 +729,7 @@ func (tf *timerFD) current() []byte {
 	le.PutUint64(b[0:], uint64(tf.interval/time.Second))
 	le.PutUint64(b[8:], uint64(tf.interval%time.Second))
 	if tf.timer != nil {
-		rem := time.Until(tf.next)
+		rem := tf.next - monotonicNow()
 		if rem < 0 {
 			rem = 1
 		}
@@ -767,7 +772,7 @@ func (t *Thread) sysTimerfdSettime(fd, flags int, newv, oldv uint64) uint64 {
 				value = 0
 			}
 		}
-		tf.next = time.Now().Add(value)
+		tf.next = monotonicAfter(value)
 		tf.timer = time.AfterFunc(value, tf.fire)
 	}
 	tf.mu.Unlock()

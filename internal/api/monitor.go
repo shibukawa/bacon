@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"sort"
 	"strings"
@@ -40,6 +41,12 @@ func (c *Ctr) Info() Info {
 		i.Health = h
 	}
 	return i
+}
+
+// Service is the short name of the container: its service of docker compose, or
+// its name. It takes no locks.
+func (c *Ctr) Service() string {
+	return cmp.Or(c.Config.Labels["com.docker.compose.service"], c.Name)
 }
 
 // Port is a published port.

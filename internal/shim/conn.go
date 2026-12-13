@@ -25,6 +25,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 )
 
 // message is sent in both directions. ID names a request or a container
@@ -47,6 +48,7 @@ type message struct {
 	Ports  map[uint16]string       `json:",omitempty"` // reply to opPorts
 	Addr   string                  `json:",omitempty"` // reply to Start: where peers connect
 	Peers  []kernel.Peer           `json:",omitempty"` // with opPeers
+	Spans  *otlp.Batch             `json:",omitempty"` // with opSpans
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -76,6 +78,8 @@ const (
 	opResize = "resize" // terminal of process ID
 	opExit   = "exit"   // process ID ended
 
+	opSpans = "spans" // traces that programs sent; only with startRequest.Spans
+
 	opKillGroup = "killgroup" // process ID, started by opExec, and its children
 
 	opData  = "data"
@@ -94,6 +98,7 @@ type startRequest struct {
 	// 0: then it opens the file.
 	Checkpoint uint64 `json:",omitempty"`
 	Keep       bool   // the files outlive this process, unless opRemove comes
+	Spans      bool   // receive traces from the programs
 }
 
 // Stats is the resource use of a container.

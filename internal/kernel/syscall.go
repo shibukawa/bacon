@@ -37,10 +37,6 @@ func errno(err error) uint64 {
 
 func itoa(v int) string { return strconv.Itoa(v) }
 
-var bootTime = time.Now()
-
-func monotonicNow() time.Duration { return time.Since(bootTime) + 1000*time.Second }
-
 func (t *Thread) syscall(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	k := t.P.k
 	var ret uint64
@@ -780,7 +776,7 @@ func (p *Process) armItimerLocked(value, interval time.Duration) {
 		return
 	}
 	gen := p.itimerGen
-	p.itimerNext = time.Now().Add(value)
+	p.itimerNext = monotonicAfter(value)
 	var fire func()
 	fire = func() {
 		p.mu.Lock()
@@ -788,8 +784,13 @@ func (p *Process) armItimerLocked(value, interval time.Duration) {
 			p.mu.Unlock()
 			return // re-armed meanwhile
 		}
+		if left := p.itimerNext - monotonicNow(); left > 0 { // see Thread.Block
+			p.itimer.Reset(left)
+			p.mu.Unlock()
+			return
+		}
 		if interval > 0 {
-			p.itimerNext = time.Now().Add(interval)
+			p.itimerNext = monotonicAfter(interval)
 			p.itimer = time.AfterFunc(interval, fire)
 		} else {
 			p.itimer = nil

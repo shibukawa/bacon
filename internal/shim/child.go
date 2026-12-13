@@ -13,6 +13,7 @@ import (
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 )
 
 // guest is the container in the child process. Tests replace it.
@@ -68,6 +69,17 @@ type server struct {
 
 	mu    sync.Mutex
 	procs map[uint64]*servedProcess
+	otlp  *otlp.Receiver // for all runs of the container
+}
+
+// spans returns the receiver for traces of the container's programs.
+func (s *server) spans() *otlp.Receiver {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.otlp == nil {
+		s.otlp = otlp.NewReceiver(func(b otlp.Batch) { s.conn.send(message{Op: opSpans, Spans: &b}) })
+	}
+	return s.otlp
 }
 
 type servedProcess struct {
@@ -230,6 +242,9 @@ func (s *server) run(m message) {
 	if p.main {
 		sp := &m.Start.Spec
 		sp.Stdin, sp.Stdout, sp.Stderr = stdin, stdout, stderr
+		if m.Start.Spans {
+			sp.HostPorts = s.spans().Port
+		}
 		proc, err = s.g.start(m.Start)
 	} else if p.files {
 		proc = s.g.files(m.Start, *m.Files, stdin, stdout, stderr)

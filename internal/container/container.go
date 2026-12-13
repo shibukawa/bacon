@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -65,6 +66,8 @@ type Spec struct {
 	// process starts (image builds add their mounts here). It is not
 	// passed to a shim process (see package shim).
 	Prepare func(c *Container) error `json:"-"`
+	// HostPorts is kernel.Kernel.HostPorts.
+	HostPorts func(port uint16) func(net.Conn) `json:"-"`
 
 	Stdin      io.Reader `json:"-"`
 	Stdout     io.Writer `json:"-"`
@@ -223,6 +226,7 @@ func (c *Container) boot() error {
 	}
 	k.GPU = spec.GPU
 	k.Audio = spec.Audio
+	k.HostPorts = spec.HostPorts
 	k.Video = spec.Video
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
@@ -434,6 +438,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		return nil, err
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
+	c.K.HostPorts = spec.HostPorts
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err

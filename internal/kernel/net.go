@@ -272,6 +272,7 @@ type socket struct {
 	backlog   []*socket
 	hostLn    net.Listener
 	hostServe func(net.Conn) // answered by the host (ServeUnix)
+	hostPeer  bool           // connected to host code by connectHostTCP: no network traffic
 	bound     *vfs.Inode
 
 	// datagram
@@ -462,7 +463,7 @@ func (s *socket) readLoop(c net.Conn) {
 		}
 		n, err := c.Read(buf)
 		if n > 0 {
-			if s.family != AF_UNIX {
+			if s.family != AF_UNIX && !s.hostPeer {
 				s.k.traffic.rx(n)
 			}
 			s.rx.mu.Lock()
@@ -488,7 +489,7 @@ func (s *socket) readLoop(c net.Conn) {
 func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
 	for b := range tx {
 		n, err := c.Write(b)
-		if s.family != AF_UNIX {
+		if s.family != AF_UNIX && !s.hostPeer {
 			s.k.traffic.tx(n)
 		}
 		s.mu.Lock()
@@ -1053,6 +1054,9 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	if n.isLocal(dst.Addr()) && !dns {
 		l := n.findListener(dst)
 		if l == nil {
+			if serve := t.P.k.hostPort(dst); serve != nil {
+				return t.connectHostTCP(s, serve, sa)
+			}
 			return errno(ECONNREFUSED)
 		}
 		return t.connectInKernel(s, l, sa)

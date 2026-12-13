@@ -31,15 +31,18 @@ var webFiles embed.FS
 type Server struct {
 	Token string
 
-	hub *hub
-	mux *http.ServeMux
+	hub    *hub
+	traces *traces
+	mux    *http.ServeMux
 }
 
-// New returns a server for the containers of d. Run has to run meanwhile.
+// New returns a server for the containers of d, which must not run yet. Run has
+// to run meanwhile.
 func New(d *api.Daemon) *Server {
 	b := make([]byte, 32)
 	rand.Read(b)
-	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, mux: http.NewServeMux()}
+	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux()}
+	d.OnSpans = s.traces.receive
 	web, _ := fs.Sub(webFiles, "web")
 	s.mux.Handle("GET /", http.FileServerFS(web))
 	data := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
@@ -74,6 +77,8 @@ func New(d *api.Daemon) *Server {
 	data("containers/{id}/env", ctr(s.env))
 	data("metrics", s.metrics)
 	data("stream", s.stream)
+	data("traces", s.listTraces)
+	data("traces/{id}", s.trace)
 	data("", func(w http.ResponseWriter, r *http.Request) error {
 		fail(w, 404, "no such resource")
 		return nil
@@ -133,10 +138,11 @@ type overview struct {
 	Now        int64 // Unix ms
 	CPUs       int
 	Containers []Row
+	Traces     int64 // changes when spans arrive
 }
 
 func (s *Server) overview() overview {
-	return overview{time.Now().UnixMilli(), runtime.NumCPU(), s.hub.rows()}
+	return overview{time.Now().UnixMilli(), runtime.NumCPU(), s.hub.rows(), s.traces.state()}
 }
 
 func (s *Server) containers(w http.ResponseWriter, r *http.Request) error {

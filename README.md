@@ -179,6 +179,17 @@ connect to it. Values of environment variables are hidden until you show them, b
 command lines appear as they are. Containers never wait for the page: if it cannot keep up
 with the output, it says where some is missing. Measurements are kept in memory only.
 
+**Traces.** Programs that use [OpenTelemetry](https://opentelemetry.io/) appear under Traces: each
+request with the services it went through and the time spent in each. No collector is needed. tct
+receives what they send to the default address of the SDKs, `localhost:4318` (HTTP) or
+`localhost:4317` (gRPC) inside the container, unless a program of the container listens there. The
+connection is plain text, as with a local collector: the exporters of Go use TLS unless the program
+asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set. If
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set to another address, the traces go there and not to the page.
+The spans of a request are joined by the trace ID that the programs pass on, so a service without
+OpenTelemetry is missing. Only traces are used, not metrics and logs. The latest 50,000 spans are
+kept in memory.
+
 ### Health checks
 
 `tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run

@@ -49,6 +49,7 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
 - **負荷平均**: 裏で動く処理を作らず、読まれるたびに前回からの CPU 使用量で更新する。長く読まれなかった後の最初の値は、その間の平均になる。
 - **メモリ**: RSS はページテーブルにあるページの数。イメージのファイルのページはコンテナ間で共有するが、RSS には Linux と同じく全部を数える。`VmHWM` は最大値を覚えている。
 - **時計**: `/proc/uptime`、プロセスの開始時刻、`btime` は CLOCK_MONOTONIC に合わせる。x86-64 では tct の起動時が 1000 秒なので、`uptime` は 16 分ほど長く見える。
+- **時計の細かさ**: Windows の Go の時計は 0.5〜1 ms 刻みなので、ゲストに見せる時刻には `QueryPerformanceCounter` と `GetSystemTimePreciseAsFileTime` (100 ns 刻み) を使う (`clock.go`)。Go のタイマーは粗い時計で動き、最大 1 刻み早く鳴る。ゲストからそれが見えるので、待ちとタイマーは鳴った後に細かい時計で確かめ、早ければ待ち直す。
 - **/proc/net**: プロセスが開いているソケットから作る。通信は Windows が行うので、`dev` のパケット数は読み書きの回数で、コンテナ内の通信は数えない。`ss` が先に試す NETLINK_SOCK_DIAG はなく、`/proc/net` に切り替わる。
 
 ## マイルストーン
@@ -93,6 +94,7 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
   - メインプロセスが終わるか kill すると待つのをやめる。止まったクライアントがいても `docker stop` と終了は妨げられない。
   - モニターのログ表示 (`logBuffer.watch`) はコンテナを決して待たせず、追いつけない分を飛ばす。
 - **モニター**: `internal/monitor` が画面とデータを別のポートで出す。読み取り専用で、起動ごとのトークンを `Authorization` ヘッダで求める。設計は [docs/monitor.md](docs/monitor.md)。
+- **トレース**: ゲストが自分のループバックの 4317 / 4318 に接続し、待ち受けるプロセスがなければ、カーネルが `Kernel.HostPorts` の返す関数に接続を渡す (`hostsvc.go`)。`internal/otlp` が shim の中で OTLP を受け、上限の中に切り詰めた span だけを `opSpans` で送る。溢れた分は捨て、ゲストは待たせない。ホストのポートは使わず、通信量にも数えない。
 - **ファイル I/O の計測**: `ioCount` (`internal/kernel/iocount.go`) が、read / write、ページフォルト、共有マッピングの書き戻しで読み書きしたバイト数をプロセスとコンテナごとに数え、`/proc/<pid>/io`、`docker stats` の BLOCK I/O、モニターに出す。メモリ上のファイルとページキャッシュに当たった分は含まない。共有マッピングの書き戻しはどのプロセスの分か分からないので、コンテナの合計にだけ入る。
 
 - **コンテナ間の通信** (`internal/kernel/peers.go`、`dns.go`、`internal/api/peers.go`): コンテナごとに 10.89.0.0/16 の固有のアドレスを 1 つ持ち、削除まで変わらない。子は 127.0.0.1 の空きポートで他の子からの接続を待ち、宛先ポートと送信元を書いたヘッダの後に TCP 接続 1 本、または 2 つのコンテナ間の UDP データグラムを流す。
