@@ -213,6 +213,8 @@ to another with HTTP/1 and a `traceparent` header, and waits there until its spa
 that header only while the page is open. Buildings can be dragged; the label
 `tct.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
 
+[examples/share](examples/share) is a small file sharing service to try this with.
+
 ### Health checks
 
 `tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block main %}
+{% if not user %}
+<p>Enter any name to see the files of that name. There are no passwords: this is an example.</p>
+<form method="post" action="/login"><label>Name <input name="user" required autofocus maxlength="40"></label> <button>Log in</button></form>
+{% else %}
+<p><form method="post" action="/upload" enctype="multipart/form-data"><input type="file" name="file" multiple required aria-label="Files"> <button>Upload</button></form></p>
+{% if files %}
+<table>
+  <tr><th>File</th><th>Kind</th><th class="num">Size</th><th></th></tr>
+  {% for f in files %}
+  <tr>
+    <td><a href="/files/{{ f.id }}">{{ f.name }}</a></td>
+    <td>{{ f.kind }} <small>{{ f.summary }}</small></td>
+    <td class="num">{{ f.size | filesizeformat }}</td>
+    <td class="num"><form method="post" action="/files/{{ f.id }}/share"><button>Share</button></form>
+      <form method="post" action="/files/{{ f.id }}/delete"><button>Delete</button></form></td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}<p>No files yet. There are some in the directory <code>samples</code>.</p>{% endif %}
+{% endif %}
+{% endblock %}
