@@ -56,6 +56,7 @@ type message struct {
 	Dir    string                  `json:",omitempty"` // with opKeep; empty: forget them
 	Kept   *httptap.File           `json:",omitempty"` // with opKept
 	File   uint64                  `json:",omitempty"` // with opContent: its ID
+	Talk   *httptap.Talk           `json:",omitempty"` // with opTalk
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -91,6 +92,8 @@ const (
 	opSeen  = "seen"  // such requests
 	opKeep  = "keep"  // keep files that go through HTTP, for some seconds; has no reply
 	opKept  = "kept"  // such a file, without its content
+	opTalks = "talks" // pass on the messages of talks, for some seconds; has no reply
+	opTalk  = "talk"  // a piece of a talk
 	// opContent asks for a file from the byte Size on. The reply has some of
 	// it in Data, and the size of all in Size.
 	opContent = "content"

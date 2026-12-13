@@ -55,6 +55,9 @@ type Daemon struct {
 	// OnFile gets files that went through HTTP connections of a container, see
 	// Ctr.KeepFiles. Like OnSpans it must be set early and must not block.
 	OnFile func(*Ctr, httptap.File)
+	// OnTalk gets the pieces of requests with JSON-RPC and of streams, see
+	// Ctr.KeepTalks. The same rules apply.
+	OnTalk func(*Ctr, httptap.Talk)
 	// OnCheck gets the start and end of each run of a container's health check.
 	// The same rules apply.
 	OnCheck func(c *Ctr, start, end time.Time)
@@ -493,6 +496,9 @@ func (c *Ctr) startLocked(restore bool) error {
 	c.shim.ForwardTo(c.d.ForwardTo)
 	if f := c.d.OnSightings; f != nil {
 		c.shim.OnSightings(func(l []kernel.Sighting) { f(c, l) })
+	}
+	if f := c.d.OnTalk; f != nil {
+		c.shim.OnTalk(func(x httptap.Talk) { f(c, x) })
 	}
 	if f := c.d.OnFile; f != nil {
 		c.shim.OnFile(func(x httptap.File) { f(c, x) })

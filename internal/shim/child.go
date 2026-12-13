@@ -139,6 +139,7 @@ type servedProcess struct {
 func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights)}
 	go passSightings(s.conn, s.sight)
+	s.files.Talked = func(t httptap.Talk) { s.conn.send(message{Op: opTalk, Talk: &t}) }
 	s.files.Found = func(f httptap.File) { s.conn.send(message{Op: opKept, Kept: &f}) }
 	// Signals and resizes take locks of the kernel. The loop below must go on
 	// in any case to notice the end of the server.
@@ -200,6 +201,8 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			} else {
 				s.files.Keep(m.Dir)
 			}
+		case opTalks:
+			s.files.KeepTalks()
 		case opContent:
 			go s.content(m)
 		case opRemove:

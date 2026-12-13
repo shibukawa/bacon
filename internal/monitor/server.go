@@ -38,6 +38,7 @@ type Server struct {
 	traces *traces
 	sights sights
 	files  filestore
+	talks  talkstore
 	mux    *http.ServeMux
 
 	relayed chan relayed
@@ -54,7 +55,11 @@ func New(d *api.Daemon) *Server {
 	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux(), relayed: make(chan relayed, 16), converting: make(chan struct{}, 1)}
 	d.OnSpans, d.OnSightings, d.OnCheck = s.receive, s.sights.receive, s.checked
 	d.OnFile = func(c *api.Ctr, f httptap.File) { s.files.add(originOf(c), f) }
-	s.hub.keep = s.files.keep
+	d.OnTalk = func(c *api.Ctr, t httptap.Talk) { s.talks.add(originOf(c), t) }
+	s.hub.keep = func(c *api.Ctr) {
+		s.files.keep(c)
+		s.talks.keep(c)
+	}
 	web, _ := fs.Sub(webFiles, "web")
 	s.mux.Handle("GET /", http.FileServerFS(web))
 	handle := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
@@ -99,6 +104,9 @@ func New(d *api.Daemon) *Server {
 	data("files/{id}", s.file)
 	data("files/{id}/{as}", s.file)
 	handle("DELETE /api/files", s.clearFiles)
+	data("messages", s.listTalks)
+	data("messages/{id}", s.talk)
+	handle("DELETE /api/messages", s.clearTalks)
 	data("", func(w http.ResponseWriter, r *http.Request) error {
 		fail(w, 404, "no such resource")
 		return nil
@@ -109,7 +117,7 @@ func New(d *api.Daemon) *Server {
 // Run measures the containers until ctx is done.
 func (s *Server) Run(ctx context.Context) {
 	go s.sortRelayed(ctx)
-	go s.expireFiles(ctx)
+	go s.expireKept(ctx)
 	s.hub.run(ctx)
 }
 
@@ -171,10 +179,11 @@ type overview struct {
 	Containers []Row
 	Traces     int64 // changes when spans arrive
 	Files      int64 // changes when files are found or deleted
+	Messages   int64 // the same for messages
 }
 
 func (s *Server) overview() overview {
-	return overview{time.Now().UnixMilli(), runtime.NumCPU(), s.hub.rows(), s.traces.state(), s.files.state()}
+	return overview{time.Now().UnixMilli(), runtime.NumCPU(), s.hub.rows(), s.traces.state(), s.files.state(), s.talks.state()}
 }
 
 func (s *Server) containers(w http.ResponseWriter, r *http.Request) error {
@@ -266,11 +275,15 @@ func (l *lines) flush() error {
 }
 
 // stream sends the overview every second, and sightings at once. With ?files=1
-// files are kept meanwhile.
+// files are kept meanwhile, and with ?messages=1 messages.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
 	if r.URL.Query().Get("files") == "1" {
 		s.files.wanted.Add(1)
 		defer s.files.wanted.Add(-1)
+	}
+	if r.URL.Query().Get("messages") == "1" {
+		s.talks.wanted.Add(1)
+		defer s.talks.wanted.Add(-1)
 	}
 	s.hub.viewers.Add(1)
 	defer s.hub.viewers.Add(-1)
