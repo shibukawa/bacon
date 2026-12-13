@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -29,10 +30,14 @@ type Kernel struct {
 	TraceFaults bool
 	Events      winevent.Container // who the events of processes are about
 	GPU         bool               // provide the GPU (/dev/dxg or /dev/dri); set before SetupMounts
-	Audio       AudioMode          // provide /dev/snd; set before SetupMounts
-	Video       bool               // provide the codec devices; set before SetupMounts
-	Boot        time.Time
-	bootID      string // /proc/sys/kernel/random/boot_id, fixed for this kernel
+	// HostPorts returns host code for a port of the loopback address on which
+	// no program of the container listens, or nil.
+	HostPorts func(port uint16) func(net.Conn)
+
+	Audio  AudioMode // provide /dev/snd; set before SetupMounts
+	Video  bool      // provide the codec devices; set before SetupMounts
+	Boot   time.Time
+	bootID string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
 	mu      sync.Mutex
 	procs   map[int]*Process
@@ -197,7 +202,7 @@ type Process struct {
 	rlimits       map[int][2]uint64
 	itimer        *time.Timer
 	itimerGen     uint64        // identifies the current itimer
-	itimerNext    time.Time     // when it fires next
+	itimerNext    time.Duration // when it fires next
 	itimerIval    time.Duration // its interval
 	start         time.Time
 	ctty          atomic.Pointer[TTY] // controlling terminal
@@ -821,8 +826,11 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 		return EINTR
 	}
 	var tc <-chan time.Time
+	var tm *time.Timer
+	var end time.Duration
 	if timeout >= 0 {
-		tm := time.NewTimer(timeout)
+		end = monotonicAfter(timeout)
+		tm = time.NewTimer(timeout)
 		defer tm.Stop()
 		tc = tm.C
 	}
@@ -844,6 +852,12 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 			}
 			return t.unpark(nil)
 		case <-tc:
+			// Go's timers go by a coarse clock and may be early by a step
+			// of it. The guest can see that.
+			if left := end - monotonicNow(); left > 0 {
+				tm.Reset(left)
+				continue
+			}
 			return t.unpark(ETIMEDOUT)
 		case <-want:
 			// Another thread needs a VP; ours is idle.

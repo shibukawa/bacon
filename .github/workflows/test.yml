@@ -67,3 +67,45 @@ jobs:
           path: test.log
           retention-days: 7
           if-no-files-found: ignore
+
+  linux:
+    # The x64 runners have KVM; the runner's user needs to be allowed to open it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TCT_HOME: ${{ github.workspace }}/.tct-home
+      TCT_TEST_REQUIRE: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Allow the use of KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - run: go build -o tct ./cmd/tct
+      - run: go vet ./...
+
+      - name: Run a container
+        run: |
+          for i in alpine redis:alpine python:3-alpine; do ./tct pull $i; done
+          ./tct run --rm alpine uname -a
+
+      - name: Test
+        run: |
+          set -o pipefail
+          go test -v ./... 2>&1 | tee test.log | grep -E '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-log-linux
+          path: test.log
+          retention-days: 7
+          if-no-files-found: ignore

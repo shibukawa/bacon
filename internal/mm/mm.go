@@ -78,6 +78,15 @@ type spacePhys struct {
 
 func (p *spacePhys) AllocPage() (uint64, error) { return p.alloc() }
 
+// KernelEntry passes on the page tables shared by all address spaces, if
+// the memory has them (amd64.KernelHalf).
+func (p *spacePhys) KernelEntry() uint64 {
+	if k, ok := p.Phys.(interface{ KernelEntry() uint64 }); ok {
+		return k.KernelEntry()
+	}
+	return 0
+}
+
 // PageKeyed is implemented by a mapping source whose page at off is
 // immutable image content that all containers can share. load fills the
 // key's bytes from that content (not from whatever the file holds later).

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"unsafe"
 
 	"github.com/shibukawa/tct/internal/arm64"
@@ -37,36 +38,66 @@ type ImageFileImage struct {
 }
 
 // SharedPageImage is a page of the cross-container page cache that the
-// saved memory refers to.
+// saved memory refers to. Its contents follow the pages of RAM, at Off, in
+// case the cache cannot provide the page again; that is rare, since the
+// saved container still uses it.
 type SharedPageImage struct {
 	PA   uint64
 	Key  pcache.Key
 	Refs int
-	Data []byte // in case the cache cannot provide the page again
+	Off  int64
 }
 
 // Save writes the contents of guest RAM to w and returns its description.
 // Nothing may change guest memory meanwhile (the guest threads are stopped).
 // Host windows (GPU memory) cannot be saved.
 func (m *PhysMem) Save(w io.Writer) (*MemImage, error) {
+	img, parts, unlock, err := m.saveImage()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	for _, p := range parts {
+		if _, err := w.Write(p); err != nil {
+			return nil, err
+		}
+	}
+	return img, nil
+}
+
+// SaveAlign is what the offset of saved memory in a file should be a
+// multiple of, so that Load can map every chunk from it (the largest host
+// page or mapping granularity: 64 KB on Windows and some Linux systems).
+const SaveAlign = 64 << 10
+
+// saveImage describes guest RAM and returns the memory to save, in order:
+// the chunks that have pages in use, then the pages of the shared cache.
+// unlock must be called when they have been written.
+func (m *PhysMem) saveImage() (img *MemImage, parts [][]byte, unlock func(), err error) {
 	m.windows.mu.RLock()
 	nwin := len(m.windows.list)
 	m.windows.mu.RUnlock()
 	if nwin > 0 {
-		return nil, errors.New("vm: guest memory maps host windows (GPU); it cannot be saved")
+		return nil, nil, nil, errors.New("vm: guest memory maps host windows (GPU); it cannot be saved")
 	}
 	m.imgMu.Lock()
-	defer m.imgMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	img := &MemImage{
+	unlock = func() {
+		m.mu.Unlock()
+		m.imgMu.Unlock()
+	}
+	img = &MemImage{
 		Size: m.Size, ImgPages: m.imgPages, ImgHits: m.imgHits,
 	}
+	var off int64
 	for i := range m.chunks.c {
 		if c := &m.chunks.c[i]; c.used > 0 {
 			img.Chunks = append(img.Chunks, uint32(i))
 			img.File = append(img.File, c.owner == m.chunks.file)
 			img.Ref = append(img.Ref, m.ref[i*chunkPages:][:m.pagesIn(i)]...)
+			b := m.chunkBytes(i)
+			parts = append(parts, b)
+			off += int64(len(b))
 		}
 	}
 	for id, f := range m.imgCache {
@@ -79,24 +110,25 @@ func (m *PhysMem) Save(w io.Writer) (*MemImage, error) {
 	if s := m.shared; s != nil {
 		for i, n := range s.c.Held() {
 			img.Shared = append(img.Shared, SharedPageImage{
-				PA: s.base + uint64(i)*pcache.PageSize, Key: s.c.KeyOf(i), Refs: n,
-				Data: append([]byte(nil), s.c.Page(i)...),
+				PA: s.base + uint64(i)*pcache.PageSize, Key: s.c.KeyOf(i), Refs: n, Off: off,
 			})
+			b := s.c.Page(i)
+			parts = append(parts, b)
+			off += int64(len(b))
 		}
 	}
-	for _, i := range img.Chunks {
-		if _, err := w.Write(m.chunkBytes(int(i))); err != nil {
-			return nil, err
-		}
-	}
-	return img, nil
+	return img, parts, unlock, nil
 }
 
 func (m *PhysMem) chunkBytes(i int) []byte {
 	return unsafe.Slice((*byte)(unsafe.Add(m.host, i*commitChunk)), m.pagesIn(i)*arm64.PageSize)
 }
 
-// Load fills fresh guest RAM from r as saved by Save. It returns the pages
+// Load fills fresh guest RAM from r as saved by Save. If r is an
+// io.ReaderAt as well, it reads the contents of shared pages only for those
+// the cache cannot provide; if it is an io.SectionReader of a file, chunks
+// are mapped from the file where the system allows (copy-on-write: pages
+// are copied only when the guest writes them). It returns the pages
 // that moved: pages of the shared page cache the cache now has elsewhere
 // (or no longer, then they are private copies). Mappings of them must be
 // changed to the new addresses.
@@ -123,11 +155,27 @@ func (m *PhysMem) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
 	m.mu.Unlock()
 	m.imgMu.Unlock()
 
+	ra, ok := r.(io.ReaderAt)
+	if !ok && len(img.Shared) > 0 {
+		rest, err := io.ReadAll(r)
+		if err != nil {
+			return nil, err
+		}
+		ra = sharedData{rest, img.Shared[0].Off}
+	}
 	moved := map[uint64]uint64{}
 	for _, sp := range img.Shared {
-		data := sp.Data
-		load := func(b []byte) { copy(b, data) }
-		if pa, ok := m.SharedGet(sp.Key, load); ok {
+		var rerr error
+		read := func(b []byte) {
+			if _, rerr = ra.ReadAt(b[:pcache.PageSize], sp.Off); rerr != nil {
+				clear(b)
+			}
+		}
+		pa, ok := m.SharedGet(sp.Key, read)
+		if rerr != nil {
+			return nil, fmt.Errorf("vm: saved page of the shared cache: %w", rerr)
+		}
+		if ok {
 			if i, ok := m.sharedIndex(pa); ok {
 				for n := 1; n < sp.Refs; n++ {
 					m.shared.c.Ref(i)
@@ -144,7 +192,9 @@ func (m *PhysMem) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
 		if err != nil {
 			return nil, err
 		}
-		copy(m.Page(pa), data)
+		if read(m.Page(pa)); rerr != nil {
+			return nil, fmt.Errorf("vm: saved page of the shared cache: %w", rerr)
+		}
 		m.mu.Lock()
 		m.ref[(pa-m.Base)>>arm64.PageShift] = uint32(max(sp.Refs, 1))
 		m.mu.Unlock()
@@ -165,17 +215,25 @@ func (m *PhysMem) loadChunks(r io.Reader, img *MemImage) error {
 			t.empty.set(i)
 		}
 	}
+	src := chunkSource(r)
 	ref := img.Ref
+	var pos int64
 	for k, c := range img.Chunks {
 		i := int(c)
-		if t.holes.has(i) {
+		b := m.chunkBytes(i)
+		switch {
+		case t.holes.has(i) && src.f != nil && m.commitFile(i, src.f, src.base+pos) == nil:
+		case t.holes.has(i):
 			if err := m.commit(i); err != nil {
 				return err
 			}
+			fallthrough
+		default:
+			if err := src.read(b, pos); err != nil {
+				return err
+			}
 		}
-		if _, err := io.ReadFull(r, m.chunkBytes(i)); err != nil {
-			return err
-		}
+		pos += int64(len(b))
 		ch, n := &t.c[i], m.pagesIn(i)
 		copy(m.ref[i*chunkPages:], ref[:n])
 		ref = ref[n:]
@@ -195,4 +253,49 @@ func (m *PhysMem) loadChunks(r io.Reader, img *MemImage) error {
 		}
 	}
 	return nil
+}
+
+// savedChunks reads saved chunks in order, or at their offsets.
+type savedChunks struct {
+	r    io.Reader
+	ra   io.ReaderAt // if r is one
+	f    *os.File    // if r is a section of it, which starts at base
+	base int64
+}
+
+func chunkSource(r io.Reader) savedChunks {
+	s := savedChunks{r: r}
+	s.ra, _ = r.(io.ReaderAt)
+	if sr, ok := r.(*io.SectionReader); ok {
+		if outer, base, _ := sr.Outer(); outer != nil {
+			if f, ok := outer.(*os.File); ok {
+				s.f, s.base = f, base
+			}
+		}
+	}
+	return s
+}
+
+func (s savedChunks) read(b []byte, off int64) error {
+	if s.ra != nil {
+		_, err := s.ra.ReadAt(b, off)
+		return err
+	}
+	_, err := io.ReadFull(s.r, b)
+	return err
+}
+
+// sharedData gives access by offset to the contents of shared pages when the
+// saved memory was read as a stream.
+type sharedData struct {
+	b   []byte
+	off int64 // of b[0]
+}
+
+func (d sharedData) ReadAt(p []byte, off int64) (int, error) {
+	off -= d.off
+	if off < 0 || off+int64(len(p)) > int64(len(d.b)) {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return copy(p, d.b[off:]), nil
 }

@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"net"
+	"net/netip"
 
 	. "github.com/shibukawa/tct/internal/linux"
 	"github.com/shibukawa/tct/internal/vfs"
@@ -40,5 +41,35 @@ func (s *socket) connectHost(target *socket, sa sockAddr) uint64 {
 	s.remote = sa
 	s.attachConn(guest)
 	go target.hostServe(host)
+	return 0
+}
+
+// hostPort returns the host code that answers connections to a port of the
+// container's own loopback address on which no program listens, or nil.
+func (k *Kernel) hostPort(dst netip.AddrPort) func(net.Conn) {
+	if k.HostPorts == nil || !dst.Addr().Unmap().IsLoopback() {
+		return nil
+	}
+	return k.HostPorts(dst.Port())
+}
+
+// connectHostTCP connects s to host code for a port, see hostPort.
+func (t *Thread) connectHostTCP(s *socket, serve func(net.Conn), sa sockAddr) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if port := s.local.ap.Port(); port == 0 || s.local.ap.Addr().IsUnspecified() {
+		if port == 0 {
+			n := t.P.k.net()
+			n.mu.Lock()
+			port = n.ephemeral()
+			n.mu.Unlock()
+		}
+		s.local = sockAddr{family: s.family, ap: netip.AddrPortFrom(sa.ap.Addr(), port)}
+	}
+	guest, host := net.Pipe()
+	s.remote, s.hostPeer = sa, true
+	s.attachConn(guest)
+	go serve(host)
+	s.q.Notify()
 	return 0
 }

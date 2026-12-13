@@ -26,7 +26,9 @@ dockless (macOS / Hypervisor.framework) と同じ方式を Windows on ARM64 で�
 
 ```
 cmd/tct            CLI (tct run / pull / serve …)
-internal/whp       WinHvPlatform.dll バインディング (ARM64)
+internal/whp       WinHvPlatform.dll バインディング (ARM64 / x64)
+internal/hvf       Hypervisor.framework バインディング (macOS)
+internal/kvm       /dev/kvm バインディング (Linux x86-64)
 internal/vm        パーティション・vCPU・ゲスト物理メモリ・ステージ1ページテーブル・EL1 ベクタ
 internal/loader    ELF ローダ (静的/PIE/動的 ld.so)、auxv、初期スタック
 internal/kernel    Linux syscall 実装 (プロセス、スレッド、シグナル、fd テーブル、VFS、mm)
@@ -47,6 +49,7 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
 - **負荷平均**: 裏で動く処理を作らず、読まれるたびに前回からの CPU 使用量で更新する。長く読まれなかった後の最初の値は、その間の平均になる。
 - **メモリ**: RSS はページテーブルにあるページの数。イメージのファイルのページはコンテナ間で共有するが、RSS には Linux と同じく全部を数える。`VmHWM` は最大値を覚えている。
 - **時計**: `/proc/uptime`、プロセスの開始時刻、`btime` は CLOCK_MONOTONIC に合わせる。x86-64 では tct の起動時が 1000 秒なので、`uptime` は 16 分ほど長く見える。
+- **時計の細かさ**: Windows の Go の時計は 0.5〜1 ms 刻みなので、ゲストに見せる時刻には `QueryPerformanceCounter` と `GetSystemTimePreciseAsFileTime` (100 ns 刻み) を使う (`clock.go`)。Go のタイマーは粗い時計で動き、最大 1 刻み早く鳴る。ゲストからそれが見えるので、待ちとタイマーは鳴った後に細かい時計で確かめ、早ければ待ち直す。
 - **/proc/net**: プロセスが開いているソケットから作る。通信は Windows が行うので、`dev` のパケット数は読み書きの回数で、コンテナ内の通信は数えない。`ss` が先に試す NETLINK_SOCK_DIAG はなく、`/proc/net` に切り替わる。
 
 ## マイルストーン
@@ -91,6 +94,7 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
   - メインプロセスが終わるか kill すると待つのをやめる。止まったクライアントがいても `docker stop` と終了は妨げられない。
   - モニターのログ表示 (`logBuffer.watch`) はコンテナを決して待たせず、追いつけない分を飛ばす。
 - **モニター**: `internal/monitor` が画面とデータを別のポートで出す。読み取り専用で、起動ごとのトークンを `Authorization` ヘッダで求める。設計は [docs/monitor.md](docs/monitor.md)。
+- **トレース**: ゲストが自分のループバックの 4317 / 4318 に接続し、待ち受けるプロセスがなければ、カーネルが `Kernel.HostPorts` の返す関数に接続を渡す (`hostsvc.go`)。`internal/otlp` が shim の中で OTLP を受け、上限の中に切り詰めた span だけを `opSpans` で送る。溢れた分は捨て、ゲストは待たせない。ホストのポートは使わず、通信量にも数えない。
 - **ファイル I/O の計測**: `ioCount` (`internal/kernel/iocount.go`) が、read / write、ページフォルト、共有マッピングの書き戻しで読み書きしたバイト数をプロセスとコンテナごとに数え、`/proc/<pid>/io`、`docker stats` の BLOCK I/O、モニターに出す。メモリ上のファイルとページキャッシュに当たった分は含まない。共有マッピングの書き戻しはどのプロセスの分か分からないので、コンテナの合計にだけ入る。
 
 - **コンテナ間の通信** (`internal/kernel/peers.go`、`dns.go`、`internal/api/peers.go`): コンテナごとに 10.89.0.0/16 の固有のアドレスを 1 つ持ち、削除まで変わらない。子は 127.0.0.1 の空きポートで他の子からの接続を待ち、宛先ポートと送信元を書いたヘッダの後に TCP 接続 1 本、または 2 つのコンテナ間の UDP データグラムを流す。
@@ -98,6 +102,20 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
   - **トークン**: ゲストはホストの 127.0.0.1 に届くので、ヘッダには起動ごとのトークンも要る。同じネットワークにいないコンテナの子はトークンを知らない。
   - **名前解決**: `127.0.0.11` 宛ての問い合わせにカーネルが答え、知らない名前は外の DNS に転送する。コンテナは後から増減するので `/etc/hosts` には書かない。名前だけあって IPv6 アドレスがないときは、エラーではなく空の答えを返す (エラーにすると musl が IPv4 の答えも捨てる)。
   - **フォーク**: コピーは新しいアドレスになり、ソケットのアドレスも書き換える。元の別名は引き継がない。引き継ぐと `db` のような名前が元とコピーの両方を指してしまう。
+
+## Linux (KVM)
+
+x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コンテナ = 1 VM、ゲストにカーネルはなく、システムコールと例外はホストの Go が処理する。root もデーモンも要らず、`/dev/kvm` を開ければよい。
+
+- **例外の受け取り**: WHP は例外ごとにホストへ exit させられる (exception exit bitmap) が、KVM にはそれがなく、例外はゲストの IDT に配られる。そこで各アドレス空間の最上位 512 GB (PML4 の 511 番、スーパーバイザ専用) に ring 0 のスタブを置く (`internal/amd64/stub.go`)。IDT、VP ごとの GDT・TSS・ring 0 スタック、コードの 1 ページからなり、各エントリは `out ベクタ番号, al` で exit する。ユーザーの RIP・RSP・RFLAGS は CPU が ring 0 スタックに積んだ iretq フレームにあり、ほかのレジスタは KVM が exit ごとに同期する kvm_run の領域 (KVM_CAP_SYNC_REGS) にあるので、ホストはどちらも ioctl なしで読み書きする。戻るときはスタブが iretq する。
+- **システムコール**: `#UD` で受けると、AMD の KVM は `#UD` を常に横取りして命令をエミュレートしてから戻すため、exit が 2 回になる。KVM では EFER.SCE を立て、LSTAR をスタブの入口にして SYSCALL を直接 ring 0 に入れる。入口はすぐに `out` し、ホストが RCX・R11・RSP から iretq フレームを作る。以後は例外と同じ扱いになる。
+- **ページテーブル**: スタブの表は 1 組だけ作り、その PML4 エントリを新しいアドレス空間すべてに入れる (`amd64.KernelHalf`)。アドレス空間を消すときはそこを解放しない。CR3 の切り替えと TLB のフラッシュは、スタブの戻り道がスタック上の印を見て `mov cr3` で行う。ただし exec の後は古い表がもう解放されていることがあり、その表の上ではスタブ自体が動けない。そのため、別のアドレス空間に移るときは先に KVM_SET_SREGS で CR3 を替える。
+- **止まっている VP の状態**: ふだんはトラップの後でスタブの中 (戻り道の先頭、RSP はフレームのエラーコード) にいる。キャンセルでユーザーモードのまま止まったときだけ全部が kvm_run にあり、CR3 を替える Run の前にスタブの中へ移す (KVM_SET_SREGS)。キャンセルがスタブの途中に当たったときは、例外を報告する途中ならそのまま `out` まで進め、戻る途中なら戻り道の先頭からやり直す (RAX を退避した区間なら戻す)。
+- **キャンセル**: kvm_run の immediate_exit を立ててから、VP を持つスレッドに SIGURG を送る (Go のランタイムはいつ受けても困らない)。入る直前でも実行中でも KVM_RUN が EINTR で返る。入る前に返ったときは、KVM は書き換えたレジスタを読み込まずに古い値で上書きするので、`kvm.VCPU.Run` が戻す。
+- **メモリ**: ゲスト RAM 全体を 1 つのメモリスロットにする。まだ割り当てていない部分はホストで PROT_NONE だが、ゲストのページテーブルがそこを指すことはない。返したメモリは mmap で PROT_NONE に戻し、KVM は MMU notifier でそれに従う。共有ページキャッシュは読み取り専用のスロット 1 つにする。
+- **共有ページキャッシュ** (`internal/pcache`): memfd に置き、プロセスが使っている間だけ残る (Windows のセクションと同じ)。名前がないので、使っているプロセスの一覧 (pid、開始時刻、fd) を一時ディレクトリに書き、他のプロセスは `/proc/PID/fd/FD` から同じメモリを開く。
+- **その他の OS 依存部分**: bind mount の監視は inotify (ディレクトリごとに watch)、API への接続元は `/proc/net/tcp{,6}` のソケットの inode を `/proc/*/fd` から探して調べる。プロセスの開始時刻は `/proc/PID/stat`。
+- **未対応**: arm64 の Linux (KVM ではゲストの hvc が PSCI として処理されホストに来ない。Linux 6.4 の SMCCC フィルタか未割り当てアドレスへの書き込みで exit させる必要がある)、音声出力 (捨てる)、GPU とビデオコーデック、イベントログ。
 
 ## 既知の論点
 

@@ -185,11 +185,11 @@ func (g *fakeGuest) kill()                        { g.main.signals <- 9 }
 func (g *fakeGuest) processes() []kernel.ProcInfo { return []kernel.ProcInfo{{PID: 1, Cmd: "init"}} }
 func (g *fakeGuest) stats() Stats                 { return Stats{Used: 1, Limit: 2} }
 func (g *fakeGuest) ports() map[uint16]string     { return map[uint16]string{80: "127.0.0.1:1234"} }
-func (g *fakeGuest) checkpoint(newID string) error {
+func (g *fakeGuest) checkpoint(newID string) (uintptr, error) {
 	if newID == "bad" {
-		return errors.New("cannot copy")
+		return 0, errors.New("cannot copy")
 	}
-	return nil
+	return 0, nil
 }
 func (g *fakeGuest) end(remove bool) {
 	if remove || !g.keep {
@@ -562,10 +562,10 @@ func TestCheckpointAndPorts(t *testing.T) {
 	if m, err := s.Ports(); err != nil || m[80] != "127.0.0.1:1234" {
 		t.Errorf("ports: %v, %v", m, err)
 	}
-	if err := s.Checkpoint("c2"); err != nil {
+	if _, err := s.Checkpoint("c2"); err != nil {
 		t.Error(err)
 	}
-	if err := s.Checkpoint("bad"); err == nil || err.Error() != "cannot copy" {
+	if _, err := s.Checkpoint("bad"); err == nil || err.Error() != "cannot copy" {
 		t.Errorf("error: %v", err)
 	}
 }

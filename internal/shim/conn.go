@@ -25,6 +25,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 )
 
 // message is sent in both directions. ID names a request or a container
@@ -34,18 +35,20 @@ type message struct {
 	ID uint64 `json:",omitempty"`
 
 	// Requests, answered by opReply with the same ID.
-	Start *startRequest           `json:",omitempty"`
-	Exec  *container.ExecSpec     `json:",omitempty"`
-	Files *container.FilesRequest `json:",omitempty"` // with Start, which says how to open the container
-	Stdin bool                    `json:",omitempty"` // with Start and Exec: opData follows
-	Error string                  `json:",omitempty"`
-	PID   int                     `json:",omitempty"` // reply to Start and Exec
-	Procs []kernel.ProcInfo       `json:",omitempty"` // reply to opTop
-	Stats *Stats                  `json:",omitempty"` // reply to opStats
-	NewID string                  `json:",omitempty"` // with opCheckpoint
-	Ports map[uint16]string       `json:",omitempty"` // reply to opPorts
-	Addr  string                  `json:",omitempty"` // reply to Start: where peers connect
-	Peers []kernel.Peer           `json:",omitempty"` // with opPeers
+	Start  *startRequest           `json:",omitempty"`
+	Exec   *container.ExecSpec     `json:",omitempty"`
+	Files  *container.FilesRequest `json:",omitempty"` // with Start, which says how to open the container
+	Stdin  bool                    `json:",omitempty"` // with Start and Exec: opData follows
+	Error  string                  `json:",omitempty"`
+	PID    int                     `json:",omitempty"` // reply to Start and Exec
+	Procs  []kernel.ProcInfo       `json:",omitempty"` // reply to opTop
+	Stats  *Stats                  `json:",omitempty"` // reply to opStats
+	NewID  string                  `json:",omitempty"` // with opCheckpoint
+	Handle uint64                  `json:",omitempty"` // reply to opCheckpoint: of the open checkpoint file, in the child
+	Ports  map[uint16]string       `json:",omitempty"` // reply to opPorts
+	Addr   string                  `json:",omitempty"` // reply to Start: where peers connect
+	Peers  []kernel.Peer           `json:",omitempty"` // with opPeers
+	Spans  *otlp.Batch             `json:",omitempty"` // with opSpans
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -75,6 +78,8 @@ const (
 	opResize = "resize" // terminal of process ID
 	opExit   = "exit"   // process ID ended
 
+	opSpans = "spans" // traces that programs sent; only with startRequest.Spans
+
 	opKillGroup = "killgroup" // process ID, started by opExec, and its children
 
 	opData  = "data"
@@ -89,7 +94,11 @@ type startRequest struct {
 	Spec    container.Spec
 	Trace   bool
 	Restore bool // continue from the checkpoint written for ID
-	Keep    bool // the files outlive this process, unless opRemove comes
+	// Checkpoint is a handle of the open checkpoint file in the child, or
+	// 0: then it opens the file.
+	Checkpoint uint64 `json:",omitempty"`
+	Keep       bool   // the files outlive this process, unless opRemove comes
+	Spans      bool   // receive traces from the programs
 }
 
 // Stats is the resource use of a container.

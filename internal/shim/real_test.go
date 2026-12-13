@@ -16,6 +16,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/otlp"
 	"github.com/shibukawa/tct/internal/whptest"
 )
 
@@ -321,5 +322,65 @@ func TestRealFiles(t *testing.T) {
 	}
 	for _, f := range []string{"created", "running", "stopped"} {
 		want("/img/" + f)
+	}
+}
+
+// TestSpans sends traces from a container to the default addresses of
+// OpenTelemetry.
+func TestSpans(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "otlp")
+	t.Setenv(roleEnv, "real")
+	run := func(receive bool, argv ...string) (string, []otlp.Span) {
+		s, err := Launch(store.Root, strings.Repeat("c1", 32), false, Label{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		got := make(chan otlp.Batch, 10)
+		if receive {
+			s.OnSpans(func(b otlp.Batch) { got <- b })
+		}
+		var out bytes.Buffer
+		p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/otlp"}, argv...), RAM: 256 << 20, Stdout: &out, Stderr: &out}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-p.Done()
+		var spans []otlp.Span
+		for {
+			select {
+			case b := <-got:
+				spans = append(spans, b.Spans...)
+				continue
+			case <-time.After(300 * time.Millisecond):
+			}
+			return out.String(), spans
+		}
+	}
+
+	out, spans := run(true)
+	if want := "http localhost 200 \"\"\nhttp 127.0.0.1 200 \"\"\nhttp [::1] 200 \"\"\ngrpc <nil>\n"; out != want {
+		t.Errorf("output %q, want %q", out, want)
+	}
+	if len(spans) != 4 {
+		t.Errorf("%d spans: %+v", len(spans), spans)
+	}
+	for _, s := range spans {
+		// 300 µs of work could not be measured with a coarse clock.
+		if d := time.Duration(s.End - s.Start); d < 300*time.Microsecond || d > 50*time.Millisecond || d%time.Millisecond == 0 {
+			t.Errorf("span of %v", d)
+		}
+		if off := time.Since(time.Unix(0, s.End)); off < -20*time.Millisecond || off > time.Minute {
+			t.Errorf("span ended %v ago", off)
+		}
+	}
+	// A program of the container comes first.
+	out, spans = run(true, "listen")
+	if !strings.HasPrefix(out, "http localhost 200 \"own\"\nhttp 127.0.0.1 200 \"own\"\n") || len(spans) == 0 || spans[len(spans)-1].Name != "grpc-req" {
+		t.Errorf("with its own listener: %q, %+v", out, spans)
+	}
+	if out, _ := run(false); strings.Count(out, "connection refused") != 4 {
+		t.Errorf("without a receiver: %q", out)
 	}
 }

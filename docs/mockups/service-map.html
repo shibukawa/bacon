@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Service map (mock-up)</title>
+<style>
+:root { --page:#f9f9f9; --surface:#fff; --text:#191919; --text2:#666; --line:#e2e2e2; --axis:#c2c2c2; --accent:#257de0; --bad:#dc3c3d; }
+@media (prefers-color-scheme: dark) { :root { --page:#0b0b0b; --surface:#191919; --text:#efefef; --text2:#9c9c9c; --line:#303030; --axis:#474747; --accent:#338ced; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; grid-template: auto 1fr auto / 1fr 300px; background: var(--page); color: var(--text); font: 13px/1.45 system-ui, "Segoe UI", sans-serif; }
+header { grid-column: 1 / 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
+header b { font-size: 14px; }
+.tag { border: 1px dashed var(--axis); border-radius: 5px; padding: 1px 8px; color: var(--text2); }
+button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 3px 11px; cursor: pointer; }
+label { display: flex; align-items: center; gap: 7px; color: var(--text2); }
+output { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; min-width: 50px; }
+#stage { position: relative; min-height: 0; overflow: hidden; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+#hint { position: absolute; left: 12px; bottom: 8px; color: var(--text2); pointer-events: none; }
+aside { background: var(--surface); border-left: 1px solid var(--line); overflow: auto; min-height: 0; }
+aside h2, #detail h2 { font-size: 13px; margin: 0; padding: 10px 12px 6px; }
+.trace { display: grid; grid-template-columns: 14px 1fr auto; gap: 8px; align-items: center; width: 100%; text-align: left; border: 0; border-radius: 0; border-bottom: 1px solid var(--line); padding: 6px 12px; background: none; }
+.trace[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.trace small { color: var(--text2); display: block; }
+.dot { width: 12px; height: 12px; border-radius: 3px; }
+.num { font-variant-numeric: tabular-nums; }
+#detail { grid-column: 1 / 3; background: var(--surface); border-top: 1px solid var(--line); max-height: 40vh; overflow: auto; }
+#detail[hidden] { display: none; }
+.head { display: flex; gap: 12px; align-items: center; padding-right: 12px; }
+#falls { position: relative; padding: 0 12px 10px; cursor: ew-resize; touch-action: none; }
+.row { display: grid; grid-template-columns: 230px 1fr; height: 20px; align-items: center; }
+.row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row em { font-style: normal; color: var(--text2); }
+.bar { position: relative; height: 12px; }
+.bar i { position: absolute; top: 0; bottom: 0; border-radius: 2px; min-width: 2px; }
+.bar u { position: absolute; top: -3px; text-decoration: none; color: var(--text2); font-size: 11px; padding-left: 5px; white-space: nowrap; }
+#head { position: absolute; top: 0; bottom: 8px; width: 2px; background: var(--text); pointer-events: none; }
+</style>
+</head>
+<body>
+<header>
+  <b>shop</b><span class="tag">Mock-up with simulated data</span>
+  <button id="pause">Pause</button>
+  <button id="send">Send a request</button>
+  <label>Speed <input id="speed" type="range" min="0" max="3" step="0.1" value="2"><output id="speedOut"></output></label>
+  <label>Requests <input id="rate" type="range" min="0" max="20" step="0.5" value="0.5"><output id="rateOut"></output></label>
+  <label><input id="solo" type="checkbox"> Only the selected one</label>
+  <span id="skipped" class="num"></span>
+</header>
+<div id="stage"><canvas id="c" role="img" aria-label="Map of the services with requests moving between them"></canvas>
+  <div id="hint">Drag to move, wheel to zoom. Click a packet or a trace.</div></div>
+<aside><h2>Traces</h2><div id="list"></div></aside>
+<section id="detail" hidden><div class="head"><h2 id="title"></h2><button id="replay">Replay</button><button id="close">Close</button><span class="num" id="at"></span></div><div id="falls"></div></section>
+
+<script>
+"use strict";
+// ---- Topology: what tct would know from labels (depends_on, links) and spans
+
+const services = {
+  browser: { kind: "client", label: "Browser" },
+  proxy: { kind: "gate", needs: ["web", "api"] },
+  web: { kind: "app", needs: ["api"] },
+  api: { kind: "app", needs: ["db", "cache", "queue"] },
+  cache: { kind: "cache" }, db: { kind: "db" }, queue: { kind: "queue" },
+  worker: { kind: "app", needs: ["db"] },
+  mail: { kind: "cloud", label: "api.mail.example" },
+};
+// observed: calls seen in spans. They win over depends_on.
+const observed = [["browser", "proxy"], ["proxy", "web"], ["proxy", "api"], ["web", "api"], ["api", "db"], ["api", "cache"], ["api", "queue"], ["queue", "worker"], ["worker", "db"], ["worker", "mail"]];
+
+// ---- Layout: layers by the longest path, order by the mean of the neighbours
+
+function layout(names, edges) {
+  // An edge that closes a cycle does not count for the layers.
+  const out = new Map(names.map(n => [n, []])), state = {}, dag = [];
+  for (const [a, b] of edges) out.get(a).push(b);
+  const visit = n => { state[n] = 1; for (const m of out.get(n)) { if (state[m] === 1) continue; dag.push([n, m]); if (!state[m]) visit(m); } state[n] = 2; };
+  names.forEach(n => state[n] || visit(n));
+  const layer = Object.fromEntries(names.map(n => [n, 0]));
+  for (let i = 0; i < names.length; i++) for (const [a, b] of dag) layer[b] = Math.max(layer[b], layer[a] + 1);
+  // What is outside the project goes to the far side, off the island.
+  const far = Math.max(...Object.values(layer)) + 1;
+  names.forEach(n => { if (services[n]?.kind === "cloud") layer[n] = far; });
+  // Edges over several layers get a place in each, so that their road does
+  // not run through a building.
+  const layers = [], put = (l, n) => (layers[l] ||= []).push(n), links = [], roads = [];
+  names.forEach(n => put(layer[n], n));
+  edges.forEach(([a, b], i) => {
+    const step = layer[b] >= layer[a] ? 1 : -1, path = [a];
+    for (let l = layer[a] + step; l !== layer[b] && layer[a] !== layer[b]; l += step) { const d = `~${i}:${l}`; put(l, d); path.push(d); }
+    path.push(b);
+    for (let k = 1; k < path.length; k++) links.push([path[k - 1], path[k]]);
+    roads.push({ from: a, to: b, path });
+  });
+  const pos = {}, number = () => layers.forEach(l => l.forEach((n, i) => pos[n] = i - (l.length - 1) / 2));
+  number();
+  for (let round = 0; round < 12; round++) {
+    const seq = round % 2 ? layers : [...layers].reverse();
+    for (const l of seq) {
+      const want = Object.fromEntries(l.map(n => { const v = links.filter(e => e.includes(n)).map(e => pos[e[0] === n ? e[1] : e[0]]); return [n, v.length ? v.reduce((a, b) => a + b) / v.length : pos[n]]; }));
+      l.sort((a, b) => want[a] - want[b]);
+      number();
+    }
+  }
+  const at = {};
+  layers.forEach((l, x) => l.forEach(n => at[n] = { x: x * 4.4, y: pos[n] * 3.6 }));
+  for (const r of roads) {
+    const p = r.path.map(n => at[n]);
+    r.points = [p[0]];
+    for (let i = 1; i < p.length; i++) {
+      const a = p[i - 1], b = p[i], mid = (a.x + b.x) / 2 + (a.y - b.y) * 0.06;
+      if (Math.abs(a.y - b.y) > .01) r.points.push({ x: mid, y: a.y }, { x: mid, y: b.y });
+      r.points.push(b);
+    }
+    r.len = 0;
+    r.lens = r.points.map((q, i) => i ? r.len += Math.abs(q.x - r.points[i - 1].x) + Math.abs(q.y - r.points[i - 1].y) : 0);
+  }
+  return { at, roads };
+}
+
+const names = Object.keys(services);
+const declared = names.flatMap(a => (services[a].needs || []).map(b => [a, b]));
+const edges = [...observed, ...declared.filter(([a, b]) => !observed.some(e => e[0] === a && e[1] === b))];
+const { at, roads } = layout(names, edges);
+const road = (a, b) => roads.find(r => r.from === a && r.to === b);
+
+// ---- Simulated traces in the shape of OpenTelemetry spans (times in ms)
+
+const NET = 0.05; // one way over loopback
+const rnd = (a, b) => a + Math.random() * (b - a);
+let nextTrace = 1;
+
+function simulate() {
+  const spans = [];
+  const span = (service, name, parent, start, kind = "server") => { const s = { service, name, parent, start, end: start, kind }; spans.push(s); return s; };
+  // call runs f as the other side of a request from parent and returns its end.
+  const call = (parent, service, name, t, f) => { const s = span(service, name, parent, t + NET); s.sent = t; s.end = f(s, t + NET); s.back = s.end + NET; return s.back; };
+  const route = Math.random(), failed = Math.random() < .12;
+  const db = (p, q, t, d) => call(p, "db", q, t, (s, u) => u + d);
+  const api = (p, name, t) => call(p, "api", name, t, (s, u) => {
+    u = call(s, "cache", "GET", u + rnd(.3, 1), (_, v) => v + rnd(.05, .2));
+    u += rnd(.3, 1);
+    if (Math.random() < .6) { const a = db(s, "SELECT users", u, rnd(1, 9)), b = db(s, "SELECT carts", u + .2, rnd(1, 6)); u = Math.max(a, b); }
+    if (name.startsWith("POST")) {
+      u = db(s, "INSERT orders", u + .4, rnd(2, 8));
+      if (failed) { s.error = true; return u + .3; }
+      const q = span("queue", "publish orders", s, u + .2 + NET); q.sent = u + .2; q.end = q.start + .2; q.back = q.end + NET; u = q.back;
+      // The consumer goes on after the answer. It is linked, not waited for.
+      const w = span("worker", "process order", s, q.end + rnd(4, 14), "consumer"); w.sent = w.start - NET; w.via = "queue";
+      let v = db(w, "UPDATE orders", w.start + rnd(1, 3), rnd(1, 5));
+      v = call(w, "mail", "POST /send", v + .5, (_, x) => x + rnd(12, 30));
+      w.end = v + .4;
+    }
+    return u + rnd(.2, .8);
+  });
+  const name = route < .4 ? "GET /" : route < .7 ? "GET /api/cart" : "POST /api/orders";
+  const root = span("browser", name, null, 0, "client");
+  root.end = call(root, "proxy", name, 0, (s, t) => name === "GET /"
+    ? call(s, "web", name, t + .1, (w, u) => api(w, "GET /api/cart", u + rnd(1, 3)) + rnd(1, 4)) + .1
+    : api(s, name, t + .1) + .1);
+  if (spans.some(s => s.error)) spans.forEach(s => { if (["proxy", "browser"].includes(s.service)) s.error = true; });
+  spans.sort((a, b) => a.start - b.start);
+  return { id: nextTrace++, name, spans, end: Math.max(...spans.map(s => s.back || s.end)), ms: root.end, error: !!root.error, color: pickColor() };
+}
+
+// ---- Time: 1/N of the real speed, but a hop takes long enough to see when slow
+
+const LONGEST = 5000; // ms on the screen
+const shortest = slow => Math.min(800, 8 * slow); // of a hop
+
+function hops(tr) {
+  if (tr.hops) return tr.hops;
+  tr.hops = [];
+  for (const s of tr.spans) if (s.sent !== undefined) {
+    const from = s.via || s.parent.service;
+    tr.hops.push({ road: road(from, s.service), a: s.sent, b: s.start, s });
+    if (s.back) tr.hops.push({ road: road(from, s.service), a: s.end, b: s.back, s, back: true });
+  }
+  return tr.hops;
+}
+
+// warp maps the time of a trace to time on the screen: straight pieces between
+// all events. A piece inside a hop is stretched, a very long one is shortened.
+// One map for the whole trace keeps the order of everything in it.
+function warp(tr, slow) {
+  const ts = [...new Set(hops(tr).flatMap(x => [x.a, x.b]).concat(tr.spans.flatMap(s => [s.start, s.end]), 0, tr.end))].sort((a, b) => a - b);
+  const at = [0];
+  for (let i = 1; i < ts.length; i++) {
+    const a = ts[i - 1], b = ts[i];
+    let d = Math.min((b - a) * slow, LONGEST);
+    for (const x of tr.hops) if (x.a <= a && x.b >= b) d = Math.max(d, shortest(slow) * (b - a) / (x.b - x.a));
+    at.push(at[i - 1] + d);
+  }
+  const conv = (from, to) => v => { let i = from.findIndex(x => x >= v); if (i < 0) return to.at(-1); if (!i) return to[0]; const k = from[i] - from[i - 1]; return to[i - 1] + (k ? (v - from[i - 1]) / k : 1) * (to[i] - to[i - 1]); };
+  return { screen: conv(ts, at), time: conv(at, ts), total: at.at(-1) };
+}
+
+// ---- Playback
+
+const COLORS = ["#ff5d5d", "#ff9f1c", "#ffd60a", "#8ac926", "#1fc98b", "#19c3e6", "#4d8dff", "#9b6bff", "#f45bd0", "#c98b5b"];
+const SHOWN = 10;
+const traces = [];
+let playing = [], selected = null, skipped = 0, paused = false;
+
+function pickColor() { // at random, but not one that is on the screen
+  const used = new Set((playing || []).map(p => p.tr.color)), free = COLORS.filter(c => !used.has(c));
+  const from = free.length ? free : COLORS;
+  return from[Math.floor(Math.random() * from.length)];
+}
+const slow = () => Math.pow(10, +speed.value);
+
+function play(tr, force) {
+  playing = playing.filter(p => p.tr !== tr);
+  if (playing.length >= SHOWN && !force) { skipped++; tr.unseen = true; return; }
+  playing.push({ tr, t: 0, s: 0, w: warp(tr, slow()) });
+}
+function request(force) {
+  const tr = simulate();
+  traces.unshift(tr);
+  traces.length = Math.min(traces.length, 60);
+  play(tr, force);
+  list();
+}
+
+const $ = id => document.getElementById(id), speed = $("speed"), rate = $("rate");
+const showSpeed = () => { const n = slow(); $("speedOut").textContent = n < 1.05 ? "real" : "1/" + (n < 10 ? n.toFixed(1) : Math.round(n)); };
+speed.oninput = () => { showSpeed(); for (const p of playing) { p.w = warp(p.tr, slow()); p.s = p.w.screen(p.t); } };
+rate.oninput = () => $("rateOut").textContent = rate.value + "/s";
+$("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Go on" : "Pause"; };
+$("send").onclick = () => request(true);
+$("replay").onclick = () => selected && play(selected, true);
+$("close").onclick = () => select(null);
+showSpeed(); rate.oninput();
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+
+function list() {
+  $("list").replaceChildren(...traces.map(tr => {
+    const b = el("button", "trace"), d = el("span", "dot"), n = el("span", "", (tr.error ? "✕ " : "") + tr.name);
+    d.style.background = tr.color;
+    n.append(el("small", "", `${tr.spans.length} spans${tr.unseen ? ", not shown on the map" : ""}`));
+    b.append(d, n, el("span", "num", tr.ms.toFixed(1) + " ms"));
+    b.setAttribute("aria-pressed", tr === selected);
+    b.onclick = () => { select(tr); if (!playing.some(p => p.tr === tr)) play(tr, true); };
+    return b;
+  }));
+}
+
+function select(tr) {
+  selected = tr;
+  $("detail").hidden = !tr;
+  list();
+  if (!tr) return;
+  $("title").textContent = `${tr.name}  ${tr.ms.toFixed(1)} ms`;
+  const depth = s => s.parent ? depth(s.parent) + 1 : 0, order = [];
+  const walk = p => tr.spans.filter(s => s.parent === p).forEach(s => { order.push(s); walk(s); });
+  walk(null);
+  $("falls").replaceChildren(...order.map(s => {
+    const r = el("div", "row"), n = el("span", "", s.service + " "), bar = el("div", "bar"), i = el("i"), u = el("u", "num", (s.error ? "✕ " : "") + (s.end - s.start).toFixed(1) + " ms");
+    n.style.paddingLeft = depth(s) * 12 + "px";
+    n.append(el("em", "", s.name));
+    i.style.cssText = `left:${s.start / tr.end * 88}%;width:${(s.end - s.start) / tr.end * 88}%;background:${tr.color}`;
+    u.style.left = s.end / tr.end * 88 + "%";
+    bar.append(i, u); r.append(n, bar);
+    return r;
+  }), Object.assign(el("div"), { id: "head" }));
+}
+// The line in the waterfall and the packets on the map are the same moment.
+$("falls").onpointerdown = $("falls").onpointermove = e => {
+  if (!e.buttons || !selected) return;
+  let p = playing.find(p => p.tr === selected);
+  if (!p) { play(selected, true); p = playing.at(-1); }
+  const box = $("falls").getBoundingClientRect(), x0 = box.left + 242, w = box.right - 12 - x0;
+  p.t = Math.max(0, Math.min(selected.end * .999, (e.clientX - x0) / w / .88 * selected.end));
+  p.s = p.w.screen(p.t);
+  if (!paused) $("pause").onclick();
+};
+
+// ---- Drawing
+
+const cv = $("c"), g = cv.getContext("2d"), TW = 46, TH = 23;
+let view = { x: 0, y: 0, k: 1 }, W = 0, H = 0, hits = [];
+const iso = (x, y, z = 0) => [(x - y) * TW, (x + y) * TH - z];
+const dark = matchMedia("(prefers-color-scheme: dark)");
+const theme = () => dark.matches
+  ? { page: "#0b0b0b", land: "#1d2b25", side: "#12201a", grid: "#26372f", road: "#3a3f46", idle: "#2b3036", text: "#efefef", text2: "#9c9c9c", pill: "rgba(25,25,25,.88)" }
+  : { page: "#f9f9f9", land: "#dfeedd", side: "#bcd3ba", grid: "#d0e3ce", road: "#a9b1ba", idle: "#cfd5d3", text: "#191919", text2: "#555", pill: "rgba(255,255,255,.9)" };
+
+function shade(hex, f) { const n = parseInt(hex.slice(1), 16); return "rgb(" + [n >> 16, n >> 8 & 255, n & 255].map(c => Math.round(f > 1 ? c + (255 - c) * (f - 1) : c * f)).join() + ")"; }
+function poly(pts, fill) { g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.fillStyle = fill; g.fill(); }
+function box(x, y, z, w, d, h, color) { // centred on x, y
+  const [a, b, c, e] = [[-w, -d], [w, -d], [w, d], [-w, d]].map(([i, j]) => [x + i / 2, y + j / 2]);
+  poly([iso(...e, z), iso(...c, z), iso(...c, z + h), iso(...e, z + h)], shade(color, .82));
+  poly([iso(...b, z), iso(...c, z), iso(...c, z + h), iso(...b, z + h)], shade(color, .64));
+  poly([iso(...a, z + h), iso(...b, z + h), iso(...c, z + h), iso(...e, z + h)], shade(color, 1.18));
+}
+function drum(x, y, z, r, h, color) {
+  const [cx, cy] = iso(x, y, z), rx = r * TW * 1.41, ry = r * TH * 1.41;
+  g.fillStyle = shade(color, .74); g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI); g.lineTo(cx - rx, cy - h); g.ellipse(cx, cy - h, rx, ry, 0, Math.PI, 0, true); g.lineTo(cx + rx, cy); g.fill();
+  g.fillStyle = shade(color, 1.2); g.beginPath(); g.ellipse(cx, cy - h, rx, ry, 0, 0, 7); g.fill();
+}
+const look = {
+  app: { color: "#5f7fa8", top: 46 }, gate: { color: "#8a7bb0", top: 44 }, db: { color: "#4f9a94", top: 48 }, cache: { color: "#c08552", top: 20 },
+  queue: { color: "#9a8a55", top: 18 }, client: { color: "#6d7681", top: 40 }, cloud: { color: "#9fb4c8", top: 40 },
+};
+function building(n, busy) {
+  const { kind } = services[n], { x, y } = at[n], c = look[kind].color;
+  if (kind === "db") for (let i = 0; i < 3; i++) drum(x, y, i * 16, .52, 13, c);
+  else if (kind === "cache") { box(x, y, 0, 1.3, 1.3, 12, c); for (const [i, j] of [[-.3, -.3], [.3, -.3], [-.3, .3], [.3, .3]]) box(x + i, y + j, 12, .36, .36, 7, shade2(c)); }
+  else if (kind === "queue") { box(x, y, 0, 2, .9, 10, c); for (let i = -2; i < 3; i++) box(x + i * .38, y, 10, .1, .8, 2, "#777777"); }
+  else if (kind === "gate") { box(x, y - .55, 0, .5, .35, 34, c); box(x, y + .55, 0, .5, .35, 34, c); box(x, y, 34, .6, 1.5, 9, c); }
+  else if (kind === "client") { box(x, y, 0, .6, .9, 4, c); box(x, y, 4, .2, .3, 8, c); box(x, y, 12, .18, 1.5, 27, c); }
+  else if (kind === "cloud") { const [cx, cy] = iso(x, y, 26); g.fillStyle = shade(c, 1.15); for (const [i, j, r] of [[-22, 4, 14], [0, -5, 20], [22, 4, 15], [0, 8, 16]]) { g.beginPath(); g.ellipse(cx + i, cy + j, r, r * .75, 0, 0, 7); g.fill(); } }
+  else {
+    box(x, y, 0, 1.5, 1.5, 44, c);
+    for (let f = 0; f < 3; f++) for (let i = 0; i < 3; i++) { // windows light up with the work
+      const on = busy * 3 > f * 3 + i, u = -.5 + i * .5;
+      const win = on ? "#ffe9a3" : shade(c, .5);
+      poly([iso(x + u - .13, y + .75, 8 + f * 12), iso(x + u + .13, y + .75, 8 + f * 12), iso(x + u + .13, y + .75, 15 + f * 12), iso(x + u - .13, y + .75, 15 + f * 12)], win);
+    }
+  }
+}
+const shade2 = c => "#" + [1, 3, 5].map(i => Math.min(255, Math.round(parseInt(c.slice(i, i + 2), 16) * 1.15)).toString(16).padStart(2, "0")).join("");
+
+function along(r, f) {
+  const d = Math.max(0, Math.min(1, f)) * r.len;
+  let i = 1;
+  while (i < r.lens.length - 1 && r.lens[i] < d) i++;
+  const k = (d - r.lens[i - 1]) / (r.lens[i] - r.lens[i - 1] || 1), a = r.points[i - 1], b = r.points[i];
+  return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+}
+
+function fit() {
+  const pts = names.flatMap(n => [[-1.4, -1.4, 70], [1.4, 1.4, -30], [-1.4, 1.4, 0], [1.4, -1.4, 0]].map(([i, j, z]) => iso(at[n].x + i, at[n].y + j, z)));
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+  const k = Math.min(W / (w + 60), H / (h + 60), 1.6);
+  view = { k, x: W / 2 - (Math.min(...xs) + w / 2) * k, y: H / 2 - (Math.min(...ys) + h / 2) * k };
+}
+new ResizeObserver(() => { const r = devicePixelRatio; W = cv.clientWidth; H = cv.clientHeight; cv.width = W * r; cv.height = H * r; fit(); }).observe(cv);
+
+function frame() {
+  const c = theme(), r = devicePixelRatio;
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.fillStyle = c.page; g.fillRect(0, 0, W, H);
+  g.setTransform(r * view.k, 0, 0, r * view.k, r * view.x, r * view.y);
+  // The project is an island; what is not a container lies outside.
+  const own = names.filter(n => !["client", "cloud"].includes(services[n].kind));
+  const x0 = Math.min(...own.map(n => at[n].x)) - 1.7, x1 = Math.max(...own.map(n => at[n].x)) + 1.7, y0 = Math.min(...own.map(n => at[n].y)) - 1.7, y1 = Math.max(...own.map(n => at[n].y)) + 1.7;
+  poly([iso(x0, y1), iso(x1, y1), iso(x1, y1, -12), iso(x0, y1, -12)], c.side);
+  poly([iso(x1, y0), iso(x1, y1), iso(x1, y1, -12), iso(x1, y0, -12)], c.side);
+  poly([iso(x0, y0), iso(x1, y0), iso(x1, y1), iso(x0, y1)], c.land);
+  g.strokeStyle = c.grid; g.lineWidth = 1; g.beginPath();
+  for (let x = Math.ceil(x0); x < x1; x++) { g.moveTo(...iso(x, y0)); g.lineTo(...iso(x, y1)); }
+  for (let y = Math.ceil(y0); y < y1; y++) { g.moveTo(...iso(x0, y)); g.lineTo(...iso(x1, y)); }
+  g.stroke();
+  g.lineJoin = "round"; g.lineCap = "round";
+  for (const rd of roads) {
+    const seen = observed.some(e => e[0] === rd.from && e[1] === rd.to);
+    g.strokeStyle = c.road; g.lineWidth = seen ? 9 : 2; g.setLineDash(seen ? [] : [5, 6]);
+    g.beginPath(); rd.points.forEach((p, i) => i ? g.lineTo(...iso(p.x, p.y)) : g.moveTo(...iso(p.x, p.y))); g.stroke();
+  }
+  g.setLineDash([]);
+
+  // What to draw at this moment, from back to front.
+  hits = [];
+  const things = [], tokens = Object.fromEntries(names.map(n => [n, []]));
+  for (const p of playing) {
+    const hide = $("solo").checked && selected && p.tr !== selected;
+    if (hide) continue;
+    for (const s of p.tr.spans) if (s.start <= p.t && p.t < s.end) {
+      // Waiting while a call of it is under way, else working.
+      const waits = p.tr.spans.some(k => k.parent === s && k.kind !== "consumer" && k.sent <= p.t && p.t < k.back);
+      tokens[s.service].push({ p, s, waits });
+    }
+    for (const h of hops(p.tr)) if (h.a <= p.t && p.t < h.b) {
+      const f = (p.t - h.a) / (h.b - h.a), q = along(h.road, h.back ? 1 - f : f);
+      things.push({ d: q.x + q.y, f: () => packet(p, q, h) });
+    }
+  }
+  const now = performance.now();
+  for (const n of names) {
+    const ts = tokens[n], work = ts.filter(t => !t.waits).length;
+    things.push({ d: at[n].x + at[n].y + .1, f: () => {
+      building(n, work);
+      ts.slice(0, 8).forEach((t, i) => {
+        const side = Math.ceil(Math.sqrt(Math.min(8, ts.length))), ox = (i % side - (side - 1) / 2) * .5, oy = (Math.floor(i / side) - (side - 1) / 2) * .5;
+        const up = look[services[n].kind].top + 3 + (t.waits || paused ? 0 : Math.abs(Math.sin(now / 160 + t.p.tr.id)) * 6);
+        token(t.p, at[n].x + ox, at[n].y + oy, up, t.waits, t.s);
+      });
+    } });
+  }
+  things.sort((a, b) => a.d - b.d).forEach(t => t.f());
+  // Labels keep their size when the map is zoomed.
+  g.setTransform(r, 0, 0, r, 0, 0);
+  for (const n of names) label(n, tokens[n], c);
+}
+function mark(p, x, y, z, size, s) {
+  const [cx, cy] = iso(x, y, z + size * 20);
+  if (p.tr === selected) { g.strokeStyle = theme().text; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, 17, 0, 7); g.stroke(); }
+  if (s.error) { g.fillStyle = "#dc3c3d"; g.beginPath(); g.arc(cx + 9, cy - 13, 7, 0, 7); g.fill(); g.fillStyle = "#fff"; g.font = "bold 10px system-ui"; g.textAlign = "center"; g.fillText("✕", cx + 9, cy - 9.5); }
+  hits.push({ x: cx, y: cy, tr: p.tr });
+}
+function packet(p, q, h) { // an answer is flat, a request a cube
+  box(q.x, q.y, 3, .36, .36, h.back ? 6 : 15, p.tr.color);
+  mark(p, q.x, q.y, 3, .4, h.back ? h.s : {});
+}
+function token(p, x, y, z, waits, s) {
+  g.globalAlpha = waits ? .42 : 1;
+  box(x, y, z, .38, .38, 15, p.tr.color);
+  g.globalAlpha = 1;
+  mark(p, x, y, z, .4, s);
+}
+function label(n, ts, c) {
+  const [mx, my] = iso(at[n].x + .85, at[n].y + .85), x = mx * view.k + view.x, y = my * view.k + view.y, name = services[n].label || n;
+  const working = ts.filter(t => !t.waits).map(t => t.s.name), text = working.length > 1 ? `${working.length} at work` : working[0] || "";
+  g.textAlign = "center";
+  g.font = "600 13px system-ui";
+  const w1 = g.measureText(name).width; g.font = "11px system-ui";
+  const w = Math.max(w1, g.measureText(text).width) + 16;
+  g.fillStyle = c.pill; g.beginPath(); g.roundRect(x - w / 2, y, w, text ? 34 : 20, 6); g.fill();
+  g.fillStyle = c.text; g.font = "600 13px system-ui"; g.fillText(name, x, y + 14.5);
+  g.fillStyle = c.text2; g.font = "11px system-ui"; g.fillText(text, x, y + 28);
+}
+
+let last = performance.now(), due = 0;
+function tick(now) {
+  const dt = Math.min(100, now - last); last = now;
+  if (!paused) {
+    due -= dt;
+    if (+rate.value && due <= 0) { request(); due = -Math.log(1 - Math.random()) * 1000 / rate.value; }
+    for (const p of playing) { p.s += dt; p.t = p.w.time(p.s); }
+    playing = playing.filter(p => p.s < p.w.total);
+  }
+  $("skipped").textContent = skipped ? `${skipped} requests not shown` : "";
+  const p = playing.find(p => p.tr === selected), head = $("head");
+  if (head) {
+    head.hidden = !p;
+    if (p) { const w = $("falls").clientWidth - 254; head.style.left = 242 + w * .88 * p.t / selected.end + "px"; }
+    $("at").textContent = p ? `at ${p.t.toFixed(2)} ms` : "";
+  }
+  frame();
+  requestAnimationFrame(tick);
+}
+
+let drag = null;
+cv.onpointerdown = e => { drag = { x: e.clientX, y: e.clientY, moved: 0 }; cv.setPointerCapture(e.pointerId); };
+cv.onpointermove = e => { if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; view.x += dx; view.y += dy; drag = { x: e.clientX, y: e.clientY, moved: drag.moved + Math.abs(dx) + Math.abs(dy) }; };
+cv.onpointerup = e => {
+  if (drag && drag.moved < 5) {
+    const b = cv.getBoundingClientRect(), x = (e.clientX - b.left - view.x) / view.k, y = (e.clientY - b.top - view.y) / view.k;
+    const hit = hits.map(h => ({ h, d: Math.hypot(h.x - x, h.y - y) })).sort((a, b) => a.d - b.d)[0];
+    if (hit && hit.d < 22) select(hit.h.tr);
+  }
+  drag = null;
+};
+cv.addEventListener("wheel", e => { e.preventDefault(); const f = Math.exp(-e.deltaY / 600), b = cv.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top; view = { k: view.k * f, x: x - (x - view.x) * f, y: y - (y - view.y) * f }; }, { passive: false });
+request(true);
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

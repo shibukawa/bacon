@@ -12,7 +12,8 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
   execute `hvc`.
 - **x86-64**: guest code runs at CPL 3 with no ring-0 code at all. EFER.SCE is cleared so
   `syscall` raises `#UD`, and all exception vectors exit to the host. Tested on one AMD Zen 2
-  machine so far; see [docs/x64-testing.md](docs/x64-testing.md).
+  machine so far; see [docs/x64-testing.md](docs/x64-testing.md). On Linux (KVM) a small
+  ring-0 stub reports exceptions and system calls instead; see below.
 
 ## Requirements
 
@@ -44,6 +45,31 @@ the terminal may use the microphone. `tct run --gpus all` gives Vulkan programs 
 Mesa's Venus driver, virglrenderer and MoltenVK (experimental; build virglrenderer with
 `tools/darwin/build-virglrenderer.sh`, see [docs/gpu.md](docs/gpu.md#macos-vulkan)). Not yet on
 macOS: recording what the host plays (it records silence), and writing events to the system log.
+
+### Linux (experimental)
+
+On x86-64 Linux, tct runs linux/amd64 images on KVM, as an ordinary user: it only needs to open
+`/dev/kvm`. On most distributions that takes membership of the `kvm` group
+(`sudo usermod -aG kvm $USER`, then log in again).
+
+```
+go build -o bin/tct ./cmd/tct
+```
+
+KVM delivers guest exceptions to the guest instead of to the host process, so each container's
+address spaces share a ring-0 stub in their top 512 GB, out of reach of user mode: an IDT whose
+entries and the `syscall` entry report to the host with an `out` instruction (see
+[DESIGN.md](DESIGN.md)). `tct run`, `tct build`, `tct serve` with the Docker API, `tct fork`, the
+shared page cache and bind mounts following host changes (inotify) work. Container processes show
+up in `ps` and `top` as `IMAGE@container`. The Engine API refuses connections from containers by
+finding the process behind each connection in `/proc`. Images are stored under `~/.tct`.
+
+The shared page cache is a memfd. The kernel frees it when the last tct process that uses it ends.
+
+Not yet on Linux: arm64 hosts, sound output (it is discarded), GPUs and video codecs, and an
+event log. Each exit from the guest costs what the host's CPU and mitigations make it cost: a
+system call took 7 µs on a Zen 5 laptop whose kernel puts an IBPB on every VM exit (VMScape,
+SRSO).
 
 ## Usage
 
@@ -155,6 +181,17 @@ connect to it. Values of environment variables are hidden until you show them, b
 command lines appear as they are. Containers never wait for the page: if it cannot keep up
 with the output, it says where some is missing. Measurements are kept in memory only.
 
+**Traces.** Programs that use [OpenTelemetry](https://opentelemetry.io/) appear under Traces: each
+request with the services it went through and the time spent in each. No collector is needed. tct
+receives what they send to the default address of the SDKs, `localhost:4318` (HTTP) or
+`localhost:4317` (gRPC) inside the container, unless a program of the container listens there. The
+connection is plain text, as with a local collector: the exporters of Go use TLS unless the program
+asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set. If
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set to another address, the traces go there and not to the page.
+The spans of a request are joined by the trace ID that the programs pass on, so a service without
+OpenTelemetry is missing. Only traces are used, not metrics and logs. The latest 50,000 spans are
+kept in memory.
+
 ### Health checks
 
 `tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run
@@ -239,9 +276,13 @@ Git refuses to work in a directory of another user. In a bind mount, users other
 ```
 cmd/tct              CLI (run, build, pull, images, serve, fork, rootfs)
 internal/whp         WinHvPlatform.dll bindings (common + arm64/amd64 definitions)
-internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go)
+internal/hvf         Hypervisor.framework bindings (macOS)
+internal/kvm         /dev/kvm bindings (Linux, x86-64)
+internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go,
+                     one hv_<os>_<arch>.go per hypervisor)
+internal/hostos      small OS-dependent helpers (process groups, locks, private files)
 internal/arm64       ARM64 stage-1 page tables, instruction encoders
-internal/amd64       x86-64 4-level page tables
+internal/amd64       x86-64 4-level page tables, the ring-0 stub for KVM
 internal/pt          selects the page table implementation for the build
 internal/linux       Linux ABI constants (syscall numbers and open flags per arch)
 internal/mm          address spaces: VMAs, demand paging, COW, mmap

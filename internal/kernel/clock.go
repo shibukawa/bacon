@@ -1,6 +1,17 @@
 package kernel
 
-import "time"
+import (
+	"math"
+	"time"
+)
+
+// monotonicAfter is monotonicNow in d. Programs may wait for centuries.
+func monotonicAfter(d time.Duration) time.Duration {
+	if now := monotonicNow(); d < math.MaxInt64-now {
+		return now + d
+	}
+	return math.MaxInt64
+}
 
 // The container's clocks. CLOCK_MONOTONIC and CLOCK_REALTIME come from
 // k.clock (see clock_arm64.go, clock_amd64.go), which the vDSO reads too,

@@ -13,6 +13,7 @@ import (
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 )
 
 // guest is the container in the child process. Tests replace it.
@@ -24,7 +25,9 @@ type guest interface {
 	kill()
 	processes() []kernel.ProcInfo
 	stats() Stats
-	checkpoint(newID string) error
+	// checkpoint returns a handle of the checkpoint file for the server
+	// to take over, or 0 (see container.Checkpoint).
+	checkpoint(newID string) (uintptr, error)
 	ports() map[uint16]string
 	peerAddr() string
 	setPeers([]kernel.Peer)
@@ -66,6 +69,17 @@ type server struct {
 
 	mu    sync.Mutex
 	procs map[uint64]*servedProcess
+	otlp  *otlp.Receiver // for all runs of the container
+}
+
+// spans returns the receiver for traces of the container's programs.
+func (s *server) spans() *otlp.Receiver {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.otlp == nil {
+		s.otlp = otlp.NewReceiver(func(b otlp.Batch) { s.conn.send(message{Op: opSpans, Spans: &b}) })
+	}
+	return s.otlp
 }
 
 type servedProcess struct {
@@ -168,9 +182,9 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 // with one that waits for a slow reader of its output.
 func (s *server) checkpoint(m message) {
 	s.freeOutput(true)
-	err := s.g.checkpoint(m.NewID)
+	h, err := s.g.checkpoint(m.NewID)
 	s.freeOutput(false)
-	r := message{Op: opReply, ID: m.ID}
+	r := message{Op: opReply, ID: m.ID, Handle: uint64(h)}
 	if err != nil {
 		r.Error = err.Error()
 	}
@@ -228,6 +242,9 @@ func (s *server) run(m message) {
 	if p.main {
 		sp := &m.Start.Spec
 		sp.Stdin, sp.Stdout, sp.Stderr = stdin, stdout, stderr
+		if m.Start.Spans {
+			sp.HostPorts = s.spans().Port
+		}
 		proc, err = s.g.start(m.Start)
 	} else if p.files {
 		proc = s.g.files(m.Start, *m.Files, stdin, stdout, stderr)
@@ -315,7 +332,11 @@ func (g *realGuest) open(r *startRequest) error {
 	var c *container.Container
 	switch {
 	case r.Restore:
-		c, err = container.Restore(store, r.ID, r.Spec)
+		var ck *os.File
+		if r.Checkpoint != 0 {
+			ck = os.NewFile(uintptr(r.Checkpoint), container.CheckpointPath(store, r.ID))
+		}
+		c, err = container.Restore(store, r.ID, r.Spec, ck)
 	case g.keep:
 		c, err = container.Open(store, r.ID, r.Spec)
 	default:
@@ -384,11 +405,11 @@ func (g *realGuest) stats() (s Stats) {
 	return s
 }
 
-func (g *realGuest) checkpoint(newID string) error {
+func (g *realGuest) checkpoint(newID string) (uintptr, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	if g.running() == nil {
-		return errors.New("container is not running")
+		return 0, errors.New("container is not running")
 	}
 	return g.c.Checkpoint(g.store, newID)
 }

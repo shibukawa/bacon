@@ -2,11 +2,13 @@ import { h, setText, bytes, rate, percent } from "./util.js";
 import { get, lines, sleep, Locked } from "./api.js";
 import { newSpark, spark } from "./chart.js";
 import { tabs } from "./container.js";
+import { Traces, Trace } from "./traces.js";
 
 const main = document.getElementById("main"), connection = document.getElementById("connection");
 const HOUR = 3600000, SPARK = 5 * 60000;
 
 let rows = null; // containers; null until known
+let latest = null; // of the stream
 let cpus = 0;
 let page = null;
 const measured = new Map(); // points by container ID
@@ -132,14 +134,17 @@ const missing = () => ({
   el: h("p", { className: "empty" }, "This container does not exist. ", h("a", { href: "#/" }, "All containers")), update() {}, close() {},
 });
 
-// route shows the page for the address: #/ or #/c/<container ID>/<tab>.
+// route shows the page for the address: #/, #/c/<container ID>/<tab>, #/traces
+// or #/traces/<trace ID>.
 function route() {
   if (!rows) return;
   page?.close();
   const [, kind, id, tab] = location.hash.split("/");
   const c = id && rows.find(c => c.ID.startsWith(id));
-  page = kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
+  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = (a.hash === "#/traces") === (kind === "traces") ? "page" : null;
+  page = kind === "traces" ? (/^[0-9a-f]{32}$/.test(id) ? new Trace(id) : new Traces()) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
   main.replaceChildren(page.el);
+  page.update(latest);
 }
 
 function merge(id, more) {
@@ -165,9 +170,10 @@ async function run() {
         const first = !rows;
         cpus = v.CPUs;
         rows = v.Containers;
+        latest = v;
         for (const c of rows) if (c.Last) merge(c.ID, [c.Last]);
         for (const id of measured.keys()) if (!rows.some(c => c.ID === id)) measured.delete(id);
-        if (first) route(); else page.update();
+        if (first) route(); else page.update(v);
       });
     } catch (e) {
       if (e instanceof Locked) return lock();
