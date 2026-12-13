@@ -1,15 +1,15 @@
-//go:build windows
-
 package main
 
 import (
 	"flag"
 	"fmt"
-	"github.com/shibukawa/tct/internal/pcache"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+
+	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/tct/internal/pcache"
 
 	"github.com/shibukawa/tct/internal/api"
 	"github.com/shibukawa/tct/internal/guestguard"
@@ -39,7 +39,7 @@ func cmdServe(args []string) int {
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "tct: Docker Engine API listening on tcp://%s\n", ln.Addr())
-	fmt.Fprintf(os.Stderr, "tct: use it with: set DOCKER_HOST=tcp://%s\n", ln.Addr())
+	fmt.Fprintf(os.Stderr, "tct: use it with: %s DOCKER_HOST=tcp://%s\n", hostos.SetEnvCommand, ln.Addr())
 	if *ui != "off" {
 		if err := serveUI(d, *ui); err != nil { // not needed to run containers
 			fmt.Fprintln(os.Stderr, "tct: the monitor is not available:", err)

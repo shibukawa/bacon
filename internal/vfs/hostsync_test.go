@@ -57,9 +57,17 @@ func changes(log string) string {
 }
 
 func watched(t *testing.T, only string) (string, *Inode, *recorder) {
+	if !HostWatchSupported {
+		t.Skip("bind mounts do not follow host changes on this OS yet")
+	}
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a"), []byte("old"), 0o644)
 	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	// Windows advances file times only every 15.6 ms, so a write right after
+	// these could leave the time as it was.
+	past := time.Now().Add(-time.Hour)
+	os.Chtimes(filepath.Join(dir, "a"), past, past)
+	os.Chtimes(filepath.Join(dir, "sub"), past, past)
 	root, err := NewHostDir(dir)
 	if err != nil {
 		t.Fatal(err)

@@ -1,4 +1,4 @@
-//go:build windows && arm64
+//go:build arm64
 
 package vm_test
 

@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 // Stopping all guest threads at safe points, for checkpoints (see

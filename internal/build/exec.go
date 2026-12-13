@@ -1,5 +1,3 @@
-//go:build windows
-
 package build
 
 import (
@@ -15,9 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shibukawa/tct/internal/hostos"
+
 	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
 	"github.com/moby/buildkit/solver/pb"
-	"golang.org/x/sys/windows"
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
@@ -325,11 +324,11 @@ func (e *Engine) lockMount(ctx context.Context, id string) (unlock func(), err e
 		return nil, err
 	}
 	for {
-		err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
-		if err == nil {
+		ok, err := hostos.TryLock(f)
+		if ok {
 			return func() { f.Close() }, nil
 		}
-		if !errors.Is(err, windows.ERROR_LOCK_VIOLATION) && !errors.Is(err, windows.ERROR_IO_PENDING) {
+		if err != nil {
 			f.Close()
 			return nil, fmt.Errorf("lock cache mount: %w", err)
 		}

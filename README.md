@@ -26,6 +26,22 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 go build -o bin/tct.exe ./cmd/tct
 ```
 
+### macOS (experimental)
+
+On Apple Silicon (macOS 13+), tct runs linux/arm64 images on Hypervisor.framework. It needs
+the Xcode command line tools (cgo) and must be signed with the hypervisor entitlement:
+
+```
+go build -o bin/tct ./cmd/tct
+codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/tct
+go test -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
+```
+
+`tct run`, `tct build`, `tct serve` (with the Docker CLI), `tct fork`, the shared page cache and
+bind mounts following host changes work, and container processes show up in `ps` and Activity
+Monitor as `IMAGE@container`. Not yet on macOS: sound output (it is discarded), GPUs, and
+writing events to the system log.
+
 ## Usage
 
 ```

@@ -1,5 +1,3 @@
-//go:build windows
-
 package shim
 
 import (
@@ -15,8 +13,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/windows"
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
@@ -532,18 +528,17 @@ func TestServerDies(t *testing.T) {
 	}
 	var pid uint32
 	_, scanErr := fmt.Fscan(stdout, &pid)
-	var child windows.Handle
+	var waitChild func(time.Duration) error
 	if scanErr == nil {
-		child, err = windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+		waitChild, err = watchProcess(pid)
 	}
 	cmd.Process.Kill() // no chance to clean up
 	cmd.Wait()
 	if scanErr != nil || err != nil {
 		t.Fatal("server:", scanErr, err)
 	}
-	defer windows.CloseHandle(child)
-	if ev, err := windows.WaitForSingleObject(child, 20_000); ev != windows.WAIT_OBJECT_0 {
-		t.Fatal("the child outlives the server:", ev, err)
+	if err := waitChild(20 * time.Second); err != nil {
+		t.Fatal("the child outlives the server:", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "containers", "c1")); !os.IsNotExist(err) {
 		t.Error("files left:", err)

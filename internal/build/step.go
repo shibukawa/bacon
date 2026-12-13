@@ -1,5 +1,3 @@
-//go:build windows
-
 package build
 
 import (
@@ -15,13 +13,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/shibukawa/tct/internal/hostos"
 
 	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
 	"github.com/moby/buildkit/session/secrets"
 	"github.com/moby/buildkit/solver/pb"
-	"golang.org/x/sys/windows"
 
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/procname"
@@ -108,7 +106,7 @@ func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	// Ctrl+C in a console must reach only the parent.
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
+	hostos.Detach(cmd)
 	tail := &tailWriter{w: j.e.Trace}
 	cmd.Stderr = tail
 	stdin, err := cmd.StdinPipe()

@@ -1,0 +1,37 @@
+//go:build !windows && !darwin
+
+package pcache
+
+import (
+	"errors"
+	"unsafe"
+)
+
+// The cross-process cache is only implemented on Windows so far: Open fails and
+// Default returns nil, so containers read image files without it.
+
+// Supported reports whether the cache works on this OS.
+const Supported = false
+
+var errUnsupported = errors.New("pcache: not supported on this OS yet")
+
+type osLock struct{}
+
+func newLock(name string) (osLock, error) { return osLock{}, errUnsupported }
+
+func (l osLock) close() {}
+
+func mapShared(name string, total uint64) (unsafe.Pointer, error) { return nil, errUnsupported }
+
+const sharedPersists = false
+
+func recreateShared(name string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {
+	return nil, errUnsupported
+}
+
+func (c *Cache) lock()   {}
+func (c *Cache) unlock() {}
+
+func processAlive(pid uint32, created uint64) bool { return false }
+
+func self() (uint32, uint64) { return 0, 0 }

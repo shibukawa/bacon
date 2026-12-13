@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 func sysName(nr uint64) string {

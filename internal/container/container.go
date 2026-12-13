@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package container assembles a container (root file system, mounts,
 // configuration) from an image and runs it on a kernel instance.
 package container
@@ -7,6 +5,7 @@ package container
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -196,6 +195,9 @@ func Open(store *image.Store, id string, spec Spec) (_ *Container, err error) {
 // boot creates the VM and kernel on the container's root.
 func (c *Container) boot() error {
 	spec := &c.Spec
+	if spec.GPU && !kernel.GPUSupported {
+		return errors.New("GPU devices are not supported on this OS yet")
+	}
 	vcpus := defaultVCPUs()
 	if n, err := strconv.Atoi(os.Getenv("TCT_VCPUS")); err == nil && n > 0 {
 		vcpus = uint32(n) // for testing: few VPs force threads to share them

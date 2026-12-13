@@ -1,5 +1,3 @@
-//go:build windows
-
 // Command tct runs Linux containers (arm64 or x86-64, matching the host) on
 // Windows without a Linux kernel.
 package main

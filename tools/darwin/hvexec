@@ -1,0 +1,6 @@
+#!/bin/sh
+# Signs a binary with the hypervisor entitlement (ad hoc) and runs it.
+# For tests: go test -exec "$PWD/tools/darwin/hvexec" ./...
+set -e
+codesign -f -s - --entitlements "$(dirname "$0")/hypervisor.entitlements" "$1" 2>/dev/null
+exec "$@"

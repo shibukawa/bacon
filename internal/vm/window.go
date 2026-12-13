@@ -6,8 +6,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
-
-	"github.com/shibukawa/tct/internal/whp"
 )
 
 const (
@@ -52,9 +50,9 @@ func (m *PhysMem) AddWindow(host uintptr, size uint64, writable bool, free func(
 		return nil, errors.New("vm: bad host window")
 	}
 	span := (size + windowAlign - 1) &^ (windowAlign - 1)
-	flags := uint32(whp.MapRead)
+	flags := uint32(mapRead)
 	if writable {
-		flags |= whp.MapWrite
+		flags |= mapWrite
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -143,28 +141,4 @@ func (w *Window) bytes(pa uint64, n int) []byte {
 	}
 	h := w.Host + uintptr(pa-w.PA)
 	return unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&h))), n)
-}
-
-// AllocHost returns committed, zeroed host memory.
-func AllocHost(size uint64) (uintptr, error) {
-	h, _, err := procVirtualAlloc.Call(0, uintptr(size), memReserve|memCommit, pageReadWrite)
-	if h == 0 {
-		return 0, err
-	}
-	return h, nil
-}
-
-// FreeHost releases memory from AllocHost.
-func FreeHost(h uintptr) { procVirtualFree.Call(h, 0, memRelease) }
-
-var procVirtualQuery = kernel32.NewProc("VirtualQuery")
-
-// HostRegion returns the size of the host memory region starting at h.
-func HostRegion(h uintptr) uint64 {
-	var mbi [6]uint64 // MEMORY_BASIC_INFORMATION: RegionSize at 24
-	r, _, _ := procVirtualQuery.Call(h, uintptr(unsafe.Pointer(&mbi[0])), unsafe.Sizeof(mbi))
-	if r == 0 {
-		return 0
-	}
-	return mbi[3]
 }

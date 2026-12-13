@@ -1,8 +1,6 @@
-//go:build windows
-
 // Package whp binds the Windows Hypervisor Platform API (WinHvPlatform.dll).
 // Architecture-specific definitions follow WinHvPlatformDefs.h and live in
-// whp_arm64.go and whp_amd64.go.
+// whp_windows_arm64.go and whp_windows_amd64.go.
 package whp
 
 import (

@@ -1,5 +1,3 @@
-//go:build windows
-
 package kernel
 
 import (
@@ -49,7 +47,7 @@ const (
 	sndPCMVersion = 2<<16 | 13
 	sndCtlVersion = 2<<16 | 7
 
-	sndCards = " 0 [tct            ]: tct - Windows audio\n                      Windows audio (WASAPI)\n"
+	sndCards = " 0 [tct            ]: tct - " + audio.ShortName + "\n                      " + audio.LongName + "\n"
 )
 
 // setupAudio creates /dev/snd.

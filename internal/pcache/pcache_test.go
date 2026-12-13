@@ -1,5 +1,3 @@
-//go:build windows
-
 package pcache
 
 import (
@@ -19,6 +17,9 @@ func fill(b byte) func([]byte) {
 
 // TestCrossProcess loads pages in a child process and finds them here.
 func TestCrossProcess(t *testing.T) {
+	if !Supported {
+		t.Skip("the shared page cache is not implemented on this OS yet")
+	}
 	root := os.Getenv("PCACHE_ROOT")
 	if root == "" {
 		root = t.TempDir()
@@ -74,6 +75,9 @@ func TestCrossProcess(t *testing.T) {
 // TestEvictionAndReap fills the cache, checks pinned pages survive and the
 // pins of a dead process are cleared.
 func TestEvictionAndReap(t *testing.T) {
+	if !Supported {
+		t.Skip("the shared page cache is not implemented on this OS yet")
+	}
 	c, err := Open(t.TempDir(), 512*4096)
 	if err != nil {
 		t.Fatal(err)
@@ -109,4 +113,46 @@ func TestEvictionAndReap(t *testing.T) {
 		t.Fatal("dead slot not reaped")
 	}
 	_ = strconv.Itoa
+}
+
+// TestFreshAfterAllEnded checks that a cache whose processes have all ended
+// is not found again: a Windows section goes with them, and where shared
+// memory outlives them, Open starts afresh.
+func TestFreshAfterAllEnded(t *testing.T) {
+	if !Supported {
+		t.Skip("the shared page cache is not implemented on this OS yet")
+	}
+	root := os.Getenv("PCACHE_ROOT")
+	if os.Getenv("PCACHE_FRESH_CHILD") != "" {
+		c, err := Open(root, 4<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := c.Get(Key{Layer: 9, Off: 0, N: 10}, fill(9)); !ok {
+			t.Fatal("child Get failed")
+		}
+		return // exits holding the page and the slot
+	}
+	root = t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestFreshAfterAllEnded$")
+	cmd.Env = append(os.Environ(), "PCACHE_FRESH_CHILD=1", "PCACHE_ROOT="+root)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	c, err := Open(root, 4<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loads := 0
+	idx, ok := c.Get(Key{Layer: 9, Off: 0, N: 10}, func(p []byte) { loads++; fill(5)(p) })
+	if !ok {
+		t.Fatal("Get failed")
+	}
+	if loads != 1 || c.Page(idx)[0] != 5 {
+		t.Fatalf("found the page of an ended process (loads %d, byte %d)", loads, c.Page(idx)[0])
+	}
+	if pinned, filled := c.Usage(); filled != 1 || pinned != 1 {
+		t.Errorf("pinned %d filled %d, want 1 1", pinned, filled)
+	}
+	c.Unref(idx)
 }

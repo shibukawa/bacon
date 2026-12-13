@@ -1,5 +1,3 @@
-//go:build windows
-
 // Package build runs image builds. The Dockerfile frontend, the LLB format
 // and the client protocol come from BuildKit; the LLB operations are executed
 // here: file operations directly on vfs trees and RUN steps in tct

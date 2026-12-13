@@ -1,5 +1,3 @@
-//go:build windows && amd64
-
 package kernel
 
 var sysNames = map[uint64]string{

@@ -18,6 +18,12 @@ type Host struct {
 	Logf func(format string, args ...any)
 }
 
+// ShortName and LongName name the host's audio system in /proc/asound/cards.
+const (
+	ShortName = "Windows audio"
+	LongName  = "Windows audio (WASAPI)"
+)
+
 var (
 	ole32            = syscall.NewLazyDLL("ole32.dll")
 	procCoInitialize = ole32.NewProc("CoInitializeEx")

@@ -28,6 +28,10 @@ import (
 
 const dxgMinor = 258
 
+// GPUSupported reports whether this host can give containers its GPUs
+// (Kernel.GPU).
+const GPUSupported = true
+
 var gdi32 = syscall.NewLazyDLL("gdi32.dll")
 
 // dxgPtr describes a pointer in an ioctl structure to count*elem bytes.

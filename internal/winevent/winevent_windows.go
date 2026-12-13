@@ -1,12 +1,10 @@
-//go:build windows
-
 // Package winevent reports what happens in containers to Windows' event log,
 // so that Event Viewer, Get-WinEvent and log collectors can see it.
 //
 // Events go through ETW: writing one is a system call that copies it into a
 // kernel buffer, and while nobody listens it costs a memory read. The event
 // log listens once an administrator ran "tct events install", which registers
-// the definitions in this package (see install.go).
+// the definitions in this package (see install_windows.go).
 package winevent
 
 import (
@@ -18,13 +16,6 @@ import (
 
 	"golang.org/x/sys/windows"
 )
-
-// Container names the container an event is about.
-type Container struct {
-	Name  string
-	ID    string
-	Image string
-}
 
 // ProcessStarted reports that a Linux process began to run a program. The
 // arguments are left out because they may contain passwords.
