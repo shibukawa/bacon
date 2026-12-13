@@ -139,7 +139,15 @@ type SpanView struct {
 	Attrs         []otlp.Attr
 	Events        []EventView
 	Links         []otlp.Link
-	Cut           bool `json:",omitempty"`
+	Cut           bool      `json:",omitempty"`
+	Used          *UsedView `json:",omitempty"`
+}
+
+// UsedView is what the whole container used during the span.
+type UsedView struct {
+	CPU, File     float64 // ms
+	Read, Written int64
+	Others        int // requests of other traces in the container at that time
 }
 
 type EventView struct {
@@ -261,6 +269,9 @@ func (t *trace) view() []SpanView {
 			At: at(r.Start), Ms: float64(r.End-r.Start) / msec, Error: r.Error, Message: r.Message,
 			Attrs: r.Attrs, Links: r.Links, Cut: r.Cut,
 		}
+		if u := r.Used; u != nil {
+			v.Used = &UsedView{CPU: float64(u.CPU) / msec, File: float64(u.File) / msec, Read: u.Read, Written: u.Written}
+		}
 		for _, e := range r.Events {
 			v.Events = append(v.Events, EventView{at(e.At), e.Name, e.Attrs})
 		}
@@ -318,7 +329,52 @@ func (t *traces) get(id string) (*Summary, []SpanView) {
 		return nil, nil
 	}
 	tr := e.Value.(*trace)
-	return tr.summary(), tr.view()
+	v := tr.view()
+	used := map[string]*UsedView{}
+	for _, s := range v {
+		if s.Used != nil {
+			used[s.ID] = s.Used
+		}
+	}
+	if len(used) > 0 {
+		t.others(tr, used)
+	}
+	return tr.summary(), v
+}
+
+// others counts the requests of other traces that ran in the same containers
+// as spans of tr, at the same time. used has these spans by ID.
+func (t *traces) others(tr *trace, used map[string]*UsedView) {
+	type times struct{ starts, ends []int64 }
+	by := map[string]*times{} // container ID
+	for id := range used {
+		by[tr.spans[id].from.ID] = &times{}
+	}
+	for e := t.order.Front(); e != nil; e = e.Next() {
+		o := e.Value.(*trace)
+		if o == tr {
+			continue
+		}
+		for _, r := range o.spans {
+			// The first span in the container stands for the request.
+			if p := o.spans[r.Parent]; p == nil || p.from != r.from {
+				if c := by[r.from.ID]; c != nil {
+					c.starts, c.ends = append(c.starts, r.Start), append(c.ends, r.End)
+				}
+			}
+		}
+	}
+	for _, c := range by {
+		slices.Sort(c.starts)
+		slices.Sort(c.ends)
+	}
+	for id, u := range used {
+		r := tr.spans[id]
+		c := by[r.from.ID]
+		began, _ := slices.BinarySearch(c.starts, r.End)
+		ended, _ := slices.BinarySearch(c.ends, r.Start+1)
+		u.Others = max(0, began-ended)
+	}
 }
 
 func (t *traces) state() int64 {

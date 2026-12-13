@@ -51,6 +51,8 @@ type Daemon struct {
 	// OnSightings gets requests that arrived in a container with the ID of a
 	// trace, see Ctr.Watch. The same rules apply.
 	OnSightings func(*Ctr, []kernel.Sighting)
+	// ForwardTo is a URL that also gets the traces, see otlp.ForwardURL.
+	ForwardTo string
 
 	lock io.Closer // on the containers on disk; nil: containers end with the daemon
 }
@@ -294,7 +296,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.MemFS = true
 		}
 	}
-	if v, ok := cfg.Labels["tct.otel"]; ok && v != "0" && v != "false" && c.d.OnSpans != nil {
+	if v, ok := cfg.Labels["tct.otel"]; ok && v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo != "") {
 		spec.DefaultEnv = otelEnv(c.Service())
 	}
 	if cfg.Entrypoint != nil {
@@ -480,6 +482,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	if f := c.d.OnSpans; f != nil {
 		c.shim.OnSpans(func(b otlp.Batch) { f(c, b) })
 	}
+	c.shim.ForwardTo(c.d.ForwardTo)
 	if f := c.d.OnSightings; f != nil {
 		c.shim.OnSightings(func(l []kernel.Sighting) { f(c, l) })
 	}

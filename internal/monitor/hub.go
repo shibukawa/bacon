@@ -56,12 +56,17 @@ func (s sample) since(prev sample) (Point, bool) {
 	}
 	p := Point{
 		T: s.at.UnixMilli(), Mem: s.st.Used, Threads: s.st.Threads,
-		CPU:  rate(uint64(s.st.UserNs+s.st.SysNs), uint64(prev.st.UserNs+prev.st.SysNs)) / 1e9,
+		CPU:  rate(uint64(cpu(s.st)), uint64(cpu(prev.st))) / 1e9,
 		Read: rate(s.st.ReadBytes, prev.st.ReadBytes), Write: rate(s.st.WriteBytes, prev.st.WriteBytes),
 		Rx: rate(s.st.RxBytes, prev.st.RxBytes), Tx: rate(s.st.TxBytes, prev.st.TxBytes),
 	}
 	return p, !reset
 }
+
+// cpu is the CPU time without the time that threads waited for files of the
+// host, which the kernel of the container cannot tell from work of its own in
+// /proc.
+func cpu(s shim.Stats) int64 { return s.UserNs + s.SysNs - s.FileNs }
 
 // series is the history of a container.
 type series struct {

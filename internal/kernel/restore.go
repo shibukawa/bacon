@@ -297,7 +297,7 @@ func (l *restorer) proc(id int) *Process {
 		p.rlimits = map[int][2]uint64{}
 	}
 	l.procs[id-1] = p
-	p.cpuGone, p.cpuKids = cpuTimes{r.CPU[0], r.CPU[1]}, cpuTimes{r.KidsCPU[0], r.KidsCPU[1]}
+	p.cpuGone, p.cpuKids = cpuTimes{user: r.CPU[0], sys: r.CPU[1]}, cpuTimes{user: r.KidsCPU[0], sys: r.KidsCPU[1]}
 	p.sharedPending.load(r.SharedPending)
 	if p.zombie {
 		close(p.Done)

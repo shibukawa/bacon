@@ -33,6 +33,15 @@ type Span struct {
 	Links   []Link  `json:",omitempty"`
 	Cut     bool    `json:",omitempty"` // something was left out because of the limits
 	From    *Sender `json:",omitempty"` // only of relayed spans
+	Used    *Used   `json:",omitempty"` // nil: not known
+}
+
+// Used is what the whole container used during a span, so other requests may
+// have a part in it. Times are in ns.
+type Used struct {
+	CPU           int64
+	File          int64 // time in file I/O
+	Read, Written int64 // bytes of files
 }
 
 // Sender says where a program ran, as far as its SDK found out. Both may be
@@ -64,7 +73,7 @@ const (
 
 // Size is about how much memory the span takes.
 func (s *Span) Size() int {
-	n := 300 + len(s.Name) + len(s.Service) + len(s.Scope) + len(s.Message) + 100*len(s.Links)
+	n := 350 + len(s.Name) + len(s.Service) + len(s.Scope) + len(s.Message) + 100*len(s.Links)
 	for _, a := range s.Attrs {
 		n += 32 + len(a.K) + len(a.V)
 	}

@@ -122,3 +122,33 @@ func TestTraceLimits(t *testing.T) {
 		t.Errorf("%d large traces are kept", len(s.byID))
 	}
 }
+
+func TestOthers(t *testing.T) {
+	s := newTraces()
+	span := func(trace, id, parent string, from, to int64) otlp.Span {
+		x := sp(trace, id, parent, from, to)
+		if trace == "mine" {
+			x.Used = &otlp.Used{CPU: 3e6, File: 2e6, Read: 10, Written: 20}
+		}
+		return x
+	}
+	web, db := origin{"1", "web", ""}, origin{"2", "db", ""}
+	s.add(web, otlp.Batch{Spans: []otlp.Span{
+		span("mine", "a", "", 100, 200), span("mine", "b", "a", 100, 110), span("mine", "c", "a", 300, 400),
+		span("o1", "a", "", 50, 100), // ends when the first starts
+		span("o2", "a", "", 90, 105),
+		span("o2", "b", "a", 91, 104), // part of the same request
+		span("o3", "a", "x", 150, 350),
+		span("o4", "a", "", 200, 210), // starts when the first ends
+	}})
+	s.add(db, otlp.Batch{Spans: []otlp.Span{span("o2", "c", "b", 92, 103)}})
+	_, v := s.get("mine")
+	for i, want := range []UsedView{{3, 2, 10, 20, 2}, {3, 2, 10, 20, 1}, {3, 2, 10, 20, 1}} {
+		if got := v[i].Used; got == nil || *got != want {
+			t.Errorf("span %s: %+v, want %+v", v[i].ID, got, want)
+		}
+	}
+	if _, v := s.get("o2"); v[0].Used != nil {
+		t.Errorf("not known: %+v", v[0].Used)
+	}
+}

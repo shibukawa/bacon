@@ -16,8 +16,18 @@ type Sighting struct {
 }
 
 // Watch makes the kernel look for requests with a trace for the next d and
-// tell Kernel.OnSighting about them.
-func (k *Kernel) Watch(d time.Duration) { k.watchUntil.Store(int64(time.Since(watchEpoch) + d)) }
+// tell Kernel.OnSighting about them. It also records what the container uses,
+// for UsedIn.
+func (k *Kernel) Watch(d time.Duration) {
+	k.watchUntil.Store(int64(time.Since(watchEpoch) + d))
+	l := &k.usageLog
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.on {
+		l.on = true
+		go k.logUsage()
+	}
+}
 
 func (k *Kernel) watched() bool {
 	u := k.watchUntil.Load()

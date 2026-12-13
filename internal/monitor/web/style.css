@@ -126,6 +126,7 @@ input[type=number] { font: inherit; color: inherit; background: var(--surface); 
 .span-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .span-name strong { font-weight: 600; }
 .value { position: absolute; top: 3px; font-size: 12px; color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.value .use { margin-left: 8px; color: var(--text); }
 .value.inside { background: var(--surface); color: var(--text); padding: 0 5px; border-radius: 3px; }
 .track.seek { cursor: ew-resize; touch-action: none; }
 .playhead { position: absolute; top: 0; width: 2px; height: 100vh; margin-left: -1px; background: var(--text); pointer-events: none; z-index: 1; }

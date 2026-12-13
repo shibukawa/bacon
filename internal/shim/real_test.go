@@ -457,6 +457,12 @@ func TestCollector(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("the request was not seen")
 	}
+	time.Sleep(50 * time.Millisecond)
+	end := time.Now()
+	used, err := s.UsedIn([][2]int64{{start.UnixNano(), end.UnixNano()}, {start.Add(-time.Hour).UnixNano(), end.UnixNano()}})
+	if err != nil || used[0] == nil || used[0].CPU <= 0 || used[0].CPU > int64(end.Sub(start))*int64(runtime.NumCPU()) || used[1] != nil {
+		t.Errorf("used %+v, %v", used, err)
+	}
 	s.Kill()
 	<-p.Done()
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 	"github.com/shibukawa/tct/internal/shim"
 )
 
@@ -92,6 +93,15 @@ func (c *Ctr) Watch() {
 	if sh, err := c.running(); err == nil {
 		sh.Watch()
 	}
+}
+
+// UsedIn returns what the container used in some times, see shim.Shim.UsedIn.
+func (c *Ctr) UsedIn(times [][2]int64) ([]*otlp.Used, error) {
+	sh, err := c.running()
+	if err != nil {
+		return nil, err
+	}
+	return sh.UsedIn(times)
 }
 
 // Processes lists the processes of a running container.
