@@ -61,8 +61,28 @@ type Memory interface {
 
 // Tables is one PML4 hierarchy.
 type Tables struct {
-	mem  Memory
-	Root uint64 // PA of the PML4
+	mem    Memory
+	Root   uint64 // PA of the PML4
+	kernel uint64 // the shared last PML4 entry (see KernelHalf), or 0
+}
+
+// KernelHalf is implemented by a Memory whose address spaces share
+// supervisor-only mappings, the ring-0 stub of a hypervisor that delivers
+// exceptions to the guest (KVM). Every hierarchy gets KernelEntry as its last
+// PML4 entry (the top 512 GB), and Free leaves the tables below it alone.
+// KernelEntry returns 0 when there is no such part.
+type KernelHalf interface {
+	KernelEntry() uint64
+}
+
+// KernelIndex is the PML4 index of the shared kernel half.
+const KernelIndex = 511
+
+func kernelEntry(mem Memory) uint64 {
+	if k, ok := mem.(KernelHalf); ok {
+		return k.KernelEntry()
+	}
+	return 0
 }
 
 // New allocates an empty hierarchy. high is accepted for API parity with
@@ -72,14 +92,22 @@ func New(mem Memory, high bool) (*Tables, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Tables{mem: mem, Root: root}, nil
+	t := &Tables{mem: mem, Root: root, kernel: kernelEntry(mem)}
+	if t.kernel != 0 {
+		put(t.entry(root, KernelIndex), t.kernel)
+	}
+	return t, nil
 }
 
 // Attach returns the hierarchy rooted at root in mem, which already holds
 // it (guest RAM loaded from a checkpoint).
 func Attach(mem Memory, root uint64, high bool) *Tables {
-	return &Tables{mem: mem, Root: root}
+	return &Tables{mem: mem, Root: root, kernel: kernelEntry(mem)}
 }
+
+// TableEntry returns the table entry that maps the tables of t below
+// PML4 index i, for sharing them with other hierarchies (KernelHalf).
+func (t *Tables) TableEntry(i int) uint64 { return get(t.entry(t.Root, uint64(i))) }
 
 func (t *Tables) entry(table uint64, idx uint64) []byte {
 	return t.mem.Bytes(table+idx*8, 8)
@@ -241,6 +269,9 @@ func (t *Tables) freeLevel(table uint64, level int) {
 	if level < 3 {
 		for i := uint64(0); i < 512; i++ {
 			d := get(t.entry(table, i))
+			if level == 0 && i == KernelIndex && t.kernel != 0 && d == t.kernel {
+				continue // shared by all hierarchies
+			}
 			if d&bitP != 0 {
 				t.freeLevel(d&addrMask, level+1)
 			}

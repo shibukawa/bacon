@@ -34,7 +34,14 @@ type PhysMem struct {
 	// Windows expose host memory that is not guest RAM; see window.go.
 	windows winTable
 	shared  *sharedPages // pages of the cross-container cache; see shared.go
+
+	// kernelEntry is the top-level page table entry that every address
+	// space shares, for a ring-0 stub (amd64.KernelHalf); 0 if none.
+	kernelEntry uint64
 }
+
+// KernelEntry implements amd64.KernelHalf.
+func (m *PhysMem) KernelEntry() uint64 { return m.kernelEntry }
 
 func NewPhysMem(base, size uint64) (*PhysMem, error) {
 	// Reserve the whole region; AllocPage commits what is needed.
