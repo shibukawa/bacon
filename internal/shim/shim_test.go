@@ -149,10 +149,12 @@ func (g *fakeGuest) run(id int, argv []string, stdin io.Reader, stdout, stderr i
 		}
 	case "runs":
 		f = func() int { return g.runs }
-	case "crash":
+	case "crash": // before the reply to the request
+		crash()
+	case "crash later": // when killed, so after the reply
 		f = func() int {
-			fmt.Fprintln(os.Stderr, "something broke")
-			os.Exit(7)
+			<-p.signals
+			crash()
 			return 0
 		}
 	default:
@@ -163,6 +165,11 @@ func (g *fakeGuest) run(id int, argv []string, stdin io.Reader, stdout, stderr i
 		close(p.ended)
 	}()
 	return p, nil
+}
+
+func crash() {
+	fmt.Fprintln(os.Stderr, "something broke")
+	os.Exit(7)
 }
 
 // files answers with the request, then copies its input.
@@ -426,16 +433,34 @@ func TestReaderGone(t *testing.T) {
 	}
 }
 
+// The child can end before or after its reply to Exec. Without a reply there is
+// no process to wait for, so Exec itself fails.
 func TestChildCrash(t *testing.T) {
+	t.Run("before reply", func(t *testing.T) {
+		testChildCrash(t, func(s *Shim) {
+			_, err := s.Exec(container.ExecSpec{Argv: []string{"crash"}})
+			if err == nil || !strings.Contains(err.Error(), "something broke") {
+				t.Error("exec: got", err)
+			}
+		})
+	})
+	t.Run("after reply", func(t *testing.T) {
+		testChildCrash(t, func(s *Shim) {
+			p, err := s.Exec(container.ExecSpec{Argv: []string{"crash later"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.KillGroup()
+			checkCrashed(t, "the additional process", p)
+		})
+	})
+}
+
+func testChildCrash(t *testing.T, crash func(*Shim)) {
 	s := launch(t)
 	e := start(t, s, spec("wait"))
-	if _, err := s.Exec(container.ExecSpec{Argv: []string{"crash"}}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the main process", e.Done())
-	if code, err := e.Result(); code != crashCode || err == nil || !strings.Contains(err.Error(), "something broke") {
-		t.Error("got", code, err)
-	}
+	crash(s)
+	checkCrashed(t, "the main process", e)
 	if !s.Dead() {
 		t.Error("not dead")
 	}
@@ -444,6 +469,14 @@ func TestChildCrash(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.root, "containers", "c1")); !os.IsNotExist(err) {
 		t.Error("files left:", err)
+	}
+}
+
+func checkCrashed(t *testing.T, what string, p *Process) {
+	t.Helper()
+	waitFor(t, what, p.Done())
+	if code, err := p.Result(); code != crashCode || err == nil || !strings.Contains(err.Error(), "something broke") {
+		t.Errorf("%s: got %d, %v", what, code, err)
 	}
 }
 
