@@ -15,6 +15,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 	"github.com/shibukawa/tct/internal/procname"
 )
 
@@ -43,6 +44,21 @@ type Shim struct {
 	calls  map[uint64]chan message
 	procs  map[uint64]*Process
 	err    error // why no more requests are possible
+	spans  func(otlp.Batch)
+}
+
+// OnSpans makes the container receive traces from its programs, from the next
+// Start on, and passes them to f. f must not block.
+func (s *Shim) OnSpans(f func(otlp.Batch)) {
+	s.mu.Lock()
+	s.spans = f
+	s.mu.Unlock()
+}
+
+func (s *Shim) onSpans() func(otlp.Batch) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.spans
 }
 
 // Process is a process in the container that was started from the server.
@@ -151,6 +167,12 @@ func (s *Shim) read(stdout io.Reader) {
 }
 
 func (s *Shim) handle(m message) {
+	if m.Op == opSpans {
+		if f := s.onSpans(); f != nil && m.Spans != nil {
+			f(*m.Spans)
+		}
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m.Op == opReply {
@@ -224,7 +246,7 @@ func (s *Shim) Start(spec container.Spec, restore bool) (*Process, error) {
 // through ck instead of opening it (see container.Checkpoint). The caller
 // still closes ck.
 func (s *Shim) StartWith(spec container.Spec, restore bool, ck *CheckpointFile) (*Process, error) {
-	r := &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep}
+	r := &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep, Spans: s.onSpans() != nil}
 	if restore && ck != nil && ck.h != 0 {
 		r.Checkpoint, _ = giveHandle(s.PID(), ck.h) // else it opens the file
 	}

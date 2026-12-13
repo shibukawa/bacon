@@ -22,6 +22,7 @@ import (
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 	"github.com/shibukawa/tct/internal/procname"
 	"github.com/shibukawa/tct/internal/shim"
 )
@@ -42,6 +43,11 @@ type Daemon struct {
 	ips        map[netip.Addr]*Ctr // addresses in use
 	lastIP     netip.Addr
 	events     *broadcaster
+
+	// OnSpans gets the traces that programs in the containers send to the
+	// default address of OpenTelemetry. nil: nothing listens there. It is set
+	// before the first container starts and must not block.
+	OnSpans func(*Ctr, otlp.Batch)
 
 	lock io.Closer // on the containers on disk; nil: containers end with the daemon
 }
@@ -450,6 +456,9 @@ func (c *Ctr) startLocked(restore bool) error {
 	fresh, err := c.launchLocked()
 	if err != nil {
 		return err
+	}
+	if f := c.d.OnSpans; f != nil {
+		c.shim.OnSpans(func(b otlp.Batch) { f(c, b) })
 	}
 	c.out.begin()
 	proc, err := c.shim.StartWith(spec, restore, c.ck)

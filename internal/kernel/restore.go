@@ -401,7 +401,7 @@ func (l *restorer) timerTable(r *ckTimerTab, p *Process) *timerTable {
 			left := ct.Left
 			l.post = append(l.post, func() {
 				pt.mu.Lock()
-				pt.next = time.Now().Add(left)
+				pt.next = monotonicAfter(left)
 				pt.timer = time.AfterFunc(left, pt.fire)
 				pt.mu.Unlock()
 			})
@@ -594,7 +594,7 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 			left := t.Left
 			l.post = append(l.post, func() {
 				o.mu.Lock()
-				o.next = time.Now().Add(left)
+				o.next = monotonicAfter(left)
 				o.timer = time.AfterFunc(left, o.fire)
 				o.mu.Unlock()
 			})

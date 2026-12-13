@@ -764,7 +764,7 @@ func (s *saver) proc(p *Process) int {
 	}
 	timers := p.timers
 	if p.itimer != nil {
-		r.ItimerLeft = max(time.Until(p.itimerNext), time.Nanosecond)
+		r.ItimerLeft = max(p.itimerNext-monotonicNow(), time.Nanosecond)
 		r.ItimerIval = p.itimerIval
 	}
 	p.mu.Unlock()
@@ -864,7 +864,7 @@ func (s *saver) timerTable(t *timerTable) *ckTimerTab {
 			Value: pt.value, Interval: pt.interval, Overrun: pt.overrun, Armed: pt.armed,
 		}
 		if pt.armed {
-			ct.Left = max(time.Until(pt.next), 0)
+			ct.Left = max(pt.next-monotonicNow(), 0)
 		}
 		pt.mu.Unlock()
 		r.Timers = append(r.Timers, ct)
@@ -1051,7 +1051,7 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 		defer o.mu.Unlock()
 		r := &ckTimerFD{Clock: o.clock, Interval: o.interval, Expired: o.expired, Armed: o.timer != nil}
 		if r.Armed {
-			r.Left = max(time.Until(o.next), 0)
+			r.Left = max(o.next-monotonicNow(), 0)
 		}
 		return ckOps{Kind: okTimer, Timer: r}
 	case *signalFD:

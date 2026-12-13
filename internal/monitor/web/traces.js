@@ -1,0 +1,214 @@
+import { h, setText, clock, count, span } from "./util.js";
+import { get } from "./api.js";
+
+const ROWS = 1000; // shown at first, as every span is several elements
+
+const filter = { q: "", service: "", min_ms: "", error: false }; // stays when the page is left
+
+// Loader reads the data again when spans arrived, one request at a time.
+class Loader {
+  constructor(path, show) {
+    Object.assign(this, { path, show, abort: new AbortController() });
+  }
+
+  update(version) {
+    if (version !== undefined && version === this.version) return;
+    this.version = version;
+    this.load();
+  }
+
+  async load() {
+    this.again = true;
+    if (this.busy) return;
+    this.busy = true;
+    while (this.again && !this.abort.signal.aborted) {
+      this.again = false;
+      let v, err;
+      try { v = await get(this.path(), this.abort.signal); } catch (e) { err = e; }
+      if (!this.abort.signal.aborted) this.show(v, err);
+    }
+    this.busy = false;
+  }
+
+  close() { this.abort.abort(); }
+}
+
+const help = () => h("div", { className: "empty" }, h("h1", {}, "No traces yet"),
+  h("p", {}, "Programs with OpenTelemetry appear here if they send to its default address in their container: ",
+    h("code", {}, "localhost:4318"), " (HTTP) or ", h("code", {}, "localhost:4317"), " (gRPC)."),
+  h("p", {}, "The connection is plain text. Go programs need ", h("code", {}, "WithInsecure()"), " or ", h("code", {}, "OTEL_EXPORTER_OTLP_INSECURE=true"), "."),
+  h("p", {}, "If ", h("code", {}, "OTEL_EXPORTER_OTLP_ENDPOINT"), " names another address, the traces go there. SDKs send them some seconds after the end of a request."));
+
+export class Traces {
+  constructor() {
+    const change = () => this.loader.load();
+    const set = (k, v) => { filter[k] = v; change(); };
+    this.service = h("select", { ariaLabel: "Service", onchange: e => set("service", e.target.value) });
+    this.sum = h("span", { className: "muted" });
+    this.body = h("tbody");
+    this.table = h("section", { className: "card scroll", hidden: true }, h("table", { className: "traces" },
+      h("thead", {}, h("tr", {}, ["Time", "Request", "Services", "Spans", "Duration"].map((t, i) => h("th", { scope: "col", className: i > 2 ? "num" : "" }, t)))), this.body));
+    this.none = h("div", { hidden: true });
+    this.el = h("div", {}, h("div", { className: "bar" },
+      h("input", { type: "search", placeholder: "Name or trace ID", ariaLabel: "Name or trace ID", value: filter.q, oninput: e => set("q", e.target.value) }),
+      this.service,
+      h("label", {}, "At least ", h("input", { type: "number", className: "short", min: 0, step: "any", value: filter.min_ms, oninput: e => set("min_ms", e.target.value) }), " ms"),
+      h("label", {}, h("input", { type: "checkbox", checked: filter.error, onchange: e => set("error", e.target.checked) }), " Only with errors"),
+      this.sum), this.table, this.none);
+    document.title = "Traces – tct monitor";
+    this.loader = new Loader(() => "traces?" + new URLSearchParams({ ...filter, error: filter.error ? 1 : 0 }), (v, err) => this.show(v, err));
+  }
+
+  update(v) { this.loader.update(v.Traces); }
+  close() { this.loader.close(); }
+
+  show(v, err) {
+    if (err) return setText(this.sum, "Cannot load the traces: " + err.message);
+    const names = v.Services.includes(filter.service) || !filter.service ? v.Services : [filter.service, ...v.Services];
+    if (JSON.stringify(names) !== this.names) {
+      this.names = JSON.stringify(names);
+      this.service.replaceChildren(h("option", { value: "" }, "All services"), ...names.map(n => h("option", { value: n }, n)));
+      this.service.value = filter.service;
+    }
+    setText(this.sum, (v.Traces.length < v.Found ? `latest ${v.Traces.length} of ${v.Found}` : `${v.Found} of ${v.Total}`) + " traces"
+      + (v.Dropped ? ` · ${count(v.Dropped, "span")} over the limits left out` : ""));
+    const max = Math.max(...v.Traces.map(t => t.Ms));
+    this.table.hidden = !v.Traces.length;
+    this.none.hidden = !!v.Traces.length;
+    this.none.replaceChildren(v.Total ? h("p", { className: "empty" }, "No trace matches.") : help());
+    const focus = document.activeElement?.getAttribute("href"); // the rows are new
+    this.body.replaceChildren(...v.Traces.map(t => h("tr", {},
+      h("td", { className: "time", title: new Date(t.Start).toLocaleString() }, clock(t.Start, true)),
+      h("td", { className: "request" }, t.Errors > 0 && h("span", { className: "state bad", title: count(t.Errors, "span") + " with errors" }, "✕"),
+        h("a", { href: "#/traces/" + t.ID }, t.Name || "(no name)"), " ", h("span", { className: "muted" }, t.Service)),
+      h("td", { className: "services" }, t.Services.join(", ")),
+      h("td", { className: "num" }, t.Spans),
+      h("td", { className: "num" }, h("span", { className: "track" }, bar(0, max ? t.Ms / max : 0)), span(t.Ms)))));
+    if (focus?.startsWith("#/traces/")) this.body.querySelector(`a[href="${CSS.escape(focus)}"]`)?.focus();
+  }
+}
+
+// bar is a piece of a track; from and size are parts of its width.
+function bar(from, size, cls) {
+  const el = h("i", { className: "span " + (cls || "") });
+  el.style.left = from * 100 + "%";
+  el.style.width = size * 100 + "%";
+  return el;
+}
+
+// ticks returns round numbers from 0 to max.
+function ticks(max) {
+  if (!(max > 0)) return [0];
+  const raw = max / 5, p = 10 ** Math.floor(Math.log10(raw)), step = p * [1, 2, 5, 10].find(m => m * p >= raw);
+  const out = [];
+  for (let i = 0; i * step <= max * 1.0001; i++) out.push(i * step);
+  return out;
+}
+
+export class Trace {
+  constructor(id) {
+    this.id = id;
+    this.rows = ROWS;
+    this.name = h("h1", {}, "Trace");
+    this.sum = h("span", { className: "muted" });
+    this.note = h("p", { className: "muted", hidden: true });
+    this.tree = h("div", { className: "tree", role: "listbox", ariaLabel: "Spans", onkeydown: e => this.key(e) });
+    this.detail = h("section", { className: "card detail", hidden: true });
+    this.el = h("div", {}, h("div", { className: "title" }, h("a", { href: "#/traces" }, "← Traces"), this.name, this.sum), this.note,
+      h("section", { className: "card scroll" }, this.tree), this.detail);
+    document.title = "Trace – tct monitor";
+    this.loader = new Loader(() => "traces/" + id, (v, err) => this.show(v, err));
+  }
+
+  update(v) { this.loader.update(v.Traces); }
+  close() { this.loader.close(); }
+
+  show(v, err) {
+    if (err) {
+      this.note.hidden = false;
+      setText(this.note, this.trace ? "This trace is no longer kept by tct serve." : "Cannot show this trace: " + err.message);
+      return;
+    }
+    if (this.trace && this.trace.Spans === v.Spans) return; // spans do not change
+    this.trace = v;
+    document.title = v.Name + " – tct monitor";
+    setText(this.name, v.Name || "(no name)");
+    setText(this.sum, `${span(v.Ms)} · ${count(v.Spans, "span")} · ${count(v.Services.length, "service")}${v.Errors ? ` · ${v.Errors} with errors` : ""} · ${new Date(v.Start).toLocaleString()} · ${v.ID}`);
+    this.note.hidden = !v.Missing;
+    setText(this.note, `Spans marked with “?” belong to others that have not arrived (${v.Missing}). Those may still be under way, or their program does not send here.`);
+    this.draw();
+  }
+
+  draw() {
+    const v = this.trace, all = v.Ms || 1, focus = this.tree.contains(document.activeElement);
+    const axis = h("div", { className: "span-row axis-row", ariaHidden: "true" }, h("span"), h("span", { className: "track" }, ticks(v.Ms).map(t => {
+      const el = h("span", { className: "tick" }, span(t));
+      el.style.left = t / all * 100 + "%";
+      return el;
+    })));
+    this.tree.replaceChildren(axis, ...v.Tree.slice(0, this.rows).map((s, i) => {
+      const from = s.At / all, size = s.Ms / all, value = h("span", { className: "value" }, span(s.Ms));
+      // The value stands where there is room for it.
+      if (from + size < .85) value.style.left = `calc(${(from + size) * 100}% + 6px)`;
+      else if (from > .15) value.style.right = `calc(${(1 - from) * 100}% + 6px)`;
+      else { value.style.right = "4px"; value.classList.add("inside"); }
+      const label = h("span", { className: "span-name", title: `${s.Service}  ${s.Name}` },
+        s.Orphan && h("span", { className: "muted", title: "The span it belongs to has not arrived" }, "? "),
+        s.Error && h("span", { className: "state bad" }, "✕"), h("strong", {}, s.Service), " " + s.Name);
+      label.style.paddingLeft = Math.min(s.Depth, 20) * 14 + "px";
+      const row = h("div", { className: "span-row", role: "option", tabIndex: -1, onclick: () => this.select(i) }, label,
+        h("span", { className: "track" }, bar(from, size, s.Error ? "err" : ""), value));
+      row.dataset.id = s.ID;
+      return row;
+    }));
+    if (v.Tree.length > this.rows) {
+      this.tree.append(h("p", {}, h("button", { onclick: () => { this.rows = Infinity; this.draw(); } }, `Show all ${v.Tree.length} spans`)));
+    }
+    const i = Math.max(0, v.Tree.findIndex(s => s.ID === this.selected));
+    this.mark(i, focus);
+    if (this.selected) this.describe(v.Tree[i]);
+  }
+
+  row(i) { return this.tree.querySelectorAll("[role=option]")[i]; }
+
+  // mark makes row i the one that the Tab key reaches.
+  mark(i, focus) {
+    for (const r of this.tree.querySelectorAll("[tabindex='0']")) { r.tabIndex = -1; r.ariaSelected = "false"; }
+    const r = this.row(i);
+    if (!r) return;
+    r.tabIndex = 0;
+    r.ariaSelected = String(!!this.selected);
+    if (focus) r.focus();
+  }
+
+  select(i) {
+    const s = this.trace.Tree[i];
+    if (!s || !this.row(i)) return;
+    this.selected = s.ID;
+    this.mark(i, true);
+    this.describe(s);
+  }
+
+  key(e) {
+    const rows = [...this.tree.querySelectorAll("[role=option]")], i = rows.indexOf(document.activeElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: rows.length - 1, Enter: i, " ": i }[e.key];
+    if (i < 0 || to === undefined) return;
+    e.preventDefault();
+    this.select(Math.max(0, Math.min(rows.length - 1, to)));
+  }
+
+  describe(s) {
+    const pairs = list => h("dl", {}, (list || []).flatMap(a => [h("dt", {}, a.K), h("dd", {}, h("code", {}, a.V))]));
+    this.detail.hidden = false;
+    this.detail.replaceChildren(h("div", {},
+      h("div", { className: "title" }, h("h2", {}, s.Service, " ", s.Name), h("a", { href: `#/c/${s.Container.slice(0, 12)}/logs` }, "Logs of " + s.ContainerName)),
+      s.Error && h("p", {}, h("span", { className: "state bad" }, "✕"), " Error", s.Message && ": " + s.Message),
+      h("dl", {}, [["Start", "+" + span(s.At)], ["Duration", span(s.Ms)], ["Kind", s.Kind || "internal"], ["Container", s.ContainerName], ["Library", s.Scope || "–"], ["Span ID", s.ID]]
+        .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+      s.Attrs?.length > 0 && h("h3", {}, "Attributes"), s.Attrs?.length > 0 && pairs(s.Attrs),
+      ...(s.Events || []).flatMap(e => [h("h3", {}, `${e.Name || "Event"} at +${span(e.At)}`), pairs(e.Attrs)]),
+      s.Links?.length > 0 && h("h3", {}, "Linked to"),
+      ...(s.Links || []).map(l => h("p", {}, h("a", { href: "#/traces/" + l.Trace }, l.Trace))),
+      s.Cut && h("p", { className: "muted" }, "Parts of this span were left out because it is very large.")));
+  }
+}
