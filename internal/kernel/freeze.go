@@ -73,6 +73,7 @@ func (t *Thread) freezePoint(kind int, child *Process) {
 			return
 		}
 	}
+	defer t.cpu.enter(t.cpu.enter(cpuIdle))
 	snap := &threadSnap{regs: t.vcpu.SavedRegs(), kind: kind, child: child}
 	switch kind {
 	case freezeSyscall:

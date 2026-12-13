@@ -118,7 +118,7 @@ func (s *step) run() ([]*ref, error) {
 	im := &image.Image{ID: "build"}
 	im.Config.RootFS.DiffIDs = rootRef.layers
 	spec := container.Spec{
-		Image: im, Cmd: op.Meta.Args, EntrypointSet: true, Env: env,
+		Image: im, Name: "build", ImageName: "build", Cmd: op.Meta.Args, EntrypointSet: true, Env: env,
 		WorkingDir: op.Meta.Cwd, User: op.Meta.User, Hostname: op.Meta.Hostname,
 		RAM: memory(), Trace: s.e.Trace, NoNetwork: op.Network == pb.NetMode_NONE,
 		Stdout: s.out(1), Stderr: s.out(2),

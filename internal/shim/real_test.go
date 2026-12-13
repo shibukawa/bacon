@@ -82,7 +82,7 @@ func TestRealContainers(t *testing.T) {
 		c := &cs[i]
 		id := strings.Repeat(string(rune('a'+i)), 64)
 		var err error
-		if c.s, err = Launch(store.Root, id, false); err != nil {
+		if c.s, err = Launch(store.Root, id, false, Label{}); err != nil {
 			t.Fatal(err)
 		}
 		defer c.s.Close()
@@ -158,7 +158,7 @@ func TestRestartKeepsFiles(t *testing.T) {
 			id := strings.Repeat("a", 64)
 			launch := func() *Shim {
 				t.Helper()
-				s, err := Launch(store.Root, id, renew)
+				s, err := Launch(store.Root, id, renew, Label{})
 				if err != nil {
 					t.Fatal(err)
 				}

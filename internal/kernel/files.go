@@ -175,7 +175,9 @@ func (r *regFile) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 type genFile struct {
 	fileBase
 	ino  *vfs.Inode
+	mu   sync.Mutex
 	data []byte
+	read bool // data has been read from its start
 }
 
 func (g *genFile) Read(t *Thread, f *File, p []byte) (int, error) {
@@ -187,6 +189,16 @@ func (g *genFile) Read(t *Thread, f *File, p []byte) (int, error) {
 }
 
 func (g *genFile) Pread(t *Thread, f *File, p []byte, off int64) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if off == 0 {
+		// Reading from the start again gives the current contents; top and
+		// others keep their files open.
+		if g.read && g.ino != nil && g.ino.Gen != nil {
+			g.data = g.ino.Gen()
+		}
+		g.read = true
+	}
 	if off >= int64(len(g.data)) {
 		return 0, nil
 	}
@@ -200,7 +212,10 @@ func (g *genFile) Write(t *Thread, f *File, p []byte) (int, error) {
 func (g *genFile) Seek(f *File, off int64, whence int) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return seekCommon(&f.Off, int64(len(g.data)), off, whence)
+	g.mu.Lock()
+	size := int64(len(g.data))
+	g.mu.Unlock()
+	return seekCommon(&f.Off, size, off, whence)
 }
 
 func (g *genFile) Stat(f *File) (Stat, error) { return inodeStat(g.ino), nil }

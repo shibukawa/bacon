@@ -1,0 +1,78 @@
+//go:build windows
+
+package procname
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestForImage(t *testing.T) {
+	for _, c := range []struct {
+		ref   string
+		names []string
+		want  string
+	}{
+		{"nginx", []string{"docker.io/library/nginx:latest"}, "nginx"},
+		{"nginx:alpine", []string{"docker.io/library/nginx:alpine"}, "nginx"},
+		{"localhost:5000/team/my-app_x.y:1", []string{"localhost:5000/team/my-app_x.y:1"}, "my-app_x.y"},
+		{"sha256:0b68d5fc1c2e", []string{"docker.io/library/redis:alpine"}, "redis"},
+		{"0b68d5fc1c2e", nil, "image"},
+		{"x", []string{`evil/..\..\a b"&c`}, ".._.._a_b__c"},
+	} {
+		if got := clean(ForImage(c.ref, c.names)); got != c.want {
+			t.Errorf("ForImage(%q, %q) = %q, want %q", c.ref, c.names, got, c.want)
+		}
+	}
+}
+
+func TestEnsureExe(t *testing.T) {
+	root := t.TempDir()
+	self := filepath.Join(root, "tct.exe")
+	write := func(s string) {
+		t.Helper()
+		os.Remove(self)
+		if err := os.WriteFile(self, []byte(s), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ensure := func(name string) string {
+		t.Helper()
+		p, err := ensureExe(root, self, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write("v1")
+	a := ensure("a@container.exe")
+	fi, _ := os.Stat(self)
+	li, _ := os.Stat(a)
+	if !os.SameFile(fi, li) {
+		t.Error("not a hard link")
+	}
+	if again := ensure("a@container.exe"); again != a {
+		t.Errorf("path changed: %s, %s", a, again)
+	}
+	write("version 2")
+	b := ensure("a@container.exe")
+	if got, _ := os.ReadFile(b); string(got) != "version 2" {
+		t.Errorf("new build runs %q", got)
+	}
+	if _, err := os.Stat(a); err == nil {
+		t.Error("link of the old build is still there")
+	}
+	// The fallback for another volume must be accepted on the next start.
+	os.Remove(b)
+	fi, _ = os.Stat(self)
+	if err := copyExe(self, b, fi); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(b)
+	ensure("a@container.exe")
+	after, _ := os.Stat(b)
+	if !os.SameFile(before, after) {
+		t.Error("copy was not reused")
+	}
+}

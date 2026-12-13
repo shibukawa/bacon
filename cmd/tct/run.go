@@ -18,6 +18,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/procname"
 )
 
 type multiFlag []string
@@ -121,8 +122,13 @@ func cmdRun(args []string) int {
 			return 125
 		}
 	}
+	if !procname.Named() {
+		if code, ok := runNamed(store.Root, procname.ForImage(ref, im.Names)); ok {
+			return code
+		}
+	}
 	spec := container.Spec{
-		Image: im, Cmd: fs.Args()[1:], Env: envs, WorkingDir: *workdir, User: *user,
+		Image: im, ImageName: ref, Cmd: fs.Args()[1:], Env: envs, WorkingDir: *workdir, User: *user,
 		Hostname: *hostname, TTY: *tty, ExtraHosts: hosts, RAM: uint64(*mem) << 20,
 		MemFS:  *memfs,
 		Stdout: os.Stdout, Stderr: os.Stderr,

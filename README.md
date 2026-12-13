@@ -41,6 +41,33 @@ tct fork --name copy -p 0:5432 pg      # copy a running container of tct serve
 Images are stored under `%USERPROFILE%\.tct` (override with `TCT_HOME`).
 `tct run --strace ...` traces guest system calls.
 
+The Engine API has no authentication: whoever can connect to it can mount any of your files into
+a container. Keep it on a loopback address. Connections from containers on the same machine are
+refused, but containers can reach other services on the host's loopback address through
+`host.docker.internal`.
+
+Each container runs in a process named after its image, so Task Manager and other Windows tools
+show for example `nginx@container.exe`; the command line has the container's name and ID.
+`Get-Process *@container` lists them. Ending such a process stops the container like
+a crash: files created, deleted or renamed since it last stopped are lost. The names are hard links to `tct.exe` in `%USERPROFILE%\.tct\bin`.
+
+The Linux processes inside are not Windows processes; `docker top` lists them and `docker stats`
+shows the CPU, memory and network use. Inside the container `ps`, `top`, `free`, `netstat` and `ss`
+work.
+
+To also have a history in Windows' event log, register it once in a terminal opened as
+administrator:
+
+```
+tct events install          # undo with: tct events uninstall
+```
+
+Containers then report each program they start, how it ended, and refused connections to the
+Engine API, in Event Viewer under Applications and Services Logs > tct > Operational or with
+`Get-WinEvent -LogName tct/Operational`. Arguments are left out because they may contain
+passwords. The log keeps the latest 64 MB. Processes of a container whose Windows process is
+ended by force get no exit event.
+
 Host hardware is available to containers that ask for it:
 
 ```
@@ -162,6 +189,9 @@ internal/vfs         container file system over image layer tars
 internal/image       OCI registry client and image store
 internal/container   container assembly (rootfs, mounts, /etc)
 internal/build       image builds: executes BuildKit LLB on tct containers
+internal/guestguard  refuses Engine API connections made by containers
+internal/procname    names container processes after their image
+internal/winevent    reports processes of containers to the Windows event log
 internal/shim        child processes that run the API server's containers
 internal/api         Docker Engine API server
 ```

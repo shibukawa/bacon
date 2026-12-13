@@ -16,6 +16,7 @@ import (
 	"github.com/shibukawa/tct/internal/pcache"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/winevent"
 )
 
 // inodeReader reads a file for mappings. It goes through the inode because a
@@ -267,6 +268,14 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if len(p.Comm) > 15 {
 		p.Comm = p.Comm[:15]
 	}
+	ppid := 0
+	p.mu.Lock()
+	p.ran, t.name = true, ""
+	if p.parent != nil {
+		ppid = p.parent.PID
+	}
+	p.mu.Unlock()
+	winevent.ProcessStarted(&p.k.Events, p.PID, ppid, creds.EUID, p.Exe)
 	if p.vforkDone != nil {
 		close(p.vforkDone)
 		p.vforkDone = nil
@@ -438,6 +447,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		}
 		nt.P = p
 		p.mu.Lock()
+		nt.name = t.name
 		if p.exiting {
 			p.mu.Unlock()
 			return errno(EAGAIN)
@@ -627,10 +637,10 @@ func (t *Thread) sysWait4(pid int, wstatus uint64, options int, rusage uint64) u
 		}
 	}
 	if rusage != 0 {
-		p.MM.CopyOut(rusage, make([]byte, 144))
+		p.MM.CopyOut(rusage, rusageBytes(c.cpuTimes().add(c.childTimes()), c.faults.Load(), c.MM.PeakRSS()))
 	}
 	if ev == waitExited {
-		c.reap()
+		p.collect(c)
 	}
 	return uint64(c.PID)
 }
@@ -675,8 +685,11 @@ func (t *Thread) sysWaitid(idtype, id int, infop uint64, options int, rusage uin
 		si := SigInfo{Signo: SIGCHLD, Code: code, PID: int32(c.PID), UID: c.Creds.UID, Status: st}
 		p.MM.CopyOut(infop, si.bytes())
 	}
+	if rusage != 0 {
+		p.MM.CopyOut(rusage, rusageBytes(c.cpuTimes().add(c.childTimes()), c.faults.Load(), c.MM.PeakRSS()))
+	}
 	if ev == waitExited && options&WNOWAIT == 0 {
-		c.reap()
+		p.collect(c)
 	}
 	return 0
 }

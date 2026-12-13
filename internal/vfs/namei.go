@@ -27,6 +27,8 @@ func cross(n *Inode) *Inode {
 type Walker struct {
 	Root *Inode
 	Self int // pid of the caller, for /proc/self
+	// Thread is the caller's thread id, for /proc/thread-self.
+	Thread int
 	// Caller is asked for the permissions of a lookup; nil skips the checks.
 	Caller Caller
 }
@@ -61,6 +63,9 @@ func (w Walker) FollowMagic(n *Inode) (*Inode, error) {
 // Readlink returns a symlink's target as seen by the walker's caller.
 func (w Walker) Readlink(n *Inode) string {
 	if n.SelfLink {
+		if n.Target != "" {
+			return itoa(w.Self) + "/" + n.Target + "/" + itoa(w.Thread)
+		}
 		return itoa(w.Self)
 	}
 	return n.Link()

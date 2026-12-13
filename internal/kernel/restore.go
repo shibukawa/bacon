@@ -15,6 +15,7 @@ import (
 	"github.com/shibukawa/tct/internal/mm"
 	"github.com/shibukawa/tct/internal/vfs"
 	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/tct/internal/winevent"
 )
 
 // Checkpoint is a checkpoint file opened for restoring (see checkpoint.go).
@@ -70,6 +71,7 @@ type RestoreOptions struct {
 	// Outputs are the streams for OutputStdout and OutputStderr.
 	Outputs map[int]io.Writer
 	Trace   io.Writer
+	Events  winevent.Container
 }
 
 // Restored is a kernel built from a checkpoint; Start runs it.
@@ -186,7 +188,7 @@ func (l *restorer) out(id int) io.Writer {
 func (l *restorer) kernel() {
 	img := l.img
 	k := &Kernel{
-		M: l.o.Machine, Hostname: img.Hostname, Trace: l.o.Trace, Boot: img.Boot, bootID: randomUUID(),
+		M: l.o.Machine, Hostname: img.Hostname, Trace: l.o.Trace, Events: l.o.Events, Boot: img.Boot, bootID: randomUUID(),
 		procs: map[int]*Process{}, threads: map[int]*Thread{}, nextID: img.NextID, asids: img.ASIDs,
 		done: make(chan struct{}),
 	}
@@ -260,7 +262,7 @@ func (l *restorer) thread(id int) *Thread {
 	t := &Thread{
 		TID: r.TID, wake: make(chan struct{}, 1), savedMask: r.SavedMask, hasSaved: r.HasSaved,
 		altSP: r.AltSP, altSize: r.AltSize, altFlags: r.AltFlags, clearTID: r.ClearTID, robust: r.Robust,
-		start: r.Regs,
+		start: r.Regs, name: r.Name,
 	}
 	t.sigmask.Store(r.Sigmask)
 	t.pending.load(r.Pending)
@@ -282,7 +284,7 @@ func (l *restorer) proc(id int) *Process {
 	r := &l.img.Procs[id-1]
 	p := &Process{
 		k: l.k, PID: r.PID, PGID: r.PGID, SID: r.SID, Creds: r.Creds.creds(),
-		Exe: r.Exe, Argv: r.Argv, Envp: r.Envp, Comm: r.Comm,
+		Exe: r.Exe, Argv: r.Argv, Envp: r.Envp, Comm: r.Comm, ran: r.Ran,
 		exiting: r.Exiting, zombie: r.Zombie, reaped: r.Reaped, status: r.Status,
 		rlimits: r.Rlimits, start: r.Start, Done: make(chan struct{}), mmShared: r.MMShared,
 		exitSignal: r.ExitSignal, personality: r.Personality,
@@ -293,7 +295,7 @@ func (l *restorer) proc(id int) *Process {
 		p.rlimits = map[int][2]uint64{}
 	}
 	l.procs[id-1] = p
-	p.cpuNs.Store(r.CPUNs)
+	p.cpuGone, p.cpuKids = cpuTimes{r.CPU[0], r.CPU[1]}, cpuTimes{r.KidsCPU[0], r.KidsCPU[1]}
 	p.sharedPending.load(r.SharedPending)
 	if p.zombie {
 		close(p.Done)
@@ -718,6 +720,10 @@ func (l *restorer) sock(id int) *socket {
 		local: r.Local.addr(), remote: r.Remote.addr(),
 		connErr: Errno(r.ConnErr), soErr: Errno(r.SoErr), shutRd: r.ShutRd, shutWr: r.ShutWr,
 		opts: r.Opts, cred: r.Cred, peerCred: r.PeerCred, passCred: r.PassCred,
+	}
+	if r.Ino != 0 {
+		s.ino.Store(r.Ino)
+		sockIDs.reserve(r.Ino)
 	}
 	if s.opts == nil {
 		s.opts = map[[2]int][]byte{}

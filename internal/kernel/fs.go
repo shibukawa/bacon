@@ -15,7 +15,7 @@ import (
 
 func (t *Thread) walker() vfs.Walker {
 	w := t.P.walker()
-	w.Self, w.Caller = t.P.PID, t
+	w.Self, w.Thread, w.Caller = t.P.PID, t.TID, t
 	return w
 }
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/shibukawa/tct/internal/api"
+	"github.com/shibukawa/tct/internal/guestguard"
 )
 
 func cmdServe(args []string) int {
@@ -38,7 +39,7 @@ func cmdServe(args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "tct: Docker Engine API listening on tcp://%s\n", ln.Addr())
 	fmt.Fprintf(os.Stderr, "tct: use it with: set DOCKER_HOST=tcp://%s\n", ln.Addr())
-	if err := http.Serve(ln, api.NewServer(d)); err != nil {
+	if err := http.Serve(guestguard.Listener(ln, os.Stderr), api.NewServer(d)); err != nil {
 		fmt.Fprintln(os.Stderr, "tct:", err)
 		return 1
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/procname"
 	"github.com/shibukawa/tct/internal/shim"
 )
 
@@ -252,7 +253,7 @@ func (d *Daemon) newCtr(name string, cfg ContainerConfig, host HostConfig, im *i
 func (c *Ctr) spec() (container.Spec, error) {
 	cfg, host := c.Config, c.Host
 	spec := container.Spec{
-		Image: c.Image, Cmd: cfg.Cmd, Env: cfg.Env, WorkingDir: cfg.WorkingDir,
+		Image: c.Image, Name: c.Name, ImageName: cfg.Image, Cmd: cfg.Cmd, Env: cfg.Env, WorkingDir: cfg.WorkingDir,
 		User: cfg.User, Hostname: cfg.Hostname, TTY: cfg.Tty, ExtraHosts: host.ExtraHosts,
 		RAM: 2 << 30, Trace: c.d.Trace, Publish: map[uint16]string{},
 		Rows: c.rows, Cols: c.cols,
@@ -424,7 +425,10 @@ func (c *Ctr) startLocked(restore bool) error {
 	}()
 	fresh := c.shim == nil || c.shim.Dead()
 	if fresh {
-		c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept())
+		c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
+			Exe:  procname.ForImage(c.Config.Image, c.Image.Names),
+			Args: []string{"--name", c.Name, "--image", c.Config.Image, "--id", c.ID[:12]},
+		})
 		if err != nil {
 			c.shim = nil
 			return err

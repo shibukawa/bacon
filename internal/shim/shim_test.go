@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 	case "server": // of TestServerDies
 		os.Setenv(roleEnv, "shim")
 		Command = []string{os.Args[0]}
-		s, err := Launch(os.Args[1], "c1", false)
+		s, err := Launch(os.Args[1], "c1", false, Label{})
 		if err == nil {
 			_, err = s.Start(spec("wait"), false)
 		}
@@ -184,7 +184,7 @@ func (g *fakeGuest) end(remove bool) {
 
 func launch(t *testing.T) *Shim {
 	t.Helper()
-	s, err := Launch(t.TempDir(), "c1", false)
+	s, err := Launch(t.TempDir(), "c1", false, Label{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestControl(t *testing.T) {
 	if ps, err := s.Processes(); err != nil || len(ps) != 1 || ps[0].Cmd != "init" {
 		t.Error("top:", ps, err)
 	}
-	if st, err := s.Stats(); err != nil || st != (Stats{1, 2}) {
+	if st, err := s.Stats(); err != nil || st != (Stats{Used: 1, Limit: 2}) {
 		t.Error("stats:", st, err)
 	}
 	var out bytes.Buffer
@@ -427,7 +427,7 @@ func TestKeep(t *testing.T) {
 	}
 	run := func() *Shim {
 		t.Helper()
-		s, err := Launch(root, "c1", true)
+		s, err := Launch(root, "c1", true, Label{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -558,7 +558,7 @@ func TestSenderFree(t *testing.T) {
 }
 
 func BenchmarkOutput(b *testing.B) {
-	s, err := Launch(b.TempDir(), "c1", false)
+	s, err := Launch(b.TempDir(), "c1", false, Label{})
 	if err != nil {
 		b.Fatal(err)
 	}

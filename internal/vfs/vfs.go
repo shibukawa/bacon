@@ -73,7 +73,8 @@ type Inode struct {
 	Pipe    any // FIFO state, owned by the kernel
 	Socket  any // bound unix socket
 
-	// SelfLink makes a symlink point at the calling process (/proc/self).
+	// SelfLink makes a symlink point at the calling process (/proc/self), or
+	// with Target "task" at the calling thread (/proc/thread-self).
 	SelfLink bool
 	// Magic resolves a "magic" symlink (/proc/pid/fd/N, exe, cwd) to the
 	// object itself rather than its textual target.

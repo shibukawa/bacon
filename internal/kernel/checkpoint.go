@@ -118,6 +118,7 @@ type ckThread struct {
 	Regs               vm.Regs
 	Kind               int
 	VforkChild         int
+	Name               string
 }
 
 type ckProc struct {
@@ -127,6 +128,7 @@ type ckProc struct {
 	Exe              string
 	Argv, Envp       []string
 	Comm             string
+	Ran              bool
 	Exiting, Zombie  bool
 	Reaped           bool
 	Status           int
@@ -135,7 +137,7 @@ type ckProc struct {
 	MMShared         bool
 	Start            time.Time
 	Rlimits          map[int][2]uint64
-	CPUNs            int64
+	CPU, KidsCPU     [2]time.Duration // user, system
 	SharedPending    ckSigQ
 	Threads          []int
 	Children         []int
@@ -342,6 +344,7 @@ type ckSocket struct {
 	PassCred           bool
 	RxData             []byte
 	RxEOF              bool
+	Ino                uint64
 	Anc                []ckRights
 	Peer               int
 	Backlog            []int
@@ -697,6 +700,7 @@ func (s *saver) thread(t *Thread) int {
 		TID: t.TID, Sigmask: t.sigmask.Load(), SavedMask: t.savedMask, HasSaved: t.hasSaved,
 		Pending: t.pending.save(), AltSP: t.altSP, AltSize: t.altSize, AltFlags: t.altFlags,
 		ClearTID: t.clearTID, Robust: t.robust, Regs: snap.regs, Kind: snap.kind,
+		Name: t.name,
 	}
 	if snap.kind == freezeSyscall && r.HasSaved {
 		// The call (sigsuspend, ppoll, pselect) runs again and swaps the
@@ -724,7 +728,7 @@ func (s *saver) proc(p *Process) int {
 	p.mu.Lock()
 	r := ckProc{
 		PID: p.PID, PGID: p.PGID, SID: p.SID, Creds: credsRec(p.Creds),
-		Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
+		Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm, Ran: p.ran,
 		Exiting: p.exiting, Zombie: p.zombie, Reaped: p.reaped, Status: p.status,
 		ExitSignal: p.exitSignal, Personality: p.personality, MMShared: p.mmShared, Start: p.start,
 		Rlimits: make(map[int][2]uint64, len(p.rlimits)),
@@ -753,7 +757,8 @@ func (s *saver) proc(p *Process) int {
 		r.ItimerIval = p.itimerIval
 	}
 	p.mu.Unlock()
-	r.CPUNs = p.cpuNs.Load()
+	cpu, kids := p.cpuTimes(), p.childTimes()
+	r.CPU, r.KidsCPU = [2]time.Duration{cpu.user, cpu.sys}, [2]time.Duration{kids.user, kids.sys}
 	r.SharedPending = p.sharedPending.save()
 	r.Parent = s.proc(parent)
 	r.Ctty = s.tty(ctty)
@@ -1200,7 +1205,7 @@ func (s *saver) sock(so *socket) int {
 		Local: addrRec(so.local), Remote: addrRec(so.remote),
 		ConnErr: int(so.connErr), SoErr: int(so.soErr), ShutRd: so.shutRd, ShutWr: so.shutWr,
 		Opts: make(map[[2]int][]byte, len(so.opts)), Cred: so.cred, PeerCred: so.peerCred, PassCred: so.passCred,
-		UDP: so.udp != nil,
+		UDP: so.udp != nil, Ino: so.ino.Load(),
 	}
 	for k, v := range so.opts {
 		r.Opts[k] = append([]byte(nil), v...)

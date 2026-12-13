@@ -22,7 +22,6 @@ import (
 
 	"github.com/shibukawa/tct/internal/image"
 	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/shim"
 )
 
 const (
@@ -973,6 +972,12 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
+// hms formats CPU time like ps.
+func hms(d time.Duration) string {
+	n := int(d / time.Second)
+	return fmt.Sprintf("%02d:%02d:%02d", n/3600, n/60%60, n%60)
+}
+
 func (s *Server) containerTop(w http.ResponseWriter, r *http.Request) {
 	c := s.ctr(w, r)
 	if c == nil {
@@ -992,48 +997,9 @@ func (s *Server) containerTop(w http.ResponseWriter, r *http.Request) {
 	}
 	var rows [][]string
 	for _, p := range procs {
-		rows = append(rows, []string{strconv.Itoa(int(p.UID)), strconv.Itoa(p.PID), strconv.Itoa(p.PPID), "0", "", "?", "00:00:00", p.Cmd})
+		rows = append(rows, []string{strconv.Itoa(int(p.UID)), strconv.Itoa(p.PID), strconv.Itoa(p.PPID), "0", p.Start.Format("15:04"), "?", hms(p.CPU), p.Cmd})
 	}
 	writeJSON(w, 200, map[string]any{"Titles": []string{"UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"}, "Processes": rows})
-}
-
-func (s *Server) containerStats(w http.ResponseWriter, r *http.Request) {
-	c := s.ctr(w, r)
-	if c == nil {
-		return
-	}
-	stream := !r.URL.Query().Has("stream") || qbool(r, "stream")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
-	enc := json.NewEncoder(w)
-	fl, _ := w.(http.Flusher)
-	for {
-		c.mu.Lock()
-		sh, running := c.shim, c.state == "running"
-		c.mu.Unlock()
-		var st shim.Stats
-		if running {
-			st, _ = sh.Stats() // zero if the container is ending
-		}
-		enc.Encode(map[string]any{
-			"read": time.Now().Format(time.RFC3339Nano), "name": "/" + c.Name, "id": c.ID,
-			"memory_stats": map[string]any{"usage": st.Used, "limit": st.Limit, "stats": map[string]any{}},
-			"cpu_stats":    map[string]any{"cpu_usage": map[string]any{"total_usage": 0}, "system_cpu_usage": 0, "online_cpus": runtime.NumCPU()},
-			"precpu_stats": map[string]any{"cpu_usage": map[string]any{"total_usage": 0}, "system_cpu_usage": 0},
-			"pids_stats":   map[string]any{"current": 1},
-		})
-		if fl != nil {
-			fl.Flush()
-		}
-		if !stream {
-			return
-		}
-		select {
-		case <-time.After(time.Second):
-		case <-r.Context().Done():
-			return
-		}
-	}
 }
 
 func (s *Server) containerDelete(w http.ResponseWriter, r *http.Request) {

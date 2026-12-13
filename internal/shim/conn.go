@@ -89,8 +89,11 @@ type startRequest struct {
 	Keep    bool // the files outlive this process, unless opRemove comes
 }
 
-// Stats is the memory use of a container in bytes.
-type Stats struct{ Used, Limit uint64 }
+// Stats is the resource use of a container.
+type Stats struct {
+	Used, Limit uint64 // memory in bytes
+	kernel.Usage
+}
 
 // conn writes messages; each side reads them in one loop that must not block,
 // because everything the two processes exchange passes through it.
