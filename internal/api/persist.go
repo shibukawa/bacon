@@ -106,7 +106,7 @@ func (d *Daemon) loadCtr(id string) (*Ctr, error) {
 	c := d.newCtr(s.Name, s.Config, s.Host, s.Image)
 	c.ID, c.Created, c.mounts = s.ID, s.Created, s.Mounts
 	for _, ep := range s.Networks {
-		c.nets = append(c.nets, endpoint{ep.Ref, ep.NetworkID, ep.EndpointConfig})
+		c.nets = append(c.nets, endpoint{ref: ep.Ref, networkID: ep.NetworkID, EndpointConfig: ep.EndpointConfig})
 	}
 	c.state, c.exitCode, c.errMsg, c.startedAt, c.finishedAt = s.State, s.ExitCode, s.Error, s.StartedAt, s.FinishedAt
 	c.health = s.Health

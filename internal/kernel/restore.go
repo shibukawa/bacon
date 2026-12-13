@@ -68,9 +68,9 @@ type RestoreOptions struct {
 	Layers map[string]io.ReaderAt
 	// Publish maps container TCP ports to the host addresses to listen on.
 	Publish map[uint16]string
-	// IP is the address of the copy; invalid: that of the checkpoint. Its
-	// sockets change with it.
-	IP netip.Addr
+	// Network has the addresses of the copy; nil: those of the checkpoint. Its
+	// sockets change with them.
+	Network *NetworkSpec
 	// Outputs are the streams for OutputStdout and OutputStderr.
 	Outputs map[int]io.Writer
 	Trace   io.Writer
@@ -129,7 +129,7 @@ type restorer struct {
 	mem   *vm.PhysMem
 	fs    *vfs.Loader
 	moved map[uint64]uint64
-	oldIP netip.Addr // of the checkpoint, if the copy has another
+	newIP map[netip.Addr]netip.Addr // by address in the checkpoint, if the copy has others
 
 	procs   []*Process
 	threads []*Thread
@@ -698,8 +698,16 @@ func (l *restorer) net(r *ckNet) *NetConfig {
 	if a, err := netip.ParseAddr(r.Gateway); err == nil {
 		n.Gateway = a
 	}
-	if l.o.IP.IsValid() {
-		l.oldIP, n.IP = n.IP, l.o.IP
+	if l.o.Network != nil {
+		l.newIP = map[netip.Addr]netip.Addr{n.IP: l.o.Network.IP}
+		for _, own := range ownAddrs(l.o.Network.Peers) {
+			for _, old := range r.Own {
+				if old.Masked() == own.Masked() {
+					l.newIP[old.Addr()] = own.Addr()
+				}
+			}
+		}
+		n.IP = l.o.Network.IP
 	}
 	n.nextPort, n.Isolated = r.NextPort, r.Isolated
 	for p, ls := range r.Listeners {
@@ -716,11 +724,10 @@ func (l *restorer) net(r *ckNet) *NetConfig {
 	return n
 }
 
-// addr is an address of a socket, with the new address of the container.
+// addr is an address of a socket, with the new addresses of the container.
 func (l *restorer) addr(r ckSockAddr) sockAddr {
 	a := r.addr()
-	if l.oldIP.IsValid() && a.ap.Addr().Unmap() == l.oldIP {
-		ip := l.o.IP
+	if ip, ok := l.newIP[a.ap.Addr().Unmap()]; ok {
 		if a.ap.Addr().Is4In6() {
 			ip = netip.AddrFrom16(ip.As16())
 		}

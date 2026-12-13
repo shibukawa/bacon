@@ -401,6 +401,7 @@ type ckIPC struct {
 
 type ckNet struct {
 	IP, Gateway string
+	Own         []netip.Prefix // all addresses
 	Isolated    bool
 	NextPort    uint16
 	Listeners   map[uint16][]int
@@ -1162,6 +1163,9 @@ func (s *saver) net(n *NetConfig) *ckNet {
 	n.mu.Lock()
 	r := &ckNet{IP: n.IP.String(), Gateway: n.Gateway.String(), Isolated: n.Isolated, NextPort: n.nextPort,
 		Listeners: map[uint16][]int{}, UDP: map[uint16]int{}, Abs: map[string]int{}}
+	for _, o := range n.own {
+		r.Own = append(r.Own, o.Prefix)
+	}
 	listeners := make(map[uint16][]*socket, len(n.listeners))
 	for p, ls := range n.listeners {
 		listeners[p] = append([]*socket(nil), ls...)

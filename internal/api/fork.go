@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,10 +47,11 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 		d.mu.Unlock()
 		return nil, taken()
 	}
-	// The names of src go on to mean only src; the copy is found by its own.
+	// The names and addresses of src go on to mean only src; the copy is found
+	// by its own.
 	nets := slices.Clone(src.nets)
 	for i := range nets {
-		nets[i].Aliases = nil
+		nets[i].Aliases, nets[i].IPAMConfig, nets[i].ip = nil, nil, netip.Addr{}
 	}
 	d.mu.Unlock()
 	c := d.newCtr(name, cfg, host, src.Image)
@@ -88,7 +90,7 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 			d.Remove(c, true)
 		} else {
 			d.mu.Lock()
-			d.releaseIPLocked(c)
+			d.releaseIPsLocked(c)
 			d.mu.Unlock()
 			os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
 		}

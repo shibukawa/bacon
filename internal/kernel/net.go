@@ -77,7 +77,7 @@ const (
 
 // NetConfig describes the container's network view.
 type NetConfig struct {
-	IP        netip.Addr        // container address (e.g. 10.89.0.2)
+	IP        netip.Addr        // main container address (e.g. 10.89.0.2)
 	Gateway   netip.Addr        // host.docker.internal
 	Publish   map[uint16]string // container TCP port -> host listen address
 	Isolated  bool              // no traffic leaves the container (--network=none)
@@ -91,6 +91,7 @@ type NetConfig struct {
 	// See JoinNetwork.
 	joined bool
 	peerLn net.Listener
+	own    []ownAddr                // all addresses of the container, the main one first
 	peers  map[netip.Addr]Peer      // without the container itself
 	names  map[string][]netip.Addr  // for the DNS server
 	links  map[*peerLink]struct{}   // open for datagrams
@@ -121,12 +122,6 @@ func (n *NetConfig) ephemeral() uint16 {
 		}
 	}
 	return 0
-}
-
-// isLocal reports whether addr refers to this container.
-func (n *NetConfig) isLocal(a netip.Addr) bool {
-	a = a.Unmap()
-	return a.IsLoopback() || a.IsUnspecified() || a == n.IP
 }
 
 // sockAddr is a parsed socket address.
@@ -859,7 +854,7 @@ func (s *socket) accepted(c net.Conn, remote netip.AddrPort) bool {
 	ns.cred = s.cred
 	ns.local = s.local
 	if s.local.ap.Addr().IsUnspecified() {
-		ns.local.ap = netip.AddrPortFrom(s.k.net().IP, s.local.ap.Port())
+		ns.local.ap = netip.AddrPortFrom(s.k.net().sourceFor(remote.Addr()), s.local.ap.Port())
 	}
 	ns.remote = sockAddr{family: s.family, ap: remote}
 	ns.attachConn(c)
@@ -1071,13 +1066,14 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	hostDst := dst
 	if dns { // large answers; the names of containers never need it
 		hostDst = netip.AddrPortFrom(DNSServers[0], dnsPort)
-	} else if dst.Addr().Unmap() == n.Gateway {
+	} else if n.isHost(dst.Addr()) {
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), dst.Port())
 	}
 	peer, isPeer, inNet := n.peer(dst.Addr())
 	if inNet && !isPeer {
 		return errno(EHOSTUNREACH)
 	}
+	own := n.sourceFor(dst.Addr())
 	s.mu.Lock()
 	s.state = ssConnecting
 	s.remote = sa
@@ -1087,9 +1083,9 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			port = n.ephemeral()
 			n.mu.Unlock()
 		}
-		s.local = sockAddr{family: s.family, ap: netip.AddrPortFrom(n.IP, port)}
-		if s.family == AF_INET6 && n.IP.Is4() {
-			s.local.ap = netip.AddrPortFrom(netip.AddrFrom16(n.IP.As16()), port)
+		s.local = sockAddr{family: s.family, ap: netip.AddrPortFrom(own, port)}
+		if s.family == AF_INET6 && own.Is4() {
+			s.local.ap = netip.AddrPortFrom(netip.AddrFrom16(own.As16()), port)
 		}
 	}
 	src := s.local.ap
@@ -1099,7 +1095,7 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 		var c net.Conn
 		var err error
 		if isPeer {
-			c, err = dialPeer(peer, peerTCP, netip.AddrPortFrom(n.IP, src.Port()), dst.Port())
+			c, err = dialPeer(peer, peerTCP, netip.AddrPortFrom(own, src.Port()), dst.Port())
 		} else {
 			d := net.Dialer{Timeout: 75 * time.Second}
 			c, err = d.Dial("tcp", hostDst.String())
@@ -1380,7 +1376,7 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 		return len(data), nil
 	}
 	hostDst := dst.ap
-	if hostDst.Addr().Unmap() == n.Gateway {
+	if n.isHost(hostDst.Addr()) {
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), hostDst.Port())
 	}
 	hostDst = netip.AddrPortFrom(hostDst.Addr().Unmap(), hostDst.Port())

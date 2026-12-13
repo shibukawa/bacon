@@ -91,8 +91,10 @@ name; a DNS server at `127.0.0.11` in each container resolves them. On the defau
 are only the names given with `--link`, without the environment variables that Docker adds. The
 host is `host.docker.internal`, or `host-gateway` in `extra_hosts`.
 
-Each container has one address for all its networks. Subnets, fixed addresses (`ipv4_address`)
-and `internal` of networks are ignored, and `network_mode: service:...` is not supported.
+A network can have an IPv4 subnet (`ipam`, `docker network create --subnet`), on which containers
+can have fixed addresses (`ipv4_address`, `docker run --ip`). On all other networks together a
+container has one address. IPv6 subnets and `internal` of networks are ignored, and
+`network_mode: service:...` is not supported.
 `tct run` containers are not on a network with others.
 
 Containers stay until `docker rm`, also when `tct serve` ends: the next one lists them as

@@ -6,6 +6,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/tct/internal/kernel"
 	"github.com/shibukawa/tct/internal/whptest"
 )
 
@@ -245,4 +248,94 @@ type readyWriter struct {
 func (w *readyWriter) Write(p []byte) (int, error) {
 	w.once.Do(func() { close(w.ready) })
 	return len(p), nil
+}
+
+// TestRealSubnets connects two containers on two networks, one of which has a
+// subnet of its own.
+func TestRealSubnets(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "peer")
+	t.Setenv(roleEnv, "real")
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // the host, at the subnet's gateway
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			io.WriteString(c, "host")
+			c.Close()
+		}
+	}()
+	_, hostPort, _ := net.SplitHostPort(ln.Addr().String())
+
+	ip := netip.MustParseAddr
+	start := func(id string, out io.Writer, peers []kernel.Peer, args ...string) (*Process, string) {
+		t.Helper()
+		s, err := Launch(store.Root, strings.Repeat(id, 64), false, Label{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		token := strings.Repeat(id, 2*kernel.PeerTokenLen)
+		p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/peer"}, args...), RAM: 256 << 20, Stdout: out, Stderr: out,
+			Network: &kernel.NetworkSpec{IP: peers[0].IP, Token: token, Peers: peers}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, token
+	}
+	gw := ip("172.30.5.1")
+	var mu sync.Mutex
+	var srvOut, out bytes.Buffer
+	srv, token := start("a", lockedWriter{&mu, &srvOut}, []kernel.Peer{
+		{IP: ip("172.30.5.10"), Bits: 24, Gateway: gw}, {IP: ip("10.89.0.5")}}, "serve")
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		s := srvOut.String()
+		mu.Unlock()
+		if strings.Contains(s, "ready") {
+			if !strings.Contains(s, "172.30.5.10/24 10.89.0.5/16]") {
+				t.Error(s)
+			}
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("server: %q", s)
+		}
+	}
+	client, _ := start("b", &out, []kernel.Peer{
+		{IP: ip("10.89.0.6")}, {IP: ip("172.30.5.2"), Bits: 24, Gateway: gw},
+		{IP: ip("172.30.5.10"), Names: []string{"db"}, Addr: srv.PeerAddr, Token: token},
+		{IP: ip("10.89.0.5"), Names: []string{"shared"}, Addr: srv.PeerAddr, Token: token},
+	}, "ask", "db:7000", "shared:7000", "172.30.5.99:7000", "172.30.5.1:"+hostPort)
+	if code := result(t, client); code != 0 {
+		t.Error("exit code", code)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"10.89.0.6/16 172.30.5.2/24]",
+		"tcp db:7000: at 172.30.5.10 from 172.30.5.2\n", "udp db:7000: from 172.30.5.2\n",
+		"tcp shared:7000: at 10.89.0.5 from 10.89.0.6\n", "udp shared:7000: from 10.89.0.6\n",
+		"tcp 172.30.5.99:7000 error\n", "tcp 172.30.5.1:" + hostPort + ": host\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }

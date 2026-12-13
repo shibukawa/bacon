@@ -222,3 +222,103 @@ func TestPeerJunk(t *testing.T) {
 		c.Close()
 	}
 }
+
+// TestPeerSubnets has two containers with two networks in common.
+func TestPeerSubnets(t *testing.T) {
+	addr := netip.MustParseAddr
+	gw := addr("172.30.0.1")
+	ka, a := joined(t, "10.89.0.2", "a")
+	kb, b := joined(t, "172.30.0.10", "b")
+	a2, b2 := a, b
+	a2.IP, b2.IP = addr("172.30.0.2"), addr("10.89.0.3")
+	self := func(p Peer, bits int, gw netip.Addr) Peer { return Peer{IP: p.IP, Bits: bits, Gateway: gw} }
+	ka.net().SetPeers([]Peer{self(a, 0, netip.Addr{}), self(a2, 24, gw), b, b2})
+	kb.net().SetPeers([]Peer{self(b, 24, gw), self(b2, 16, netip.Addr{}), a, a2})
+
+	n := ka.net()
+	for dst, want := range map[string]string{"172.30.0.10": "172.30.0.2", "10.89.0.3": "10.89.0.2", "::ffff:172.30.0.10": "172.30.0.2", "8.8.8.8": "10.89.0.2"} {
+		if got := n.sourceFor(addr(dst)); got != addr(want) {
+			t.Errorf("source for %s: %s, want %s", dst, got, want)
+		}
+	}
+	for a, want := range map[string][3]bool{ // local, host, in a network
+		"172.30.0.2": {true, false, true}, "10.89.0.2": {true, false, true}, "127.0.0.1": {true, false, false},
+		"172.30.0.1": {false, true, false}, "10.89.255.254": {false, true, false},
+		"172.30.0.99": {false, false, true}, "10.89.7.7": {false, false, true}, "172.30.1.1": {false, false, false},
+	} {
+		_, _, in := n.peer(addr(a))
+		if got := [3]bool{n.isLocal(addr(a)), n.isHost(addr(a)), in}; got != want {
+			t.Errorf("%s: %v, want %v", a, got, want)
+		}
+	}
+
+	// A listener on one address is only reached through that network.
+	l := testSocket(kb, SOCK_STREAM, ssListening, "172.30.0.10:80")
+	c, err := dialPeer(b, peerTCP, netip.AddrPortFrom(n.sourceFor(b.IP), 40000), 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	waitFor(t, "connection", func() bool { l.mu.Lock(); defer l.mu.Unlock(); return len(l.backlog) == 1 })
+	if s := l.backlog[0]; s.remote.ap.String() != "172.30.0.2:40000" || s.local.ap.String() != "172.30.0.10:80" {
+		t.Error(s.remote.ap, s.local.ap)
+	}
+	if _, err := dialPeer(b2, peerTCP, netip.AddrPortFrom(n.sourceFor(b2.IP), 40001), 80); !errors.Is(err, errPeerRefused) {
+		t.Error("other address:", err)
+	}
+
+	// Datagrams come from the address on the network they use. A socket that
+	// is not bound shows the main address, but hears all networks.
+	sa, sb := testSocket(ka, SOCK_DGRAM, ssBound, "10.89.0.2:1000"), testSocket(kb, SOCK_DGRAM, ssBound, "0.0.0.0:53")
+	get := func(s *socket) datagram {
+		t.Helper()
+		waitFor(t, "datagram", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.dgrams) > 0 })
+		d := s.dgrams[0]
+		s.dgrams = nil
+		return d
+	}
+	for dst, src := range map[netip.Addr]string{b.IP: "172.30.0.2:1000", b2.IP: "10.89.0.2:1000"} {
+		if err := ka.sendPeer(1000, netip.AddrPortFrom(dst, 53), []byte("q")); err != nil {
+			t.Fatal(err)
+		}
+		from := get(sb).from.ap
+		if from.String() != src {
+			t.Errorf("to %s: from %s, want %s", dst, from, src)
+		}
+		if err := kb.sendPeer(53, from, []byte("a")); err != nil {
+			t.Fatal(err)
+		}
+		if from := get(sa).from.ap; from != netip.AddrPortFrom(dst, 53) {
+			t.Errorf("answer from %s, want %s", from, dst)
+		}
+	}
+
+	var eth []string
+	for _, i := range ka.interfaces() {
+		eth = append(eth, i.name+" "+netip.PrefixFrom(i.addr, int(i.prefix)).String())
+	}
+	if want := []string{"lo 127.0.0.1/8", "eth0 10.89.0.2/16", "eth1 172.30.0.2/24"}; !slices.Equal(eth, want) {
+		t.Error(eth)
+	}
+	if r := kb.routeText(); strings.Count(r, "\t00000000\t01001EAC\t0003") != 1 || strings.Count(r, "\t0003\t") != 1 {
+		t.Error(r)
+	}
+}
+
+// TestRestoredAddresses gives the sockets of a copy its new addresses.
+func TestRestoredAddresses(t *testing.T) {
+	prefix := netip.MustParsePrefix
+	addr := netip.MustParseAddr
+	l := &restorer{k: &Kernel{}, o: RestoreOptions{Network: &NetworkSpec{IP: addr("10.89.0.9"), Peers: []Peer{
+		{IP: addr("10.89.0.9")}, {IP: addr("172.30.0.9"), Bits: 24}}}}}
+	n := l.net(&ckNet{IP: "10.89.0.2", Gateway: "10.89.255.254", Own: []netip.Prefix{prefix("10.89.0.2/16"), prefix("172.30.0.2/24")}})
+	if n.IP != addr("10.89.0.9") {
+		t.Error(n.IP)
+	}
+	for old, want := range map[string]string{"10.89.0.2:1": "10.89.0.9:1", "172.30.0.2:1": "172.30.0.9:1",
+		"[::ffff:172.30.0.2]:1": "[::ffff:172.30.0.9]:1", "172.30.0.3:1": "172.30.0.3:1", "0.0.0.0:1": "0.0.0.0:1"} {
+		if got := l.addr(addrRec(sockAddr{family: AF_INET, ap: netip.MustParseAddrPort(old)})); got.ap.String() != want {
+			t.Errorf("%s: %s, want %s", old, got.ap, want)
+		}
+	}
+}

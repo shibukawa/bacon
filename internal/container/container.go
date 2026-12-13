@@ -405,9 +405,7 @@ func Restore(store *image.Store, id string, spec Spec) (_ *Container, err error)
 		Machine: m, Layers: layers, Publish: spec.Publish, Outputs: outs, Trace: spec.Trace,
 		Events: c.events(),
 	}
-	if spec.Network != nil {
-		o.IP = spec.Network.IP
-	}
+	o.Network = spec.Network
 	r, err := cp.Restore(o)
 	if err != nil {
 		return nil, err
