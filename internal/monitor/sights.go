@@ -103,9 +103,13 @@ func (a *atlas) at(ip netip.Addr) string {
 }
 
 // service returns the name of the service with an address, or "".
-func (a *atlas) service(ip string) string {
+func (a *atlas) service(address string) string {
+	ip, err := netip.ParseAddr(address)
+	if err != nil {
+		return ""
+	}
 	for _, p := range a.places {
-		if p.State == "running" && p.IP.IsValid() && p.IP.String() == ip {
+		if p.State == "running" && p.Has(ip) {
 			return p.Service
 		}
 	}

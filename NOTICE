@@ -6,7 +6,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 This product depends on the following third-party Go modules, which are
 distributed under their own licenses:
   - github.com/klauspost/compress (BSD-3-Clause / Apache-2.0 / MIT for parts)
-  - golang.org/x/{crypto,net,sync,sys,term,text}, google.golang.org/protobuf (BSD-3-Clause)
+  - golang.org/x/{crypto,image,net,sync,sys,term,text}, google.golang.org/protobuf (BSD-3-Clause)
   - github.com/moby/{buildkit,docker-image-spec,go-archive,locker,patternmatcher,sys},
     github.com/containerd/*, github.com/opencontainers/*, github.com/distribution/reference,
     github.com/docker/go-units, github.com/in-toto/*, github.com/shibumi/go-pathspec,
@@ -15,9 +15,15 @@ distributed under their own licenses:
   - github.com/tonistiigi/{fsutil,go-csvvalue}, github.com/Microsoft/{go-winio,hcsshim},
     github.com/cespare/xxhash, github.com/felixge/httpsnoop, github.com/gohugoio/hashstructure,
     github.com/secure-systems-lab/go-securesystemslib, github.com/sirupsen/logrus,
-    go.etcd.io/bbolt (MIT)
+    go.etcd.io/bbolt, github.com/shibukawa/bdf, github.com/clipperhouse/uax29,
+    github.com/mattn/go-runewidth, github.com/molecule-man/go-brrr (MIT)
   - github.com/ulikunitz/xz, github.com/gofrs/flock, github.com/google/uuid,
     github.com/grpc-ecosystem/grpc-gateway, github.com/pkg/errors,
     github.com/planetscale/vtprotobuf, github.com/tonistiigi/dchapes-mode,
-    github.com/vbatts/tar-split (BSD-2-Clause / BSD-3-Clause)
-  - github.com/shibukawa/hwmediacodec, github.com/ebitengine/purego (Apache-2.0)
+    github.com/vbatts/tar-split, github.com/hhrutter/tiff (BSD-2-Clause / BSD-3-Clause)
+  - github.com/shibukawa/hwmediacodec, github.com/ebitengine/purego, github.com/pdfcpu/pdfcpu,
+    github.com/shibukawa/tinygodriver, github.com/xdg-go/stringprep (Apache-2.0)
+  - go.yaml.in/yaml (MIT / Apache-2.0)
+
+The web page of the monitor contains @bdfkit/{core,render,viewer} (MIT, see
+internal/monitor/web/bdf/LICENSE).

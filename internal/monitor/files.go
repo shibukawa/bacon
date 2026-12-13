@@ -28,7 +28,9 @@ const (
 
 type keptFile struct {
 	httptap.File
-	by origin
+	by    origin
+	peer  string // service at the other end, or ""
+	named bool   // peer was looked up
 }
 
 func (f *keptFile) key() string { return fileKey(f.by.ID, f.ID) }
@@ -108,7 +110,7 @@ func (s *filestore) add(by origin, f httptap.File) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.version++
-	s.files = append(s.files, &keptFile{f, by})
+	s.files = append(s.files, &keptFile{File: f, by: by})
 	s.bytes += f.Size
 }
 
@@ -203,6 +205,24 @@ func (s *filestore) state() int64 {
 	return s.version
 }
 
+// name looks up the senders of new files. This is done soon, as another
+// container may get the address later.
+func (s *filestore) name(atlas func() *atlas) {
+	s.mu.Lock()
+	n := len(s.files)
+	some := n > 0 && !s.files[n-1].named
+	s.mu.Unlock()
+	if !some {
+		return
+	}
+	a := atlas()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.files) - 1; i >= 0 && !s.files[i].named; i-- {
+		s.files[i].peer, s.files[i].named = a.service(s.files[i].From), true
+	}
+}
+
 // clear deletes all files.
 func (s *filestore) clear(containers []*api.Ctr) {
 	s.mu.Lock()
@@ -254,6 +274,7 @@ func (s *Server) expireFiles(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
+		s.files.name(s.atlas)
 		s.files.expire(func(id string) (int64, bool) {
 			c, err := s.hub.d.Lookup(id)
 			if err != nil {
@@ -298,7 +319,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) error {
 	}
 	q := strings.ToLower(r.URL.Query().Get("q"))
 	kind, only := r.URL.Query().Get("kind"), r.URL.Query().Get("id")
-	places := s.atlas()
+	s.files.name(s.atlas)
 	s.files.mu.Lock()
 	out := struct {
 		Files        []FileView
@@ -307,7 +328,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) error {
 	}{[]FileView{}, 0, len(s.files.files), s.files.bytes}
 	for i := len(s.files.files) - 1; i >= 0; i-- {
 		f := s.files.files[i]
-		v := f.view(places)
+		v := f.view()
 		if kind != "" && kind != v.Kind || only != "" && only != v.ID ||
 			!strings.Contains(strings.ToLower(v.Name+"\n"+v.Path+"\n"+v.To), q) {
 			continue
@@ -327,12 +348,12 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) error {
 	return reply(w, out)
 }
 
-func (f *keptFile) view(a *atlas) FileView {
+func (f *keptFile) view() FileView {
 	v := FileView{
 		ID: f.key(), At: f.At, Upload: f.Upload, To: f.by.Name, Method: f.Method, Path: f.Path, Status: f.Status,
 		Name: f.Name, Type: f.Type, Kind: f.Kind, Size: f.Size, Why: f.Why, Log: f.by.ID,
 	}
-	v.From = a.service(f.From)
+	v.From = f.peer
 	if p := strings.Split(f.Trace, "-"); len(p) >= 4 && len(p[1]) == 32 {
 		v.Trace = p[1]
 	}

@@ -213,6 +213,15 @@ to another with HTTP/1 and a `traceparent` header, and waits there until its spa
 that header only while the page is open. Buildings can be dragged; the label
 `tct.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
 
+**Files.** With "Keep files" on the Files page, tct keeps the files that containers receive and send
+over HTTP/1 from then on, as long as the page is open: uploads (also of forms and to S3-compatible
+storage) and downloads, of up to 100 MB each. Word, Excel, PowerPoint, PDF, CSV and Parquet files
+are shown as they look, with [bdf](https://github.com/shibukawa/bdf); Markdown, JSON, HTML, CSS,
+text and images as well, and any file can be saved. HTML is shown as text and never runs. This is off
+by default, since such files may have private data. They stay on this machine, in memory and in a
+temporary directory, and are deleted with the log of the container from that time, with the
+container, or when `tct serve` ends. Connections with TLS and HTTP/2 are not read.
+
 ### Health checks
 
 `tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run
