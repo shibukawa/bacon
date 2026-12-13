@@ -218,6 +218,10 @@ func (t *Thread) sysFutex(uaddr uint64, op int, val uint32, utime, uaddr2 uint64
 		ft.waiters = out
 		ft.mu.Unlock()
 		return uint64(woken + moved)
+	case FUTEX_LOCK_PI, FUTEX_TRYLOCK_PI:
+		return t.futexLockPI(uaddr, utime, private, cmd == FUTEX_TRYLOCK_PI)
+	case FUTEX_UNLOCK_PI:
+		return t.futexUnlockPI(uaddr, private)
 	case FUTEX_WAKE_OP:
 		opop := (val3 >> 28) & 0xF
 		cmp := (val3 >> 24) & 0xF

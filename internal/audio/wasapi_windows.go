@@ -18,10 +18,12 @@ type Host struct {
 	Logf func(format string, args ...any)
 }
 
-// ShortName and LongName name the host's audio system in /proc/asound/cards.
+// SystemName names the host's audio devices ("Windows output"); ShortName
+// and LongName name its audio system in /proc/asound/cards.
 const (
-	ShortName = "Windows audio"
-	LongName  = "Windows audio (WASAPI)"
+	SystemName = "Windows"
+	ShortName  = "Windows audio"
+	LongName   = "Windows audio (WASAPI)"
 )
 
 var (
