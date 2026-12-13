@@ -37,11 +37,32 @@ func (s *Server) sortRelayed(ctx context.Context) {
 		case b := <-s.relayed:
 			places := s.hub.d.Places()
 			for from, b := range split(places, b) {
+				s.measure(from, b.Spans)
 				s.traces.add(from, b)
 			}
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+// measure asks the container of relayed spans what it used meanwhile. For other
+// spans it has said so itself.
+func (s *Server) measure(from origin, spans []otlp.Span) {
+	c, err := s.hub.d.Lookup(from.ID)
+	if from.ID == "" || len(spans) == 0 || err != nil {
+		return
+	}
+	times := make([][2]int64, len(spans))
+	for i, x := range spans {
+		times[i] = [2]int64{x.Start, x.End}
+	}
+	used, err := c.UsedIn(times)
+	if err != nil {
+		return
+	}
+	for i := range spans {
+		spans[i].Used = used[i]
 	}
 }
 

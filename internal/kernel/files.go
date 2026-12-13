@@ -61,6 +61,9 @@ func (r *regFile) Pread(t *Thread, f *File, p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, EINVAL
 	}
+	if !inMemory(r.ino.Data) {
+		defer t.cpu.enter(t.cpu.enter(cpuFile))
+	}
 	if o := t.P.k.sharedObject(r.ino); o != nil {
 		o.WriteBack() // make mmap writes visible to read(2)
 	}
@@ -98,6 +101,9 @@ func (r *regFile) Pwrite(t *Thread, f *File, p []byte, off int64) (int, error) {
 	_, w, err := r.data(true)
 	if err != nil {
 		return 0, err
+	}
+	if !inMemory(w) {
+		defer t.cpu.enter(t.cpu.enter(cpuFile))
 	}
 	n, err := w.WriteAt(p, off)
 	t.P.k.fileWritten(r.ino, p[:n], off)

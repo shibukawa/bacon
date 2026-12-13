@@ -49,11 +49,20 @@ type Batch struct {
 	Dropped int  `json:",omitempty"` // spans that were over a limit
 }
 
+// Request is the body of a POST to /v1/traces.
+type Request struct {
+	Type, Encoding string // of the content
+	Body           []byte
+}
+
 // Receiver answers the programs of a container. They always get a success and
 // never wait for whoever takes the spans: what does not fit is dropped.
 type Receiver struct {
 	// Relay is set before the first use if whoever sends is a collector.
 	Relay bool
+	// Forward, if it is set before the first use, gets each request with spans
+	// as it came. It must not keep the sender waiting.
+	Forward func(Request)
 
 	emit  func(Batch)
 	start sync.Once
@@ -118,6 +127,11 @@ type traceService struct {
 func (t *traceService) Export(ctx context.Context, q *collectorpb.ExportTraceServiceRequest) (*collectorpb.ExportTraceServiceResponse, error) {
 	t.r.busy <- struct{}{}
 	defer func() { <-t.r.busy }()
+	if t.r.Forward != nil {
+		if b, err := proto.Marshal(q); err == nil {
+			t.r.Forward(Request{Type: "application/x-protobuf", Body: b})
+		}
+	}
 	t.r.add(q.GetResourceSpans())
 	return &collectorpb.ExportTraceServiceResponse{}, nil
 }
@@ -169,24 +183,34 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 func (r *Receiver) traces(q *http.Request, isJSON bool) (int, error) {
 	r.busy <- struct{}{}
 	defer func() { <-r.busy }()
-	body := io.Reader(q.Body)
-	switch q.Header.Get("Content-Encoding") {
+	read := func(r io.Reader) ([]byte, int, error) {
+		b, err := io.ReadAll(io.LimitReader(r, maxRequest+1))
+		if err != nil {
+			return nil, 400, err
+		}
+		if len(b) > maxRequest {
+			return nil, 413, errors.New("the request is too large")
+		}
+		return b, 200, nil
+	}
+	raw, code, err := read(q.Body)
+	if err != nil {
+		return code, err
+	}
+	b := raw
+	encoding := q.Header.Get("Content-Encoding")
+	switch encoding {
 	case "", "identity":
 	case "gzip":
-		z, err := gzip.NewReader(body)
+		z, err := gzip.NewReader(bytes.NewReader(raw))
 		if err != nil {
 			return 400, err
 		}
-		body = z
+		if b, code, err = read(z); err != nil {
+			return code, err
+		}
 	default:
 		return 415, errors.New("only gzip is supported")
-	}
-	b, err := io.ReadAll(io.LimitReader(body, maxRequest+1))
-	if err != nil {
-		return 400, err
-	}
-	if len(b) > maxRequest {
-		return 413, errors.New("the request is too large")
 	}
 	var m collectorpb.ExportTraceServiceRequest
 	if isJSON {
@@ -198,6 +222,9 @@ func (r *Receiver) traces(q *http.Request, isJSON bool) (int, error) {
 	}
 	if err != nil {
 		return 400, err
+	}
+	if r.Forward != nil {
+		r.Forward(Request{q.Header.Get("Content-Type"), encoding, raw})
 	}
 	r.add(m.GetResourceSpans())
 	return 200, nil

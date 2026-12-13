@@ -15,7 +15,7 @@ func TestCPUClock(t *testing.T) {
 		t.Errorf("a stretch in the guest is not counted until it ends: %v", got)
 	}
 	c = cpuClock{mode: cpuSys, since: at, spent: cpuTimes{user: time.Second}}
-	if got := c.at(at.Add(time.Second)); got != (cpuTimes{time.Second, time.Second}) {
+	if got := c.at(at.Add(time.Second)); got != (cpuTimes{user: time.Second, sys: time.Second}) {
 		t.Errorf("system time: %v", got)
 	}
 	for _, m := range []cpuMode{cpuIdle, cpuReady} {
@@ -40,11 +40,11 @@ func TestCPUTimesOfEnded(t *testing.T) {
 	parent := &Process{k: k, PID: 1, children: map[int]*Process{}}
 	child := &Process{
 		k: k, PID: 2, parent: parent,
-		cpuGone: cpuTimes{time.Second, time.Second}, cpuKids: cpuTimes{user: 5 * time.Second},
+		cpuGone: cpuTimes{user: time.Second, sys: time.Second}, cpuKids: cpuTimes{user: 5 * time.Second},
 	}
 	parent.children[2] = child
 	k.procs[1], k.procs[2] = parent, child
-	want := cpuTimes{time.Second, time.Second}
+	want := cpuTimes{user: time.Second, sys: time.Second}
 	if got := k.cpuTimes(); got != want {
 		t.Errorf("before: %v", got)
 	}
@@ -52,7 +52,7 @@ func TestCPUTimesOfEnded(t *testing.T) {
 	if got := k.cpuTimes(); got != want {
 		t.Errorf("after: %v", got)
 	}
-	if got := parent.childTimes(); got != (cpuTimes{6 * time.Second, time.Second}) {
+	if got := parent.childTimes(); got != (cpuTimes{user: 6 * time.Second, sys: time.Second}) {
 		t.Errorf("children: %v", got)
 	}
 }

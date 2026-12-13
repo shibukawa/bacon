@@ -38,6 +38,7 @@ type Kernel struct {
 	// block. Set it before the first process starts.
 	OnSighting func(Sighting)
 	watchUntil atomic.Int64 // ns after watchEpoch; 0: not watched
+	usageLog   usageLog
 
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts

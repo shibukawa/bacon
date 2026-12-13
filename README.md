@@ -191,6 +191,13 @@ asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set. If
 that is a collector in a container, let it also export to `http://otel.tct.internal:4318` (or `:4317`
 for gRPC). For a program whose SDK is installed but sends nothing, the label `tct.otel=1` sets the
 usual `OTEL_*` variables, except those that the image or you set.
+
+Spans of at least 10 ms that run while the page is open also show the CPU time and the file I/O of
+the **whole container** during the span, which tells computing from reading files and from waiting.
+Other requests at the same time have a part in it; their number is shown. To look at the traces
+with another tool as well, such as Jaeger on this machine, use
+`tct serve -otlp http://127.0.0.1:4318`.
+
 The spans of a request are joined by the trace ID that the programs pass on, so a service without
 OpenTelemetry is missing. Only traces are used, not metrics and logs. The latest 50,000 spans are
 kept in memory.

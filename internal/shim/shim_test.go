@@ -16,6 +16,7 @@ import (
 
 	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/tct/internal/otlp"
 )
 
 // The tests start this program again as the child. It serves a fakeGuest, so
@@ -185,7 +186,13 @@ func (g *fakeGuest) kill()                        { g.main.signals <- 9 }
 func (g *fakeGuest) processes() []kernel.ProcInfo { return []kernel.ProcInfo{{PID: 1, Cmd: "init"}} }
 func (g *fakeGuest) stats() Stats                 { return Stats{Used: 1, Limit: 2} }
 func (g *fakeGuest) watch(time.Duration)          {}
-func (g *fakeGuest) ports() map[uint16]string     { return map[uint16]string{80: "127.0.0.1:1234"} }
+func (g *fakeGuest) used(a, b int64) *otlp.Used {
+	if b-a < 10 {
+		return nil
+	}
+	return &otlp.Used{CPU: b - a}
+}
+func (g *fakeGuest) ports() map[uint16]string { return map[uint16]string{80: "127.0.0.1:1234"} }
 func (g *fakeGuest) checkpoint(newID string) (uintptr, error) {
 	if newID == "bad" {
 		return 0, errors.New("cannot copy")
@@ -319,6 +326,9 @@ func TestControl(t *testing.T) {
 	}
 	if st, err := s.Stats(); err != nil || st != (Stats{Used: 1, Limit: 2}) {
 		t.Error("stats:", st, err)
+	}
+	if u, err := s.UsedIn([][2]int64{{5, 25}, {5, 6}}); err != nil || len(u) != 2 || *u[0] != (otlp.Used{CPU: 20}) || u[1] != nil {
+		t.Error("used:", u, err)
 	}
 	var out bytes.Buffer
 	e, err := s.Exec(container.ExecSpec{Argv: []string{"size"}, Stdout: &out, Stderr: &out})

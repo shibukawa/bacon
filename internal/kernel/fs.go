@@ -1668,6 +1668,7 @@ func (t *Thread) sysFsync(fd int) error {
 	if f.Inode == nil || !f.Inode.IsReg() && !f.Inode.IsDir() {
 		return EINVAL
 	}
+	defer t.cpu.enter(t.cpu.enter(cpuFile))
 	if o := t.P.k.sharedObject(f.Inode); o != nil {
 		o.WriteBack()
 	}

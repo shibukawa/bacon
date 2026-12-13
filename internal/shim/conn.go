@@ -50,6 +50,8 @@ type message struct {
 	Peers  []kernel.Peer           `json:",omitempty"` // with opPeers
 	Spans  *otlp.Batch             `json:",omitempty"` // with opSpans
 	Seen   []kernel.Sighting       `json:",omitempty"` // with opSeen
+	Times  [][2]int64              `json:",omitempty"` // with opUsed: starts and ends in Unix ns
+	Used   []*otlp.Used            `json:",omitempty"` // reply to opUsed
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -70,6 +72,7 @@ const (
 	opStats      = "stats"
 	opCheckpoint = "checkpoint" // write the state for a copy
 	opPorts      = "ports"
+	opUsed       = "used"   // what the container used in some times, as far as it was watched
 	opRemove     = "remove" // delete the files at the end; has no reply
 	opReply      = "reply"
 	opPeers      = "peers" // replaces the other containers that can be reached; has no reply
@@ -102,6 +105,7 @@ type startRequest struct {
 	Checkpoint uint64 `json:",omitempty"`
 	Keep       bool   // the files outlive this process, unless opRemove comes
 	Spans      bool   // receive traces from the programs
+	ForwardTo  string `json:",omitempty"` // URL that gets these traces too, or only this URL without Spans
 }
 
 // Stats is the resource use of a container.

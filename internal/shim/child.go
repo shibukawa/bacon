@@ -35,6 +35,9 @@ type guest interface {
 	setPeers([]kernel.Peer)
 	// watch makes the kernel look for requests with traces for d.
 	watch(d time.Duration)
+	// used returns what the container used between two times (Unix ns), or
+	// nil if that is not known.
+	used(start, end int64) *otlp.Used
 	// end stops the container and, with remove or if it was not started
 	// with Keep, deletes its files.
 	end(remove bool)
@@ -76,17 +79,45 @@ type server struct {
 	otlp  *otlp.Receiver // for all runs of the container
 	relay *otlp.Receiver // for spans that a collector passes on
 	sight chan kernel.Sighting
+	spans bool // the server wants them
 }
 
-// hostPorts is container.Spec.HostPorts: there are receivers for traces.
-func (s *server) hostPorts(dst netip.AddrPort) func(net.Conn) {
+// receive makes the receivers for traces, for all runs of the container.
+//
+// All spans that a collector passes on come from somewhere else, perhaps even
+// from the receiver that is forwarded to. So they are not forwarded.
+func (s *server) receive(r *startRequest) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.otlp == nil {
-		emit := func(b otlp.Batch) { s.conn.send(message{Op: opSpans, Spans: &b}) }
-		s.otlp, s.relay = otlp.NewReceiver(emit), otlp.NewReceiver(emit)
-		s.relay.Relay = true
+	s.spans = r.Spans
+	if s.otlp != nil {
+		return
 	}
+	emit := func(b otlp.Batch) {
+		s.mu.Lock()
+		spans := s.spans
+		s.mu.Unlock()
+		if !spans {
+			return
+		}
+		for i := range b.Spans {
+			if x := &b.Spans[i]; !b.Relayed {
+				x.Used = s.g.used(x.Start, x.End)
+			}
+		}
+		s.conn.send(message{Op: opSpans, Spans: &b})
+	}
+	s.otlp, s.relay = otlp.NewReceiver(emit), otlp.NewReceiver(emit)
+	s.relay.Relay = true
+	if r.ForwardTo != "" {
+		s.otlp.Forward = otlp.NewForwarder(r.ForwardTo, func(err error) {
+			fmt.Fprintf(os.Stderr, "tct: traces of container %.12s are not forwarded: %v\n", r.ID, err)
+		}).Add
+	}
+}
+
+// hostPorts is container.Spec.HostPorts.
+func (s *server) hostPorts(dst netip.AddrPort) func(net.Conn) {
 	if dst.Addr() == kernel.RelayAddr {
 		return s.relay.Port(dst.Port())
 	}
@@ -144,6 +175,14 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			go s.checkpoint(m)
 		case opPorts:
 			go func() { s.conn.send(message{Op: opReply, ID: m.ID, Ports: g.ports()}) }()
+		case opUsed:
+			go func() {
+				r := message{Op: opReply, ID: m.ID}
+				for _, x := range m.Times {
+					r.Used = append(r.Used, g.used(x[0], x[1]))
+				}
+				s.conn.send(r)
+			}()
 		case opSignal:
 			f = func() { g.signal(m.Signal) }
 		case opKill:
@@ -256,7 +295,8 @@ func (s *server) run(m message) {
 	if p.main {
 		sp := &m.Start.Spec
 		sp.Stdin, sp.Stdout, sp.Stderr = stdin, stdout, stderr
-		if m.Start.Spans {
+		if m.Start.Spans || m.Start.ForwardTo != "" {
+			s.receive(m.Start)
 			sp.HostPorts = s.hostPorts
 			sp.OnSighting = func(x kernel.Sighting) {
 				select {
@@ -431,6 +471,17 @@ func (g *realGuest) watch(d time.Duration) {
 	if k := g.running(); k != nil {
 		k.Watch(d)
 	}
+}
+
+func (g *realGuest) used(start, end int64) *otlp.Used {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		if u, ok := k.UsedIn(start, end); ok {
+			return (*otlp.Used)(&u)
+		}
+	}
+	return nil
 }
 
 func (g *realGuest) checkpoint(newID string) (uintptr, error) {

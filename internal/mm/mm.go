@@ -11,6 +11,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/shibukawa/tct/internal/pcache"
@@ -329,7 +330,7 @@ type AddressSpace struct {
 
 	rss, peakRSS int // present pages, and the most there have been
 
-	onRead func(n int) // see SetReadHook
+	onRead func(n int, d time.Duration) // see SetReadHook
 
 	// TLBGen is bumped whenever a mapping is removed or restricted; vCPUs
 	// running this address space must invalidate their TLB when it changes.
@@ -711,21 +712,23 @@ func (as *AddressSpace) HandleFault(va uint64, write, exec bool) FaultResult {
 }
 
 func (as *AddressSpace) readPage(f Backing, b []byte, off int64) {
+	start := time.Now()
 	f.ReadAt(b, off)
 	if !inMemory(f) {
-		as.fileRead()
+		as.fileRead(start)
 	}
 }
 
-func (as *AddressSpace) fileRead() {
+func (as *AddressSpace) fileRead(start time.Time) {
 	if as.onRead != nil {
-		as.onRead(PageSize)
+		as.onRead(PageSize, time.Since(start))
 	}
 }
 
 // SetReadHook makes the address space report how many bytes it reads from
-// files for page faults. f must not use the address space.
-func (as *AddressSpace) SetReadHook(f func(n int)) {
+// files for page faults, and how long that takes. f must not use the address
+// space.
+func (as *AddressSpace) SetReadHook(f func(n int, d time.Duration)) {
 	as.mu.Lock()
 	as.onRead = f
 	as.mu.Unlock()
@@ -745,12 +748,13 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 		var sw uint64
 		if v.Shared != nil {
 			var read bool
+			start := time.Now()
 			pa, read, err = v.Shared.page((v.Off + page - v.Start) / PageSize)
 			if err != nil {
 				return FaultOOM
 			}
 			if read {
-				as.fileRead()
+				as.fileRead(start)
 			}
 			sw = pt.SwShared
 		} else if spa, ok := as.sharedFilePage(v, page, write); ok {
@@ -1250,8 +1254,9 @@ func (as *AddressSpace) sharedFilePage(v *VMA, page uint64, write bool) (uint64,
 		return 0, false
 	}
 	return as.phys.SharedGet(k, func(b []byte) {
+		start := time.Now()
 		load(b)
-		as.fileRead()
+		as.fileRead(start)
 	})
 }
 

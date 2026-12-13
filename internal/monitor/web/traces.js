@@ -1,5 +1,14 @@
-import { h, setText, clock, count, span } from "./util.js";
+import { h, setText, clock, count, span, bytes, percent } from "./util.js";
 import { get } from "./api.js";
+
+// use says in short what a container did during a span, if that is much.
+function use(s) {
+  const u = s.Used, part = v => v / (s.Ms || 1), out = [];
+  if (!u) return "";
+  if (part(u.CPU) >= .2) out.push("CPU " + percent(part(u.CPU)));
+  if (part(u.File) >= .1) out.push("files " + (u.Read + u.Written ? bytes(u.Read + u.Written) : span(u.File)));
+  return out.join(" · ");
+}
 
 const ROWS = 1000; // shown at first, as every span is several elements
 
@@ -167,10 +176,11 @@ export class Waterfall {
       track.onpointermove = e => { if (e.buttons) seek(e); };
     }
     this.tree.replaceChildren(axis, ...v.Tree.slice(0, this.rows).map((s, i) => {
-      const from = s.At / all, size = s.Ms / all, value = h("span", { className: "value" }, span(s.Ms));
+      const from = s.At / all, size = s.Ms / all, did = use(s), value = h("span", { className: "value" }, span(s.Ms), did && h("span", { className: "use", title: "The whole container during this span" }, did));
       // The value stands where there is room for it.
-      if (from + size < .85) value.style.left = `calc(${(from + size) * 100}% + 6px)`;
-      else if (from > .15) value.style.right = `calc(${(1 - from) * 100}% + 6px)`;
+      const room = did ? .4 : .15;
+      if (from + size < 1 - room) value.style.left = `calc(${(from + size) * 100}% + 6px)`;
+      else if (from > room) value.style.right = `calc(${(1 - from) * 100}% + 6px)`;
       else { value.style.right = "4px"; value.classList.add("inside"); }
       const label = h("span", { className: "span-name", title: `${s.Service}  ${s.Name}` },
         s.Orphan && h("span", { className: "muted", title: "The span it belongs to has not arrived" }, "? "),
@@ -224,6 +234,11 @@ export class Waterfall {
       h("div", { className: "title" }, h("h2", {}, s.Service, " ", s.Name), s.Container && h("a", { href: `#/c/${s.Container.slice(0, 12)}/logs` }, "Logs of " + s.ContainerName)),
       s.Error && h("p", {}, h("span", { className: "state bad" }, "✕"), " Error", s.Message && ": " + s.Message),
       h("dl", {}, [["Start", "+" + span(s.At)], ["Duration", span(s.Ms)], ["Kind", s.Kind || "internal"], ["Container", s.Container ? s.ContainerName : "– (outside)"], ["Library", s.Scope || "–"], ["Span ID", s.ID]]
+        .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+      s.Used && h("h3", {}, "The whole container meanwhile"),
+      s.Used && h("dl", {}, [["CPU", `${span(s.Used.CPU)} (${percent(s.Used.CPU / (s.Ms || 1))} of one CPU)`],
+        ["File I/O", `${span(s.Used.File)}, ${bytes(s.Used.Read)} read, ${bytes(s.Used.Written)} written`],
+        ["Other requests", s.Used.Others ? `${s.Used.Others} ran at the same time and have a part in this` : "none with traces"]]
         .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
       s.Attrs?.length > 0 && h("h3", {}, "Attributes"), s.Attrs?.length > 0 && pairs(s.Attrs),
       ...(s.Events || []).flatMap(e => [h("h3", {}, `${e.Name || "Event"} at +${span(e.At)}`), pairs(e.Attrs)]),

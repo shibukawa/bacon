@@ -1,6 +1,6 @@
 # 組み込みモニターの設計
 
-状態: 段階 0〜4 は実装済み (`internal/monitor`、`internal/otlp`、`cmd/tct/ui.go`)。段階 5 以降は設計だけである。
+状態: 段階 0〜5 は実装済み (`internal/monitor`、`internal/otlp`、`cmd/tct/ui.go`)。段階 6 は設計だけである。
 地図は最初に試作で確かめた ([mockups/service-map.html](mockups/service-map.html)、データは模擬)。
 
 段階 2 以降は OpenTelemetry を中心にする。プロセスの外から通信を観測しても 1 対 1 の通信しか分からず、
@@ -71,14 +71,14 @@ collector や Jaeger を別に動かす必要はない。
 | CPU (user / sys) | スレッドごとの `cpuClock` | なし |
 | メモリ | `mm.Usage`、`Stats.Used` | なし |
 | 通信量 | コンテナ全体の `traffic` | なし |
-| ファイル I/O | `/proc/<pid>/io` は 0 固定 | `ioCount` (回数、バイト)。時間は段階 5 で足す |
+| ファイル I/O | `/proc/<pid>/io` は 0 固定 | `ioCount` (回数、バイト)。時間は `cpuClock` の `cpuFile` |
 | プロセス一覧 | `ProcInfo` (PID, 親, UID, Cmd, Start, CPU) | 状態、スレッド数、RSS、I/O、fd 数 |
 | ログ | 時刻がない (`logEntry`) | `at time.Time`。`docker logs` の `-t`、`--since`、`--until` もこれを使う |
 
 `ioCount` は Process と Kernel に持つ。数える場所:
 
 - `regFile.Pread` / `Pwrite`。read、write、sendfile、copy_file_range はここを通る
-- `Inode.Sync` を呼ぶ 2 か所 (`fsync` と `O_DSYNC`)。時間だけが問題なので段階 5 で足す
+- `Inode.Sync` を呼ぶ 2 か所 (`fsync` と `O_DSYNC`)。時間だけを数える
 - ページフォルトでファイルを読んだとき (`AddressSpace.faultLocked` と `SharedObject.page`) と、共有マッピングの書き戻し (`SharedObject.WriteBack`)
 
 同じ値で `/proc/<pid>/io` と `docker stats` の `blkio_stats` も埋まる。
@@ -159,7 +159,11 @@ span が届いたら詳しい動きに置き換える。
 ### CPU とファイル I/O を添える
 
 span の開始と終了での、そのコンテナの累計の差を出す。span は後から届くので、過去の累計が要る。
-画面を開いている間だけ shim が 10 ms ごとに累計を記録し、60 秒分持つ。10 ms より短い span には添えない。
+画面を開いている間だけカーネルが 10 ms ごとに累計を記録し (`usagelog.go`)、60 秒分持つ。間の時刻は直線で補う。
+span が届いたときに shim が差を計算して添える。collector を通した span は、サーバーが元のコンテナに尋ねる (`opUsed`)。
+10 ms より短い span と、画面を開く前の span には添えない。補間のため、境目の前後 10 ms の分は隣の span に混ざることがある。
+
+CPU はファイル I/O を待つ時間を引いた値である。スレッドごとに測って足すので、並行に読めば I/O の時間は span より長くなりうる。
 
 同時に別のリクエストがあれば、その分も混ざる。画面には必ず「この間のコンテナ全体」と書き、重なったリクエストの数を添える。
 1 つのリクエストの分だけを取り出すことは、goroutine やイベントループの上では外からできない。
@@ -297,6 +301,9 @@ Chromium 156 で、別オリジンのページからボリュームを作れる�
 ## OTLP で送る
 
 `tct serve -otlp http://127.0.0.1:4318` で、受けた span をそのままホストの Jaeger などへも流す。SDK は使わない。
+送るのは各コンテナの shim で、受けた要求の本体を変えずに HTTP で送る (gRPC で受けたものは protobuf にして送る)。
+失敗したら 1、2、4 秒おいて 4 回まで試し、16 MB を超えた分は捨てる。`-ui off` でも動く。
+`otel.tct.internal` で受けた span は流さない。流した先の collector がここへ送り返す構成では、終わらなくなるからである。
 コンテナの受け口が tct に変わっても、いままで使っていたツールを使い続けられるようにするためである。
 
 フォークしたコンテナには記録を引き継がない。ホストとの接続はどのみち切れる。
@@ -310,7 +317,7 @@ Chromium 156 で、別オリジンのページからボリュームを作れる�
 | 2 (済) | ゲストの時計の精度。OTLP の受け口 (HTTP と gRPC)。トレースの一覧と滝グラフ | SDK の既定の宛先のままの Go と Python のコンテナ 2 つで、web → api が 1 つのトレースになる |
 | 3 (済) | 地図。自動の配置、スロー再生、滝グラフとの連動 | compose の 6 サービスが手作業なしで並び、並行するリクエストを色で追える |
 | 4 (済) | 目撃 (HTTP/1)。`otel.tct.internal`、`tct.otel=1` | `curl` から 0.2 秒以内に箱が出て、span が届くと詳しい動きになる |
-| 5 | span に CPU とファイル I/O を添える。`-otlp` で送る | CPU を使う処理とファイルを読む処理が見分けられる |
+| 5 (済) | span に CPU とファイル I/O を添える。`-otlp` で送る | CPU を使う処理とファイルを読む処理が見分けられる |
 | 6 | HTTP/2 の目撃、start / stop / restart | gRPC でもすぐに箱が出る |
 
 段階 2 は、公式の SDK とエクスポーターを使う Go の web (1.47.0、otelhttp) と Python の api (1.46.1) で確かめた。
@@ -322,6 +329,18 @@ HTTP、HTTP の gzip (Go)、gRPC のどれでも 1 つのトレースになり�
 
 段階 4 は段階 3 の compose に、span を転送するだけの collector を足して確かめた。`curl` の起動から 52 ms で箱が出て、
 約 1 秒後に届いた span で詳しい動きに変わった。collector を通した worker も正しい建物に付いた。
+
+段階 5 は、計算、150 MB の読み込み、40 MB の書き込みと `fsync`、`sleep` を順に行う Python のコンテナで確かめた。
+
+| 処理 | 長さ | CPU | ファイル I/O の時間 | 量 |
+|---|---|---|---|---|
+| 計算 | 150 ms | 148 ms | 0.1 ms | 0.3 MB |
+| 読み込み | 95 ms | 43 ms | 51 ms | 152 MB |
+| 書き込み | 30 ms | 17 ms | 10 ms | 41 MB |
+| `sleep` | 151 ms | 0.6 ms | 2 ms | 3 MB (直前の書き込みの残り) |
+
+記録を足した後も、上の HTTP の低下は最大 2.0%、4 KB の読み込み 1 回 (約 13.1 µs) の増加は約 1% だった。
+転送は、届いた要求を記録するだけのサーバーで確かめた。Jaeger そのものではまだ試していない。
 
 以前の案にあった、通信の交換の切り出し、PostgreSQL や Redis の解釈、スレッドからの親の推定は行わない。
 DB への問い合わせの名前は、アプリの CLIENT span から得られる。

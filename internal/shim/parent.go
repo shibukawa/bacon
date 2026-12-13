@@ -47,6 +47,7 @@ type Shim struct {
 	spans  func(otlp.Batch)
 
 	sightings func([]kernel.Sighting)
+	forwardTo string
 }
 
 // OnSpans makes the container receive traces from its programs, from the next
@@ -55,6 +56,24 @@ func (s *Shim) OnSpans(f func(otlp.Batch)) {
 	s.mu.Lock()
 	s.spans = f
 	s.mu.Unlock()
+}
+
+// ForwardTo makes the process of the container also send the traces to url (see
+// otlp.ForwardURL), from the next Start on.
+func (s *Shim) ForwardTo(url string) {
+	s.mu.Lock()
+	s.forwardTo = url
+	s.mu.Unlock()
+}
+
+// UsedIn returns what the container used in some times, as starts and ends in
+// Unix ns. Those that are not known are nil.
+func (s *Shim) UsedIn(times [][2]int64) ([]*otlp.Used, error) {
+	r, err := s.call(message{Op: opUsed, Times: times}, nil)
+	if err == nil && len(r.Used) != len(times) {
+		err = errors.New("the process of the container gave a wrong answer")
+	}
+	return r.Used, err
 }
 
 func (s *Shim) onSpans() func(otlp.Batch) {
@@ -258,6 +277,9 @@ func (s *Shim) Start(spec container.Spec, restore bool) (*Process, error) {
 // still closes ck.
 func (s *Shim) StartWith(spec container.Spec, restore bool, ck *CheckpointFile) (*Process, error) {
 	r := &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep, Spans: s.onSpans() != nil}
+	s.mu.Lock()
+	r.ForwardTo = s.forwardTo
+	s.mu.Unlock()
 	if restore && ck != nil && ck.h != 0 {
 		r.Checkpoint, _ = giveHandle(s.PID(), ck.h) // else it opens the file
 	}
