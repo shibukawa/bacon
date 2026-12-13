@@ -9,7 +9,37 @@ import (
 const (
 	PropExtendedVmExits     = 0x1
 	PropExceptionExitBitmap = 0x2
+	PropProcessorFeatures   = 0x1001
+	PropXsaveFeatures       = 0x1006
 	PropProcessorCount      = 0x1FFF
+)
+
+// CapXsaveFeatures is WHvCapabilityCodeProcessorXsaveFeatures.
+const CapXsaveFeatures = 0x1003
+
+// WHV_PROCESSOR_XSAVE_FEATURES bits.
+const (
+	XsaveSupport = 1 << 0
+	XsaveAVX     = 1 << 2
+
+	// XsaveNoVector are the XSAVE instructions themselves: XSAVE, XSAVEOPT,
+	// XSAVEC, XSAVES, XGETBV with ECX=1. Other processor features depend on
+	// them: on a CPU with shadow stacks (Zen 3 and newer), for example,
+	// WHvSetupPartition fails without XSAVES. User mode cannot execute that.
+	XsaveNoVector = 3 | 7<<11
+
+	// XsaveAVXOnly adds the features that need no more state than AVX: AVX,
+	// AVX2, FMA; GFNI, VAES; VPCLMULQDQ; AVX-VNNI, AVX-IFMA, AVX-NE-CONVERT,
+	// AVX-VNNI-INT8/INT16. Not in it: MPX, AVX-512, AVX10, AMX.
+	XsaveAVXOnly = XsaveNoVector | 7<<2 | 3<<19 | 1<<22 | 0x1F<<30
+)
+
+// WHV_PROCESSOR_FEATURES bits of the instructions that use the AVX registers
+// but are not among the XSAVE features.
+const (
+	featXOP  = 1 << 6
+	featFMA4 = 1 << 19
+	featF16C = 1 << 20
 )
 
 // WHV_EXTENDED_VM_EXITS bits.
@@ -70,6 +100,7 @@ const (
 	Cr3    Reg = 0x1E
 	Cr4    Reg = 0x1F
 	Cr8    Reg = 0x20
+	XCr0   Reg = 0x27
 
 	Xmm0             Reg = 0x1000
 	FpMmx0           Reg = 0x1010
@@ -140,9 +171,19 @@ func (c *ExitContext) MemAccessInfo() uint32 { return c.u32(68) }
 // IPABits is the guest physical address width assumed on x64 hosts.
 func IPABits() int { return 36 }
 
+// XsaveFeatures returns the XSAVE features that a partition can have.
+func XsaveFeatures() uint64 {
+	var b [8]byte
+	if pGetXsave.Find() != nil || pSetXsave.Find() != nil || GetCapability(CapXsaveFeatures, b[:]) != nil {
+		return 0
+	}
+	return binary.LittleEndian.Uint64(b[:])
+}
+
 // NewPartition creates and sets up an x64 partition with nvp processors in
 // which every guest exception exits to the host (there is no guest kernel).
-func NewPartition(nvp uint32) (*Partition, error) {
+// CPUID offers of the vector extensions only those in xsave.
+func NewPartition(nvp uint32, xsave uint64) (*Partition, error) {
 	p := &Partition{nvp: nvp}
 	r, _, _ := pCreate.Call(uintptr(unsafe.Pointer(&p.h)))
 	if err := check("WHvCreatePartition", r); err != nil {
@@ -153,6 +194,24 @@ func NewPartition(nvp uint32) (*Partition, error) {
 	if err := p.setProp(PropProcessorCount, cnt[:]); err != nil {
 		p.Close()
 		return nil, err
+	}
+	var xs [8]byte
+	binary.LittleEndian.PutUint64(xs[:], xsave)
+	if err := p.setProp(PropXsaveFeatures, xs[:]); err != nil {
+		p.Close()
+		return nil, err
+	}
+	if xsave&XsaveAVX == 0 {
+		var f [8]byte
+		if err := p.getProp(PropProcessorFeatures, f[:]); err != nil {
+			p.Close()
+			return nil, err
+		}
+		binary.LittleEndian.PutUint64(f[:], binary.LittleEndian.Uint64(f[:])&^(featXOP|featFMA4|featF16C))
+		if err := p.setProp(PropProcessorFeatures, f[:]); err != nil {
+			p.Close()
+			return nil, err
+		}
 	}
 	var ext [8]byte
 	binary.LittleEndian.PutUint64(ext[:], ExtendedExitException)
@@ -191,6 +250,25 @@ func NewPartition(nvp uint32) (*Partition, error) {
 func (p *Partition) CreateVP(index uint32) error {
 	r, _, _ := pCreateVp.Call(p.h, uintptr(index), 0)
 	return check("WHvCreateVirtualProcessor", r)
+}
+
+var (
+	pGetXsave = dll.NewProc("WHvGetVirtualProcessorXsaveState")
+	pSetXsave = dll.NewProc("WHvSetVirtualProcessorXsaveState")
+)
+
+// GetXsave reads the XSAVE image (in the compacted format) into b and
+// returns its size.
+func (p *Partition) GetXsave(vp uint32, b []byte) (int, error) {
+	var n uint32
+	r, _, _ := pGetXsave.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), uintptr(unsafe.Pointer(&n)))
+	return int(n), check("WHvGetVirtualProcessorXsaveState", r)
+}
+
+// SetXsave loads an XSAVE image in the format and size that GetXsave returns.
+func (p *Partition) SetXsave(vp uint32, b []byte) error {
+	r, _, _ := pSetXsave.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+	return check("WHvSetVirtualProcessorXsaveState", r)
 }
 
 // Segment builds a WHV_X64_SEGMENT_REGISTER value.

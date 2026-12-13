@@ -41,8 +41,8 @@ containers at once. PyTorch 1.13.1+cu116 from pip, in `python:3.10-slim`, trains
 
 ## Limits
 
-- The guest CPU has no AVX (SSE4.2 at most). PyTorch runs, but its CPU side is slower, and other
-  libraries may require AVX.
+- The guest CPU has AVX2 and FMA if the host has them, but no AVX-512 or AMX. The results above were
+  measured before that, with SSE4.2 only.
 - All processes of a container share one GPU address space, because the driver sees a single Windows
   process (tct). Isolation between them, and forking after CUDA is initialised, need a helper process
   per guest process.

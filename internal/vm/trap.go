@@ -43,6 +43,8 @@ type Config struct {
 	VCPU uint32
 	// Shared is the cross-container page cache to map (nil: none).
 	Shared *pcache.Cache
+	// NoAVX hides AVX from an x86-64 guest, as on a host without it.
+	NoAVX bool
 }
 
 const RAMBase = 0x4000_0000

@@ -7,8 +7,10 @@ package vm
 // TLB invalidation is done by rewriting CR3 through the API.
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"unsafe"
 
 	"github.com/shibukawa/tct/internal/amd64"
 	"github.com/shibukawa/tct/internal/whp"
@@ -26,11 +28,14 @@ const (
 )
 
 type machState struct {
-	Part *whp.Partition
+	Part   *whp.Partition
+	avx    bool
+	layout xsaveLayout
 }
 
 type vpState struct {
-	ctx whp.ExitContext
+	ctx   whp.ExitContext
+	xsave []byte // for GetRegs and SetRegs, with AVX
 }
 
 func NewMachine(cfg Config) (*Machine, error) {
@@ -46,7 +51,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if RAMBase+cfg.RAM > 1<<uint(whp.IPABits()) {
 		return nil, fmt.Errorf("RAM %d too large", cfg.RAM)
 	}
-	part, err := whp.NewPartition(cfg.VCPU)
+	part, layout, err := newPartition(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -69,10 +74,88 @@ func NewMachine(cfg Config) (*Machine, error) {
 		mem.attachShared(cfg.Shared, top, part.MapGpa)
 	}
 	mem.setWindowHooks(part.MapGpa, part.UnmapGpa, top)
-	m := &Machine{machState: machState{Part: part}, Mem: mem}
+	m := &Machine{machState: machState{Part: part, avx: layout.why == nil, layout: layout}, Mem: mem}
 	m.vpPool.init(cfg.VCPU)
 	return m, nil
 }
+
+// newPartition creates the partition, with AVX if the hypervisor can save
+// its state. If it cannot, CPUID must not offer AVX: the guest would get #UD.
+func newPartition(cfg Config) (*whp.Partition, xsaveLayout, error) {
+	const need = whp.XsaveSupport | whp.XsaveAVX
+	have := whp.XsaveFeatures()
+	var l xsaveLayout
+	switch {
+	case cfg.NoAVX:
+		l.why = errors.New("not wanted")
+	case have&need != need:
+		l.why = fmt.Errorf("XSAVE features %#x", have)
+	default:
+		p, err := whp.NewPartition(cfg.VCPU, have&whp.XsaveAVXOnly)
+		if err != nil {
+			return nil, l, err
+		}
+		if l = probeXsave(p); l.why == nil {
+			return p, l, nil
+		}
+		p.Close()
+	}
+	p, err := whp.NewPartition(cfg.VCPU, have&whp.XsaveNoVector)
+	return p, l, err
+}
+
+// xsaveLayout describes the hypervisor's XSAVE images. They can have other
+// components behind the AVX state (shadow stacks), which the guest never uses.
+type xsaveLayout struct {
+	size  int
+	xcomp uint64 // XCOMP_BV
+	why   error  // why the guest has no AVX, or nil
+}
+
+// probeXsave enables AVX on VP 0 and checks that its XSAVE image has the
+// AVX state where GetRegs and SetRegs expect it.
+func probeXsave(p *whp.Partition) (l xsaveLayout) {
+	if l.why = p.SetRegs(0, []whp.Reg{whp.Cr4, whp.XCr0}, []uint64{amd64.CR4 | amd64.CR4OSXSAVE, xcr0AVX}); l.why != nil {
+		return l
+	}
+	b := newXsave(16 << 10)
+	if l.size, l.why = p.GetXsave(0, b); l.why != nil {
+		return l
+	}
+	l.xcomp = binary.LittleEndian.Uint64(b[xcompBV:])
+	// In the compacted format all three components must be there; in the
+	// standard one (0) the offsets are fixed.
+	const compact = xcompCompacted | xcr0AVX
+	if l.size < XsaveSize || l.size > len(b) || l.xcomp != 0 && l.xcomp&compact != compact {
+		l.why = fmt.Errorf("XSAVE image of %d bytes, XCOMP_BV %#x", l.size, l.xcomp)
+		return l
+	}
+	r := NewUserRegs(0, 0)
+	r.YMMH[0][0] = 1
+	b = b[:l.size]
+	l.put(&r, b)
+	if l.why = p.SetXsave(0, b); l.why != nil {
+		l.why = fmt.Errorf("%w (%d bytes, XCOMP_BV %#x)", l.why, l.size, l.xcomp)
+	}
+	return l
+}
+
+// put writes r's floating point state as the hypervisor wants it.
+func (l *xsaveLayout) put(r *Regs, b []byte) {
+	r.PutXsave(b)
+	binary.LittleEndian.PutUint64(b[xcompBV:], l.xcomp)
+	clear(b[XsaveSize:]) // the other components are in their initial state
+}
+
+// newXsave returns a buffer for an XSAVE image, aligned as XSAVE wants it.
+func newXsave(size int) []byte {
+	b := make([]byte, size+63)
+	off := int(-uintptr(unsafe.Pointer(&b[0])) & 63)
+	return b[off : off+size]
+}
+
+// HasAVX reports whether the guest can use AVX.
+func (m *Machine) HasAVX() bool { return m.avx }
 
 func (m *Machine) Close() {
 	m.Mem.StopRelease()
@@ -83,9 +166,16 @@ func (m *Machine) Close() {
 // initMode loads control registers and segments for CPL-3 long mode.
 func (v *VCPU) initMode() error {
 	p := v.m.Part
-	if err := p.SetRegs(v.Index,
-		[]whp.Reg{whp.Cr0, whp.Cr4, whp.Efer, whp.Pat, whp.Rflags},
-		[]uint64{amd64.CR0, amd64.CR4, amd64.EFER, 0x0007040600070406, rflagsDefault}); err != nil {
+	names := []whp.Reg{whp.Cr0, whp.Cr4, whp.Efer, whp.Pat, whp.Rflags}
+	vals := []uint64{amd64.CR0, amd64.CR4, amd64.EFER, 0x0007040600070406, rflagsDefault}
+	if v.m.avx {
+		vals[1] |= amd64.CR4OSXSAVE
+		names, vals = append(names, whp.XCr0), append(vals, xcr0AVX)
+		if v.xsave == nil {
+			v.xsave = newXsave(v.m.layout.size)
+		}
+	}
+	if err := p.SetRegs(v.Index, names, vals); err != nil {
 		return err
 	}
 	code := whp.Segment(0, 0xFFFFFFFF, userCS, attrUserCode)
@@ -115,6 +205,8 @@ var gpNames = func() []whp.Reg {
 	return append(n, whp.Rip, whp.Rflags)
 }()
 
+// wideNames are the registers wider than 64 bits. With AVX all but the first
+// two come from the XSAVE image instead.
 var wideNames = func() []whp.Reg {
 	n := []whp.Reg{whp.Fs, whp.Gs, whp.FpControlStatus, whp.XmmControlStatus}
 	for i := 0; i < 16; i++ {
@@ -134,11 +226,23 @@ func (v *VCPU) GetRegs(r *Regs) error {
 	}
 	copy(r.GPR[:], vals[:16])
 	r.RIP, r.RFLAGS = vals[16], vals[17]
-	wide := make([][2]uint64, len(wideNames))
-	if err := v.m.Part.GetRegs128(v.Index, wideNames, wide); err != nil {
+	names := wideNames
+	if v.m.avx {
+		names = names[:2]
+	}
+	wide := make([][2]uint64, len(names))
+	if err := v.m.Part.GetRegs128(v.Index, names, wide); err != nil {
 		return err
 	}
 	r.FSBase, r.GSBase = wide[0][0], wide[1][0]
+	if v.m.avx {
+		if _, err := v.m.Part.GetXsave(v.Index, v.xsave); err != nil {
+			return err
+		}
+		r.GetXsave(v.xsave)
+		return nil
+	}
+	r.YMMH = [16][2]uint64{}
 	r.FpCS, r.XmmCS = wide[2], wide[3]
 	copy(r.XMM[:], wide[4:20])
 	copy(r.ST[:], wide[20:28])
@@ -156,8 +260,15 @@ func (v *VCPU) SetRegs(r *Regs) error {
 	wide := make([][2]uint64, 0, len(wideNames))
 	wide = append(wide,
 		whp.Segment(r.FSBase, 0xFFFFFFFF, userDS, attrUserData),
-		whp.Segment(r.GSBase, 0xFFFFFFFF, userDS, attrUserData),
-		r.FpCS, r.XmmCS)
+		whp.Segment(r.GSBase, 0xFFFFFFFF, userDS, attrUserData))
+	if v.m.avx {
+		if err := v.m.Part.SetRegs128(v.Index, wideNames[:2], wide); err != nil {
+			return err
+		}
+		v.m.layout.put(r, v.xsave)
+		return v.m.Part.SetXsave(v.Index, v.xsave)
+	}
+	wide = append(wide, r.FpCS, r.XmmCS)
 	wide = append(wide, r.XMM[:]...)
 	wide = append(wide, r.ST[:]...)
 	return v.m.Part.SetRegs128(v.Index, wideNames, wide)

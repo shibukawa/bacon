@@ -72,7 +72,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 			m[itoa(p.PID)] = k.pidDir(p)
 		}
 		m["meminfo"] = genText(k.meminfo)
-		m["cpuinfo"] = genText(cpuinfo)
+		m["cpuinfo"] = genText(func() string { return cpuinfo(k.M) })
 		m["vmstat"] = genText(func() string {
 			free := k.M.Mem.Size/mm.PageSize - uint64(k.M.Mem.Used())
 			return fmt.Sprintf("nr_free_pages %d\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\n", free) // no disk, no swap
