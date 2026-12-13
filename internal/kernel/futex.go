@@ -43,8 +43,14 @@ type futexTable struct {
 	waiters []*futexWaiter
 }
 
+// futexKeyFor returns the key of a futex. As in Linux, only futexes in
+// shared mappings are keyed by their page: private memory is keyed by the
+// address space even without FUTEX_PRIVATE_FLAG, because its page changes
+// when a copy-on-write fault (after fork) breaks the sharing, which would
+// lose the wakeup of a waiter that keyed it before (glibc's pthread_join
+// waits on the thread ID without the flag).
 func (k *Kernel) futexKeyFor(p *Process, addr uint64, private bool) (futexKey, error) {
-	if private {
+	if private || !p.MM.SharedAt(addr) {
 		return futexKey{p.MM, addr}, nil
 	}
 	pa := p.MM.PhysAddr(addr)

@@ -1024,6 +1024,15 @@ func (as *AddressSpace) PhysAddr(va uint64) uint64 {
 	return pt.OA(d) | va&pageMask
 }
 
+// SharedAt reports whether va lies in a MAP_SHARED mapping, whose pages
+// other address spaces can map too.
+func (as *AddressSpace) SharedAt(va uint64) bool {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	v := as.find(va)
+	return v != nil && v.Shared != nil
+}
+
 // DiscardPages drops the pages in a range (MADV_DONTNEED); they are
 // refilled on the next fault (zero or from the backing file/object).
 func (as *AddressSpace) DiscardPages(addr, length uint64) {
