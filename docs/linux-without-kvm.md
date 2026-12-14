@@ -19,6 +19,24 @@ Linux には、プロセスが出したシステムコールと例外を、別�
 - KVM 版を置き換えること。KVM が使える機械では KVM のほうが速いので、両方を持つ。
 - macOS と Windows に持っていくこと。どちらにも、他のプロセスのシステムコールを横取りする仕組みがない。
 
+## どこで役に立つか
+
+Linux の普通の Docker (runc) は、namespace と cgroup でプロセスを分けるだけで、KVM を使わない。KVM のない機械でも、dockerd を動かせれば Docker は動く。gVisor (runsc) も KVM がなくても動く (既定の systrap)。ただ、gVisor は KVM がないから使うものではなく、runc より強く隔離するためのものである。どちらも dockerd か containerd と、入れるための root が要る。
+
+だから、この方式で新しく動くようになるのは、「KVM がない」だけでなく「root もデーモンも持てない」場所である。
+
+| 場所 | KVM | Docker | tct (ptrace) |
+|---|---|---|---|
+| 入れ子の仮想化のないクラウドの VM (EC2 の普通のインスタンスなど) | ない | root があれば動く | 動く見込み。root なしで、Windows と macOS と同じ tct として |
+| WSL2 (arm64 の Windows、nested を切った x64) | ない | 動く (WSL2 の中で dockerd) | 動く見込み |
+| 共有サーバー、HPC (root なし、`kvm` グループなし) | 使えない | rootless Docker を管理者が許していれば | 動く見込み |
+| CI のコンテナジョブ (privileged でない) | ない | 中では使えない | ptrace が塞がれていなければ動く |
+| Cloud Run 第 2 世代、Fargate | ない | 使えない (特権がない) | 試していない (下の「分かっていないこと」) |
+| Cloud Run 第 1 世代、GKE Sandbox (gVisor の上) | ない | 使えない | 怪しい (gVisor の ptrace が `PTRACE_SYSEMU` などに対応しているか) |
+| Lambda | ない | 使えない | 難しい (ptrace が塞がれている見込み) |
+
+WSL2 では Docker はすでに使える。そこでの意味は、tct が Windows と macOS と同じ動き (フォーク、OpenTelemetry など) をすることである。
+
 ## Linux の仕組み
 
 | 仕組み | すること | 権限 | 対応 |
@@ -200,6 +218,7 @@ AMD Ryzen AI 9 365 (Zen 5)、Linux 7.3。この機械は VM から出るたび�
 
 - **`vm.max_map_count`** に当たるまでの量 (上の「メモリ」)。
 - **`ptrace_scope` が 3 の機械**と、ptrace を塞いだコンテナの中では動かない。seccomp の方式だけで動かせるかは、段階 4 で考える。
+- **Cloud Run**: 第 2 世代 (`--execution-environment gen2`、Jobs は既定) は microVM の中の本物の Linux カーネルなので、動く見込みがある。ptrace が seccomp で塞がれていないか、`ptrace_scope` がいくつかを、`TCT_BACKEND=ptrace tct run alpine true` で確かめる。失敗すれば、スタブの起動、seccomp の設定、`PTRACE_SYSEMU` のどこで止まったかがエラーに出る。第 1 世代は gVisor の上なので、gVisor が `PTRACE_SYSEMU`、`PTRACE_GET_SYSCALL_INFO`、命令のアドレスを見る seccomp のフィルターに対応しているかによる。Fargate (`SYS_PTRACE` を足す) も同じように確かめる。
 - **`SIGSYS` の方式で、スタブの中の処理をゲストから守る方法**。処理のスタックとコードがゲストと同じアドレス空間にあるため、ゲストが壊せる。gVisor のやり方を調べる。
 - **ゲストの中の `ptrace`**: いまの tct はゲストに `ptrace` を出していない。出すことにした場合、ブレークポイントや 1 命令ずつの実行を、ホストの ptrace の上でどう作るか。
 
