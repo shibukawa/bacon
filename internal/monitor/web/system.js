@@ -46,15 +46,18 @@ export class System {
     const [cls, icon, word] = states[f.State] || states.error;
     const msg = h("div", { className: "problem", role: "alert" });
     const turn = f.State === "on" ? "off" : "on";
+    const asks = f.Note || (f.Admin ? "The system asks for an administrator." : "");
+    const note = h("span", { className: "muted" }, asks);
     const button = h("button", { disabled: f.State === "waiting", onclick: async () => {
       button.disabled = true;
       setText(msg, "");
+      if (asks) setText(note, "Waiting. The question of the system may wait in the taskbar or behind other windows.");
       try { await post(`settings/${f.Name}?on=${turn === "on" ? 1 : 0}`); } catch (e) { setText(msg, e.message); }
       await this.load();
     } }, "Turn " + turn);
     return h("section", { className: "card" }, h("h3", {}, f.Title),
       h("p", {}, f.About),
       h("p", {}, h("i", { className: "state " + cls, ariaHidden: "true" }, icon), " " + word, f.Detail && h("span", { className: "muted" }, " · " + f.Detail)),
-      h("div", { className: "bar" }, button, f.Admin && h("span", { className: "muted" }, "The system asks for an administrator.")), msg);
+      h("div", { className: "bar" }, button, note), msg);
   }
 }

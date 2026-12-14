@@ -209,6 +209,35 @@ or run programs in them: that takes the docker CLI. Images that need a login als
 command lines appear as they are. Containers never wait for the page: if it cannot keep up
 with the output, it says where some is missing. Measurements are kept in memory only.
 
+#### Names for containers (Windows, experimental)
+
+A running container with a published TCP port can be opened by name: `http://NAME.tct.local/`.
+Containers of docker compose also answer at `http://SERVICE.PROJECT.tct.local/` and, if nothing
+else is called so, at `http://SERVICE.tct.local/`. `http://tct.local/` lists the names. Requests go
+to the published port that web servers usually take (80, 8080, 3000, …), or the lowest; the label
+`tct.port=9000` on a container names the container port to use.
+
+Turn it on in the monitor under Settings. Windows then asks for an administrator once, to add a rule
+to its name resolution (NRPT) that sends names ending in `.tct.local` to `tct serve`, which answers
+them on `127.0.0.2` (port 53 for the names, port 80 for HTTP), so that it does not get in the way of
+other programs on `127.0.0.1`. Turning it off removes the rule. In a terminal opened as
+administrator, `tct names install` and `tct names uninstall` do the same. The choice is kept in
+`settings.json` in `TCT_HOME`.
+
+"HTTPS for the names" in the same place adds `https://NAME.tct.local/` (port 443 on `127.0.0.2`).
+tct makes a certificate authority of its own, in `names` in `TCT_HOME`, and signs a certificate for
+each name when it is first asked for. The authority can only sign names below `.tct.local`, so its
+key, which any of your programs can read, is of no use against other sites. Windows asks whether to
+trust the authority, for your account only, and asks again when you turn HTTPS off, which also
+deletes the authority. Programs that do not use the certificates of Windows need the authority as
+a file, `names\tct-ca.crt`: Node.js takes it in `NODE_EXTRA_CA_CERTS`. `curl.exe` of Windows
+checks whether certificates were revoked, which these cannot say: it needs `--ssl-no-revoke`.
+
+Answering the names and passing HTTP and HTTPS requests on to containers was tried on Windows 11
+(ARM64), HTTPS with the authority given to curl and Node.js as a file. Adding the rule as
+administrator, letting Windows trust the authority, and so opening a name in a browser, have not
+been tried yet.
+
 To look at it from another machine, `tct serve -ui-remote HOST:PORT` (for example
 `-ui-remote 100.64.1.2:2371` for an address of Tailscale, or `0.0.0.0:2371`) also serves the page
 there, with a token of its own; `tct ui -remote` prints its addresses with that token. This page has

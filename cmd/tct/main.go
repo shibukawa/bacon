@@ -27,6 +27,7 @@ func usage() {
   tct pull IMAGE
   tct images
   tct events install|uninstall                  show containers in Event Viewer (as administrator)
+  tct names install|uninstall                   let Windows find <container>.tct.local (as administrator)
   tct rootfs [-strace] HOSTDIR CMD [ARGS...]   run CMD with a host directory as /
 `)
 	os.Exit(2)
@@ -61,6 +62,8 @@ func main() {
 		os.Exit(cmdImages(os.Args[2:]))
 	case "events":
 		os.Exit(cmdEvents(os.Args[2:]))
+	case "names":
+		os.Exit(cmdNames(os.Args[2:]))
 	default:
 		usage()
 	}

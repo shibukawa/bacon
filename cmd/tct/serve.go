@@ -52,8 +52,9 @@ func cmdServe(args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "tct: Docker Engine API listening on tcp://%s\n", ln.Addr())
 	fmt.Fprintf(os.Stderr, "tct: use it with: %s DOCKER_HOST=tcp://%s\n", hostos.SetEnvCommand, ln.Addr())
+	features := hostFeatures(d) // also without the page that changes them
 	if *ui != "off" {
-		if err := serveUI(d, "tcp://"+ln.Addr().String(), *ui, *remote); err != nil { // not needed to run containers
+		if err := serveUI(d, "tcp://"+ln.Addr().String(), *ui, *remote, features); err != nil { // not needed to run containers
 			fmt.Fprintln(os.Stderr, "tct: the monitor is not available:", err)
 		}
 	}
