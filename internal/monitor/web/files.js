@@ -1,5 +1,5 @@
 import { h, setText, bytes, clock, count } from "./util.js";
-import { data, remove } from "./api.js";
+import { data, remove, viewOnly } from "./api.js";
 import { Loader } from "./traces.js";
 import { json, markdown, hex } from "./text.js";
 
@@ -57,6 +57,10 @@ export class Files {
         Object.entries(names).map(([k, n]) => h("option", { value: k, selected: k === filter.kind }, n))),
       this.sum, this.clear), this.card, this.none);
     document.title = "Files – tct monitor";
+    viewOnly().then(only => {
+      this.only = only;
+      if (only) { this.keep.parentElement.hidden = true; this.clear.remove(); this.explain(); }
+    });
     this.loader = new Loader(() => "files?" + new URLSearchParams(filter), (v, err) => this.show(v, err));
   }
 
@@ -73,7 +77,7 @@ export class Files {
     if (err) return setText(this.sum, "Cannot load the files: " + err.message);
     this.total = v.Total;
     setText(this.sum, v.Total ? (v.Files.length < v.Found ? `latest ${v.Files.length} of ${v.Found}` : `${v.Found} of ${v.Total}`) + ` files · ${bytes(v.Bytes)} in all` : "");
-    this.clear.hidden = !v.Total;
+    this.clear.hidden = !v.Total || this.only;
     this.card.hidden = !v.Files.length;
     this.none.hidden = !!v.Files.length;
     const focus = document.activeElement?.getAttribute("href"); // the rows are new
@@ -84,6 +88,8 @@ export class Files {
 
   explain() {
     if (this.total) return this.none.replaceChildren(h("p", {}, "No file matches."));
+    if (this.only) return this.none.replaceChildren(h("h1", {}, "No files"),
+      h("p", {}, "This page is for looking from other machines. Files are kept only while the monitor on the machine of tct serve asks for them, and their contents are shown only there."));
     this.none.replaceChildren(h("h1", {}, keeping() ? "No files yet" : "Files are not kept"),
       h("p", {}, keeping() ? "Files that go through HTTP between services, or from and to this machine, appear here from now on."
         : "Turn on “Keep files” to look at the uploads and downloads of services. They may have private data, so nothing is kept before."),

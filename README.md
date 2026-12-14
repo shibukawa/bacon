@@ -183,6 +183,13 @@ connect to it. Values of environment variables are hidden until you show them, b
 command lines appear as they are. Containers never wait for the page: if it cannot keep up
 with the output, it says where some is missing. Measurements are kept in memory only.
 
+To look at it from another machine, `tct serve -ui-remote HOST:PORT` (for example
+`-ui-remote 100.64.1.2:2371` for an address of Tailscale, or `0.0.0.0:2371`) also serves the page
+there, with a token of its own; `tct ui -remote` prints its addresses with that token. This page has
+the map, traces, logs, processes, graphs and health, but not the values of environment variables
+or the contents of files, and it cannot keep or delete files. It is plain HTTP and must be opened
+with an IP address, so use it on networks that you trust, such as a VPN.
+
 **Traces.** Programs that use [OpenTelemetry](https://opentelemetry.io/) appear under Traces: each
 request with the services it went through and the time spent in each. No collector is needed. tct
 receives what they send to the default address of the SDKs, `localhost:4318` (HTTP) or

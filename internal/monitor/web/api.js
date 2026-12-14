@@ -28,6 +28,11 @@ export async function get(path, signal) {
 // data returns the answer as "json" or "arrayBuffer".
 export const data = async (path, signal, as) => (await request(path, signal))[as]();
 
+// viewOnly is true on the page for other machines (tct serve -ui-remote),
+// which has no values of environment variables and no contents of files.
+let only;
+export const viewOnly = () => only ??= get("").then(v => !!v.ViewOnly, () => { only = undefined; return false; });
+
 export const remove = path => request(path, undefined, "DELETE");
 
 // lines calls f with each value of a stream of JSON lines until it ends.

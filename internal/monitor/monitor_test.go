@@ -126,3 +126,72 @@ func TestAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestViewer(t *testing.T) {
+	store, err := image.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := api.NewDaemon(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	s := New(d)
+	if len(s.ViewToken) != 64 || s.ViewToken == s.Token {
+		t.Fatalf("view token %q", s.ViewToken)
+	}
+	view, full := "Bearer "+s.ViewToken, "Bearer "+s.Token
+	v := s.Viewer()
+	for _, c := range []struct {
+		method, host, path, auth string
+		code                     int
+		body                     string
+	}{
+		{"GET", "100.64.1.2:2371", "/", "", 200, ""},
+		{"GET", "100.64.1.2:2371", "/api/", view, 200, `"ViewOnly":true`},
+		{"GET", "192.168.1.2", "/api/containers", view, 200, ""},
+		{"GET", "[fd7a::1]:2371", "/api/metrics", view, 200, ""},
+		{"GET", "100.64.1.2:2371", "/api/files", view, 503, ""}, // no directory in this test
+		{"GET", "localhost:2371", "/api/containers", view, 200, ""},
+		// Not with the token of the page on this machine.
+		{"GET", "100.64.1.2:2371", "/api/containers", full, 401, ""},
+		{"GET", "100.64.1.2:2371", "/api/containers", "", 401, ""},
+		// What services may keep private.
+		{"GET", "100.64.1.2:2371", "/api/containers/x/env?name=A", view, 403, ""},
+		{"GET", "100.64.1.2:2371", "/api/files/x", view, 403, ""},
+		{"GET", "100.64.1.2:2371", "/api/files/x/bdf", view, 403, ""},
+		{"DELETE", "100.64.1.2:2371", "/api/files", view, 403, ""},
+		// Names that others control.
+		{"GET", "evil.example:2371", "/api/containers", view, 403, ""},
+		{"GET", "", "/api/containers", view, 403, ""},
+	} {
+		r := httptest.NewRequest(c.method, "http://localhost"+c.path, nil)
+		r.Host = c.host
+		if c.auth != "" {
+			r.Header.Set("Authorization", c.auth)
+		}
+		w := httptest.NewRecorder()
+		v.ServeHTTP(w, r)
+		if w.Code != c.code || !strings.Contains(w.Body.String(), c.body) {
+			t.Errorf("%s %s%s with %.12q: %d %s, want %d", c.method, c.host, c.path, c.auth, w.Code, w.Body, c.code)
+		}
+		if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'self'") {
+			t.Errorf("%s: policy %q", c.path, csp)
+		}
+	}
+	// The page on this machine is not changed.
+	r := httptest.NewRequest("GET", "http://localhost/api/", nil)
+	r.Header.Set("Authorization", full)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"ViewOnly":false`) {
+		t.Errorf("local: %d %s", w.Code, w.Body)
+	}
+	r.Header.Set("Authorization", view)
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Errorf("local with the view token: %d", w.Code)
+	}
+}
