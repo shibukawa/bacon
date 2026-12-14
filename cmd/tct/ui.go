@@ -40,8 +40,9 @@ func uiFile(root string) string { return filepath.Join(root, "ui.json") }
 
 // serveUI starts the monitor on addr, and if remote is not "" the page for
 // looking from other machines on remote. engine is the address of the Engine
-// API, which the settings page shows.
-func serveUI(d *api.Daemon, engine, addr, remote string) error {
+// API, which the settings page shows, and features are what it can turn on
+// and off.
+func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feature) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return err
@@ -66,7 +67,7 @@ func serveUI(d *api.Daemon, engine, addr, remote string) error {
 	}
 	s := monitor.New(d)
 	info := uiInfo{Addr: ln.Addr().String(), Token: s.Token}
-	s.About = monitor.About{Home: d.Store.Root, Engine: engine, Monitor: info.Addr}
+	s.About, s.Features = monitor.About{Home: d.Store.Root, Engine: engine, Monitor: info.Addr}, features
 	if view != nil {
 		info.ViewAddr, info.ViewToken = view.Addr().String(), s.ViewToken
 		s.About.Remote = info.ViewAddr
