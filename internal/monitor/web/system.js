@@ -2,7 +2,7 @@ import { h, setText } from "./util.js";
 import { get, post, viewOnly } from "./api.js";
 
 const code = s => h("code", {}, s);
-const states = { on: ["good", "●", "On"], off: ["off", "○", "Off"], waiting: ["warn", "◐", "Waiting for your answer"], error: ["bad", "▲", "Problem"] };
+const states = { on: ["good", "●", "On"], off: ["off", "○", "Off"], waiting: ["warn", "◐", "Waiting for your answer"], busy: ["warn", "◐", "Working"], error: ["bad", "▲", "Problem"] };
 
 // System is the settings page: what this tct serve is, and what it has set
 // up on this machine.
@@ -48,10 +48,10 @@ export class System {
     const turn = f.State === "on" ? "off" : "on";
     const asks = f.Note || (f.Admin ? "The system asks for an administrator." : "");
     const note = h("span", { className: "muted" }, asks);
-    const button = h("button", { disabled: f.State === "waiting", onclick: async () => {
+    const button = h("button", { disabled: f.State === "waiting" || f.State === "busy", onclick: async () => {
       button.disabled = true;
       setText(msg, "");
-      if (asks) setText(note, "Waiting. The question of the system may wait in the taskbar or behind other windows.");
+      setText(note, asks ? "Waiting. The question of the system may wait in the taskbar or behind other windows." : "Working…");
       try { await post(`settings/${f.Name}?on=${turn === "on" ? 1 : 0}`); } catch (e) { setText(msg, e.message); }
       await this.load();
     } }, "Turn " + turn);
