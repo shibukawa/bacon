@@ -13,15 +13,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 
 	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
 	"github.com/moby/buildkit/solver/pb"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // step is a command (RUN) being executed.
@@ -313,7 +313,7 @@ func cacheID(m *pb.Mount) string {
 
 func (e *Engine) mountDir(id string) string { return e.dir("mounts", hash("mount", id)) }
 
-// lockMount reserves a cache mount, also against other tct processes.
+// lockMount reserves a cache mount, also against other bacon processes.
 func (e *Engine) lockMount(ctx context.Context, id string) (unlock func(), err error) {
 	dir := e.mountDir(id)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

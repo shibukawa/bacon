@@ -11,9 +11,9 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/procname"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/procname"
 )
 
 type multiFlag []string
@@ -24,7 +24,7 @@ func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 func openStore() *image.Store {
 	s, err := image.Open(image.DefaultRoot())
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		os.Exit(1)
 	}
 	return s
@@ -45,7 +45,7 @@ func cmdPull(args []string) int {
 	s := openStore()
 	im, err := s.Pull(args[0], printProgress)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct: pull:", err)
+		fmt.Fprintln(os.Stderr, "bacon: pull:", err)
 		return 1
 	}
 	fmt.Printf("Digest: %s\nStatus: Downloaded image for %s\n", im.Digest, image.NormalizeName(args[0]))
@@ -56,7 +56,7 @@ func cmdImages(args []string) int {
 	s := openStore()
 	ims, err := s.Visible()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
 	fmt.Printf("%-40s %-12s %-14s %s\n", "REPOSITORY:TAG", "IMAGE ID", "SIZE", "PULLED")
@@ -107,7 +107,7 @@ func cmdRun(args []string) int {
 		fmt.Fprintf(os.Stderr, "Unable to find image '%s' locally\n", ref)
 		im, err = store.Pull(ref, printProgress)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "tct: pull:", err)
+			fmt.Fprintln(os.Stderr, "bacon: pull:", err)
 			return 125
 		}
 	}
@@ -140,7 +140,7 @@ func cmdRun(args []string) int {
 		}
 		n, err := strconv.Atoi(strings.TrimSuffix(cp, "/tcp"))
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "tct: bad -p", p)
+			fmt.Fprintln(os.Stderr, "bacon: bad -p", p)
 			return 125
 		}
 		spec.Publish[uint16(n)] = host
@@ -148,21 +148,21 @@ func cmdRun(args []string) int {
 	for _, v := range vols {
 		b, err := parseVolume(v)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "tct:", err)
+			fmt.Fprintln(os.Stderr, "bacon:", err)
 			return 125
 		}
 		spec.Binds = append(spec.Binds, b)
 	}
 	if *gpus != "" {
 		if *gpus != "all" {
-			fmt.Fprintln(os.Stderr, "tct: --gpus supports only \"all\"")
+			fmt.Fprintln(os.Stderr, "bacon: --gpus supports only \"all\"")
 			return 125
 		}
 		addGPU(&spec)
 	}
 	for _, d := range devices {
 		if err := spec.AddDevice(d); err != nil {
-			fmt.Fprintln(os.Stderr, "tct:", err)
+			fmt.Fprintln(os.Stderr, "bacon:", err)
 			return 125
 		}
 	}
@@ -193,7 +193,7 @@ func cmdRun(args []string) int {
 		if restore != nil {
 			restore()
 		}
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 125
 	}
 	defer c.Close()
@@ -205,7 +205,7 @@ func cmdRun(args []string) int {
 		if restore != nil {
 			restore()
 		}
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 127
 	}
 	// Forward Ctrl-C (non-tty mode) and terminal resizes.
@@ -231,12 +231,12 @@ func cmdRun(args []string) int {
 	if restore != nil {
 		restore()
 	}
-	if os.Getenv("TCT_DEBUG") != "" && c.M != nil {
+	if os.Getenv("BACON_DEBUG") != "" && c.M != nil {
 		uniq, saved := c.M.Mem.ImageStats()
-		fmt.Fprintf(os.Stderr, "tct: image page cache: %d unique pages, %d copies avoided (%.1f MiB saved)\n",
+		fmt.Fprintf(os.Stderr, "bacon: image page cache: %d unique pages, %d copies avoided (%.1f MiB saved)\n",
 			uniq, saved, float64(saved)*4096/(1<<20))
 		hits, loads := c.M.Mem.SharedStats()
-		fmt.Fprintf(os.Stderr, "tct: shared page cache: %d pages loaded, %d reused from it\n", loads, hits)
+		fmt.Fprintf(os.Stderr, "bacon: shared page cache: %d pages loaded, %d reused from it\n", loads, hits)
 	}
 	return code
 }

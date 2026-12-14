@@ -1,6 +1,6 @@
 //go:build linux && amd64
 
-// Package kvm wraps the parts of the Linux KVM API (/dev/kvm) that tct
+// Package kvm wraps the parts of the Linux KVM API (/dev/kvm) that bacon
 // needs: a VM with memory slots and vCPUs that run until an exit. Only
 // x86-64 is done so far; arm64 lacks synchronized registers and would
 // need another way to read them at exits.

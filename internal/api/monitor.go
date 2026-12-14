@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 // What the built-in monitor (package monitor) reads from the daemon.

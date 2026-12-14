@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/shibukawa/tct/internal/arm64"
+	"github.com/shibukawa/bacon/internal/arm64"
 )
 
 // This file is the hypervisor-independent part of an arm64 machine. Each

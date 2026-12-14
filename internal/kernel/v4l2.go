@@ -6,10 +6,10 @@ import (
 
 	"github.com/shibukawa/hwmediacodec"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/video"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/video"
 )
 
 // The video codec devices: a decoder and an encoder with the V4L2
@@ -38,7 +38,7 @@ func (k *Kernel) setupVideo(dev, sys *vfs.Inode) {
 	for _, d := range []struct {
 		name, title string
 		minor       uint32
-	}{{"video10", "tct decoder", videoDecoder}, {"video11", "tct encoder", videoEncoder}} {
+	}{{"video10", "bacon decoder", videoDecoder}, {"video11", "bacon encoder", videoEncoder}} {
 		n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
 		n.Rdev = vfs.Mkdev(videoMajor, d.minor)
 		n.GID = 44 // "video" in Debian's and Ubuntu's /etc/group
@@ -193,13 +193,13 @@ func (f *vidFile) ioctl(nr uint64, b []byte) error {
 	switch nr {
 	case 0: // QUERYCAP
 		const caps = 0x4000 | 0x200000 | 0x4000000 // M2M_MPLANE, EXT_PIX_FORMAT, STREAMING
-		card := "tct decoder"
+		card := "bacon decoder"
 		if v.enc {
-			card = "tct encoder"
+			card = "bacon encoder"
 		}
-		copy(b[0:15], "tct")
+		copy(b[0:15], "bacon")
 		copy(b[16:47], card)
-		copy(b[48:79], "platform:tct")
+		copy(b[48:79], "platform:bacon")
 		le.PutUint32(b[80:], 6<<16|1<<8)
 		le.PutUint32(b[84:], caps|0x80000000) // DEVICE_CAPS
 		le.PutUint32(b[88:], caps)

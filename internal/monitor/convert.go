@@ -76,7 +76,7 @@ func (s *Server) convert(ctx context.Context, path, kind, name string) (string, 
 // the path and the name that the file had. It returns the exit code.
 func Convert(args []string) int {
 	if len(args) != 3 {
-		fmt.Fprintln(os.Stderr, "tct: this command is used internally by tct serve")
+		fmt.Fprintln(os.Stderr, "bacon: this command is used internally by bacon serve")
 		return 2
 	}
 	go func() {

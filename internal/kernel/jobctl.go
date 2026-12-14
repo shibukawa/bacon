@@ -1,7 +1,7 @@
 package kernel
 
 import (
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // Job control: SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU with the default action

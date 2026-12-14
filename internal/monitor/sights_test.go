@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 func TestSights(t *testing.T) {

@@ -32,7 +32,7 @@ func TestForImage(t *testing.T) {
 
 func TestEnsureExe(t *testing.T) {
 	root := t.TempDir()
-	self := filepath.Join(root, "tct.exe")
+	self := filepath.Join(root, "bacon.exe")
 	write := func(s string) {
 		t.Helper()
 		os.Remove(self)

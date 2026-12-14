@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
 )
 
 const (

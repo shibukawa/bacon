@@ -10,6 +10,6 @@ import (
 
 func TestMain(m *testing.M) {
 	code := m.Run()
-	registry.DeleteKey(registry.CURRENT_USER, fmt.Sprintf(`Software\tct-test-feature-%d`, os.Getpid()))
+	registry.DeleteKey(registry.CURRENT_USER, fmt.Sprintf(`Software\bacon-test-feature-%d`, os.Getpid()))
 	os.Exit(code)
 }

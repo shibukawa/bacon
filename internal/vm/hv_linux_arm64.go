@@ -3,7 +3,7 @@ package vm
 import (
 	"errors"
 
-	"github.com/shibukawa/tct/internal/arm64"
+	"github.com/shibukawa/bacon/internal/arm64"
 )
 
 // Linux on arm64 has no backend yet. KVM would run the same EL1 stub as the
@@ -16,7 +16,7 @@ type machState struct{}
 
 type vpState struct{}
 
-var errNoBackend = errors.New("tct does not run containers on Linux on arm64 yet")
+var errNoBackend = errors.New("bacon does not run containers on Linux on arm64 yet")
 
 func NewMachine(cfg Config) (*Machine, error) { return nil, errNoBackend }
 

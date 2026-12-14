@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
-const convertEnv = "TCT_TEST_CONVERT"
+const convertEnv = "BACON_TEST_CONVERT"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(convertEnv) != "" { // started by Server.convert

@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/cpu"
 	"golang.org/x/sys/unix"
 
-	"github.com/shibukawa/tct/internal/amd64"
+	"github.com/shibukawa/bacon/internal/amd64"
 )
 
 const (

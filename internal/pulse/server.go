@@ -124,9 +124,9 @@ const (
 
 // Objects that always exist.
 const (
-	sinkName    = "tct_output"
-	monitorName = "tct_output.monitor"
-	sourceName  = "tct_input"
+	sinkName    = "bacon_output"
+	monitorName = "bacon_output.monitor"
+	sourceName  = "bacon_input"
 
 	sinkIndex    = 0
 	monitorIndex = 0

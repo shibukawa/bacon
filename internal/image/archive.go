@@ -329,7 +329,7 @@ func (s *Store) RemoveUnusedLayers(extra []*Image) int64 {
 		p := filepath.Join(s.Root, "layers", e.Name())
 		fi, err := e.Info()
 		if err != nil || time.Since(fi.ModTime()) < time.Hour {
-			// Perhaps just pulled by another tct process that has not
+			// Perhaps just pulled by another bacon process that has not
 			// saved the image yet.
 			continue
 		}

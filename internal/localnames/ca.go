@@ -18,19 +18,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 )
 
 // For HTTPS the router needs certificates that browsers accept. No public
-// authority signs names of a private domain, so tct has an authority of its
+// authority signs names of a private domain, so bacon has an authority of its
 // own, which the user lets the system trust. Its key is a file of the user:
 // every program of the user can read it. The certificate therefore says that
 // the authority may only sign names below Domain (name constraints), so that
 // a stolen key is of no use against other sites.
 
 const (
-	caKeyFile  = "ca-key.pem" // only the user can read it
-	caCertFile = "tct-ca.crt" // for programs that do not use the system's certificates
+	caKeyFile  = "ca-key.pem"   // only the user can read it
+	caCertFile = "bacon-ca.crt" // for programs that do not use the system's certificates
 	leafDays   = 90
 	renewDays  = 30 // a certificate with less left is made again
 )
@@ -62,7 +62,7 @@ func newCA() (*CA, error) {
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial(),
-		Subject:               pkix.Name{CommonName: "tct local CA for " + host, Organization: []string{"tct"}},
+		Subject:               pkix.Name{CommonName: "bacon local CA for " + host, Organization: []string{"bacon"}},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.AddDate(10, 0, 0),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
@@ -159,12 +159,12 @@ func RemoveCA(dir string) error {
 
 // Certificate returns the certificate for the name that a client asks for,
 // made when it is first asked for. It is for tls.Config.GetCertificate.
-// One certificate for *.tct.local would not do: it does not cover names with
-// two parts like web.shop.tct.local.
+// One certificate for *.bacon.local would not do: it does not cover names with
+// two parts like web.shop.bacon.local.
 func (c *CA) Certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	name := strings.ToLower(strings.TrimSuffix(hello.ServerName, "."))
 	if !under(name, Domain) {
-		return nil, fmt.Errorf("tct has no certificate for %q", hello.ServerName)
+		return nil, fmt.Errorf("bacon has no certificate for %q", hello.ServerName)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -8,41 +8,41 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void ring_copy_out(tct_audio *a, float *dst, uint64_t pos, uint32_t n) {
+static void ring_copy_out(bacon_audio *a, float *dst, uint64_t pos, uint32_t n) {
 	uint32_t i = pos % a->cap, k = n < a->cap - i ? n : a->cap - i;
 	memcpy(dst, a->ring + (size_t)i * a->ch, (size_t)k * a->ch * 4);
 	memcpy(dst + (size_t)k * a->ch, a->ring, (size_t)(n - k) * a->ch * 4);
 }
 
-static void ring_copy_in(tct_audio *a, const float *src, uint64_t pos, uint32_t n) {
+static void ring_copy_in(bacon_audio *a, const float *src, uint64_t pos, uint32_t n) {
 	uint32_t i = pos % a->cap, k = n < a->cap - i ? n : a->cap - i;
 	memcpy(a->ring + (size_t)i * a->ch, src, (size_t)k * a->ch * 4);
 	memcpy(a->ring, src + (size_t)k * a->ch, (size_t)(n - k) * a->ch * 4);
 }
 
-tct_audio *tct_audio_new(uint32_t ch, uint32_t cap) {
-	tct_audio *a = calloc(1, sizeof *a);
+bacon_audio *bacon_audio_new(uint32_t ch, uint32_t cap) {
+	bacon_audio *a = calloc(1, sizeof *a);
 	a->ch = ch;
 	a->cap = cap;
 	a->ring = calloc((size_t)cap * ch, 4);
 	return a;
 }
 
-void tct_audio_free(tct_audio *a) {
+void bacon_audio_free(bacon_audio *a) {
 	free(a->ring);
 	free(a);
 }
 
 // Notifications of the HAL, such as a change of the default device, come on
 // the main thread's run loop unless told otherwise, and Go does not run one.
-void tct_audio_init(void) {
+void bacon_audio_init(void) {
 	CFRunLoopRef none = NULL;
 	AudioObjectPropertyAddress p = {kAudioHardwarePropertyRunLoop, kAudioObjectPropertyScopeGlobal,
 	                                kAudioObjectPropertyElementMain};
 	AudioObjectSetPropertyData(kAudioObjectSystemObject, &p, 0, NULL, sizeof none, &none);
 }
 
-AudioObjectID tct_default_device(int input) {
+AudioObjectID bacon_default_device(int input) {
 	AudioObjectID id = kAudioObjectUnknown;
 	UInt32 size = sizeof id;
 	AudioObjectPropertyAddress p = {
@@ -92,7 +92,7 @@ static AudioStreamBasicDescription float_format(double rate, uint32_t ch) {
 
 static OSStatus render(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus,
                        UInt32 frames, AudioBufferList *io) {
-	tct_audio *a = ref;
+	bacon_audio *a = ref;
 	float *out = io->mBuffers[0].mData;
 	if (io->mBuffers[0].mDataByteSize < frames * a->ch * 4) {
 		frames = io->mBuffers[0].mDataByteSize / (a->ch * 4);
@@ -114,7 +114,7 @@ static OSStatus render(void *ref, AudioUnitRenderActionFlags *flags, const Audio
 	return noErr;
 }
 
-OSStatus tct_play_open(tct_audio *a, double rate, uint32_t bitmap, double *latency) {
+OSStatus bacon_play_open(bacon_audio *a, double rate, uint32_t bitmap, double *latency) {
 	AudioComponentDescription d = {kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput,
 	                               kAudioUnitManufacturer_Apple, 0, 0};
 	AudioComponent c = AudioComponentFindNext(NULL, &d);
@@ -161,7 +161,7 @@ OSStatus tct_play_open(tct_audio *a, double rate, uint32_t bitmap, double *laten
 
 static void input(void *ref, AudioQueueRef q, AudioQueueBufferRef b, const AudioTimeStamp *ts, UInt32 packets,
                   const AudioStreamPacketDescription *desc) {
-	tct_audio *a = ref;
+	bacon_audio *a = ref;
 	uint32_t n = b->mAudioDataByteSize / (a->ch * 4);
 	uint64_t w = atomic_load_explicit(&a->wpos, memory_order_relaxed);
 	uint64_t r = atomic_load_explicit(&a->rpos, memory_order_acquire);
@@ -176,14 +176,14 @@ static void input(void *ref, AudioQueueRef q, AudioQueueBufferRef b, const Audio
 	}
 }
 
-OSStatus tct_record_open(tct_audio *a, double rate, uint32_t period, double *latency) {
+OSStatus bacon_record_open(bacon_audio *a, double rate, uint32_t period, double *latency) {
 	AudioStreamBasicDescription f = float_format(rate, a->ch);
 	OSStatus st = AudioQueueNewInput(&f, input, a, NULL, NULL, 0, &a->queue);
 	if (st != noErr) {
 		a->queue = NULL;
 		return st;
 	}
-	for (int i = 0; i < TCT_QUEUE_BUFFERS && st == noErr; i++) {
+	for (int i = 0; i < BACON_QUEUE_BUFFERS && st == noErr; i++) {
 		st = AudioQueueAllocateBuffer(a->queue, period * a->ch * 4, &a->bufs[i]);
 		if (st == noErr) {
 			st = AudioQueueEnqueueBuffer(a->queue, a->bufs[i], 0, NULL);
@@ -194,19 +194,19 @@ OSStatus tct_record_open(tct_audio *a, double rate, uint32_t period, double *lat
 		a->queue = NULL;
 		return st;
 	}
-	*latency = device_latency(tct_default_device(1), 1) + period / rate;
+	*latency = device_latency(bacon_default_device(1), 1) + period / rate;
 	return noErr;
 }
 
-OSStatus tct_audio_start(tct_audio *a) {
+OSStatus bacon_audio_start(bacon_audio *a) {
 	return a->unit != NULL ? AudioOutputUnitStart(a->unit) : AudioQueueStart(a->queue, NULL);
 }
 
-OSStatus tct_audio_stop(tct_audio *a) {
+OSStatus bacon_audio_stop(bacon_audio *a) {
 	return a->unit != NULL ? AudioOutputUnitStop(a->unit) : AudioQueuePause(a->queue);
 }
 
-void tct_audio_close(tct_audio *a) {
+void bacon_audio_close(bacon_audio *a) {
 	if (a->unit != NULL) {
 		AudioOutputUnitStop(a->unit);
 		AudioUnitUninitialize(a->unit);
@@ -221,23 +221,23 @@ void tct_audio_close(tct_audio *a) {
 	}
 }
 
-uint32_t tct_play_fill(tct_audio *a) {
+uint32_t bacon_play_fill(bacon_audio *a) {
 	uint64_t r = atomic_load_explicit(&a->rpos, memory_order_acquire);
 	uint64_t f = atomic_load_explicit(&a->flush, memory_order_relaxed);
 	return (uint32_t)(atomic_load_explicit(&a->wpos, memory_order_relaxed) - (f > r ? f : r));
 }
 
-void tct_play_write(tct_audio *a, const float *src, uint32_t n) {
+void bacon_play_write(bacon_audio *a, const float *src, uint32_t n) {
 	uint64_t w = atomic_load_explicit(&a->wpos, memory_order_relaxed);
 	ring_copy_in(a, src, w, n);
 	atomic_store_explicit(&a->wpos, w + n, memory_order_release);
 }
 
-void tct_play_flush(tct_audio *a) {
+void bacon_play_flush(bacon_audio *a) {
 	atomic_store_explicit(&a->flush, atomic_load_explicit(&a->wpos, memory_order_relaxed), memory_order_release);
 }
 
-uint32_t tct_record_read(tct_audio *a, float *dst, uint32_t max) {
+uint32_t bacon_record_read(bacon_audio *a, float *dst, uint32_t max) {
 	uint64_t r = atomic_load_explicit(&a->rpos, memory_order_relaxed);
 	uint64_t w = atomic_load_explicit(&a->wpos, memory_order_acquire);
 	uint32_t n = w - r < max ? (uint32_t)(w - r) : max;
@@ -246,8 +246,8 @@ uint32_t tct_record_read(tct_audio *a, float *dst, uint32_t max) {
 	return n;
 }
 
-void tct_record_flush(tct_audio *a) {
+void bacon_record_flush(bacon_audio *a) {
 	atomic_store_explicit(&a->rpos, atomic_load_explicit(&a->wpos, memory_order_acquire), memory_order_release);
 }
 
-uint64_t tct_audio_calls(tct_audio *a) { return atomic_load_explicit(&a->calls, memory_order_relaxed); }
+uint64_t bacon_audio_calls(bacon_audio *a) { return atomic_load_explicit(&a->calls, memory_order_relaxed); }

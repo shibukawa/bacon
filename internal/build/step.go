@@ -14,14 +14,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 
 	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
 	"github.com/moby/buildkit/session/secrets"
 	"github.com/moby/buildkit/solver/pb"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/procname"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/procname"
 )
 
 // Each RUN step has a process of its own. Windows lets a process map guest
@@ -180,7 +180,7 @@ func ServeStep() int {
 	stdin := bufio.NewReader(os.Stdin)
 	line, err := stdin.ReadBytes('\n')
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct: this command is used internally by builds")
+		fmt.Fprintln(os.Stderr, "bacon: this command is used internally by builds")
 		return 2
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())

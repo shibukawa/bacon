@@ -14,15 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 // The tests start this program again as the child. It serves a fakeGuest, so
 // the protocol is tested without the hypervisor.
 
-const roleEnv = "TCT_SHIM_TEST_ROLE"
+const roleEnv = "BACON_SHIM_TEST_ROLE"
 
 func TestMain(m *testing.M) {
 	switch os.Getenv(roleEnv) {

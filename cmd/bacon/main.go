@@ -1,4 +1,4 @@
-// Command tct runs Linux containers (arm64 or x86-64, matching the host) on
+// Command bacon runs Linux containers (arm64 or x86-64, matching the host) on
 // Windows without a Linux kernel.
 package main
 
@@ -7,29 +7,29 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/shibukawa/tct/internal/build"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/monitor"
-	"github.com/shibukawa/tct/internal/shim"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/bacon/internal/build"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/monitor"
+	"github.com/shibukawa/bacon/internal/shim"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
-  tct run [-it] [--rm] [-e K=V] [-v HOST:/path] [-w DIR] [-u USER] IMAGE [CMD...]
-  tct build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] PATH
-  tct serve [-H tcp://127.0.0.1:2375] [-ui 127.0.0.1:2370|off] [-ui-remote HOST:PORT] [-otlp http://127.0.0.1:4318]
-                                                Docker Engine API server and monitor
-  tct ui [-print] [-remote]                     open the monitor of tct serve in the browser
-  tct fork [--name N] [-p HOST:CONTAINER] [--rm] CONTAINER
-                                                copy a running container of tct serve
-  tct pull IMAGE
-  tct images
-  tct events install|uninstall                  show containers in Event Viewer (as administrator)
-  tct names install|uninstall                   let Windows find <container>.tct.local (as administrator)
-  tct docker install|uninstall                  the docker command for tct, as bacon-docker
-  tct rootfs [-strace] HOSTDIR CMD [ARGS...]   run CMD with a host directory as /
+  bacon run [-it] [--rm] [-e K=V] [-v HOST:/path] [-w DIR] [-u USER] IMAGE [CMD...]
+  bacon build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] PATH
+  bacon serve [-H tcp://127.0.0.1:2375] [-ui 127.0.0.1:2370|off] [-ui-remote HOST:PORT] [-otlp http://127.0.0.1:4318]
+                                                  Docker Engine API server and monitor
+  bacon ui [-print] [-remote]                     open the monitor of bacon serve in the browser
+  bacon fork [--name N] [-p HOST:CONTAINER] [--rm] CONTAINER
+                                                  copy a running container of bacon serve
+  bacon pull IMAGE
+  bacon images
+  bacon events install|uninstall                  show containers in Event Viewer (as administrator)
+  bacon names install|uninstall                   let Windows find <container>.bacon.local (as administrator)
+  bacon docker install|uninstall                  the docker command for bacon, as bacon-docker
+  bacon rootfs [-strace] HOSTDIR CMD [ARGS...]     run CMD with a host directory as /
 `)
 	os.Exit(2)
 }
@@ -81,7 +81,7 @@ func cmdRootfs(args []string) int {
 	}
 	root, err := vfs.NewHostDir(fs.Arg(0))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
 	return runContainer(root, fs.Args()[1:], *strace)
@@ -90,18 +90,18 @@ func cmdRootfs(args []string) int {
 func runContainer(root *vfs.Inode, argv []string, strace bool) int {
 	m, err := vm.NewMachine(vm.Config{RAM: 2 << 30, VCPU: 32})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
 	defer m.Close()
 	k, err := kernel.NewKernel(m, root)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
 	if strace {
 		k.Trace = os.Stderr
-		k.TraceFaults = os.Getenv("TCT_TRACE_FAULTS") != ""
+		k.TraceFaults = os.Getenv("BACON_TRACE_FAULTS") != ""
 	}
 	k.SetupMounts()
 	_, err = k.Spawn(kernel.SpawnOptions{
@@ -113,11 +113,11 @@ func runContainer(root *vfs.Inode, argv []string, strace bool) int {
 		Stderr: kernel.NewHostOutput(os.Stderr),
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tct: exec %s: %v\n", argv[0], err)
+		fmt.Fprintf(os.Stderr, "bacon: exec %s: %v\n", argv[0], err)
 		return 127
 	}
 	code := k.Wait()
-	if os.Getenv("TCT_DEBUG") != "" {
+	if os.Getenv("BACON_DEBUG") != "" {
 		fmt.Fprintln(os.Stderr, "container exit", code)
 	}
 	return code

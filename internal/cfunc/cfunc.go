@@ -1,6 +1,6 @@
 //go:build darwin && arm64
 
-// Package cfunc calls functions of macOS libraries without cgo, so that tct
+// Package cfunc calls functions of macOS libraries without cgo, so that bacon
 // builds without a C compiler and from other systems.
 package cfunc
 

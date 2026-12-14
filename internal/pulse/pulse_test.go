@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/audio"
+	"github.com/shibukawa/bacon/internal/audio"
 )
 
 // fakeBackend runs streams without a device, faster than real time.

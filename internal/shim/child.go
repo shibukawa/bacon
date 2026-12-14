@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 // guest is the container in the child process. Tests replace it.
@@ -61,7 +61,7 @@ func Serve() int {
 	os.Stdout = os.Stderr // keep stray output away from the messages
 	stdin := bufio.NewReader(os.Stdin)
 	if b, err := stdin.Peek(9); err != nil || b[8] != '{' { // see conn
-		fmt.Fprintln(os.Stderr, "tct: this command is used internally by tct serve")
+		fmt.Fprintln(os.Stderr, "bacon: this command is used internally by bacon serve")
 		return 2
 	}
 	serve(stdin, out, &realGuest{}, func() {
@@ -113,7 +113,7 @@ func (s *server) receive(r *startRequest) {
 	s.relay.Relay = true
 	if r.ForwardTo != "" {
 		s.otlp.Forward = otlp.NewForwarder(r.ForwardTo, func(err error) {
-			fmt.Fprintf(os.Stderr, "tct: traces of container %.12s are not forwarded: %v\n", r.ID, err)
+			fmt.Fprintf(os.Stderr, "bacon: traces of container %.12s are not forwarded: %v\n", r.ID, err)
 		}).Add
 	}
 }
@@ -554,7 +554,7 @@ func (g *realGuest) save() {
 		return
 	}
 	if err := g.c.Save(); err != nil {
-		fmt.Fprintf(os.Stderr, "tct: container %.12s: cannot save its files: %v\n", g.c.ID, err)
+		fmt.Fprintf(os.Stderr, "bacon: container %.12s: cannot save its files: %v\n", g.c.ID, err)
 		return
 	}
 	g.unsaved = false

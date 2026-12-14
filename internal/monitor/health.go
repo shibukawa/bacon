@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shibukawa/tct/internal/api"
+	"github.com/shibukawa/bacon/internal/api"
 )
 
 // Requests of health checks come all the time and say little, so the page

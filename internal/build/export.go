@@ -17,8 +17,8 @@ import (
 	"github.com/moby/buildkit/session/filesync"
 	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // checkExporters rejects unsupported outputs before any work is done.
@@ -171,7 +171,7 @@ func imageConfig(out *exported) ([]byte, error) {
 	}
 	now := time.Now().UTC()
 	for ; n < layers; n++ {
-		history = append(history, ocispecs.History{Created: &now, Comment: "tct"})
+		history = append(history, ocispecs.History{Created: &now, Comment: "bacon"})
 	}
 	for i := range history {
 		if history[i].Created == nil {

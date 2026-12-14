@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // What the built-in monitor (package monitor) lists and changes besides

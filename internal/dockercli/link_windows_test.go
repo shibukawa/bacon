@@ -12,7 +12,7 @@ import (
 
 func TestLink(t *testing.T) {
 	// A key of its own: the test never touches the Path of the user.
-	key := fmt.Sprintf(`Software\tct-test-%d`, os.Getpid())
+	key := fmt.Sprintf(`Software\bacon-test-%d`, os.Getpid())
 	defer registry.DeleteKey(registry.CURRENT_USER, key)
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, key, registry.SET_VALUE)
 	if err != nil {
@@ -149,18 +149,18 @@ func TestLink(t *testing.T) {
 }
 
 func TestSameDir(t *testing.T) {
-	os.Setenv("TCT_TEST_DIR", `C:\Users\me`)
+	os.Setenv("BACON_TEST_DIR", `C:\Users\me`)
 	for _, c := range []struct {
 		entry, dir string
 		same       bool
 	}{
-		{`C:\Users\me\.tct\docker-cli`, `C:\Users\me\.tct\docker-cli`, true},
-		{`c:\users\ME\.tct\docker-cli\`, `C:\Users\me\.tct\docker-cli`, true},
-		{`"C:\Users\me\.tct\docker-cli"`, `C:\Users\me\.tct\docker-cli`, true},
-		{`%TCT_TEST_DIR%\.tct\docker-cli`, `C:\Users\me\.tct\docker-cli`, true},
-		{`C:\Users\me\.tct\docker-cli2`, `C:\Users\me\.tct\docker-cli`, false},
-		{`C:\Users\me\.tct`, `C:\Users\me\.tct\docker-cli`, false},
-		{``, `C:\Users\me\.tct\docker-cli`, false},
+		{`C:\Users\me\.bacon\docker-cli`, `C:\Users\me\.bacon\docker-cli`, true},
+		{`c:\users\ME\.bacon\docker-cli\`, `C:\Users\me\.bacon\docker-cli`, true},
+		{`"C:\Users\me\.bacon\docker-cli"`, `C:\Users\me\.bacon\docker-cli`, true},
+		{`%BACON_TEST_DIR%\.bacon\docker-cli`, `C:\Users\me\.bacon\docker-cli`, true},
+		{`C:\Users\me\.bacon\docker-cli2`, `C:\Users\me\.bacon\docker-cli`, false},
+		{`C:\Users\me\.bacon`, `C:\Users\me\.bacon\docker-cli`, false},
+		{``, `C:\Users\me\.bacon\docker-cli`, false},
 	} {
 		if sameDir(c.entry, c.dir) != c.same {
 			t.Errorf("%q and %q: %v", c.entry, c.dir, !c.same)

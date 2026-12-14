@@ -15,23 +15,23 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/guestguard"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/monitor"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/guestguard"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/monitor"
 )
 
 const defaultUI = "127.0.0.1:2370"
 
-// uiInfo is ui.json in TCT_HOME: how `tct ui` reaches the monitor of the last
-// `tct serve`.
+// uiInfo is ui.json in BACON_HOME: how `bacon ui` reaches the monitor of the last
+// `bacon serve`.
 type uiInfo struct {
 	Addr  string
 	Token string // of this run
 
-	// The page for looking from other machines, if tct serve -ui-remote.
+	// The page for looking from other machines, if bacon serve -ui-remote.
 	ViewAddr  string `json:",omitempty"`
 	ViewToken string `json:",omitempty"`
 }
@@ -80,12 +80,12 @@ func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feat
 		}
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "tct: monitor on http://%s; open it with: tct ui\n", ln.Addr())
+	fmt.Fprintf(os.Stderr, "bacon: monitor on http://%s; open it with: bacon ui\n", ln.Addr())
 	if view != nil {
-		fmt.Fprintf(os.Stderr, "tct: monitor for looking from other machines on http://%s; get its address with: tct ui -remote\n", view.Addr())
+		fmt.Fprintf(os.Stderr, "bacon: monitor for looking from other machines on http://%s; get its address with: bacon ui -remote\n", view.Addr())
 	}
 	if err := s.KeepFiles(os.TempDir()); err != nil {
-		fmt.Fprintln(os.Stderr, "tct: the monitor cannot keep files:", err)
+		fmt.Fprintln(os.Stderr, "bacon: the monitor cannot keep files:", err)
 	}
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	go s.Run(context.Background())
@@ -104,11 +104,11 @@ func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feat
 	return nil
 }
 
-// cmdUI opens the monitor of the running `tct serve` in the browser.
+// cmdUI opens the monitor of the running `bacon serve` in the browser.
 func cmdUI(args []string) int {
 	fs := flag.NewFlagSet("ui", flag.ExitOnError)
 	print := fs.Bool("print", false, "print the address instead of opening it; it contains the token")
-	remote := fs.Bool("remote", false, "print the addresses of the page for other machines (tct serve -ui-remote)")
+	remote := fs.Bool("remote", false, "print the addresses of the page for other machines (bacon serve -ui-remote)")
 	fs.Parse(args)
 	if fs.NArg() != 0 {
 		usage()
@@ -116,7 +116,7 @@ func cmdUI(args []string) int {
 	if *remote {
 		urls, err := remoteURLs(image.DefaultRoot())
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "tct: ui:", err)
+			fmt.Fprintln(os.Stderr, "bacon: ui:", err)
 			return 1
 		}
 		for _, u := range urls {
@@ -126,7 +126,7 @@ func cmdUI(args []string) int {
 	}
 	url, err := uiURL(image.DefaultRoot())
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct: ui:", err)
+		fmt.Fprintln(os.Stderr, "bacon: ui:", err)
 		return 1
 	}
 	if *print {
@@ -134,7 +134,7 @@ func cmdUI(args []string) int {
 		return 0
 	}
 	if err := hostos.OpenURL(url); err != nil {
-		fmt.Fprintln(os.Stderr, "tct: ui: cannot open the browser:", err)
+		fmt.Fprintln(os.Stderr, "bacon: ui: cannot open the browser:", err)
 		return 1
 	}
 	return 0
@@ -150,10 +150,10 @@ func uiURL(root string) (string, error) {
 	return "http://" + i.Addr + "/#token=" + i.Token, nil
 }
 
-var notRunning = errors.New("the monitor is not running; start it with: tct serve")
+var notRunning = errors.New("the monitor is not running; start it with: bacon serve")
 
 // runningUI reads ui.json, and checks that its monitor still runs: the file
-// outlives tct serve.
+// outlives bacon serve.
 func runningUI(root string) (uiInfo, error) {
 	var i uiInfo
 	b, err := os.ReadFile(uiFile(root))
@@ -192,7 +192,7 @@ func remoteURLs(root string) ([]string, error) {
 		return nil, err
 	}
 	if i.ViewAddr == "" {
-		return nil, errors.New("there is no page for other machines; start tct serve with -ui-remote HOST:PORT")
+		return nil, errors.New("there is no page for other machines; start bacon serve with -ui-remote HOST:PORT")
 	}
 	host, port, err := net.SplitHostPort(i.ViewAddr)
 	if err != nil {

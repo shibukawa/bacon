@@ -11,8 +11,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/build"
-	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/bacon/internal/build"
+	"github.com/shibukawa/bacon/internal/container"
 )
 
 // files copies files into or out of the container, whatever its state.
@@ -111,7 +111,7 @@ func (s *Server) archiveGet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.WriteHeader(200)
 	if err := c.files(container.FilesRequest{Op: container.FilesGet, Path: r.URL.Query().Get("path")}, nil, w); err != nil {
-		fmt.Fprintf(os.Stderr, "tct: copy from container %.12s: %v\n", c.ID, err)
+		fmt.Fprintf(os.Stderr, "bacon: copy from container %.12s: %v\n", c.ID, err)
 		panic(http.ErrAbortHandler) // the client must not take it for complete
 	}
 }

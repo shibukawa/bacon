@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 func check(i int, outcome, output, status string) Check {

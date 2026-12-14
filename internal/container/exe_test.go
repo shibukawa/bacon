@@ -3,8 +3,8 @@ package container
 import (
 	"testing"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/whptest"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/whptest"
 )
 
 // TestProcExe checks that /proc/PID/exe names the file that runs, as on

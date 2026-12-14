@@ -40,7 +40,7 @@ func TestCA(t *testing.T) {
 		return err
 	}
 
-	for _, name := range []string{"web.tct.local", "web.shop.tct.local", "tct.local"} {
+	for _, name := range []string{"web.bacon.local", "web.shop.bacon.local", "bacon.local"} {
 		got, err := again.Certificate(&tls.ClientHelloInfo{ServerName: strings.ToUpper(name) + "."})
 		if err != nil {
 			t.Fatal(name, err)
@@ -55,7 +55,7 @@ func TestCA(t *testing.T) {
 			t.Error(name, "was signed twice")
 		}
 	}
-	for _, name := range []string{"", "example.com", "tct.local.example.com", "nottct.local", "127.0.0.1"} {
+	for _, name := range []string{"", "example.com", "bacon.local.example.com", "notbacon.local", "127.0.0.1"} {
 		if got, err := ca.Certificate(&tls.ClientHelloInfo{ServerName: name}); err == nil {
 			t.Errorf("a certificate for %q: %v", name, got.Leaf.DNSNames)
 		}
@@ -75,10 +75,10 @@ func TestCA(t *testing.T) {
 	if err := verify(forge(&x509.Certificate{Subject: pkix.Name{CommonName: "bank"}, DNSNames: []string{"bank.example"}}), "bank.example"); err == nil {
 		t.Error("the authority signs for other sites")
 	}
-	if err := verify(forge(&x509.Certificate{DNSNames: []string{"ok.tct.local"}, IPAddresses: []net.IP{net.IPv4(192, 168, 1, 1)}}), "ok.tct.local"); err == nil {
+	if err := verify(forge(&x509.Certificate{DNSNames: []string{"ok.bacon.local"}, IPAddresses: []net.IP{net.IPv4(192, 168, 1, 1)}}), "ok.bacon.local"); err == nil {
 		t.Error("the authority signs for IP addresses")
 	}
-	if err := verify(forge(&x509.Certificate{DNSNames: []string{"sub.tct.local"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}), "sub.tct.local"); err != nil {
+	if err := verify(forge(&x509.Certificate{DNSNames: []string{"sub.bacon.local"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}), "sub.bacon.local"); err != nil {
 		t.Log("a certificate below the domain:", err) // fine either way
 	}
 
@@ -146,7 +146,7 @@ func TestHTTPS(t *testing.T) {
 	}}}
 	go srv.Serve(ln)
 	defer srv.Close()
-	for _, name := range []string{"web.tct.local", "web.shop.tct.local"} {
+	for _, name := range []string{"web.bacon.local", "web.shop.bacon.local"} {
 		if got, err := get(ca, ln.Addr().String(), name); err != nil || !strings.HasSuffix(got, "for "+name+" by https") {
 			t.Errorf("%s: %q, %v", name, got, err)
 		}

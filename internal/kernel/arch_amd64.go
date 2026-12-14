@@ -9,8 +9,8 @@ import (
 
 	"golang.org/x/sys/cpu"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vm"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 const (
@@ -78,7 +78,7 @@ func cpuinfo(m *vm.Machine) string {
 	flags := vectorFlags(m)
 	var sb strings.Builder
 	for i := 0; i < runtime.NumCPU(); i++ {
-		fmt.Fprintf(&sb, "processor\t: %d\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 0\nmodel name\t: tct virtual CPU\nstepping\t: 0\ncpu MHz\t\t: 2000.000\ncache size\t: 0 KB\nphysical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\ncpu cores\t: %d\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx lm constant_tsc pni ssse3 cx16 sse4_1 sse4_2 popcnt%s\nbogomips\t: 4000.00\nclflush size\t: 64\naddress sizes\t: 39 bits physical, 48 bits virtual\n\n",
+		fmt.Fprintf(&sb, "processor\t: %d\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 0\nmodel name\t: bacon virtual CPU\nstepping\t: 0\ncpu MHz\t\t: 2000.000\ncache size\t: 0 KB\nphysical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\ncpu cores\t: %d\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx lm constant_tsc pni ssse3 cx16 sse4_1 sse4_2 popcnt%s\nbogomips\t: 4000.00\nclflush size\t: 64\naddress sizes\t: 39 bits physical, 48 bits virtual\n\n",
 			i, runtime.NumCPU(), i, runtime.NumCPU(), flags)
 	}
 	return sb.String()

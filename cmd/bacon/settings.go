@@ -5,13 +5,13 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 )
 
-// settings is settings.json in TCT_HOME: what the settings page of the
-// monitor turned on, for the next tct serve.
+// settings is settings.json in BACON_HOME: what the settings page of the
+// monitor turned on, for the next bacon serve.
 type settings struct {
-	Names bool `json:",omitempty"` // <container>.tct.local
+	Names bool `json:",omitempty"` // <container>.bacon.local
 	HTTPS bool `json:",omitempty"` // https:// for these names
 }
 

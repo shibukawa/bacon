@@ -1,4 +1,4 @@
-module github.com/shibukawa/tct
+module github.com/shibukawa/bacon
 
 go 1.27.4
 

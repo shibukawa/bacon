@@ -3,7 +3,7 @@ package container
 import (
 	"testing"
 
-	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 func TestAddDevice(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/whptest"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/whptest"
 )
 
 // TestStaleWake runs testdata/wake: a wake-up left over from a signal must

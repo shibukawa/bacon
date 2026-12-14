@@ -2,7 +2,7 @@
 
 package main
 
-import "github.com/shibukawa/tct/internal/container"
+import "github.com/shibukawa/bacon/internal/container"
 
 // addGPU gives the container a virtio-gpu render node for Mesa's Venus
 // Vulkan driver, backed by the host's Vulkan. The image brings Mesa

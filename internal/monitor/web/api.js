@@ -1,7 +1,7 @@
-// The token comes in the fragment of the address that `tct ui` opens. It is
+// The token comes in the fragment of the address that `bacon ui` opens. It is
 // kept for this tab only, and not in a cookie: cookies would also be sent to
 // pages that containers serve on other ports.
-const key = "tct-token";
+const key = "bacon-token";
 const given = new URLSearchParams(location.hash.slice(1)).get("token");
 if (given) {
   sessionStorage.setItem(key, given);
@@ -28,7 +28,7 @@ export async function get(path, signal) {
 // data returns the answer as "json" or "arrayBuffer".
 export const data = async (path, signal, as) => (await request(path, signal))[as]();
 
-// viewOnly is true on the page for other machines (tct serve -ui-remote),
+// viewOnly is true on the page for other machines (bacon serve -ui-remote),
 // which has no values of environment variables and no contents of files.
 let only;
 export const viewOnly = () => only ??= get("").then(v => !!v.ViewOnly, () => { only = undefined; return false; });

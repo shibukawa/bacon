@@ -5,9 +5,9 @@
 
 #include "coreaudio_darwin.h"
 
-int tct_mic_access(void) { return (int)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]; }
+int bacon_mic_access(void) { return (int)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]; }
 
-void tct_mic_request(void) {
+void bacon_mic_request(void) {
 	[AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
 	                         completionHandler:^(BOOL granted){
 	                         }];

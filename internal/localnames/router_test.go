@@ -65,16 +65,16 @@ func TestRouter(t *testing.T) {
 		code       int
 		body       string
 	}{
-		{"web.tct.local", "/a/b?c=d", 200, "web got GET /a/b?c=d for web.tct.local from web.tct.local http"},
-		{"WEB.TCT.local.:80", "/", 200, "web got GET / for WEB.TCT.local.:80"},
-		{"tct.local", "/", 200, `<a href="http://web.tct.local/">web.tct.local</a>`},
-		{"tct.local", "/", 200, "&lt;b&gt;.tct.local"}, // names are text
-		{"other.tct.local", "/", 404, "No running container answers at <code>other.tct.local</code>"},
-		{"<i>.tct.local", "/", 404, "&lt;i&gt;.tct.local"},
-		{"<b>.tct.local", "/", 502, "does not answer"},
-		{"127.0.0.2", "/", 421, "names that end in .tct.local"},
-		{"tct.local.evil.example", "/", 421, ""},
-		{"eviltct.local", "/", 421, ""},
+		{"web.bacon.local", "/a/b?c=d", 200, "web got GET /a/b?c=d for web.bacon.local from web.bacon.local http"},
+		{"WEB.BACON.local.:80", "/", 200, "web got GET / for WEB.BACON.local.:80"},
+		{"bacon.local", "/", 200, `<a href="http://web.bacon.local/">web.bacon.local</a>`},
+		{"bacon.local", "/", 200, "&lt;b&gt;.bacon.local"}, // names are text
+		{"other.bacon.local", "/", 404, "No running container answers at <code>other.bacon.local</code>"},
+		{"<i>.bacon.local", "/", 404, "&lt;i&gt;.bacon.local"},
+		{"<b>.bacon.local", "/", 502, "does not answer"},
+		{"127.0.0.2", "/", 421, "names that end in .bacon.local"},
+		{"bacon.local.evil.example", "/", 421, ""},
+		{"evilbacon.local", "/", 421, ""},
 	} {
 		req := httptest.NewRequest("GET", "http://x"+c.path, nil)
 		req.Host = c.host

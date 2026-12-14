@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/shibukawa/tct/internal/audio"
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/pulse"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/audio"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/pulse"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // AudioMode says which host audio a container may use.
@@ -21,7 +21,7 @@ const (
 )
 
 // PulseSocket is where the PulseAudio server listens.
-const PulseSocket = "/run/tct/pulse.sock"
+const PulseSocket = "/run/bacon/pulse.sock"
 
 // sndCard is the container's sound card: ALSA card 0 with one PCM device.
 // Every open gets a substream of its own, and Windows mixes them.
@@ -47,7 +47,7 @@ const (
 	sndPCMVersion = 2<<16 | 13
 	sndCtlVersion = 2<<16 | 7
 
-	sndCards = " 0 [tct            ]: tct - " + audio.ShortName + "\n                      " + audio.LongName + "\n"
+	sndCards = " 0 [bacon            ]: bacon - " + audio.ShortName + "\n                      " + audio.LongName + "\n"
 )
 
 // setupAudio creates /dev/snd.
@@ -182,8 +182,8 @@ func (c *sndCtl) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 		return putInt(sndCtlVersion)
 	case 'U'<<8 | 0x01: // CARD_INFO
 		b := make([]byte, 376)
-		copy(b[8:23], "tct")
-		copy(b[24:39], "tct")
+		copy(b[8:23], "bacon")
+		copy(b[24:39], "bacon")
 		copy(b[40:71], audio.ShortName)
 		copy(b[72:151], audio.LongName)
 		copy(b[168:247], audio.ShortName)

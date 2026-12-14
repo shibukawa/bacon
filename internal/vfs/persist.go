@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // A Store keeps a file tree (a build cache mount) across runs: file data in

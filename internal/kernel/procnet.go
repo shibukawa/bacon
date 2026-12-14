@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // traffic counts what sockets exchange with the host and beyond. Sockets

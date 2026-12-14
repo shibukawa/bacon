@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"sync/atomic"
 
-	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/hvf"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/hvf"
 )
 
 // The Hypervisor.framework part of an arm64 machine (see vm_arm64.go).
@@ -45,7 +45,7 @@ func init() {
 
 func NewMachine(cfg Config) (*Machine, error) {
 	if !hvf.Present() {
-		return nil, errors.New("Hypervisor.framework is not available: tct must be signed with the com.apple.security.hypervisor entitlement (see tools/darwin)")
+		return nil, errors.New("Hypervisor.framework is not available: bacon must be signed with the com.apple.security.hypervisor entitlement (see tools/darwin)")
 	}
 	if cfg.RAM == 0 {
 		cfg.RAM = 1 << 30

@@ -6,8 +6,8 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/pcache"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 var ErrNoMem = errors.New("vm: out of guest memory")

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 func code(err error) int {

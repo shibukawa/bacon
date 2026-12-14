@@ -1,6 +1,6 @@
 package api
 
-import "github.com/shibukawa/tct/internal/image"
+import "github.com/shibukawa/bacon/internal/image"
 
 type ContainerConfig struct {
 	Hostname     string              `json:"Hostname"`

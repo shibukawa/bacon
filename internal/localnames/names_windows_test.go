@@ -14,7 +14,7 @@ import (
 func TestReadRule(t *testing.T) {
 	// Whatever rules this machine has, there is none for this domain, and
 	// reading needs no administrator.
-	r, err := ReadRule("no-such-domain.tct-test.invalid")
+	r, err := ReadRule("no-such-domain.bacon-test.invalid")
 	if err != nil || len(r.Servers) != 0 {
 		t.Errorf("%+v, %v", r, err)
 	}
@@ -22,7 +22,7 @@ func TestReadRule(t *testing.T) {
 
 func TestScript(t *testing.T) {
 	in, un := script(true), script(false)
-	if !strings.Contains(in, "Add-DnsClientNrptRule -Namespace '.tct.local' -NameServers '127.0.0.2'") || strings.Contains(un, "Add-") {
+	if !strings.Contains(in, "Add-DnsClientNrptRule -Namespace '.bacon.local' -NameServers '127.0.0.2'") || strings.Contains(un, "Add-") {
 		t.Errorf("install: %s\nuninstall: %s", in, un)
 	}
 	for _, s := range []string{in, un} {
@@ -104,7 +104,7 @@ func TestNames(t *testing.T) {
 	if err := n.Set(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	state("on", "http://NAME.tct.local/")
+	state("on", "http://NAME.bacon.local/")
 	if n.dns == nil {
 		t.Fatal("no servers")
 	}
@@ -127,12 +127,12 @@ func TestNames(t *testing.T) {
 	rule.Servers = []string{"127.0.0.1"}
 	state("error", "to 127.0.0.1 and not to 127.0.0.2")
 	rule.Servers = nil
-	state("error", "tct names install")
+	state("error", "bacon names install")
 	rule.Servers = []string{Loopback}
 
 	// Turning off needs the administrator too; without, it stays on.
 	refuse = errors.New("it failed with exit code 1")
-	if err := n.Set(ctx, false); err == nil || !strings.Contains(err.Error(), "tct names uninstall") {
+	if err := n.Set(ctx, false); err == nil || !strings.Contains(err.Error(), "bacon names uninstall") {
 		t.Error("a failed change:", err)
 	}
 	state("on", "")

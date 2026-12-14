@@ -48,7 +48,7 @@ class Overview {
     this.list = h("div");
     this.els = new Map(); // what changes in a row, by container ID
     this.el = h("div", {}, h("div", { className: "bar" }, this.find, h("label", {}, this.all, " Show stopped containers"), this.sum), this.list);
-    document.title = "tct monitor";
+    document.title = "bacon monitor";
     this.update();
   }
 
@@ -136,7 +136,7 @@ class Container {
     setText(this.name, c.Name);
     setText(this.image, c.Image);
     showStatus(this.status, c);
-    document.title = c.Name + " – tct monitor";
+    document.title = c.Name + " – bacon monitor";
     this.view.update?.(c);
   }
 
@@ -174,7 +174,7 @@ function lock() {
   page = rows = null;
   connection.textContent = "";
   main.replaceChildren(h("div", { className: "empty" }, h("h1", {}, "This page is not connected"),
-    h("p", {}, "Run ", h("code", {}, "tct ui"), " to open the monitor. Its address works until tct serve ends.")));
+    h("p", {}, "Run ", h("code", {}, "bacon ui"), " to open the monitor. Its address works until bacon serve ends.")));
 }
 
 let streaming; // can be aborted to connect again
@@ -207,13 +207,13 @@ async function run() {
       if (streaming.signal.aborted) continue;
       console.error(e);
     }
-    connection.textContent = "Not connected to tct serve. Trying again…";
+    connection.textContent = "Not connected to bacon serve. Trying again…";
     await sleep(2000);
   }
 }
 
 addEventListener("hashchange", () => {
-  // The address from `tct ui` may be entered into a tab that is open.
+  // The address from `bacon ui` may be entered into a tab that is open.
   if (location.hash.startsWith("#token=")) location.reload(); else route();
 });
 run();

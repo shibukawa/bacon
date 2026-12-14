@@ -2,7 +2,7 @@
 
 A small service to upload, download and share files. Much of what it does cannot be seen from
 outside: it reads a session for each request and keeps lists and files in a cache. The monitor of
-tct shows it.
+bacon shows it.
 
 ```
 visitor ──> web ──> session    Redis: who is logged in, shared links
@@ -15,12 +15,12 @@ It is an example, not a service to run for others: there are no passwords.
 
 ## Start
 
-With `tct serve` running, in this directory:
+With `bacon serve` running, in this directory:
 
 ```
 set DOCKER_HOST=tcp://127.0.0.1:2375
 docker compose --profile traffic up -d --build
-tct ui
+bacon ui
 ```
 
 Open <http://127.0.0.1:8080> and upload something from `samples`. With `--profile traffic` three
@@ -49,7 +49,7 @@ visitors use the service all the time; leave it out to see only what you do your
 ## How it is made visible
 
 The programs are Python. `opentelemetry-instrument` in the [Dockerfile](Dockerfile) adds spans for Flask,
-requests, gRPC and Redis, and the label `tct.otel: "1"` in [compose.yaml](compose.yaml) tells it to send
+requests, gRPC and Redis, and the label `bacon.otel: "1"` in [compose.yaml](compose.yaml) tells it to send
 them to the monitor. For Redis, these spans have only the command (`SETEX ? ? ?`), so [web.py](web.py) puts
 its own around them, with the key, hit or miss and the time that is left. These few lines are all that the
 sample has for the monitor.

@@ -104,7 +104,7 @@ func (n *network) checkIPAM() error {
 			continue
 		}
 		if v4++; v4 > 1 {
-			return badRequest("invalid network config: tct supports one IPv4 subnet per network")
+			return badRequest("invalid network config: bacon supports one IPv4 subnet per network")
 		}
 		if p.Bits() > 30 {
 			return badRequest("invalid network config: subnet " + s + " is too small")

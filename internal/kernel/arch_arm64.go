@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // struct epoll_event is 16 bytes (naturally aligned) on arm64.

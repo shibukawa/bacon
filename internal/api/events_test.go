@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 func TestParseTime(t *testing.T) {

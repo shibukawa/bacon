@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 // Containers outlive the daemon, except with AutoRemove. What the daemon knows
@@ -61,7 +61,7 @@ func (d *Daemon) networksFile() string { return filepath.Join(d.Store.Root, "net
 func (d *Daemon) openState() error {
 	lock, err := shim.Lock(filepath.Join(d.Store.Root, "serve.lock"), 2*time.Second)
 	if errors.Is(err, shim.ErrLocked) {
-		fmt.Fprintf(os.Stderr, "tct: another tct serve uses %s: its containers are not shown here, and containers of this one will not be kept when it ends\n", d.Store.Root)
+		fmt.Fprintf(os.Stderr, "bacon: another bacon serve uses %s: its containers are not shown here, and containers of this one will not be kept when it ends\n", d.Store.Root)
 		return nil
 	}
 	if err != nil {
@@ -81,7 +81,7 @@ func (d *Daemon) openState() error {
 			continue // not of a daemon
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "tct: container %.12s: %v\n", e.Name(), err)
+			fmt.Fprintf(os.Stderr, "bacon: container %.12s: %v\n", e.Name(), err)
 			continue
 		}
 		d.containers[c.ID] = c
@@ -110,7 +110,7 @@ func (d *Daemon) loadCtr(id string) (*Ctr, error) {
 	c.health = s.Health
 	if c.state == "running" {
 		c.state, c.exitCode, c.finishedAt = "exited", lostCode, time.Now()
-		c.errMsg = "tct serve ended while the container was running"
+		c.errMsg = "bacon serve ended while the container was running"
 		if c.health != nil {
 			c.health.Status = healthUnhealthy // as after any end
 		}
@@ -154,7 +154,7 @@ func (c *Ctr) saveLocked() error {
 // be saved.
 func (c *Ctr) updateLocked() {
 	if err := c.saveLocked(); err != nil {
-		fmt.Fprintf(os.Stderr, "tct: container %.12s: %v\n", c.ID, err)
+		fmt.Fprintf(os.Stderr, "bacon: container %.12s: %v\n", c.ID, err)
 	}
 }
 

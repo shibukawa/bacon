@@ -3,7 +3,7 @@ package mm
 import (
 	"testing"
 
-	"github.com/shibukawa/tct/internal/pt"
+	"github.com/shibukawa/bacon/internal/pt"
 )
 
 func TestRandomLayout(t *testing.T) {

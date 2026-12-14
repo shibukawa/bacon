@@ -7,8 +7,8 @@ import (
 	"os"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/pcache"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 // Checkpoints (container fork). Save writes guest RAM and Load puts it back

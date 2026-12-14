@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/cfunc"
+	"github.com/shibukawa/bacon/internal/cfunc"
 )
 
 // What C gets pointers to; globals, because do needs memory that does not move.

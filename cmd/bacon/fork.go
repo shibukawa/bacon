@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// cmdFork asks a running `tct serve` to fork one of its containers: the copy
+// cmdFork asks a running `bacon serve` to fork one of its containers: the copy
 // continues from the container's current state (processes, memory, files)
 // and listens on its own ports.
 func cmdFork(args []string) int {
@@ -35,7 +35,7 @@ func cmdFork(args []string) int {
 		addr = "tcp://127.0.0.1:2375"
 	}
 	if !strings.HasPrefix(addr, "tcp://") {
-		fmt.Fprintln(os.Stderr, "tct: fork: only tcp:// daemon addresses are supported")
+		fmt.Fprintln(os.Stderr, "bacon: fork: only tcp:// daemon addresses are supported")
 		return 125
 	}
 	type binding struct {
@@ -63,7 +63,7 @@ func cmdFork(args []string) int {
 		case 3:
 			b.HostIP, b.HostPort, cp = parts[0], parts[1], parts[2]
 		default:
-			fmt.Fprintln(os.Stderr, "tct: bad -p", p)
+			fmt.Fprintln(os.Stderr, "bacon: bad -p", p)
 			return 125
 		}
 		if !strings.Contains(cp, "/") {
@@ -86,7 +86,7 @@ func cmdFork(args []string) int {
 	cl := http.Client{Timeout: 5 * time.Minute}
 	resp, err := cl.Post(u, "application/json", bytes.NewReader(body))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct: fork:", err)
+		fmt.Fprintln(os.Stderr, "bacon: fork:", err)
 		return 1
 	}
 	defer resp.Body.Close()
@@ -101,11 +101,11 @@ func cmdFork(args []string) int {
 		}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		fmt.Fprintln(os.Stderr, "tct: fork:", resp.Status)
+		fmt.Fprintln(os.Stderr, "bacon: fork:", resp.Status)
 		return 1
 	}
 	if resp.StatusCode != http.StatusCreated {
-		fmt.Fprintln(os.Stderr, "tct: fork:", out.Message)
+		fmt.Fprintln(os.Stderr, "bacon: fork:", out.Message)
 		return 1
 	}
 	fmt.Println(out.ID)

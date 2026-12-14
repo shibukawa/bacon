@@ -3,7 +3,7 @@
 //
 // Events go through ETW: writing one is a system call that copies it into a
 // kernel buffer, and while nobody listens it costs a memory read. The event
-// log listens once an administrator ran "tct events install", which registers
+// log listens once an administrator ran "bacon events install", which registers
 // the definitions in this package (see install_windows.go).
 package winevent
 

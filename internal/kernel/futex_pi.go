@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // Priority-inheritance futexes (FUTEX_LOCK_PI and so on), which C libraries

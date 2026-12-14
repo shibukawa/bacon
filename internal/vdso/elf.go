@@ -1,4 +1,4 @@
-// Package vdso builds the virtual dynamic shared object tct maps into every
+// Package vdso builds the virtual dynamic shared object bacon maps into every
 // process: a small ELF shared library whose functions answer
 // clock_gettime and friends from a data page (vvar) that the host keeps up
 // to date, without leaving the guest.

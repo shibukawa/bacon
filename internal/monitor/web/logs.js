@@ -124,7 +124,7 @@ export class Logs {
     else if (up) this.follow.checked = false;
   }
 
-  // save downloads all output that tct keeps.
+  // save downloads all output that bacon keeps.
   async save() {
     const text = [];
     try {

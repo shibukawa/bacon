@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // Data is the contents of a regular file.

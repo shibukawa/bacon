@@ -13,7 +13,7 @@ package vm
 // The guest always runs under PTRACE_SYSEMU, so no system call it makes is
 // executed; the stub stops at its entry instead. Exceptions are signals,
 // which stop the stub before they are delivered and are then discarded. The
-// stub executes system calls only for tct: the registers point at the
+// stub executes system calls only for bacon: the registers point at the
 // trampoline and the stub continues with PTRACE_SYSCALL (seStub.call). A
 // seccomp filter kills it should anything else ever run.
 //
@@ -145,14 +145,14 @@ func seFilter() []unix.SockFilter {
 
 // seCode is the stub's executable in a read-only memfd, made once.
 var seCode = sync.OnceValues(func() (*os.File, error) {
-	fd, err := unix.MemfdCreate("tct-stub", unix.MFD_CLOEXEC|unix.MFD_EXEC)
+	fd, err := unix.MemfdCreate("bacon-stub", unix.MFD_CLOEXEC|unix.MFD_EXEC)
 	if errors.Is(err, unix.EINVAL) { // before Linux 6.3
-		fd, err = unix.MemfdCreate("tct-stub", unix.MFD_CLOEXEC)
+		fd, err = unix.MemfdCreate("bacon-stub", unix.MFD_CLOEXEC)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("vm: memfd for the stub: %w", err)
 	}
-	rw := os.NewFile(uintptr(fd), "tct-stub")
+	rw := os.NewFile(uintptr(fd), "bacon-stub")
 	defer rw.Close()
 	if _, err := rw.Write(seImage()); err != nil {
 		return nil, err
@@ -194,11 +194,11 @@ func newSE(cfg Config) (*seMachine, *PhysMem, error) {
 	if _, err := seCode(); err != nil {
 		return nil, nil, err
 	}
-	fd, err := unix.MemfdCreate("tct-ram", unix.MFD_CLOEXEC)
+	fd, err := unix.MemfdCreate("bacon-ram", unix.MFD_CLOEXEC)
 	if err != nil {
 		return nil, nil, fmt.Errorf("vm: memfd for guest RAM: %w", err)
 	}
-	f := os.NewFile(uintptr(fd), "tct-ram")
+	f := os.NewFile(uintptr(fd), "bacon-ram")
 	if err := f.Truncate(int64(cfg.RAM)); err != nil {
 		f.Close()
 		return nil, nil, err
@@ -277,7 +277,7 @@ type seStub struct {
 	owner  *VCPU          // the last to run; nil: mappings may be stale
 	gen    uint64         // the owner's FlushGen when they were last brought up to date
 
-	canceled bool // a cancel came during a stop of tct's own
+	canceled bool // a cancel came during a stop of bacon's own
 	dead     bool
 }
 
@@ -285,7 +285,7 @@ type seStub struct {
 func (sm *seMachine) newStub() (*seStub, error) {
 	code, _ := seCode()
 	none := ^uintptr(0)
-	pid, err := syscall.ForkExec(fmt.Sprintf("/proc/self/fd/%d", seFDCode), []string{"tct-stub"}, &syscall.ProcAttr{
+	pid, err := syscall.ForkExec(fmt.Sprintf("/proc/self/fd/%d", seFDCode), []string{"bacon-stub"}, &syscall.ProcAttr{
 		Env:   []string{},
 		Files: []uintptr{none, none, none, code.Fd(), sm.ram.Fd()},
 		Sys:   &syscall.SysProcAttr{Ptrace: true, Pdeathsig: syscall.SIGKILL},
@@ -444,7 +444,7 @@ func (s *seStub) call(ip, nr uint64, args ...uint64) (uint64, error) {
 			s.canceled = true
 			continue
 		default:
-			return 0, fmt.Errorf("signal %v during a system call of tct's", sig)
+			return 0, fmt.Errorf("signal %v during a system call of bacon's", sig)
 		}
 		// Coming from a stop at the entry of a guest's system call,
 		// the stub first stops at its exit.
@@ -555,7 +555,7 @@ type seStop struct {
 const seMapAround = 16
 
 // seRun runs v's guest code in its stub until a system call or an exception
-// that tct handles. Faults of pages that the guest's page tables allow are
+// that bacon handles. Faults of pages that the guest's page tables allow are
 // handled here.
 func (v *VCPU) seRun(flush bool) (seStop, error) {
 	s := v.stub

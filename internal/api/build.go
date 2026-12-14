@@ -8,8 +8,8 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/shibukawa/tct/internal/build"
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/build"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // newBuilder sets up image builds for the daemon.

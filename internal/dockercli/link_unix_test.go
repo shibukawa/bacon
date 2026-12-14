@@ -74,7 +74,7 @@ func TestLink(t *testing.T) {
 		t.Error("left in the directory:", left)
 	}
 
-	// Programs that tct did not put there stay.
+	// Programs that bacon did not put there stay.
 	l.Dir = other
 	if err := l.Make(); err == nil {
 		t.Error("another docker was replaced")

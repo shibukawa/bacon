@@ -14,7 +14,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/cfunc"
+	"github.com/shibukawa/bacon/internal/cfunc"
 )
 
 // The framework's functions that are called one at a time. Those on a running

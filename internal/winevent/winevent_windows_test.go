@@ -89,7 +89,7 @@ func TestResourceDLL(t *testing.T) {
 
 func TestManifest(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "events.man")
-	if err := os.WriteFile(p, manifest(`C:\Program Files\a & b\tct-events.dll`), 0o644); err != nil {
+	if err := os.WriteFile(p, manifest(`C:\Program Files\a & b\bacon-events.dll`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := windows.UTF16PtrFromString(p)

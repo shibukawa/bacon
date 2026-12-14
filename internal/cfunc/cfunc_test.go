@@ -17,7 +17,7 @@ func TestCall(t *testing.T) {
 	if r, errno := New("", "close").Call(^uintptr(0)); int32(r) != -1 || errno != syscall.EBADF {
 		t.Errorf("close(-1): %d, %v", int32(r), errno)
 	}
-	if _, err := New("", "tct_no_such_function").Find(); err == nil {
+	if _, err := New("", "bacon_no_such_function").Find(); err == nil {
 		t.Error("found a function that does not exist")
 	}
 }

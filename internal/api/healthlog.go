@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // What the monitor shows of health checks. docker inspect has only the last
@@ -48,7 +48,7 @@ type Check struct {
 type probe struct {
 	HealthResult
 	outcome string
-	output  string // of the command, without words of tct
+	output  string // of the command, without words of bacon
 }
 
 // checkLog keeps the latest checks, the oldest first. Ones that say more are

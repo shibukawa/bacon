@@ -94,8 +94,8 @@ patch(k, [
 				v.Get([]whp.Reg{whp.Pc, whp.Pstate, whp.ElrEl1, whp.EsrEl1, whp.SpEl0}, vals)
 				fmt.Fprintf(os.Stderr, "thread %d canceled: pc=%#x pstate=%#x elr=%#x esr=%#x sp0=%#x"+NL, t.TID, vals[0], vals[1], vals[2], vals[3], vals[4])''',
      '''				fmt.Fprintf(os.Stderr, "thread %d canceled: %s"+NL, t.TID, v.DebugState())'''),
-    ('\t"github.com/shibukawa/tct/internal/arm64"\n', ''),
-    ('\t"github.com/shibukawa/tct/internal/whp"\n', ''),
+    ('\t"github.com/shibukawa/bacon/internal/arm64"\n', ''),
+    ('\t"github.com/shibukawa/bacon/internal/whp"\n', ''),
 ])
 
 sg = 'internal/kernel/signal.go'
@@ -110,8 +110,8 @@ s = s.replace('''type vmReg = whp.Reg
 func vmXn(n int) whp.Reg { return whp.Xn(n) }
 
 ''', '')
-s = s.replace('\t"github.com/shibukawa/tct/internal/whp"\n', '')
-s = s.replace('\t"github.com/shibukawa/tct/internal/vm"\n', '')
+s = s.replace('\t"github.com/shibukawa/bacon/internal/whp"\n', '')
+s = s.replace('\t"github.com/shibukawa/bacon/internal/vm"\n', '')
 s = s.replace('''				t.vcpu.Set([]whp.Reg{whp.X0}, []uint64{errno(EINTR)})''',
               '''				t.vcpu.SetSyscallRet(errno(EINTR))''')
 s = s.replace('''// restartSyscall rewinds PC to the svc and restores the original X0.
@@ -154,8 +154,8 @@ package kernel
 import (
 	"encoding/binary"
 
-	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // SigtrampVA is where the shared rt_sigreturn trampoline is mapped.
@@ -202,7 +202,7 @@ s = s.replace('''	regs.X[0] = 0
 		regs.SetTLS(a.tls)
 	}''')
 s = s.replace('\nvar _ = whp.X0\n', '\n')
-s = s.replace('\t"github.com/shibukawa/tct/internal/whp"\n', '')
+s = s.replace('\t"github.com/shibukawa/bacon/internal/whp"\n', '')
 # HWCAP block is arm64-specific.
 hs = s.index('// HWCAP bits advertised to the guest')
 he = s.index('type inodeReader struct')

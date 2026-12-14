@@ -25,8 +25,8 @@ import (
 	mode "github.com/tonistiigi/dchapes-mode"
 	"github.com/ulikunitz/xz"
 
-	"github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // The semantics below follow buildkit/solver/llbsolver/file and fsutil/copy,

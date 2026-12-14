@@ -8,8 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 func TestSubnetChecks(t *testing.T) {

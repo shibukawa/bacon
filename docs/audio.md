@@ -1,7 +1,7 @@
 # Sound
 
-`tct run --device /dev/snd IMAGE ...` gives the container the Windows default sound devices.
-It works with the docker CLI too (`docker run --device /dev/snd`, through `tct serve`).
+`bacon run --device /dev/snd IMAGE ...` gives the container the Windows default sound devices.
+It works with the docker CLI too (`docker run --device /dev/snd`, through `bacon serve`).
 
 | `--device` | Playback | Recording |
 |---|---|---|
@@ -10,7 +10,7 @@ It works with the docker CLI too (`docker run --device /dev/snd`, through `tct s
 
 Programs reach it in two ways, and the image needs no configuration for either:
 
-- **PulseAudio**: tct itself is the server (`internal/pulse`), on the socket `/run/tct/pulse.sock`.
+- **PulseAudio**: bacon itself is the server (`internal/pulse`), on the socket `/run/bacon/pulse.sock`.
   `PULSE_SERVER` points there unless the container sets it with `-e`. Clients need libpulse 1.0 or
   newer (protocol 23).
 - **ALSA**: `/dev/snd/controlC0`, `pcmC0D0p` and `pcmC0D0c` (`internal/kernel/snd*.go`), with up to
@@ -20,9 +20,9 @@ Both end in WASAPI shared mode (`internal/audio`), so Windows mixes the containe
 
 ## Limits
 
-- Recording opens the Windows microphone while a program records, and only then. tct does not ask
+- Recording opens the Windows microphone while a program records, and only then. bacon does not ask
   first: use `/dev/snd/pcmC0D0p` for containers that only need to play.
-- The PulseAudio monitor source (`parec -d tct_output.monitor`) records everything Windows plays, not
+- The PulseAudio monitor source (`parec -d bacon_output.monitor`) records everything Windows plays, not
   just the container. It counts as recording.
 - The ALSA card has no mixer elements, so `amixer` and `alsamixer` show nothing. Use `pactl`, or the
   volume control of Windows.

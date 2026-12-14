@@ -1,10 +1,10 @@
 // Package virgl drives virglrenderer's Venus (Vulkan) renderer, which runs
 // Vulkan command streams from Mesa's Venus driver on the host's Vulkan
-// (MoltenVK on macOS). The library is loaded at run time, so tct builds and
+// (MoltenVK on macOS). The library is loaded at run time, so bacon builds and
 // runs without it; only GPU containers need it.
 //
 // virglrenderer keeps global state, so there is one renderer per process.
-// tct serve runs each container in its own process.
+// bacon serve runs each container in its own process.
 package virgl
 
 import "errors"

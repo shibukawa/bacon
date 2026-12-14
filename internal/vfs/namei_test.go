@@ -3,7 +3,7 @@ package vfs
 import (
 	"testing"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // stranger may search no directory that is closed to some.

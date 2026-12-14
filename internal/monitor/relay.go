@@ -5,8 +5,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 // A collector in a container passes on spans of others. Where those ran is

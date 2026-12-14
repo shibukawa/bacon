@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 // Sight is a request that has just arrived somewhere. Its spans come seconds

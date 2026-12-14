@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"testing"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 func TestSetID(t *testing.T) {

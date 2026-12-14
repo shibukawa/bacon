@@ -16,8 +16,8 @@ import (
 
 	"github.com/moby/buildkit/solver/errdefs"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // These builds use no base image and no RUN, so they need neither a network

@@ -3,7 +3,7 @@ package vm
 import (
 	"testing"
 
-	"github.com/shibukawa/tct/internal/mm"
+	"github.com/shibukawa/bacon/internal/mm"
 )
 
 // Program memory moved into a window for the GPU: the window, and the host

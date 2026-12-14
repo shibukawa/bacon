@@ -18,14 +18,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 const (
 	APIVersion    = "1.47"
 	MinAPIVersion = "1.24"
-	Version       = "0.1.0-tct"
+	Version       = "0.1.0-bacon"
 )
 
 // Server is the HTTP front end.
@@ -47,7 +47,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.URL.Path = versionPrefix.ReplaceAllString(r.URL.Path, "")
 	w.Header().Set("Api-Version", APIVersion)
 	w.Header().Set("Ostype", "linux")
-	w.Header().Set("Server", "tct/"+Version)
+	w.Header().Set("Server", "bacon/"+Version)
 	if s.D.Trace != nil {
 		fmt.Fprintf(s.D.Trace, "API %s %s\n", r.Method, r.URL.String())
 	}
@@ -147,15 +147,15 @@ func (s *Server) ping(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
-		"Platform":      map[string]string{"Name": "tct"},
+		"Platform":      map[string]string{"Name": "bacon"},
 		"Version":       Version,
 		"ApiVersion":    APIVersion,
 		"MinAPIVersion": MinAPIVersion,
-		"GitCommit":     "tct",
+		"GitCommit":     "bacon",
 		"GoVersion":     runtime.Version(),
 		"Os":            "linux",
 		"Arch":          image.Arch,
-		"KernelVersion": "6.12.0-tct",
+		"KernelVersion": "6.12.0-bacon",
 		"BuildTime":     time.Now().Format(time.RFC3339),
 		"Components": []map[string]any{{
 			"Name": "Engine", "Version": Version,
@@ -179,20 +179,20 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	ims, _ := s.D.Store.Visible()
 	host, _ := os.Hostname()
 	writeJSON(w, 200, map[string]any{
-		"ID": "tct", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": 0,
-		"ContainersStopped": stopped, "Images": len(ims), "Driver": "tct-layers",
+		"ID": "bacon", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": 0,
+		"ContainersStopped": stopped, "Images": len(ims), "Driver": "bacon-layers",
 		"DriverStatus": [][2]string{}, "MemoryLimit": true, "SwapLimit": false,
 		"CpuCfsPeriod": false, "CpuCfsQuota": false, "IPv4Forwarding": true,
 		"Debug": false, "NFd": 0, "NGoroutines": runtime.NumGoroutine(),
 		"SystemTime": time.Now().Format(time.RFC3339Nano), "LoggingDriver": "json-file",
 		"CgroupDriver": "none", "CgroupVersion": "2", "NEventsListener": 0,
-		"KernelVersion": "6.12.0-tct", "OperatingSystem": "tct (Linux syscall emulation on Windows Hypervisor Platform)",
+		"KernelVersion": "6.12.0-bacon", "OperatingSystem": "bacon (Linux syscall emulation on Windows Hypervisor Platform)",
 		"OSVersion": "", "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
 		"IndexServerAddress": "https://index.docker.io/v1/", "NCPU": runtime.NumCPU(),
 		"MemTotal": 8 << 30, "DockerRootDir": s.D.Store.Root, "Name": host,
 		"ServerVersion": Version, "Labels": []string{}, "ExperimentalBuild": false,
-		"SecurityOptions": []string{}, "Runtimes": map[string]any{"tct": map[string]string{"path": "tct"}},
-		"DefaultRuntime": "tct", "Swarm": map[string]any{"LocalNodeState": "inactive"},
+		"SecurityOptions": []string{}, "Runtimes": map[string]any{"bacon": map[string]string{"path": "bacon"}},
+		"DefaultRuntime": "bacon", "Swarm": map[string]any{"LocalNodeState": "inactive"},
 		"Plugins":        map[string]any{"Volume": []string{"local"}, "Network": []string{"bridge"}, "Log": []string{"json-file"}},
 		"RegistryConfig": map[string]any{"IndexConfigs": map[string]any{}, "InsecureRegistryCIDRs": []string{}},
 	})
@@ -258,7 +258,7 @@ func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if p := q.Get("platform"); p != "" && !strings.Contains(p, image.Arch) {
-		writeErr(w, badRequest("tct only supports linux/"+image.Arch+" images"))
+		writeErr(w, badRequest("bacon only supports linux/"+image.Arch+" images"))
 		return
 	}
 	send := jsonStream(w)
@@ -296,7 +296,7 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 			"Parent": "", "Comment": "", "Created": im.Config.Created, "DockerVersion": "",
 			"Author": "", "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
 			"Size": im.Size, "VirtualSize": im.Size,
-			"GraphDriver": map[string]any{"Name": "tct-layers", "Data": map[string]string{}},
+			"GraphDriver": map[string]any{"Name": "bacon-layers", "Data": map[string]string{}},
 			"RootFS":      map[string]any{"Type": "layers", "Layers": im.Config.RootFS.DiffIDs},
 			"Metadata":    map[string]any{"LastTagTime": im.Created.Format(time.RFC3339Nano)},
 		}
@@ -352,7 +352,7 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p := r.URL.Query().Get("platform"); p != "" && !strings.Contains(p, image.Arch) {
-		writeErr(w, badRequest("tct only supports linux/"+image.Arch))
+		writeErr(w, badRequest("bacon only supports linux/"+image.Arch))
 		return
 	}
 	c, err := s.D.Create(r.URL.Query().Get("name"), req.ContainerConfig, req.HostConfig, req.NetworkingConfig)
@@ -363,7 +363,7 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
 }
 
-// containerFork copies a running container (tct extension).
+// containerFork copies a running container (bacon extension).
 func (s *Server) containerFork(w http.ResponseWriter, r *http.Request) {
 	src := s.ctr(w, r)
 	if src == nil {
@@ -576,7 +576,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"Id": c.ID, "Created": c.Created.Format(time.RFC3339Nano), "Path": path, "Args": args,
 		"State": state, "Image": c.Image.ID, "Name": "/" + c.Name, "RestartCount": c.restarts,
-		"Driver": "tct-layers", "Platform": "linux", "HostConfig": c.Host, "Config": cfgOut,
+		"Driver": "bacon-layers", "Platform": "linux", "HostConfig": c.Host, "Config": cfgOut,
 		"Mounts": c.mountsInfo(), "LogPath": "",
 		"NetworkSettings": map[string]any{
 			"IPAddress": c.ipAddress(), "Gateway": gatewayIP, "Ports": portsOut,

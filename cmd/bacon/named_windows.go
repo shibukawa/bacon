@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/shibukawa/tct/internal/procname"
+	"github.com/shibukawa/bacon/internal/procname"
 )
 
 // runNamed runs this command line again in a process named after the image

@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/loader"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/pcache"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/winevent"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/loader"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/pcache"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 // inodeReader reads a file for mappings. It goes through the inode because a
@@ -25,7 +25,7 @@ type inodeReader struct {
 }
 
 // CacheID allows sharing read-only pages. Files on bind mounts can change on
-// the host without tct noticing, so their pages are not kept.
+// the host without bacon noticing, so their pages are not kept.
 func (r inodeReader) CacheID() uint64 {
 	if r.ino.Host != "" {
 		return 0

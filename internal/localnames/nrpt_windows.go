@@ -17,7 +17,7 @@ import (
 // Windows asks a DNS server of our choice for a domain if the Name Resolution
 // Policy Table (NRPT) has a rule for it. Rules cannot name a port, and other
 // programs with names of their own (kiri) listen on 127.0.0.1:53 and :80, so
-// tct takes the next loopback address. Any user can read the rules; adding
+// bacon takes the next loopback address. Any user can read the rules; adding
 // and removing one needs an administrator.
 
 // Loopback is the address of the DNS server and the router, and the answer
@@ -27,7 +27,7 @@ const Loopback = "127.0.0.2"
 const (
 	localRules  = `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig`
 	policyRules = `SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig`
-	comment     = "tct: containers answer at <name>." + Domain
+	comment     = "bacon: containers answer at <name>." + Domain
 )
 
 // Rule is what Windows has for a domain.

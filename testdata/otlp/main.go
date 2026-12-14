@@ -58,7 +58,7 @@ func collect() {
 		{Key: "host.name", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "elsewhere"}}},
 	}}
 	b, _ := proto.Marshal(m)
-	res, err := http.Post("http://otel.tct.internal:4318/v1/traces", "application/x-protobuf", bytes.NewReader(b))
+	res, err := http.Post("http://otel.bacon.internal:4318/v1/traces", "application/x-protobuf", bytes.NewReader(b))
 	if err != nil {
 		fmt.Println(err)
 		return

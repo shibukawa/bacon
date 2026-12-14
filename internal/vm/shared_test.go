@@ -3,7 +3,7 @@ package vm
 import (
 	"testing"
 
-	"github.com/shibukawa/tct/internal/pcache"
+	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 // The shared pages stay near RAM however large the address space is said to

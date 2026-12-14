@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/api"
+	"github.com/shibukawa/bacon/internal/api"
 )
 
 // MapNode is a place on the map: a service with all its containers, or
