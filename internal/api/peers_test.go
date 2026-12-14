@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
 )
 
@@ -18,7 +19,7 @@ func TestPeers(t *testing.T) {
 		t.Helper()
 		c := addCtr(t, s, name, HostConfig{NetworkMode: mode, Links: links}, NetworkingConfig{EndpointsConfig: eps})
 		maps.DeleteFunc(d.containers, func(_ string, o *Ctr) bool { return o == c })
-		c.ID, c.Name = newID(), name
+		c.ID, c.Name = container.NewID(), name
 		d.containers[c.ID] = c
 		if err := d.attachNetworks(c); err != nil {
 			t.Fatal(err)

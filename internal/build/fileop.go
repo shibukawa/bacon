@@ -585,24 +585,7 @@ func (c *copier) makeDir(p string, sn *vfs.Inode, overwrite bool) (*vfs.Inode, b
 	return dn, false, nil
 }
 
-// goMode and unixPerm convert the permission bits of a Linux mode.
-func goMode(m uint32) os.FileMode {
-	g := os.FileMode(m & 0o777)
-	if m&0o4000 != 0 {
-		g |= os.ModeSetuid
-	}
-	if m&0o2000 != 0 {
-		g |= os.ModeSetgid
-	}
-	if m&0o1000 != 0 {
-		g |= os.ModeSticky
-	}
-	if m&linux.S_IFMT == linux.S_IFDIR {
-		g |= os.ModeDir
-	}
-	return g
-}
-
+// unixPerm returns the permission bits of Linux for a mode of Go.
 func unixPerm(g os.FileMode) uint32 {
 	m := uint32(g.Perm())
 	if g&os.ModeSetuid != 0 {
@@ -626,7 +609,7 @@ func (c *copier) copyInfo(sn, dn *vfs.Inode) {
 	if !sn.IsSymlink() {
 		perm := sn.Mode & 0o7777
 		if c.modeSet != nil {
-			perm = unixPerm(c.modeSet.Apply(goMode(sn.Mode)))
+			perm = unixPerm(c.modeSet.Apply(vfs.FileMode(sn.Mode)))
 		} else if c.a.Mode != -1 {
 			perm = uint32(c.a.Mode) & 0o7777
 		}

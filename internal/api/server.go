@@ -265,19 +265,7 @@ func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("tct only supports linux/"+image.Arch+" images"))
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
-	fl, _ := w.(http.Flusher)
-	enc := json.NewEncoder(w)
-	var mu sync.Mutex
-	send := func(v any) {
-		mu.Lock()
-		enc.Encode(v)
-		if fl != nil {
-			fl.Flush()
-		}
-		mu.Unlock()
-	}
+	send := jsonStream(w)
 	r0 := image.ParseRef(ref)
 	send(map[string]string{"status": "Pulling from " + r0.Repo, "id": r0.Tag})
 	im, err := s.D.Store.PullWith(r.Context(), ref, image.PullOptions{Creds: registryAuth(r), Progress: func(id, status string, cur, total int64) {
@@ -288,7 +276,7 @@ func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 		send(m)
 	}})
 	if err != nil {
-		send(map[string]any{"errorDetail": map[string]string{"message": err.Error()}, "error": err.Error()})
+		send(streamError(err))
 		return
 	}
 	send(map[string]string{"status": "Digest: " + im.Digest})
@@ -343,7 +331,7 @@ func (s *Server) imageDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, c := range s.D.list() {
 		if c.Image.ID == im.ID && !qbool(r, "force") {
-			writeErr(w, conflict(fmt.Sprintf("conflict: unable to remove repository reference %q (must force) - container %s is using its referenced image %s", name, c.ID[:12], strings.TrimPrefix(im.ID, "sha256:")[:12])))
+			writeErr(w, conflict(fmt.Sprintf("conflict: unable to remove repository reference %q (must force) - container %s is using its referenced image %s", name, c.ID[:12], image.ShortID(im.ID))))
 			return
 		}
 	}
@@ -439,14 +427,7 @@ func cmdString(c *Ctr) string {
 }
 
 func (c *Ctr) argv() []string {
-	ep := c.Image.Config.Config.Entrypoint
-	if c.Config.Entrypoint != nil {
-		ep = c.Config.Entrypoint
-	}
-	cmd := c.Image.Config.Config.Cmd
-	if len(c.Config.Cmd) > 0 || c.Config.Entrypoint != nil {
-		cmd = c.Config.Cmd
-	}
+	ep, cmd := c.command()
 	return append(append([]string{}, ep...), cmd...)
 }
 

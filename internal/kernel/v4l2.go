@@ -40,7 +40,7 @@ func (k *Kernel) setupVideo(dev, sys *vfs.Inode) {
 		minor       uint32
 	}{{"video10", "tct decoder", videoDecoder}, {"video11", "tct encoder", videoEncoder}} {
 		n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
-		n.Rdev = mkdev(videoMajor, d.minor)
+		n.Rdev = vfs.Mkdev(videoMajor, d.minor)
 		n.GID = 44 // "video" in Debian's and Ubuntu's /etc/group
 		dev.SetChild(d.name, n)
 

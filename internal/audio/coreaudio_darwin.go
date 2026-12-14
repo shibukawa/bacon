@@ -59,30 +59,20 @@ const (
 func micAccess() int { return int(C.tct_mic_access()) }
 
 type stream struct {
+	silentStream
 	host    *Host
-	format  Format
-	lock    sync.Locker
 	capture bool
-	pull    func([]float32) int
-	push    func([]float32)
-	tick    func()
 
 	mask uint32
 	perm []int // nil if the channel order needs no change
 
-	kick, quit, done chan struct{}
-
 	// Guarded by lock.
-	running   bool
-	flush     bool
-	queued    int // frames in the device at updated
-	updated   time.Time
 	latency   int
 	lastError string
 }
 
 func (h *Host) Play(p Player) Stream {
-	return h.open(&stream{host: h, format: p.Format, lock: p.Lock, pull: p.Pull, tick: p.Tick})
+	return h.open(&stream{host: h, silentStream: silentStream{format: p.Format, lock: p.Lock, pull: p.Pull, tick: p.Tick}})
 }
 
 func (h *Host) Record(r Recorder) Stream {
@@ -94,7 +84,7 @@ func (h *Host) Record(r Recorder) Stream {
 		}
 		return openSilent(&silentStream{format: r.Format, lock: r.Lock, push: r.Push, tick: r.Tick})
 	}
-	return h.open(&stream{host: h, format: r.Format, lock: r.Lock, push: r.Push, tick: r.Tick, capture: true})
+	return h.open(&stream{host: h, silentStream: silentStream{format: r.Format, lock: r.Lock, push: r.Push, tick: r.Tick}, capture: true})
 }
 
 func (h *Host) open(s *stream) Stream {
@@ -105,57 +95,12 @@ func (h *Host) open(s *stream) Stream {
 	} else if s.capture {
 		s.perm = inverse(s.perm)
 	}
-	s.kick, s.quit, s.done = make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+	s.init()
 	go s.run()
 	return s
 }
 
-func (s *stream) wake() {
-	select {
-	case s.kick <- struct{}{}:
-	default:
-	}
-}
-
-func (s *stream) Start() {
-	if !s.running {
-		s.running, s.updated = true, time.Now()
-		s.wake()
-	}
-}
-
-func (s *stream) Stop() {
-	if s.running {
-		s.queued = s.Queued()
-		s.running = false
-		s.wake()
-	}
-}
-
-func (s *stream) Flush() {
-	s.flush, s.queued = true, 0
-	s.wake()
-}
-
 func (s *stream) Latency() int { return s.latency }
-
-func (s *stream) Queued() int { return estimate(s.running, s.queued, s.updated, s.format.Rate) }
-
-func (s *stream) Close() {
-	close(s.quit)
-	<-s.done
-}
-
-func (s *stream) setQueued(n int) { s.queued, s.updated = n, time.Now() }
-
-func (s *stream) quitting() bool {
-	select {
-	case <-s.quit:
-		return true
-	default:
-		return false
-	}
-}
 
 // run uses the default device until that fails or changes, and the silent
 // clock while there is none.
@@ -165,7 +110,7 @@ func (s *stream) run() {
 		d, err := s.openDevice()
 		if err != nil {
 			s.report(err)
-			s.silentClock()
+			s.silence(time.Now().Add(reopenCheck)) // then look for a device again
 			continue
 		}
 		err = d.run()
@@ -383,27 +328,5 @@ func (d *device) record() {
 			out = d.perm[:n*ch]
 		}
 		s.push(out)
-	}
-}
-
-// silentClock stands in for a missing device until it is time to look for
-// one again.
-func (s *stream) silentClock() {
-	c := newSilentClock(s.format)
-	t := time.NewTicker(silentPeriod)
-	defer t.Stop()
-	for end := time.Now().Add(reopenCheck); time.Now().Before(end); {
-		select {
-		case <-s.quit:
-			return
-		case <-t.C:
-		case <-s.kick:
-		}
-		s.lock.Lock()
-		s.setQueued(c.step(s.running, &s.flush, s.pull, s.push))
-		s.lock.Unlock()
-		if s.tick != nil {
-			s.tick()
-		}
 	}
 }

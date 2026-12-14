@@ -3,8 +3,6 @@ package build
 import (
 	"archive/tar"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,8 +110,7 @@ func (j *job) exportImage(out *exported, names []string) (im *image.Image, err e
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(raw)
-	id := "sha256:" + hex.EncodeToString(sum[:])
+	id := image.Digest(raw)
 	_, done := t.status("writing image "+id, 0)
 	im = &image.Image{ID: id, Digest: id, RawConfig: raw, Created: time.Now()}
 	if err := json.Unmarshal(raw, &im.Config); err != nil {

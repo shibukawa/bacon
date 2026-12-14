@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -100,7 +101,7 @@ func (s *Server) imageTag(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 	n := image.NormalizeName(ref)
-	if !containsStr(im.Names, n) {
+	if !slices.Contains(im.Names, n) {
 		im.Names = append(im.Names, n)
 	}
 	if err := s.D.Store.SetNames(im); err != nil { // also moves the name off another image
@@ -283,7 +284,7 @@ func (s *Server) imagesSave(w http.ResponseWriter, names []string) {
 			return
 		}
 		var t []string
-		if norm := image.NormalizeName(n); containsStr(im.Names, norm) {
+		if norm := image.NormalizeName(n); slices.Contains(im.Names, norm) {
 			t = []string{image.ShortName(norm)}
 		}
 		ims = append(ims, im)
@@ -333,15 +334,6 @@ func matchesReference(im *image.Image, refs []string) bool {
 			if image.NormalizeName(ref) == n {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-func containsStr(ss []string, s string) bool {
-	for _, x := range ss {
-		if x == s {
-			return true
 		}
 	}
 	return false

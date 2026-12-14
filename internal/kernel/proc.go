@@ -323,22 +323,7 @@ func (t *Thread) readStrings(addr uint64) ([]string, error) {
 }
 
 func (t *Thread) sysExecve(pathname, argvp, envpp uint64) uint64 {
-	name, err := t.P.MM.CopyInString(pathname, 4096)
-	if err != nil {
-		return errno(EFAULT)
-	}
-	argv, err := t.readStrings(argvp)
-	if err != nil {
-		return errno(err)
-	}
-	envp, err := t.readStrings(envpp)
-	if err != nil {
-		return errno(err)
-	}
-	if err := t.execve(name, argv, envp); err != nil {
-		return errno(err)
-	}
-	return 0
+	return t.sysExecveat(AT_FDCWD, pathname, argvp, envpp, 0)
 }
 
 func (t *Thread) sysExecveat(dirfd int, pathname, argvp, envpp uint64, flags int) uint64 {

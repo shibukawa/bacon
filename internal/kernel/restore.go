@@ -93,15 +93,7 @@ func (c *Checkpoint) Restore(o RestoreOptions) (_ *Restored, err error) {
 		return nil, err
 	}
 	l := newRestorer(c, o, moved)
-	defer func() {
-		if r := recover(); r != nil {
-			e, ok := r.(errSave)
-			if !ok {
-				panic(r)
-			}
-			err = e.err
-		}
-	}()
+	defer recoverSave(&err)
 	l.kernel()
 	return &Restored{K: l.k, Init: l.k.init, TTY: l.tty(c.img.MainTTY), l: l}, nil
 }

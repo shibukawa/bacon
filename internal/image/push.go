@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,10 +79,10 @@ func (s *Store) Push(ctx context.Context, im *Image, refStr string, creds Creden
 	layers := make([]descriptor, len(im.Config.RootFS.DiffIDs))
 	reused := orig != nil
 	for _, diffID := range im.Config.RootFS.DiffIDs {
-		progress(shortID(diffID), "Preparing", 0, 0)
+		progress(ShortID(diffID), "Preparing", 0, 0)
 	}
 	for i, diffID := range im.Config.RootFS.DiffIDs {
-		id := shortID(diffID)
+		id := ShortID(diffID)
 		if orig != nil {
 			d := orig.Layers[i]
 			ok, err := c.blobExists(d.Digest)
@@ -168,8 +167,7 @@ func (s *Store) Push(ctx context.Context, im *Image, refStr string, creds Creden
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		return nil, registryError("manifest", resp)
 	}
-	sum := sha256.Sum256(body)
-	digest := "sha256:" + hex.EncodeToString(sum[:])
+	digest := Digest(body)
 	if d := resp.Header.Get("Docker-Content-Digest"); d != "" {
 		digest = d
 	}
@@ -242,7 +240,7 @@ func (c *client) blobExists(digest string) (bool, error) {
 	case http.StatusNotFound:
 		return false, nil
 	}
-	return false, fmt.Errorf("blob %s: %s", shortID(digest), resp.Status)
+	return false, fmt.Errorf("blob %s: %s", ShortID(digest), resp.Status)
 }
 
 // mountBlob asks the registry to link a blob from another repository.
@@ -377,7 +375,7 @@ func (s *Store) pushLayer(c *client, diffID string, oci bool, cb func(cur, total
 	if err != nil {
 		return descriptor{}, false, err
 	}
-	info = compressedLayer{Digest: "sha256:" + hex.EncodeToString(h.Sum(nil)), Size: size}
+	info = compressedLayer{Digest: HashDigest(h), Size: size}
 	if b, err := json.Marshal(info); err == nil {
 		WriteFile(s.compressedInfoPath(diffID), b)
 	}

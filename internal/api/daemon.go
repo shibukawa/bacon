@@ -3,7 +3,6 @@ package api
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -124,12 +123,6 @@ var nouns = []string{"babbage", "curie", "darwin", "euler", "feynman", "gauss", 
 func randInt(n int) int {
 	v, _ := rand.Int(rand.Reader, big.NewInt(int64(n)))
 	return int(v.Int64())
-}
-
-func newID() string {
-	var b [32]byte
-	rand.Read(b[:])
-	return hex.EncodeToString(b[:])
 }
 
 func (d *Daemon) uniqueName() string {
@@ -258,7 +251,7 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 func (d *Daemon) newCtr(name string, cfg ContainerConfig, host HostConfig, im *image.Image) *Ctr {
 	return &Ctr{
 		rows: uint16(host.ConsoleSize[0]), cols: uint16(host.ConsoleSize[1]),
-		d: d, ID: newID(), Name: strings.TrimPrefix(name, "/"), Created: time.Now(),
+		d: d, ID: container.NewID(), Name: strings.TrimPrefix(name, "/"), Created: time.Now(),
 		Config: cfg, Host: host, Image: im, state: "created",
 		exitCh: make(chan struct{}), removed: make(chan struct{}), out: newLogBuffer(),
 	}
@@ -481,7 +474,7 @@ func (c *Ctr) startLocked(restore bool) error {
 			c.up.Store(false)
 		}
 	}()
-	token := newID() // as long as a token has to be
+	token := container.NewID() // as long as a token has to be
 	spec.Network = c.networkSpec(token)
 	fresh, err := c.launchLocked()
 	if err != nil {
@@ -780,7 +773,7 @@ func (d *Daemon) NewExec(c *Ctr, cfg ExecConfig) (*Exec, error) {
 	if !running {
 		return nil, conflict(fmt.Sprintf("container %s is not running", c.ID))
 	}
-	e := &Exec{ID: newID(), Ctr: c, Config: cfg, done: make(chan struct{})}
+	e := &Exec{ID: container.NewID(), Ctr: c, Config: cfg, done: make(chan struct{})}
 	d.mu.Lock()
 	d.execs[e.ID] = e
 	d.mu.Unlock()

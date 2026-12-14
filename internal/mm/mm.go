@@ -510,6 +510,12 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 		}
 	}
 	as.vmas = out
+	as.dropPages(start, end)
+}
+
+// dropPages takes the pages in a range out of the page tables. The caller
+// holds as.mu.
+func (as *AddressSpace) dropPages(start, end uint64) {
 	removed := false
 	as.tables.Range(start, end, func(va, d uint64) {
 		as.tables.Unmap(va)
@@ -1042,17 +1048,7 @@ func (as *AddressSpace) SharedAt(va uint64) bool {
 func (as *AddressSpace) DiscardPages(addr, length uint64) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	end := addr + pageUp(length)
-	removed := false
-	as.tables.Range(pageDown(addr), end, func(va, d uint64) {
-		as.tables.Unmap(va)
-		as.rss--
-		as.deferFree(pt.OA(d))
-		removed = true
-	})
-	if removed {
-		as.TLBGen.Add(1)
-	}
+	as.dropPages(pageDown(addr), addr+pageUp(length))
 }
 
 // MergeAdjacent merges the VMA containing va with its successor if they are

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,6 +91,36 @@ func (n *Inode) IsDir() bool     { return n.Mode&S_IFMT == S_IFDIR }
 func (n *Inode) IsSymlink() bool { return n.Mode&S_IFMT == S_IFLNK }
 func (n *Inode) IsReg() bool     { return n.Mode&S_IFMT == S_IFREG }
 
+// FileMode converts a Linux mode to the mode of Go: the kind of the file, the
+// permission bits and setuid, setgid and sticky.
+func FileMode(m uint32) os.FileMode {
+	g := os.FileMode(m & 0o777)
+	switch m & S_IFMT {
+	case S_IFDIR:
+		g |= os.ModeDir
+	case S_IFLNK:
+		g |= os.ModeSymlink
+	case S_IFCHR:
+		g |= os.ModeDevice | os.ModeCharDevice
+	case S_IFBLK:
+		g |= os.ModeDevice
+	case S_IFIFO:
+		g |= os.ModeNamedPipe
+	case S_IFSOCK:
+		g |= os.ModeSocket
+	}
+	if m&0o4000 != 0 {
+		g |= os.ModeSetuid
+	}
+	if m&0o2000 != 0 {
+		g |= os.ModeSetgid
+	}
+	if m&0o1000 != 0 {
+		g |= os.ModeSticky
+	}
+	return g
+}
+
 // FS holds per-file-system state: where copied-up files go.
 type FS struct {
 	Upper string // host directory for new/copied-up files ("" = memory)
@@ -157,7 +188,7 @@ func (fs *FS) newData() (WritableData, error) {
 		return &MemData{}, nil
 	}
 	id := fs.seq.Add(1)
-	p := filepath.Join(fs.Upper, "f"+strings.ToLower(strconvU(id)))
+	p := filepath.Join(fs.Upper, "f"+strconv.FormatUint(id, 36))
 	f, err := openHost(p, os.O_RDWR|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return nil, EIO
@@ -165,21 +196,6 @@ func (fs *FS) newData() (WritableData, error) {
 	h := &HostData{f: f, Path: p, writable: true, private: true, fs: fs}
 	fs.track(h)
 	return h, nil
-}
-
-func strconvU(v uint64) string {
-	const digits = "0123456789abcdefghijklmnopqrstuvwxyz"
-	if v == 0 {
-		return "0"
-	}
-	var b [16]byte
-	i := len(b)
-	for v > 0 {
-		i--
-		b[i] = digits[v%36]
-		v /= 36
-	}
-	return string(b[i:])
 }
 
 func NewInode(fs *FS, mode uint32) *Inode {

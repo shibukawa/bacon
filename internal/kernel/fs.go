@@ -175,7 +175,7 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		}
 		return devFile{ops.(FileOps), n}, nil
 	}
-	major, minor := devMajorMinor(n.Rdev)
+	major, minor := vfs.DevMajorMinor(n.Rdev)
 	switch {
 	case major == 1 && minor == 3:
 		return devFile{devNull{}, n}, nil
@@ -305,11 +305,7 @@ func (t *Thread) sysOpenat(dirfd int, pathname uint64, flags int, mode uint32) u
 	if err != nil {
 		return errno(err)
 	}
-	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(fd)
+	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
 
 // openAt opens or creates a file.
@@ -773,8 +769,8 @@ func (t *Thread) sysStatx(dirfd int, pathname uint64, flags int, mask uint32, bu
 	ts(80, s.Mtime)
 	ts(96, s.Ctime)
 	ts(112, s.Mtime)
-	rmaj, rmin := devMajorMinor(s.Rdev)
-	dmaj, dmin := devMajorMinor(s.Dev)
+	rmaj, rmin := vfs.DevMajorMinor(s.Rdev)
+	dmaj, dmin := vfs.DevMajorMinor(s.Dev)
 	le.PutUint32(b[128:], rmaj)
 	le.PutUint32(b[132:], rmin)
 	le.PutUint32(b[136:], dmaj)
@@ -1711,22 +1707,24 @@ func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
 }
 
 func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
+	// The f calls take a descriptor, the l calls do not follow a link.
+	var n *vfs.Inode
+	var err error
+	switch nr {
+	case SYS_FGETXATTR, SYS_FSETXATTR, SYS_FREMOVEXATTR, SYS_FLISTXATTR:
+		n, err = t.fileInode(int(int32(a0)))
+	default:
+		var p string
+		if p, err = t.str(a0); err == nil {
+			follow := nr == SYS_GETXATTR || nr == SYS_SETXATTR || nr == SYS_REMOVEXATTR || nr == SYS_LISTXATTR
+			n, err = t.lookupAt(AT_FDCWD, p, follow, 0)
+		}
+	}
+	if err != nil {
+		return errno(err)
+	}
 	switch nr {
 	case SYS_GETXATTR, SYS_LGETXATTR, SYS_FGETXATTR:
-		var n *vfs.Inode
-		var err error
-		if nr == SYS_FGETXATTR {
-			n, err = t.fileInode(int(int32(a0)))
-		} else {
-			var p string
-			p, err = t.str(a0)
-			if err == nil {
-				n, err = t.lookupAt(AT_FDCWD, p, nr == SYS_GETXATTR, 0)
-			}
-		}
-		if err != nil {
-			return errno(err)
-		}
 		name, err := t.str(a1)
 		if err != nil {
 			return errno(err)
@@ -1746,20 +1744,6 @@ func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
 		}
 		return errno2(uint64(len(v)), t.P.MM.CopyOut(a2, v))
 	case SYS_SETXATTR, SYS_LSETXATTR, SYS_FSETXATTR:
-		var n *vfs.Inode
-		var err error
-		if nr == SYS_FSETXATTR {
-			n, err = t.fileInode(int(int32(a0)))
-		} else {
-			var p string
-			p, err = t.str(a0)
-			if err == nil {
-				n, err = t.lookupAt(AT_FDCWD, p, nr == SYS_SETXATTR, 0)
-			}
-		}
-		if err != nil {
-			return errno(err)
-		}
 		name, err := t.str(a1)
 		if err != nil {
 			return errno(err)
@@ -1784,20 +1768,6 @@ func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
 		t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 		return 0
 	case SYS_REMOVEXATTR, SYS_LREMOVEXATTR, SYS_FREMOVEXATTR:
-		var n *vfs.Inode
-		var err error
-		if nr == SYS_FREMOVEXATTR {
-			n, err = t.fileInode(int(int32(a0)))
-		} else {
-			var p string
-			p, err = t.str(a0)
-			if err == nil {
-				n, err = t.lookupAt(AT_FDCWD, p, nr == SYS_REMOVEXATTR, 0)
-			}
-		}
-		if err != nil {
-			return errno(err)
-		}
 		name, err := t.str(a1)
 		if err != nil {
 			return errno(err)
@@ -1812,20 +1782,6 @@ func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
 		t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 		return 0
 	case SYS_LISTXATTR, SYS_LLISTXATTR, SYS_FLISTXATTR:
-		var n *vfs.Inode
-		var err error
-		if nr == SYS_FLISTXATTR {
-			n, err = t.fileInode(int(int32(a0)))
-		} else {
-			var p string
-			p, err = t.str(a0)
-			if err == nil {
-				n, err = t.lookupAt(AT_FDCWD, p, nr == SYS_LISTXATTR, 0)
-			}
-		}
-		if err != nil {
-			return errno(err)
-		}
 		var out []byte
 		for k := range n.Xattr {
 			if strings.HasPrefix(k, "trusted.") && !t.capable(capSysAdmin) {
@@ -2067,11 +2023,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if err != nil {
 			return errno(err), true
 		}
-		fd, err := t.P.FDs.Install(f, 0, false, t.P.fdLimit())
-		if err != nil {
-			return errno(err), true
-		}
-		return uint64(fd), true
+		return t.newFD(f, false), true
 	case SYS_DUP3:
 		return t.sysDup3(i(a0), i(a1), i(a2)), true
 	case SYS_FCNTL:
@@ -2144,11 +2096,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		n := vfs.NewInode(nil, S_IFREG|0o777)
 		n.Data = &vfs.MemData{}
 		f := NewFile(&regFile{ino: n}, n, O_RDWR, "/memfd:"+name+" (deleted)")
-		fd, err := t.P.FDs.Install(f, 0, a1&1 != 0, t.P.fdLimit())
-		if err != nil {
-			return errno(err), true
-		}
-		return uint64(fd), true
+		return t.newFD(f, a1&1 != 0), true
 	case SYS_INOTIFY_INIT1:
 		return t.sysInotifyInit(i(a0)), true
 	case SYS_INOTIFY_ADD_WATCH:

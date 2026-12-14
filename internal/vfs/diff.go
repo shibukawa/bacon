@@ -271,8 +271,8 @@ func header(p string, n *Inode) *tar.Header {
 		if m.mode&S_IFMT == S_IFBLK {
 			h.Typeflag = tar.TypeBlock
 		}
-		h.Devmajor = int64(m.rdev>>8&0xfff | m.rdev>>32&^0xfff)
-		h.Devminor = int64(m.rdev&0xff | m.rdev>>12&^0xff)
+		major, minor := DevMajorMinor(m.rdev)
+		h.Devmajor, h.Devminor = int64(major), int64(minor)
 	case S_IFIFO:
 		h.Typeflag = tar.TypeFifo
 	default:

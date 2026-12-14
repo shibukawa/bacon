@@ -200,14 +200,7 @@ func (s *stream) Flush() {
 
 func (s *stream) Latency() int { return s.latency }
 
-// Queued estimates the position between two device periods.
-func (s *stream) Queued() int {
-	if !s.running || s.queued == 0 {
-		return s.queued
-	}
-	played := min(time.Since(s.updated), 10*time.Millisecond)
-	return max(s.queued-int(played*time.Duration(s.format.Rate)/time.Second), 1)
-}
+func (s *stream) Queued() int { return estimate(s.running, s.queued, s.updated, s.format.Rate) }
 
 func (s *stream) Close() {
 	s.quit.Store(true)
@@ -518,38 +511,11 @@ func (d *device) record() error {
 // silentClock stands in for a missing device until it is time to look for
 // one again.
 func (s *stream) silentClock() {
-	const period = 10 * time.Millisecond
-	ch := s.format.Channels
-	frames := s.format.Rate * int(bufferTime/time.Millisecond) / 1000
-	buf := make([]float32, frames*ch)
-	last := time.Now()
-	pad, frac := 0, time.Duration(0)
-	for end := last.Add(reopenCheck); !s.quit.Load() && last.Before(end); {
-		syscall.WaitForSingleObject(syscall.Handle(s.event), uint32(period/time.Millisecond))
-		now := time.Now()
-		elapsed := now.Sub(last)
-		last = now
+	c := newSilentClock(s.format)
+	for end := time.Now().Add(reopenCheck); !s.quit.Load() && time.Now().Before(end); {
+		syscall.WaitForSingleObject(syscall.Handle(s.event), uint32(silentPeriod/time.Millisecond))
 		s.lock.Lock()
-		if s.flush {
-			s.flush, pad = false, 0
-		}
-		if s.running {
-			t := elapsed*time.Duration(s.format.Rate) + frac
-			n := int(t / time.Second)
-			frac = t % time.Second
-			if s.capture {
-				for n > 0 {
-					k := min(n, frames)
-					clear(buf[:k*ch])
-					s.push(buf[:k*ch])
-					n -= k
-				}
-			} else {
-				pad = max(pad-n, 0)
-				pad += s.pull(buf[:(frames-pad)*ch])
-			}
-		}
-		s.setQueued(pad)
+		s.setQueued(c.step(s.running, &s.flush, s.pull, s.push))
 		s.lock.Unlock()
 		s.tick()
 	}

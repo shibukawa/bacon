@@ -90,11 +90,7 @@ func (t *Thread) sysInotifyInit(flags int) uint64 {
 	}
 	in := &inotifyFile{k: t.P.k, watches: map[int32]*inotifyWatch{}}
 	f := NewFile(in, nil, O_RDONLY|flags&O_NONBLOCK, "anon_inode:inotify")
-	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(fd)
+	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
 
 func (t *Thread) inotifyFD(fd int) (*inotifyFile, *File, error) {

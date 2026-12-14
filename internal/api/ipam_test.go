@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/shibukawa/tct/internal/container"
 	"github.com/shibukawa/tct/internal/kernel"
 )
 
@@ -46,7 +47,7 @@ func TestFixedAddresses(t *testing.T) {
 		}
 		c := addCtr(t, s, name, HostConfig{NetworkMode: mode}, nc)
 		maps.DeleteFunc(d.containers, func(_ string, o *Ctr) bool { return o == c })
-		c.ID = newID()
+		c.ID = container.NewID()
 		d.containers[c.ID] = c
 		return c
 	}

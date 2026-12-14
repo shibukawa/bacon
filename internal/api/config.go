@@ -5,6 +5,19 @@ import (
 	"strings"
 )
 
+// command returns the entrypoint and the command that the container runs. An
+// entrypoint of the request also replaces the command of the image.
+func (c *Ctr) command() (entrypoint, cmd []string) {
+	im := &c.Image.Config.Config
+	switch {
+	case c.Config.Entrypoint != nil:
+		return c.Config.Entrypoint, c.Config.Cmd
+	case len(c.Config.Cmd) > 0:
+		return im.Entrypoint, c.Config.Cmd
+	}
+	return im.Entrypoint, im.Cmd
+}
+
 // effective returns the configuration as docker inspect shows it: what the
 // create request left out comes from the image. c.Config stays as requested.
 func (c *Ctr) effective() ContainerConfig {
@@ -18,13 +31,7 @@ func (c *Ctr) effective() ContainerConfig {
 	if cfg.StopSignal == "" {
 		cfg.StopSignal = im.StopSignal
 	}
-	// An entrypoint of the request also replaces the command of the image.
-	if cfg.Entrypoint == nil {
-		if len(cfg.Cmd) == 0 {
-			cfg.Cmd = im.Cmd
-		}
-		cfg.Entrypoint = im.Entrypoint
-	}
+	cfg.Entrypoint, cfg.Cmd = c.command()
 	cfg.Labels = merged(im.Labels, cfg.Labels)
 	cfg.ExposedPorts = merged(im.ExposedPorts, cfg.ExposedPorts)
 	cfg.Volumes = merged(im.Volumes, cfg.Volumes)

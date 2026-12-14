@@ -41,7 +41,7 @@ func InitGPU() error { return nil }
 
 func (k *Kernel) setupGPU(dev, sys *vfs.Inode) {
 	n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
-	n.Rdev = mkdev(10, dxgMinor)
+	n.Rdev = vfs.Mkdev(10, dxgMinor)
 	dev.SetChild("dxg", n)
 }
 

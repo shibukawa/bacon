@@ -2,7 +2,6 @@ package build
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -107,7 +106,7 @@ func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	// Ctrl+C in a console must reach only the parent.
 	hostos.Detach(cmd)
-	tail := &tailWriter{w: j.e.Trace}
+	tail := &hostos.TailWriter{W: j.e.Trace}
 	cmd.Stderr = tail
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -173,25 +172,6 @@ func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
 	}
 	return outs, nil
 }
-
-// tailWriter forwards to w and keeps the end of the output.
-type tailWriter struct {
-	w   io.Writer
-	buf []byte
-}
-
-func (t *tailWriter) Write(p []byte) (int, error) {
-	if t.w != nil {
-		t.w.Write(p)
-	}
-	t.buf = append(t.buf, p...)
-	if n := len(t.buf) - 4096; n > 0 {
-		t.buf = append([]byte(nil), t.buf[n:]...)
-	}
-	return len(p), nil
-}
-
-func (t *tailWriter) String() string { return string(bytes.TrimSpace(t.buf)) }
 
 // ServeStep is the child process of a RUN step. It returns the exit code.
 func ServeStep() int {

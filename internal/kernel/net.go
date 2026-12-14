@@ -571,11 +571,7 @@ func (t *Thread) installSocket(s *socket, flags int) uint64 {
 	s.ino.Store(sockIDs.next())
 	f := NewFile(s, nil, O_RDWR|flags&O_NONBLOCK, "socket:["+strconv.FormatUint(s.ino.Load(), 10)+"]")
 	s.file = f
-	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(fd)
+	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
 
 // sockCounter hands out the numbers of sockets.

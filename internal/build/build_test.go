@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -151,21 +152,12 @@ CMD ["x"]
 		"/out/2": "755 0:0 two", "/out/in/arc.txt": "600 7:8 arc", "/out/own": "4755 1:2 one", "/ex/e/2": "755 0:0 two",
 	})
 	c := im.Config.Config
-	if c.WorkingDir != "/w" || len(c.Cmd) != 1 || c.Cmd[0] != "x" || !contains(c.Env, "A=b") {
+	if c.WorkingDir != "/w" || len(c.Cmd) != 1 || c.Cmd[0] != "x" || !slices.Contains(c.Env, "A=b") {
 		t.Errorf("config: %+v", c)
 	}
 	if got, err := e.Store.Lookup("copy:2"); err != nil || got.ID != im.ID {
 		t.Errorf("lookup: %v, %v", got, err)
 	}
-}
-
-func contains(ss []string, s string) bool {
-	for _, x := range ss {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 func TestBuildCache(t *testing.T) {
