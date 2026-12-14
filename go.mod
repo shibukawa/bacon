@@ -3,6 +3,7 @@ module github.com/shibukawa/tct
 go 1.27.4
 
 require (
+	github.com/ebitengine/purego v0.11.1
 	github.com/klauspost/compress v1.20.5
 	github.com/moby/buildkit v0.35.2
 	github.com/moby/patternmatcher v0.6.1
@@ -46,7 +47,6 @@ require (
 	github.com/cyphar/filepath-securejoin v0.7.0 // indirect
 	github.com/distribution/reference v0.6.0 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
-	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
