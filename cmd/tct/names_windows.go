@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/shibukawa/tct/internal/api"
@@ -64,13 +65,29 @@ func (f namesFeature) Status() monitor.FeatureStatus {
 
 func (f namesFeature) Set(ctx context.Context, on bool) error { return f.n.Set(ctx, on) }
 
+type httpsFeature struct{ n *localnames.Names }
+
+func (f httpsFeature) Status() monitor.FeatureStatus {
+	s := f.n.HTTPSStatus()
+	return monitor.FeatureStatus{
+		Name: "https", Title: "HTTPS for the names", State: s.State, Detail: s.Detail,
+		Note: "Windows asks whether to trust, or to stop trusting, the certificate authority of tct.",
+		About: "The names also answer at https://NAME." + localnames.Domain + "/. tct makes a certificate authority for this that can only sign names below ." +
+			localnames.Domain + ", and Windows trusts it for you alone. Turning this off ends the trust and deletes the authority.",
+	}
+}
+
+func (f httpsFeature) Set(ctx context.Context, on bool) error { return f.n.SetHTTPS(ctx, on) }
+
 // hostFeatures returns what the settings page can turn on and off, and
 // starts what was on when the last tct serve ended.
 func hostFeatures(d *api.Daemon) []monitor.Feature {
 	root := d.Store.Root
 	n := &localnames.Names{
-		List: func() []localnames.Service { return services(d) },
-		Save: func(on bool) error { return changeSettings(root, func(s *settings) { s.Names = on }) },
+		List:      func() []localnames.Service { return services(d) },
+		Save:      func(on bool) error { return changeSettings(root, func(s *settings) { s.Names = on }) },
+		Dir:       filepath.Join(root, "names"),
+		SaveHTTPS: func(on bool) error { return changeSettings(root, func(s *settings) { s.HTTPS = on }) },
 		Admin: func(args ...string) error {
 			exe, err := os.Executable()
 			if err != nil {
@@ -79,11 +96,18 @@ func hostFeatures(d *api.Daemon) []monitor.Feature {
 			return localnames.RunAsAdmin(exe, args...)
 		},
 	}
-	if loadSettings(root).Names {
+	set := loadSettings(root)
+	if set.Names {
 		n.Start()
 		if s := n.Status(); s.State != "on" {
 			fmt.Fprintf(os.Stderr, "tct: the names for containers (.%s) do not work: %s\n", localnames.Domain, s.Detail)
 		}
 	}
-	return []monitor.Feature{namesFeature{n}}
+	if set.HTTPS {
+		n.StartHTTPS()
+		if s := n.HTTPSStatus(); s.State != "on" {
+			fmt.Fprintf(os.Stderr, "tct: HTTPS for the names does not work: %s\n", s.Detail)
+		}
+	}
+	return []monitor.Feature{namesFeature{n}, httpsFeature{n}}
 }
