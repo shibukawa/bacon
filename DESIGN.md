@@ -94,7 +94,7 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
   - `logs -f` は、まだ読まれていない出力を上書きするときだけ待つ。3 秒読み進まないクライアントは待たず、飛ばした旨を stderr に出す。Docker はログをディスクに書くので待たせない点が違う。
   - メインプロセスが終わるか kill すると待つのをやめる。止まったクライアントがいても `docker stop` と終了は妨げられない。
   - モニターのログ表示 (`logBuffer.watch`) はコンテナを決して待たせず、追いつけない分を飛ばす。
-- **モニター**: `internal/monitor` が画面とデータを別のポートで出す。読み取り専用で、起動ごとのトークンを `Authorization` ヘッダで求める。設計は [docs/monitor.md](docs/monitor.md)。
+- **モニター**: `internal/monitor` が画面とデータを別のポートで出す。起動ごとのトークンを `Authorization` ヘッダで求める。見るほかに、コンテナの start / stop / restart / 削除、イメージの pull と削除、ボリュームとネットワークの削除ができる (作成と exec はできない)。設計は [docs/monitor.md](docs/monitor.md)。
 - **トレース**: ゲストが自分のループバックの 4317 / 4318 に接続し、待ち受けるプロセスがなければ、カーネルが `Kernel.HostPorts` の返す関数に接続を渡す (`hostsvc.go`)。`internal/otlp` が shim の中で OTLP を受け、上限の中に切り詰めた span だけを `opSpans` で送る。溢れた分は捨て、ゲストは待たせない。ホストのポートは使わず、通信量にも数えない。
 - **地図**: `monitor/moves.go` が span の木を「場所から場所への移動」に直し、`map.go` がコンテナの名前、IP、公開ポートから相手を探す。並べ方 (`layout.js`)、時間の引き伸ばし (`warp.js`)、描画 (`scene.js`) は画面の側にある。
 - **目撃**: 画面を開いている間、カーネルは外から受けた HTTP の `traceparent` を読み (HTTP/1 は `sight.go` で 1 件約 0.3 µs、gRPC などの HTTP/2 は `sight2.go` で約 0.7 µs)、shim がすぐ `opSeen` で送る。頼む側は毎秒 `opWatch` を送り、途絶えれば 5 秒で止まる。溢れた分は捨てる。

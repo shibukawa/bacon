@@ -107,9 +107,20 @@ func TestAccess(t *testing.T) {
 		{"GET", "192.168.1.2:2370", "/api/containers", good, 403},
 		{"GET", "localhost.evil.example", "/api/containers", good, 403},
 		{"GET", "", "/api/containers", good, 403},
-		// Nothing can be changed.
+		// Only some things can be changed, and not without the token.
 		{"POST", "localhost", "/api/containers", good, 405},
-		{"DELETE", "localhost", "/api/containers/none", good, 405},
+		{"PUT", "localhost", "/api/containers/none", good, 405},
+		{"POST", "localhost", "/api/containers/none/exec", good, 404},
+		{"DELETE", "localhost", "/api/containers/none", good, 404},
+		{"DELETE", "localhost", "/api/containers/none", "", 401},
+		{"POST", "localhost", "/api/containers/none/start", "", 401},
+		{"POST", "localhost", "/api/images/pull?ref=x", "", 401},
+		{"POST", "localhost", "/api/images/prune", "", 401},
+		{"DELETE", "localhost", "/api/images?ref=x", "", 401},
+		{"DELETE", "localhost", "/api/volumes/x", "", 401},
+		{"DELETE", "localhost", "/api/networks/x", "", 401},
+		{"POST", "localhost", "/api/settings/x?on=1", "", 401},
+		{"GET", "localhost", "/api/settings", "", 401},
 	} {
 		r := httptest.NewRequest(c.method, "http://localhost"+c.path, nil)
 		r.Host = c.host

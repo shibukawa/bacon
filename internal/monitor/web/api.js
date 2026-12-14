@@ -35,9 +35,12 @@ export const viewOnly = () => only ??= get("").then(v => !!v.ViewOnly, () => { o
 
 export const remove = path => request(path, undefined, "DELETE");
 
+// post asks for a change and returns the answer.
+export const post = async path => (await request(path, undefined, "POST")).json();
+
 // lines calls f with each value of a stream of JSON lines until it ends.
-export async function lines(path, signal, f) {
-  const res = await request(path, signal);
+export async function lines(path, signal, f, method) {
+  const res = await request(path, signal, method);
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let rest = "";
   for (;;) {

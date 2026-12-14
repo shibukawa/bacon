@@ -36,6 +36,10 @@ type Server struct {
 	// ViewToken is for the page served by Viewer, which may be reached from
 	// other machines.
 	ViewToken string
+	// About and Features are for the settings page. They are set before the
+	// server is used.
+	About    About
+	Features []Feature
 
 	hub    *hub
 	traces *traces
@@ -89,6 +93,17 @@ func New(d *api.Daemon) *Server {
 		}
 	}
 	data := func(pattern string, f func(http.ResponseWriter, *http.Request) error) { handle("GET /api/"+pattern, f) }
+	// change is for what changes containers, images, volumes, networks or the
+	// settings of this machine: only the page on this machine may ask for it.
+	change := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
+		handle(pattern, private(func(w http.ResponseWriter, r *http.Request) error {
+			if !ownPage(r) {
+				fail(w, 403, "only the monitor's own page may change something")
+				return nil
+			}
+			return f(w, r)
+		}))
+	}
 	ctr := func(f func(http.ResponseWriter, *http.Request, *api.Ctr) error) func(http.ResponseWriter, *http.Request) error {
 		return func(w http.ResponseWriter, r *http.Request) error {
 			c, err := d.Lookup(r.PathValue("id"))
@@ -117,6 +132,18 @@ func New(d *api.Daemon) *Server {
 	data("files/{id}", private(s.file))
 	data("files/{id}/{as}", private(s.file))
 	handle("DELETE /api/files", private(s.clearFiles))
+	change("POST /api/containers/{id}/{action}", ctr(s.act))
+	change("DELETE /api/containers/{id}", ctr(s.removeContainer))
+	data("images", s.images)
+	change("POST /api/images/pull", s.pull)
+	change("POST /api/images/prune", s.pruneImages)
+	change("DELETE /api/images", s.removeImage)
+	data("volumes", s.volumes)
+	change("DELETE /api/volumes/{name}", s.removeVolume)
+	data("networks", s.networks)
+	change("DELETE /api/networks/{id}", s.removeNetwork)
+	data("settings", private(s.settings))
+	change("POST /api/settings/{name}", s.setFeature)
 	data("", func(w http.ResponseWriter, r *http.Request) error {
 		fail(w, 404, "no such resource")
 		return nil
