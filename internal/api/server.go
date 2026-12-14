@@ -215,13 +215,9 @@ func imageSummary(im *image.Image) map[string]any {
 		digests = append(digests, image.ShortName(ref.String()))
 		break
 	}
-	created := im.Created.Unix()
-	if t, err := time.Parse(time.RFC3339Nano, im.Config.Created); err == nil {
-		created = t.Unix()
-	}
 	return map[string]any{
 		"Id": im.ID, "ParentId": "", "RepoTags": tags, "RepoDigests": digests,
-		"Created": created, "Size": im.Size, "SharedSize": -1, "VirtualSize": im.Size,
+		"Created": imageCreated(im).Unix(), "Size": im.Size, "SharedSize": -1, "VirtualSize": im.Size,
 		"Labels": im.Config.Config.Labels, "Containers": -1,
 	}
 }
@@ -323,34 +319,10 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) imageDelete(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	im, err := s.D.Store.Lookup(name)
+	out, err := s.D.RemoveImage(r.PathValue("name"), qbool(r, "force"))
 	if err != nil {
-		writeErr(w, notFound("No such image: "+name))
+		writeErr(w, err)
 		return
-	}
-	for _, c := range s.D.list() {
-		if c.Image.ID == im.ID && !qbool(r, "force") {
-			writeErr(w, conflict(fmt.Sprintf("conflict: unable to remove repository reference %q (must force) - container %s is using its referenced image %s", name, c.ID[:12], image.ShortID(im.ID))))
-			return
-		}
-	}
-	norm := image.NormalizeName(name)
-	var out []map[string]string
-	var keep []string
-	for _, n := range im.Names {
-		if n == norm {
-			out = append(out, map[string]string{"Untagged": image.ShortName(n)})
-		} else {
-			keep = append(keep, n)
-		}
-	}
-	if len(out) > 0 && len(keep) > 0 {
-		im.Names = keep
-		s.D.Store.SetNames(im)
-	} else {
-		s.D.Store.Remove(im.ID)
-		out = append(out, map[string]string{"Deleted": im.ID})
 	}
 	writeJSON(w, 200, out)
 }
@@ -645,10 +617,7 @@ func stopTimeout(r *http.Request, c *Ctr) time.Duration {
 			return time.Duration(n) * time.Second
 		}
 	}
-	if c.Config.StopTimeout != nil {
-		return time.Duration(*c.Config.StopTimeout) * time.Second
-	}
-	return 10 * time.Second
+	return c.StopTimeout()
 }
 
 func (s *Server) containerStop(w http.ResponseWriter, r *http.Request) {
@@ -672,8 +641,7 @@ func (s *Server) containerRestart(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	c.Stop(stopTimeout(r, c), 0)
-	if err := c.Start(); err != nil {
+	if err := c.Restart(stopTimeout(r, c)); err != nil {
 		writeErr(w, err)
 		return
 	}

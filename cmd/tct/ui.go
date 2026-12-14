@@ -39,8 +39,9 @@ type uiInfo struct {
 func uiFile(root string) string { return filepath.Join(root, "ui.json") }
 
 // serveUI starts the monitor on addr, and if remote is not "" the page for
-// looking from other machines on remote.
-func serveUI(d *api.Daemon, addr, remote string) error {
+// looking from other machines on remote. engine is the address of the Engine
+// API, which the settings page shows.
+func serveUI(d *api.Daemon, engine, addr, remote string) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return err
@@ -65,8 +66,10 @@ func serveUI(d *api.Daemon, addr, remote string) error {
 	}
 	s := monitor.New(d)
 	info := uiInfo{Addr: ln.Addr().String(), Token: s.Token}
+	s.About = monitor.About{Home: d.Store.Root, Engine: engine, Monitor: info.Addr}
 	if view != nil {
 		info.ViewAddr, info.ViewToken = view.Addr().String(), s.ViewToken
+		s.About.Remote = info.ViewAddr
 	}
 	b, _ := json.Marshal(info)
 	if err := hostos.WritePrivate(uiFile(d.Store.Root), b); err != nil {

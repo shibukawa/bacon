@@ -184,3 +184,18 @@ dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .markdown pre code { white-space: pre; }
 .markdown blockquote { margin: 8px 0; padding: 0 12px; border-left: 3px solid var(--axis); color: var(--text2); }
 .markdown td { white-space: normal; }
+header { flex-wrap: wrap; }
+#sections { flex-wrap: wrap; }
+.actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.title .actions { margin-left: auto; }
+.actions .problem { flex-basis: 100%; }
+.problem { color: var(--bad); white-space: normal; overflow-wrap: anywhere; }
+.problem:empty { display: none; }
+button:disabled { opacity: .5; cursor: default; }
+.containers.acting { min-width: 1240px; }
+.containers.acting th:nth-child(8) { width: 190px; }
+.list td { vertical-align: middle; }
+.names { white-space: normal; overflow-wrap: anywhere; }
+.wide { width: 320px; max-width: 100%; }
+form.bar { margin: 0; flex-wrap: nowrap; }
+progress { width: min(100%, 420px); accent-color: var(--s1); }

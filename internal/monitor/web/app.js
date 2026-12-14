@@ -1,11 +1,13 @@
 import { h, setText, bytes, rate, percent } from "./util.js";
-import { get, lines, sleep, Locked } from "./api.js";
+import { get, lines, sleep, Locked, viewOnly } from "./api.js";
 import { newSpark, spark } from "./chart.js";
 import { tabs } from "./container.js";
 import { Traces, Trace } from "./traces.js";
 import { ServiceMap } from "./map.js";
 import { Files, FileView, keeping } from "./files.js";
 import { healthQuery } from "./health.js";
+import { ContainerActions, Images, Volumes, Networks } from "./manage.js";
+import { System } from "./system.js";
 
 const main = document.getElementById("main"), connection = document.getElementById("connection");
 const HOUR = 3600000, SPARK = 5 * 60000;
@@ -14,6 +16,7 @@ let rows = null; // containers; null until known
 let latest = null; // of the stream
 let cpus = 0;
 let page = null;
+let readOnly = true; // until known: the page for other machines changes nothing
 const measured = new Map(); // points by container ID
 const points = id => measured.get(id) || [];
 
@@ -60,7 +63,7 @@ class Overview {
     const groups = new Map();
     for (const c of shown) groups.set(c.Project, [...(groups.get(c.Project) || []), c]);
     const order = [...groups.keys()].sort((a, b) => !a - !b || a.localeCompare(b));
-    const shape = JSON.stringify(order.map(p => [p, groups.get(p).map(c => c.ID)]));
+    const shape = JSON.stringify([readOnly, order.map(p => [p, groups.get(p).map(c => c.ID)])]);
     if (shape !== this.shape) {
       this.shape = shape;
       this.els.clear();
@@ -73,17 +76,17 @@ class Overview {
   }
 
   group(project, list, several) {
-    const head = ["Container", "Status", "CPU", "Memory", "File read / write", "Network in / out", "Ports"];
+    const head = ["Container", "Status", "CPU", "Memory", "File read / write", "Network in / out", "Ports", ...(readOnly ? [] : [""])];
     return h("section", { className: "card" },
       project ? h("h2", {}, project, h("span", { className: "muted" }, " compose project")) : several && h("h2", {}, "Other containers"),
-      h("div", { className: "scroll" }, h("table", { className: "containers" },
+      h("div", { className: "scroll" }, h("table", { className: "containers" + (readOnly ? "" : " acting") },
         h("thead", {}, h("tr", {}, head.map((t, i) => h("th", { scope: "col", className: i >= 2 && i <= 5 ? "num" : "" }, t)))),
         h("tbody", {}, list.map(c => {
           const num = () => h("td", { className: "num" });
-          const e = { name: h("a", { href: `#/c/${c.ID.slice(0, 12)}/logs` }), status: h("span"), failing: h("a", { href: `#/c/${c.ID.slice(0, 12)}/health`, hidden: true }), spark: newSpark(), cpu: h("span"), mem: num(), io: num(), net: num(), ports: h("td", { className: "ports" }) };
+          const e = { name: h("a", { href: `#/c/${c.ID.slice(0, 12)}/logs` }), status: h("span"), failing: h("a", { href: `#/c/${c.ID.slice(0, 12)}/health`, hidden: true }), spark: newSpark(), cpu: h("span"), mem: num(), io: num(), net: num(), ports: h("td", { className: "ports" }), acts: readOnly ? null : new ContainerActions() };
           this.els.set(c.ID, e);
           return h("tr", {}, h("td", {}, e.name, h("div", { className: "muted image", title: c.Image }, c.Image)), h("td", {}, e.status, h("div", { className: "image" }, e.failing)),
-            h("td", { className: "num" }, e.spark, e.cpu), e.mem, e.io, e.net, e.ports);
+            h("td", { className: "num" }, e.spark, e.cpu), e.mem, e.io, e.net, e.ports, e.acts && h("td", {}, e.acts.el));
         })))));
   }
 
@@ -92,6 +95,7 @@ class Overview {
     setText(e.name, c.Project && c.Service ? c.Service : c.Name);
     e.name.title = c.Name;
     showStatus(e.status, c);
+    e.acts?.update(c);
     e.failing.hidden = !c.Failing;
     setText(e.failing, c.Failing || "");
     e.failing.title = "The last health check: " + c.Failing;
@@ -116,7 +120,8 @@ class Container {
     this.status = h("span");
     this.gone = h("p", { className: "empty", hidden: true }, "This container does not exist any more.");
     this.view = new tabs[tab][1](id, points);
-    this.el = h("div", {}, h("div", { className: "title" }, h("a", { href: "#/" }, "← Containers"), this.name, this.status, this.image),
+    this.acts = readOnly ? null : new ContainerActions();
+    this.el = h("div", {}, h("div", { className: "title" }, h("a", { href: "#/" }, "← Containers"), this.name, this.status, this.image, this.acts?.el),
       h("nav", {}, Object.entries(tabs).map(([k, [name]]) => h("a", { href: `#/c/${id.slice(0, 12)}/${k}`, "aria-current": k === tab ? "page" : null }, name))),
       this.gone, this.view.el);
     this.update();
@@ -125,7 +130,9 @@ class Container {
   update() {
     const c = rows.find(c => c.ID === this.id);
     this.gone.hidden = !!c;
+    if (this.acts) this.acts.el.hidden = !c;
     if (!c) return;
+    this.acts?.update(c);
     setText(this.name, c.Name);
     setText(this.image, c.Image);
     showStatus(this.status, c);
@@ -140,16 +147,19 @@ const missing = () => ({
   el: h("p", { className: "empty" }, "This container does not exist. ", h("a", { href: "#/" }, "All containers")), update() {}, close() {},
 });
 
+const lists = { images: Images, volumes: Volumes, networks: Networks, settings: System };
+
 // route shows the page for the address: #/, #/c/<container ID>/<tab>, #/traces,
-// #/traces/<trace ID>, #/map, #/map/<trace ID>, #/files or #/files/<file ID>.
+// #/traces/<trace ID>, #/map, #/map/<trace ID>, #/files, #/files/<file ID>,
+// #/images, #/volumes, #/networks or #/settings.
 function route() {
   if (!rows) return;
   page?.close();
   const [, kind, id, tab] = location.hash.split("/");
   const c = id && rows.find(c => c.ID.startsWith(id));
-  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map", "files"].includes(kind) ? "#/" + kind : "#/") ? "page" : null;
+  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map", "files"].includes(kind) || Object.hasOwn(lists, kind) ? "#/" + kind : "#/") ? "page" : null;
   const trace = /^[0-9a-f]{32}$/.test(id) ? id : null;
-  page = kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind === "files" ? (/^[0-9a-f]+-\d+$/.test(id) ? new FileView(id) : new Files()) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
+  page = Object.hasOwn(lists, kind) ? new lists[kind]() : kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind === "files" ? (/^[0-9a-f]+-\d+$/.test(id) ? new FileView(id) : new Files()) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
   main.replaceChildren(page.el);
   page.update(latest);
 }
@@ -171,6 +181,11 @@ let streaming; // can be aborted to connect again
 for (const e of ["keepfiles", "healthchecks"]) addEventListener(e, () => streaming?.abort());
 
 async function run() {
+  viewOnly().then(only => {
+    readOnly = only;
+    document.getElementById("settings").hidden = only;
+    if (rows) route();
+  });
   for (;;) {
     streaming = new AbortController();
     try {

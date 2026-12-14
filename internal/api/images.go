@@ -184,34 +184,11 @@ func (s *Server) imagesPrune(w http.ResponseWriter, r *http.Request) {
 			all = true
 		}
 	}
-	inUse := map[string]bool{}
-	for _, c := range s.D.list() {
-		inUse[c.Image.ID] = true
-	}
-	ims, err := s.D.Store.Images()
+	deleted, freed, err := s.D.PruneImages(all)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	deleted := []map[string]string{}
-	for _, im := range ims {
-		if inUse[im.ID] || len(im.Names) > 0 && !all {
-			continue
-		}
-		if s.D.Store.Remove(im.ID) == nil {
-			for _, n := range im.Names {
-				deleted = append(deleted, map[string]string{"Untagged": image.ShortName(n)})
-			}
-			deleted = append(deleted, map[string]string{"Deleted": im.ID})
-			s.D.event("image", "delete", im.ID, nil)
-		}
-	}
-	// Containers keep their image record even if it was removed (rmi -f).
-	var keep []*image.Image
-	for _, c := range s.D.list() {
-		keep = append(keep, c.Image)
-	}
-	freed := s.D.Store.RemoveUnusedLayers(keep)
 	writeJSON(w, 200, map[string]any{"ImagesDeleted": deleted, "SpaceReclaimed": freed})
 }
 
