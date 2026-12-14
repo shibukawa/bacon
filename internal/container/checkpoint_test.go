@@ -42,7 +42,8 @@ func testID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// counter reads /tmp/n of a container.
+// counter reads /tmp/n of a container. The container runs and writes the file
+// anew each time, emptying it first: an empty file is read again.
 func counter(t *testing.T, c *Container) int {
 	t.Helper()
 	w := vfs.Walker{Root: c.Root}
@@ -51,7 +52,12 @@ func counter(t *testing.T, c *Container) int {
 		t.Fatalf("/tmp/n: %v", err)
 	}
 	b := make([]byte, 32)
-	k, _ := n.Contents().ReadAt(b, 0)
+	var k int
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		if k, _ = n.Contents().ReadAt(b, 0); k > 0 || time.Now().After(end) {
+			break
+		}
+	}
 	v, err := strconv.Atoi(strings.TrimSpace(string(b[:k])))
 	if err != nil {
 		t.Fatalf("/tmp/n = %q", b[:k])
