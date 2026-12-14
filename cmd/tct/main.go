@@ -28,6 +28,7 @@ func usage() {
   tct images
   tct events install|uninstall                  show containers in Event Viewer (as administrator)
   tct names install|uninstall                   let Windows find <container>.tct.local (as administrator)
+  tct docker install|uninstall                  the docker command for tct, as bacon-docker
   tct rootfs [-strace] HOSTDIR CMD [ARGS...]   run CMD with a host directory as /
 `)
 	os.Exit(2)
@@ -64,6 +65,8 @@ func main() {
 		os.Exit(cmdEvents(os.Args[2:]))
 	case "names":
 		os.Exit(cmdNames(os.Args[2:]))
+	case "docker":
+		os.Exit(cmdDocker(os.Args[2:]))
 	default:
 		usage()
 	}

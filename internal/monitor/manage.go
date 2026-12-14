@@ -209,7 +209,7 @@ type FeatureStatus struct {
 	Name   string // in addresses: a-z and "-"
 	Title  string
 	About  string // a sentence on what it does
-	State  string // on, off, waiting (for the user to answer the system), busy or error
+	State  string // on, off, waiting (for the user to answer the system) or error
 	Detail string `json:",omitempty"` // why it is in this state
 	Admin  bool   // turning it on or off needs an administrator
 	Note   string `json:",omitempty"` // what else the system asks the user when it changes

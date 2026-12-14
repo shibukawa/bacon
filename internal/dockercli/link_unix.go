@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 )
 
-// On Linux and macOS the link is a symbolic link in ~/.local/bin, which most
-// systems have on PATH for the programs of the user. tct does not change
+// On Linux and macOS both names are symbolic links in ~/.local/bin, which
+// most systems have on PATH for the programs of the user. tct does not change
 // PATH: that is in files of the shell, which are the user's to edit.
 
 func (l *Link) dir() (string, error) {
@@ -23,6 +23,61 @@ func (l *Link) dir() (string, error) {
 	}
 	return filepath.Join(home, ".local", "bin"), nil
 }
+
+// ours reports whether p is a symbolic link to a bacon-docker.
+func (l *Link) ours(p string) bool {
+	fi, err := os.Lstat(p)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	to, _ := os.Readlink(p)
+	return filepath.Base(to) == filepath.Base(l.Command)
+}
+
+// link makes the name in the directory lead to the command. A program that
+// is there under the name and is not such a link stays, and link fails.
+func (l *Link) link(name string) error {
+	dir, err := l.dir()
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(dir, name)
+	if sameFile(p, l.Command) {
+		return nil
+	}
+	if _, err := os.Lstat(p); err == nil {
+		if !l.ours(p) {
+			return fmt.Errorf("%s is another program, which tct does not replace", p)
+		}
+		os.Remove(p) // ours, to a place that is gone
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.Symlink(l.Command, p)
+}
+
+// unlink removes the name from the directory if it is a link to bacon-docker.
+func (l *Link) unlink(name string) error {
+	dir, err := l.dir()
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(dir, name)
+	if !l.ours(p) {
+		return nil
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Publish makes terminals find bacon-docker.
+func (l *Link) Publish() error { return l.link(filepath.Base(l.Command)) }
+
+// Unpublish takes back what Publish did.
+func (l *Link) Unpublish() error { return l.unlink(filepath.Base(l.Command)) }
 
 func (l *Link) Status() LinkStatus {
 	dir, err := l.dir()
@@ -43,48 +98,8 @@ func (l *Link) Status() LinkStatus {
 	return st
 }
 
-// Make puts the link into the directory. A docker that is there and is not
-// the link stays, and Make fails.
-func (l *Link) Make() error {
-	dir, err := l.dir()
-	if err != nil {
-		return err
-	}
-	p := filepath.Join(dir, "docker")
-	if sameFile(p, l.Command) {
-		return nil
-	}
-	if fi, err := os.Lstat(p); err == nil {
-		if fi.Mode()&os.ModeSymlink == 0 {
-			return fmt.Errorf("%s is another docker command, which tct does not replace", p)
-		}
-		if to, _ := os.Readlink(p); filepath.Base(to) != filepath.Base(l.Command) {
-			return fmt.Errorf("%s is a link to %s, which tct does not replace", p, to)
-		}
-		os.Remove(p) // ours, to a place that is gone
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return os.Symlink(l.Command, p)
-}
+// Make puts the name docker beside bacon-docker.
+func (l *Link) Make() error { return l.link("docker") }
 
-// Remove deletes the link if it is one to bacon-docker.
-func (l *Link) Remove() error {
-	dir, err := l.dir()
-	if err != nil {
-		return err
-	}
-	p := filepath.Join(dir, "docker")
-	fi, err := os.Lstat(p)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if to, _ := os.Readlink(p); fi.Mode()&os.ModeSymlink == 0 || filepath.Base(to) != filepath.Base(l.Command) {
-		return nil // not ours
-	}
-	return os.Remove(p)
-}
+// Remove deletes the name docker if it leads to bacon-docker.
+func (l *Link) Remove() error { return l.unlink("docker") }

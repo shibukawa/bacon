@@ -231,26 +231,31 @@ been tried yet.
 
 #### docker command
 
-tct has the Docker Engine API but no `docker` command of its own. "docker command" in the settings
-of the monitor installs one: Docker's CLI with `compose` and `buildx`, built for tct by
+tct has the Docker Engine API but no `docker` command of its own. The one for it is `bacon-docker`:
+Docker's CLI with `compose` and `buildx`, built for tct by
 [bacon-contrib](https://github.com/shibukawa/bacon-contrib/tree/main/docker). It connects to
 `tcp://127.0.0.1:2375`, where `tct serve` listens, without `DOCKER_HOST`, and says to start
 `tct serve` if nothing answers there. The commands for swarm, the kubernetes driver of buildx and
-build policies are left out; `docker login` and all else are there.
+build policies are left out; `login` and all else are there.
 
-Turning it on downloads the package for this machine (about 35 MB) into `docker-cli` in `TCT_HOME`
-and installs it only if it has the SHA-256 that this version of tct knows. The command itself is
-called `bacon-docker`; `docker` is a link to it, so that Docker's own command can be on the machine
-too:
+`bacon-docker` belongs to an installation of tct. Until tct has an installer, install it with:
 
-- Windows: `docker.exe` beside `bacon-docker.exe`, and that directory at the front of your `Path`
-  (the one of the user, in the registry; no administrator is needed). The rest of `Path` stays as
-  it is.
-- Linux and macOS: a symbolic link `~/.local/bin/docker`. tct does not change `PATH`; the settings
-  say so if that directory is not on it, or if another `docker` comes first.
+```
+tct docker install          # undo with: tct docker uninstall
+```
 
-Terminals that are opened afterwards find the command. Turning it off removes the link, the entry in
-`Path` and the download. Tried on Windows 11 (ARM64).
+This downloads the package for this machine (about 35 MB) into `docker-cli` in `TCT_HOME`, installs
+it only if it has the SHA-256 that this version of tct knows, and lets terminals find it:
+
+- Windows: that directory goes to the front of your `Path` (the one of the user, in the registry;
+  no administrator is needed). The rest of `Path` stays as it is.
+- Linux and macOS: a symbolic link `~/.local/bin/bacon-docker`. tct does not change `PATH`.
+
+Whether it is also called `docker`, in place of Docker's own command if that is on the machine, is
+your choice: "docker as a name for bacon-docker" in the settings of the monitor makes and removes
+that name, and nothing else. It is `docker.exe` beside `bacon-docker.exe` on Windows and a symbolic
+link `~/.local/bin/docker` elsewhere. The settings say if terminals would not find it, or would
+find another `docker` first. Tried on Windows 11 (ARM64).
 
 To look at it from another machine, `tct serve -ui-remote HOST:PORT` (for example
 `-ui-remote 100.64.1.2:2371` for an address of Tailscale, or `0.0.0.0:2371`) also serves the page

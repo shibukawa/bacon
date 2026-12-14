@@ -41,22 +41,13 @@ func archive(t *testing.T) (name string, data []byte) {
 }
 
 func TestDockerFeature(t *testing.T) {
-	name, data := archive(t)
-	downloads := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		downloads++
-		w.Write(data)
-	}))
-	defer srv.Close()
-	hash := sha256.Sum256(data)
 	root := t.TempDir()
-	f := newDockerFeature(root, defaultEngine)
-	f.inst.URL, f.inst.Release = srv.URL+"/", dockercli.Release
-	f.inst.Package = &dockercli.Package{File: name, SHA256: "00"}
-	// Neither the Path of the user nor ~/.local/bin.
+	// Neither the Path of the user nor ~/.local/bin, and no bacon-docker of
+	// this machine.
 	bin := filepath.Join(root, "bin")
-	f.link.Dir, f.link.Key = bin, fmt.Sprintf(`Software\tct-test-feature-%d`, os.Getpid())
+	os.MkdirAll(bin, 0o755)
 	t.Setenv("PATH", bin)
+	f := &dockerFeature{root: root, engine: defaultEngine, dir: bin, key: fmt.Sprintf(`Software\tct-test-feature-%d`, os.Getpid())}
 	state := func(want, detail string) {
 		t.Helper()
 		if s := f.Status(); s.Name != "docker" || s.State != want || !strings.Contains(s.Detail, detail) {
@@ -64,45 +55,76 @@ func TestDockerFeature(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	state("off", "")
 
-	// A download that is not the file of the release: nothing is installed.
-	if err := f.Set(ctx, true); err == nil || !strings.Contains(err.Error(), "not the file of the release") {
-		t.Error("a wrong file:", err)
+	// Without bacon-docker there is nothing to name, and nothing is fetched.
+	state("off", "tct docker install")
+	if err := f.Set(ctx, true); err == nil || !strings.Contains(err.Error(), "tct docker install") {
+		t.Error("turning on without bacon-docker:", err)
+	}
+	if err := f.Set(ctx, false); err != nil {
+		t.Error(err)
+	}
+
+	// What "tct docker install" does, from a server of the test.
+	name, data := archive(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(data) }))
+	defer srv.Close()
+	hash := sha256.Sum256(data)
+	inst := &dockercli.Installer{Dir: dockerDir(root), URL: srv.URL + "/", Package: &dockercli.Package{File: name, SHA256: hex.EncodeToString(hash[:])}}
+	if err := inst.Install(ctx); err != nil {
+		t.Fatal(err)
+	}
+	link := &dockercli.Link{Command: inst.Command(), Dir: f.dir, Key: f.key}
+	if err := link.Publish(); err != nil {
+		t.Fatal(err)
+	}
+	if got := findDocker(root); got != inst.Command() {
+		t.Errorf("found %q, want %q", got, inst.Command())
 	}
 	state("off", "")
 
-	f.inst.Package.SHA256 = hex.EncodeToString(hash[:])
 	if err := f.Set(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 	state("on", "docker is ")
-	if b, _ := os.ReadFile(f.link.Status().Path); string(b) != "program" {
-		t.Error("the link is not the program")
+	if b, _ := os.ReadFile(link.Status().Path); string(b) != "program" {
+		t.Error("the name does not lead to the program")
 	}
-	// On already: no second download.
-	if err := f.Set(ctx, true); err != nil || downloads != 2 {
-		t.Error(err, downloads)
-	}
-
 	f.engine = "tcp://127.0.0.1:9999"
 	state("on", "DOCKER_HOST=tcp://127.0.0.1:9999")
 	f.engine = defaultEngine
 
-	// The command goes away under the link.
-	os.Remove(f.inst.Command())
-	if runtime.GOOS != "windows" { // there, the link is the same file and keeps it
-		state("off", "")
-	}
-
+	// Off: only the name goes.
 	if err := f.Set(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	state("off", "")
-	if _, err := os.Stat(f.inst.Dir); err == nil {
-		t.Error("the download is still there")
+	if _, err := os.Stat(inst.Command()); err != nil {
+		t.Error("the program went with the name:", err)
+	}
+	if _, err := os.Lstat(link.Status().Path); err == nil {
+		t.Error("the name is still there")
+	}
+
+	// A bacon-docker that an installer put on PATH, outside of TCT_HOME.
+	link.Unpublish()
+	inst.Remove()
+	state("off", "tct docker install")
+	prog := filepath.Join(bin, filepath.Base(inst.Command()))
+	os.WriteFile(prog, []byte("from an installer"), 0o755)
+	if got := findDocker(root); got != prog {
+		t.Fatalf("found %q, want %q", got, prog)
+	}
+	if err := f.Set(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := f.link(); !l.Status().Made {
+		t.Error("no name for the bacon-docker of an installer")
 	}
 	if err := f.Set(ctx, false); err != nil {
-		t.Error("turning off twice:", err)
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(prog); string(b) != "from an installer" {
+		t.Error("the program of the installer was touched")
 	}
 }

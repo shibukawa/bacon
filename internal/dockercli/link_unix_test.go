@@ -18,9 +18,28 @@ func TestLink(t *testing.T) {
 	os.MkdirAll(other, 0o755)
 	l := &Link{Command: cmd, Dir: bin}
 	t.Setenv("PATH", bin)
+	read := func(name string) string {
+		b, _ := os.ReadFile(filepath.Join(bin, name))
+		return string(b)
+	}
 	if st := l.Status(); st.Made || st.First != "" || st.Path != filepath.Join(bin, "docker") {
 		t.Errorf("before: %+v", st)
 	}
+
+	// Installing: bacon-docker is found, and nothing is called docker.
+	for range 2 {
+		if err := l.Publish(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if read("bacon-docker") != "program" || read("docker") != "" {
+		t.Error("after installing: bacon-docker", read("bacon-docker"), "docker", read("docker"))
+	}
+	if st := l.Status(); st.Made || !st.OnPath {
+		t.Errorf("published: %+v", st)
+	}
+
+	// The name: on and off change nothing else.
 	for range 2 {
 		if err := l.Make(); err != nil {
 			t.Fatal(err)
@@ -38,17 +57,24 @@ func TestLink(t *testing.T) {
 	if st := l.Status(); !st.Made || st.OnPath {
 		t.Errorf("not on PATH: %+v", st)
 	}
-	if err := l.Remove(); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := l.Remove(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := os.Lstat(filepath.Join(bin, "docker")); err == nil {
-		t.Error("the link is still there")
+	if read("docker") != "" || read("bacon-docker") != "program" {
+		t.Error("after removing the name: docker", read("docker"), "bacon-docker", read("bacon-docker"))
 	}
-	if err := l.Remove(); err != nil {
-		t.Error("removing twice:", err)
+	for range 2 {
+		if err := l.Unpublish(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left, _ := os.ReadDir(bin); len(left) != 0 {
+		t.Error("left in the directory:", left)
 	}
 
-	// A docker that tct did not make stays.
+	// Programs that tct did not put there stay.
 	l.Dir = other
 	if err := l.Make(); err == nil {
 		t.Error("another docker was replaced")

@@ -11,12 +11,15 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// On Windows the link is a hard link beside bacon-docker.exe: symbolic links
+// On Windows, terminals find bacon-docker.exe because its directory is on
+// Path: Publish puts it at the front of the Path of the user, which is in
+// the registry and needs no administrator. Only this one entry is ever added
+// or removed; the rest of the value stays as it is, variables like
+// %USERPROFILE% included.
+//
+// The name docker is a hard link beside bacon-docker.exe: symbolic links
 // need a right that users do not have, and the plugins are found beside the
-// program. For terminals to find it, the directory goes to the front of the
-// user's Path, which is in the registry and needs no administrator. Only
-// this one entry is ever added or removed; the rest of the value stays as it
-// is, variables like %USERPROFILE% included.
+// program. It is found as soon as the directory is on Path.
 
 const (
 	userEnvironment    = `Environment`
@@ -121,25 +124,43 @@ func announce() {
 	sendMessageTimeout.Call(hwndBroadcast, wmSettingChange, 0, uintptr(unsafe.Pointer(what)), abortIfHung, 2000, uintptr(unsafe.Pointer(&result)))
 }
 
+// onPath returns the directories that a new terminal looks into, those of
+// the machine first as Windows does, and whether dir is among them.
+func (l *Link) onPath(dir string) (dirs []string, found bool) {
+	var entries []string
+	if l.Key == "" {
+		machine, _, _ := readPath(registry.LOCAL_MACHINE, machineEnvironment)
+		entries = strings.Split(machine, ";")
+	}
+	user, _, _ := readPath(registry.CURRENT_USER, l.key())
+	entries = append(entries, strings.Split(user, ";")...)
+	for _, e := range entries {
+		if sameDir(e, dir) {
+			found = true
+		}
+		dirs = append(dirs, strings.Trim(expand(e), "\" "))
+	}
+	return dirs, found
+}
+
+// Publish makes terminals find bacon-docker: its directory goes on the
+// user's Path, unless it is on a Path already.
+func (l *Link) Publish() error {
+	dir := filepath.Dir(l.Command)
+	if _, found := l.onPath(dir); found {
+		return nil
+	}
+	return l.setUserPath(dir, true)
+}
+
+// Unpublish takes the directory from the user's Path.
+func (l *Link) Unpublish() error { return l.setUserPath(filepath.Dir(l.Command), false) }
+
 func (l *Link) Status() LinkStatus {
 	st := LinkStatus{Path: l.path()}
 	st.Made = sameFile(st.Path, l.Command)
-	dir := filepath.Dir(l.Command)
-	user, _, _ := readPath(registry.CURRENT_USER, l.key())
-	var dirs []string
-	if l.Key == "" { // Windows looks into the directories of the machine first
-		machine, _, _ := readPath(registry.LOCAL_MACHINE, machineEnvironment)
-		dirs = strings.Split(machine, ";")
-	}
-	for _, e := range strings.Split(user, ";") {
-		dirs = append(dirs, e)
-		if sameDir(e, dir) {
-			st.OnPath = true
-		}
-	}
-	for i := range dirs {
-		dirs[i] = strings.Trim(expand(dirs[i]), `" `)
-	}
+	dirs, found := l.onPath(filepath.Dir(l.Command))
+	st.OnPath = found
 	// What a terminal takes for "docker", in the order of PATHEXT.
 	if first := firstIn(dirs, []string{"docker.com", "docker.exe", "docker.bat", "docker.cmd"}); first != "" && !sameFile(first, l.Command) {
 		st.First = first
@@ -147,23 +168,18 @@ func (l *Link) Status() LinkStatus {
 	return st
 }
 
-// Make puts the link beside the command and its directory on the user's Path.
+// Make puts the name docker beside bacon-docker.
 func (l *Link) Make() error {
 	p := l.path()
-	if !sameFile(p, l.Command) {
-		os.Remove(p) // one of an earlier package
-		if err := os.Link(l.Command, p); err != nil {
-			return err
-		}
+	if sameFile(p, l.Command) {
+		return nil
 	}
-	return l.setUserPath(filepath.Dir(l.Command), true)
+	os.Remove(p) // one of an earlier package
+	return os.Link(l.Command, p)
 }
 
-// Remove deletes the link and takes the directory from the user's Path.
+// Remove deletes the name docker.
 func (l *Link) Remove() error {
-	if err := l.setUserPath(filepath.Dir(l.Command), false); err != nil {
-		return err
-	}
 	if err := os.Remove(l.path()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

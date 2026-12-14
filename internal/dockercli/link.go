@@ -6,17 +6,23 @@ import (
 	"strings"
 )
 
-// A Link is the command named docker that leads to bacon-docker. Where it is
-// and how a terminal finds it differs between the systems, see Make.
+// A Link is how terminals find the command. There are two parts, and they
+// are separate on purpose:
+//
+//   - Publish makes bacon-docker itself found. That belongs to installing it.
+//   - Make puts the name docker in front of it. That is the user's choice,
+//     as it takes the place of Docker's own command.
+//
+// Where the names are differs between the systems, see the files for each.
 type Link struct {
 	Command string // bacon-docker
 
 	// For tests; the zero values are those of the user.
-	Dir string // unix: where the link goes, instead of ~/.local/bin
+	Dir string // unix: where the links go, instead of ~/.local/bin
 	Key string // windows: the registry key with the user's Path, instead of Environment
 }
 
-// LinkStatus is what there is of the link.
+// LinkStatus is what there is of the name docker.
 type LinkStatus struct {
 	Made   bool   // the link is there and leads to the command
 	Path   string // where the link is, or would be
