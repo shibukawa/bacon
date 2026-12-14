@@ -35,6 +35,13 @@ type Trap struct {
 	arch archTrap
 }
 
+// TLBLog says which ranges of an address space changed after a TLB
+// generation (mm.AddressSpace.Invalidated). A backend whose flushes are
+// costly can flush just those; false means everything.
+type TLBLog interface {
+	Invalidated(since uint64, fn func(start, end uint64)) bool
+}
+
 // ErrCanceled is returned when the run was canceled (signal delivery etc).
 var ErrCanceled = errors.New("vcpu canceled")
 

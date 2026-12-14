@@ -80,6 +80,15 @@ finding the process behind each connection in `/proc`. Images are stored under `
 
 The shared page cache is a memfd. The kernel frees it when the last tct process that uses it ends.
 
+Without KVM (no `/dev/kvm`, or no permission to open it: cloud VMs without nested
+virtualization, WSL2 on arm64 Windows, CI containers), tct runs guest code in small traced
+processes instead, one per guest thread: ptrace with `PTRACE_SYSEMU` stops them at every system
+call and fault, and their memory is guest RAM (a memfd) mapped as the guest's page tables say. It
+needs ptrace of its own children (`kernel.yama.ptrace_scope` below 3) and no privileges. System
+calls cost about a third more than with KVM on the machine above, and fork-heavy work is slower;
+the shared page cache is not used yet. `TCT_BACKEND=ptrace` or `TCT_BACKEND=kvm` forces one.
+See [docs/linux-without-kvm.md](docs/linux-without-kvm.md).
+
 Not yet on Linux: arm64 hosts, sound output (it is discarded), GPUs and video codecs, and an
 event log. Each exit from the guest costs what the host's CPU and mitigations make it cost: a
 system call took 7 µs on a Zen 5 laptop whose kernel puts an IBPB on every VM exit (VMScape,
@@ -345,7 +354,7 @@ internal/hvf         Hypervisor.framework bindings (macOS)
 internal/cfunc       calls to macOS libraries without cgo (purego)
 internal/kvm         /dev/kvm bindings (Linux, x86-64)
 internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go,
-                     one hv_<os>_<arch>.go per hypervisor)
+                     one hv_<os>_<arch>.go per hypervisor; sysemu_linux*.go without KVM)
 internal/hostos      small OS-dependent helpers (process groups, locks, private files)
 internal/arm64       ARM64 stage-1 page tables, instruction encoders
 internal/amd64       x86-64 4-level page tables, the ring-0 stub for KVM

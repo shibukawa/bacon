@@ -500,6 +500,7 @@ func (t *Thread) run() {
 			t.fatal(err)
 			return
 		}
+		v.TLB = as
 		if t.deliverSignals() {
 			continue
 		}

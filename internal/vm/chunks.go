@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"errors"
 	"math/bits"
 	"os"
 	"slices"
@@ -184,12 +185,16 @@ func (m *PhysMem) pagesIn(i int) int {
 func (m *PhysMem) commit(i int) error {
 	off, size := uint64(i)*commitChunk, uint64(m.pagesIn(i))*arm64.PageSize
 	addr := unsafe.Add(m.host, off)
-	if err := hostCommit(addr, size); err != nil {
+	if m.ram != nil {
+		if err := m.ram.commit(addr, off, size); err != nil {
+			return err
+		}
+	} else if err := hostCommit(addr, size); err != nil {
 		return err
 	}
 	if m.mapFn != nil {
 		if err := m.mapFn(off, size); err != nil {
-			hostDecommit(addr, size)
+			m.decommit(addr, off, size)
 			return err
 		}
 	}
@@ -204,6 +209,11 @@ func (m *PhysMem) commit(i int) error {
 func (m *PhysMem) commitFile(i int, f *os.File, off int64) error {
 	start, size := uint64(i)*commitChunk, uint64(m.pagesIn(i))*arm64.PageSize
 	addr := unsafe.Add(m.host, start)
+	if m.ram != nil {
+		// A private copy of the file could not be shared with other
+		// processes; the caller copies the pages instead.
+		return errors.ErrUnsupported
+	}
 	if err := hostMapFile(addr, size, f, off); err != nil {
 		return err
 	}
@@ -219,6 +229,15 @@ func (m *PhysMem) commitFile(i int, f *os.File, off int64) error {
 	return nil
 }
 
+// decommit takes the memory of a chunk.
+func (m *PhysMem) decommit(addr unsafe.Pointer, off, size uint64) {
+	if m.ram != nil {
+		m.ram.decommit(addr, off, size)
+		return
+	}
+	hostDecommit(addr, size)
+}
+
 // filesMapped counts the chunks commitFile mapped (for tests).
 var filesMapped atomic.Int64
 
@@ -231,7 +250,7 @@ func (m *PhysMem) release(i int) error {
 		}
 	}
 	// If this fails, the memory stays and the next commit finds it there.
-	hostDecommit(unsafe.Add(m.host, off), size)
+	m.decommit(unsafe.Add(m.host, off), off, size)
 	m.chunks.empty.clear(i)
 	m.chunks.holes.set(i)
 	return nil

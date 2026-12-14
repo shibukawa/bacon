@@ -31,6 +31,10 @@ type PhysMem struct {
 
 	mapFn, unmapFn func(off, size uint64) error // see setRAMHooks
 
+	// ram, if set, gives the chunks their memory instead of anonymous host
+	// memory, so that other processes can map guest RAM too (sysemu_linux.go).
+	ram ramBacking
+
 	// Windows expose host memory that is not guest RAM; see window.go.
 	windows winTable
 	shared  *sharedPages // pages of the cross-container cache; see shared.go
@@ -55,6 +59,13 @@ func NewPhysMem(base, size uint64) (*PhysMem, error) {
 	}
 	m.initChunks()
 	return m, nil
+}
+
+// ramBacking provides the host memory of guest RAM chunks. off is the
+// chunk's offset in RAM, addr its address in this process.
+type ramBacking interface {
+	commit(addr unsafe.Pointer, off, size uint64) error
+	decommit(addr unsafe.Pointer, off, size uint64)
 }
 
 // setRAMHooks installs the functions that put [off, off+size) of guest RAM into

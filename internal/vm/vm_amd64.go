@@ -54,8 +54,10 @@ type VCPU struct {
 	root  uint64
 	// FlushGen is the address space TLB generation this vCPU has seen.
 	FlushGen uint64
-	parked   bool // holds no VP; the context is in saved
-	saved    Regs
+	// TLB describes the changes behind FlushGen, if set; with SetRoot.
+	TLB    TLBLog
+	parked bool // holds no VP; the context is in saved
+	saved  Regs
 	// Fetch reads guest user memory; used to decode the faulting
 	// instruction when the hypervisor does not report its bytes.
 	Fetch func(va uint64, b []byte) error

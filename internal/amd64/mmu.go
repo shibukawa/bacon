@@ -219,6 +219,9 @@ func Writable(d uint64) bool { return d&bitP != 0 && d&bitRW != 0 }
 // Readable reports whether user code may read via the entry.
 func Readable(d uint64) bool { return d&bitP != 0 && d&bitUS != 0 }
 
+// Executable reports whether user code may execute via the entry.
+func Executable(d uint64) bool { return Readable(d) && d&bitNX == 0 }
+
 func MakeWritable(d uint64) uint64 { return d | bitRW }
 func MakeReadOnly(d uint64) uint64 { return d &^ bitRW }
 

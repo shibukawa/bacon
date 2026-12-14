@@ -24,6 +24,10 @@ package vm
 // Cancel sets the run structure's immediate_exit and sends the VP's thread
 // SIGURG (which the Go runtime tolerates at any time), so that KVM_RUN
 // returns EINTR whether the thread is about to enter the guest or in it.
+//
+// Without /dev/kvm (or with TCT_BACKEND=ptrace), the machine runs guest code
+// in traced processes instead (sysemu_linux.go); se and stub are then set
+// and every method below hands over to the se* version.
 
 import (
 	"encoding/binary"
@@ -74,6 +78,8 @@ type machState struct {
 	vps     []kvmVP
 	vpMu    sync.Mutex // creating vCPUs
 	slots   slotTable
+
+	se *seMachine // running without KVM
 }
 
 type kvmVP struct {
@@ -88,6 +94,8 @@ type vpState struct {
 	xsave    *kvm.Xsave // for GetRegs and SetRegs, with AVX
 	canceled bool       // a cancel came while an exception was being reported
 	wantRoot uint64     // CR3 for the next Run (SetRoot)
+
+	stub *seStub // running without KVM
 }
 
 // slotTable hands out KVM memory slots for windows.
@@ -104,7 +112,37 @@ const (
 	slotFirst  = 2 // of the windows
 )
 
+// NewMachine uses KVM if it can and runs without it otherwise. The
+// environment variable TCT_BACKEND (kvm or ptrace) makes the choice.
 func NewMachine(cfg Config) (*Machine, error) {
+	switch b := os.Getenv("TCT_BACKEND"); b {
+	case "kvm":
+		return newKVMMachine(cfg)
+	case "ptrace":
+		return newSEMachine(cfg)
+	case "":
+		if kerr := kvm.Open(); kerr != nil {
+			m, err := newSEMachine(cfg)
+			if err != nil {
+				return nil, fmt.Errorf("%w; without KVM: %w", kerr, err)
+			}
+			return m, nil
+		}
+		return newKVMMachine(cfg)
+	default:
+		return nil, fmt.Errorf("TCT_BACKEND=%s: not kvm or ptrace", b)
+	}
+}
+
+// Backend names what runs the guest's code: "kvm" or "ptrace".
+func (m *Machine) Backend() string {
+	if m.se != nil {
+		return "ptrace"
+	}
+	return "kvm"
+}
+
+func newKVMMachine(cfg Config) (*Machine, error) {
 	if err := kvm.Open(); err != nil {
 		return nil, err
 	}
@@ -298,6 +336,11 @@ func (m *Machine) buildKernel(nvp uint32) error {
 
 // Close destroys the VM. Threads must have released their vCPUs.
 func (m *Machine) Close() {
+	if m.se != nil {
+		m.Mem.Close()
+		m.se.close()
+		return
+	}
 	m.Mem.StopRelease()
 	for i := range m.vps {
 		if c := m.vps[i].c.Load(); c != nil {
@@ -351,6 +394,9 @@ func (m *Machine) unmapWindow(gpa, size uint64) error {
 // use. The thread stays locked to the goroutine until unbindVP, so that
 // cancelVP can signal it.
 func (m *Machine) bindVP(v *VCPU, idx uint32) error {
+	if m.se != nil {
+		return m.seBind(v, idx)
+	}
 	vp := &m.vps[idx]
 	c := vp.c.Load()
 	if c == nil {
@@ -378,6 +424,10 @@ func (m *Machine) bindVP(v *VCPU, idx uint32) error {
 
 // unbindVP is called on v's thread before its VP goes back to the pool.
 func (m *Machine) unbindVP(v *VCPU) {
+	if m.se != nil {
+		m.seUnbind(v)
+		return
+	}
 	m.vps[v.Index].tid.Store(0)
 	v.c = nil
 	runtime.UnlockOSThread()
@@ -388,6 +438,10 @@ var pid = os.Getpid()
 // cancelVP makes VP i leave the guest. A cancel of a VP that is not running
 // makes its next Run return at once, which every thread tolerates.
 func (m *Machine) cancelVP(i uint32) error {
+	if m.se != nil {
+		m.se.cancel(i)
+		return nil
+	}
 	vp := &m.vps[i]
 	c := vp.c.Load()
 	if c == nil {
@@ -414,6 +468,9 @@ func userData(base uint64) kvm.Segment {
 
 // initMode puts a newly bound VP into the stub with no user context yet.
 func (v *VCPU) initMode() error {
+	if v.stub != nil {
+		return v.seInitMode()
+	}
 	m := v.m
 	v.stack = m.Mem.Page(m.stackPA[v.Index])
 	clear(v.stack[rsp0Off:])
@@ -518,6 +575,9 @@ func gprs(g *kvm.Regs) [16]*uint64 {
 
 // GetRegs reads the full user context.
 func (v *VCPU) GetRegs(r *Regs) error {
+	if v.stub != nil {
+		return v.seGetRegs(r)
+	}
 	for i, p := range gprs(v.c.Regs()) {
 		r.GPR[i] = *p
 	}
@@ -554,6 +614,9 @@ func (v *VCPU) GetRegs(r *Regs) error {
 
 // SetRegs loads a full user context; the next Run continues at r.RIP.
 func (v *VCPU) SetRegs(r *Regs) error {
+	if v.stub != nil {
+		return v.seSetRegs(r)
+	}
 	g := v.c.Regs()
 	for i, p := range gprs(g) {
 		if i != RSP {
@@ -586,6 +649,16 @@ func (v *VCPU) SetRegs(r *Regs) error {
 
 // setBases changes the FS and GS bases that are not nil.
 func (v *VCPU) setBases(fs, gs *uint64) error {
+	if s := v.stub; s != nil {
+		if fs != nil {
+			s.regs.Fs_base = *fs
+		}
+		if gs != nil {
+			s.regs.Gs_base = *gs
+		}
+		s.dirty = true
+		return nil
+	}
 	var s kvm.Sregs
 	if err := v.c.GetSregs(&s); err != nil {
 		return err
@@ -601,18 +674,27 @@ func (v *VCPU) setBases(fs, gs *uint64) error {
 
 // UserSP returns the stack pointer.
 func (v *VCPU) UserSP() (uint64, error) {
+	if v.stub != nil {
+		return v.stub.regs.Rsp, nil
+	}
 	_, rsp, _ := v.user()
 	return rsp, nil
 }
 
 // FSBase / SetFSBase / GSBase / SetGSBase implement arch_prctl.
 func (v *VCPU) FSBase() (uint64, error) {
+	if v.stub != nil {
+		return v.stub.regs.Fs_base, nil
+	}
 	var s kvm.Sregs
 	err := v.c.GetSregs(&s)
 	return s.FS.Base, err
 }
 
 func (v *VCPU) GSBase() (uint64, error) {
+	if v.stub != nil {
+		return v.stub.regs.Gs_base, nil
+	}
 	var s kvm.Sregs
 	err := v.c.GetSregs(&s)
 	return s.GS.Base, err
@@ -652,6 +734,9 @@ func (v *VCPU) enterStub(cr3 uint64) error {
 // Run enters the guest. flush requests a TLB invalidation first (done by
 // reloading CR3). It returns the next trap.
 func (v *VCPU) Run(flush bool, t *Trap) error {
+	if v.stub != nil {
+		return v.seRunTrap(flush, t)
+	}
 	if v.canceled {
 		v.canceled = false
 		return ErrCanceled
@@ -780,6 +865,10 @@ func (v *VCPU) trap(t *Trap) error {
 // ReturnSyscall completes a SYSCALL with result ret, emulating its effects
 // on RCX and R11.
 func (v *VCPU) ReturnSyscall(t *Trap, ret uint64) error {
+	if v.stub != nil {
+		v.seReturnSyscall(t, ret)
+		return nil
+	}
 	next := t.arch.rip + 2
 	v.setPC(next)
 	g := v.c.Regs()
@@ -790,12 +879,20 @@ func (v *VCPU) ReturnSyscall(t *Trap, ret uint64) error {
 
 // Resume continues after a fixed fault (re-executing the instruction).
 func (v *VCPU) Resume(t *Trap) error {
+	if s := v.stub; s != nil {
+		s.regs.Rip, s.dirty = t.arch.resumeRIP, true
+		return nil
+	}
 	v.setPC(t.arch.resumeRIP)
 	return nil
 }
 
 // RestartSyscall makes the next Run execute the SYSCALL again.
 func (v *VCPU) RestartSyscall(t *Trap) error {
+	if s := v.stub; s != nil {
+		s.regs.Rip, s.regs.Rax, s.dirty = t.arch.rip, t.Nr, true
+		return nil
+	}
 	v.setPC(t.arch.rip)
 	v.c.Regs().RAX = t.Nr
 	v.c.MarkRegs()
@@ -804,6 +901,10 @@ func (v *VCPU) RestartSyscall(t *Trap) error {
 
 // SetSyscallRet overrides the result register.
 func (v *VCPU) SetSyscallRet(ret uint64) error {
+	if s := v.stub; s != nil {
+		s.regs.Rax, s.dirty = ret, true
+		return nil
+	}
 	v.c.Regs().RAX = ret
 	v.c.MarkRegs()
 	return nil
@@ -811,6 +912,9 @@ func (v *VCPU) SetSyscallRet(ret uint64) error {
 
 // DebugState describes where the vCPU is (for diagnostics).
 func (v *VCPU) DebugState() string {
+	if v.stub != nil {
+		return v.seDebugState()
+	}
 	g := v.c.Regs()
 	rip, rsp, rflags := v.user()
 	var s kvm.Sregs
