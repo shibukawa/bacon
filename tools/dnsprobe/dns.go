@@ -1,6 +1,7 @@
 //go:build ignore
 
-// Minimal DNS server for probing macOS /etc/resolver and Windows NRPT behaviour.
+// Minimal DNS server for probing macOS /etc/resolver, Windows NRPT and Linux
+// systemd-resolved behaviour.
 // *.tct.local (and tct.local) -> A 127.0.0.1 (or -a); AAAA -> NOERROR empty; others -> NXDOMAIN.
 package main
 
