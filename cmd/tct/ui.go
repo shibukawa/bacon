@@ -30,12 +30,17 @@ const defaultUI = "127.0.0.1:2370"
 type uiInfo struct {
 	Addr  string
 	Token string // of this run
+
+	// The page for looking from other machines, if tct serve -ui-remote.
+	ViewAddr  string `json:",omitempty"`
+	ViewToken string `json:",omitempty"`
 }
 
 func uiFile(root string) string { return filepath.Join(root, "ui.json") }
 
-// serveUI starts the monitor on addr.
-func serveUI(d *api.Daemon, addr string) error {
+// serveUI starts the monitor on addr, and if remote is not "" the page for
+// looking from other machines on remote.
+func serveUI(d *api.Daemon, addr, remote string) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return err
@@ -47,13 +52,34 @@ func serveUI(d *api.Daemon, addr string) error {
 	if err != nil {
 		return err
 	}
+	var view net.Listener
+	if remote != "" {
+		if _, _, err := net.SplitHostPort(remote); err != nil {
+			ln.Close()
+			return fmt.Errorf("-ui-remote %s: %w", remote, err)
+		}
+		if view, err = net.Listen("tcp", remote); err != nil {
+			ln.Close()
+			return err
+		}
+	}
 	s := monitor.New(d)
-	b, _ := json.Marshal(uiInfo{ln.Addr().String(), s.Token})
+	info := uiInfo{Addr: ln.Addr().String(), Token: s.Token}
+	if view != nil {
+		info.ViewAddr, info.ViewToken = view.Addr().String(), s.ViewToken
+	}
+	b, _ := json.Marshal(info)
 	if err := hostos.WritePrivate(uiFile(d.Store.Root), b); err != nil {
 		ln.Close()
+		if view != nil {
+			view.Close()
+		}
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "tct: monitor on http://%s; open it with: tct ui\n", ln.Addr())
+	if view != nil {
+		fmt.Fprintf(os.Stderr, "tct: monitor for looking from other machines on http://%s; get its address with: tct ui -remote\n", view.Addr())
+	}
 	if err := s.KeepFiles(os.TempDir()); err != nil {
 		fmt.Fprintln(os.Stderr, "tct: the monitor cannot keep files:", err)
 	}
@@ -67,6 +93,10 @@ func serveUI(d *api.Daemon, addr string) error {
 		os.Exit(130)
 	}()
 	go srv.Serve(guestguard.Listener(ln, os.Stderr))
+	if view != nil {
+		vs := &http.Server{Handler: s.Viewer(), ReadHeaderTimeout: 10 * time.Second}
+		go vs.Serve(guestguard.Listener(view, os.Stderr))
+	}
 	return nil
 }
 
@@ -74,9 +104,21 @@ func serveUI(d *api.Daemon, addr string) error {
 func cmdUI(args []string) int {
 	fs := flag.NewFlagSet("ui", flag.ExitOnError)
 	print := fs.Bool("print", false, "print the address instead of opening it; it contains the token")
+	remote := fs.Bool("remote", false, "print the addresses of the page for other machines (tct serve -ui-remote)")
 	fs.Parse(args)
 	if fs.NArg() != 0 {
 		usage()
+	}
+	if *remote {
+		urls, err := remoteURLs(image.DefaultRoot())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tct: ui:", err)
+			return 1
+		}
+		for _, u := range urls {
+			fmt.Println(u)
+		}
+		return 0
 	}
 	url, err := uiURL(image.DefaultRoot())
 	if err != nil {
@@ -97,32 +139,81 @@ func cmdUI(args []string) int {
 // uiURL returns the address of the running monitor with its token. The part
 // after # is not sent to servers.
 func uiURL(root string) (string, error) {
-	notRunning := errors.New("the monitor is not running; start it with: tct serve")
+	i, err := runningUI(root)
+	if err != nil {
+		return "", err
+	}
+	return "http://" + i.Addr + "/#token=" + i.Token, nil
+}
+
+var notRunning = errors.New("the monitor is not running; start it with: tct serve")
+
+// runningUI reads ui.json, and checks that its monitor still runs: the file
+// outlives tct serve.
+func runningUI(root string) (uiInfo, error) {
+	var i uiInfo
 	b, err := os.ReadFile(uiFile(root))
 	if errors.Is(err, os.ErrNotExist) {
-		return "", notRunning
+		return i, notRunning
 	}
 	if err != nil {
-		return "", err
+		return i, err
 	}
-	var i uiInfo
 	if err := json.Unmarshal(b, &i); err != nil {
-		return "", fmt.Errorf("%s: %w", uiFile(root), err)
+		return i, fmt.Errorf("%s: %w", uiFile(root), err)
 	}
-	// The file outlives tct serve.
 	req, err := http.NewRequest("GET", "http://"+i.Addr+"/api/", nil)
 	if err != nil {
-		return "", err
+		return i, err
 	}
 	req.Header.Set("Authorization", "Bearer "+i.Token)
 	c := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}} // no proxy
 	res, err := c.Do(req)
 	if err != nil {
-		return "", notRunning
+		return i, notRunning
 	}
 	res.Body.Close()
 	if res.StatusCode != 200 {
-		return "", notRunning
+		return i, notRunning
 	}
-	return "http://" + i.Addr + "/#token=" + i.Token, nil
+	return i, nil
+}
+
+// remoteURLs returns the addresses of the page for other machines, with its
+// token. For a listener on all addresses, there is one for each address of
+// this machine that others may reach.
+func remoteURLs(root string) ([]string, error) {
+	i, err := runningUI(root)
+	if err != nil {
+		return nil, err
+	}
+	if i.ViewAddr == "" {
+		return nil, errors.New("there is no page for other machines; start tct serve with -ui-remote HOST:PORT")
+	}
+	host, port, err := net.SplitHostPort(i.ViewAddr)
+	if err != nil {
+		return nil, err
+	}
+	hosts := []string{host}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsUnspecified() {
+		hosts = nil
+		addrs, _ := net.InterfaceAddrs()
+		for _, a := range addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(n.IP)
+			ip = ip.Unmap()
+			if !ok || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.Is6() && host == "0.0.0.0" {
+				continue // 0.0.0.0 is only IPv4
+			}
+			hosts = append(hosts, ip.String())
+		}
+	}
+	var urls []string
+	for _, h := range hosts {
+		urls = append(urls, "http://"+net.JoinHostPort(h, port)+"/#token="+i.ViewToken)
+	}
+	return urls, nil
 }

@@ -21,6 +21,7 @@ func cmdServe(args []string) int {
 	host := fs.String("H", "tcp://127.0.0.1:2375", "listen address (tcp://HOST:PORT)")
 	trace := fs.Bool("trace", false, "log API requests")
 	ui := fs.String("ui", defaultUI, "listen address of the monitor (HOST:PORT, only on this machine), or off")
+	remote := fs.String("ui-remote", "", "also serve the monitor for looking from other machines on HOST:PORT, like 0.0.0.0:2371; it has no values of environment variables or contents of files")
 	forward := fs.String("otlp", "", "also send the traces of containers to this address, like http://127.0.0.1:4318")
 	fs.Parse(args)
 	if *forward != "" {
@@ -52,7 +53,7 @@ func cmdServe(args []string) int {
 	fmt.Fprintf(os.Stderr, "tct: Docker Engine API listening on tcp://%s\n", ln.Addr())
 	fmt.Fprintf(os.Stderr, "tct: use it with: %s DOCKER_HOST=tcp://%s\n", hostos.SetEnvCommand, ln.Addr())
 	if *ui != "off" {
-		if err := serveUI(d, *ui); err != nil { // not needed to run containers
+		if err := serveUI(d, *ui, *remote); err != nil { // not needed to run containers
 			fmt.Fprintln(os.Stderr, "tct: the monitor is not available:", err)
 		}
 	}

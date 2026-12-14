@@ -1,5 +1,5 @@
 import { h, setText, bytes, rate, percent, duration, clock, dateTime } from "./util.js";
-import { get, sleep, Locked } from "./api.js";
+import { get, sleep, Locked, viewOnly } from "./api.js";
 import { Chart, thin } from "./chart.js";
 import { Logs } from "./logs.js";
 import { Health } from "./health.js";
@@ -162,6 +162,7 @@ class Settings {
     const el = h("span");
     const button = (what, f) => h("button", { className: "small", ariaLabel: what + " " + name, onclick: f }, what);
     const hide = () => el.replaceChildren("•••••• ", button("Show", show));
+    viewOnly().then(only => { if (only) el.replaceChildren(h("span", { className: "muted", title: "Values are shown only on the machine of tct serve" }, "••••••")); });
     const show = async () => {
       try {
         const { value } = await get(`containers/${id}/env?name=${encodeURIComponent(name)}`, this.stop.signal);

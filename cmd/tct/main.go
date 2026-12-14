@@ -19,9 +19,9 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `usage:
   tct run [-it] [--rm] [-e K=V] [-v HOST:/path] [-w DIR] [-u USER] IMAGE [CMD...]
   tct build [-t NAME] [-f FILE] [--build-arg K=V] [--target STAGE] PATH
-  tct serve [-H tcp://127.0.0.1:2375] [-ui 127.0.0.1:2370|off] [-otlp http://127.0.0.1:4318]
+  tct serve [-H tcp://127.0.0.1:2375] [-ui 127.0.0.1:2370|off] [-ui-remote HOST:PORT] [-otlp http://127.0.0.1:4318]
                                                 Docker Engine API server and monitor
-  tct ui [-print]                               open the monitor of tct serve in the browser
+  tct ui [-print] [-remote]                     open the monitor of tct serve in the browser
   tct fork [--name N] [-p HOST:CONTAINER] [--rm] CONTAINER
                                                 copy a running container of tct serve
   tct pull IMAGE
