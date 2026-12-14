@@ -15,4 +15,4 @@ func cmdNames([]string) int {
 	return 1
 }
 
-func hostFeatures(*api.Daemon) []monitor.Feature { return nil }
+func namesFeatures(*api.Daemon) []monitor.Feature { return nil }

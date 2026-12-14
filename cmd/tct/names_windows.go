@@ -79,9 +79,9 @@ func (f httpsFeature) Status() monitor.FeatureStatus {
 
 func (f httpsFeature) Set(ctx context.Context, on bool) error { return f.n.SetHTTPS(ctx, on) }
 
-// hostFeatures returns what the settings page can turn on and off, and
-// starts what was on when the last tct serve ended.
-func hostFeatures(d *api.Daemon) []monitor.Feature {
+// namesFeatures returns the names for containers and their HTTPS for the
+// settings page, and starts what was on when the last tct serve ended.
+func namesFeatures(d *api.Daemon) []monitor.Feature {
 	root := d.Store.Root
 	n := &localnames.Names{
 		List:      func() []localnames.Service { return services(d) },
