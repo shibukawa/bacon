@@ -173,8 +173,10 @@ type VCPU struct {
 	hasRet   bool
 	// FlushGen is the address space TLB generation this vCPU has seen.
 	FlushGen uint64
-	parked   bool // holds no VP; the context is in saved
-	saved    Regs
+	// TLB describes the changes behind FlushGen, if set; with SetRoot.
+	TLB    TLBLog
+	parked bool // holds no VP; the context is in saved
+	saved  Regs
 }
 
 var modeNames = []reg{rSCTLR1, rTCR1, rMAIR1, rCPACR1, rTTBR1, rVBAR1, rSP1, rTPIDR1, rCNTKCTL1}

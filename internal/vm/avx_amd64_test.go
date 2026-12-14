@@ -153,6 +153,9 @@ func TestX64CPUIDTellsTheTruth(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			s, m := newSnippets(t, noAVX)
+			if m.Backend() == "ptrace" {
+				t.Skip("without KVM, CPUID runs on the host and cannot be changed")
+			}
 			if noAVX && m.HasAVX() {
 				t.Fatal("NoAVX has no effect")
 			}

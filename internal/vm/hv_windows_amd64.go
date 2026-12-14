@@ -38,6 +38,9 @@ type vpState struct {
 	xsave []byte // for GetRegs and SetRegs, with AVX
 }
 
+// Backend names what runs the guest's code.
+func (m *Machine) Backend() string { return "whp" }
+
 func NewMachine(cfg Config) (*Machine, error) {
 	if !whp.Present() {
 		return nil, errors.New("Windows Hypervisor Platform is not available (enable the \"Windows Hypervisor Platform\" optional feature)")
