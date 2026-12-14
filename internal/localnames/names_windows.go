@@ -2,7 +2,10 @@ package localnames
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -30,10 +33,16 @@ type Names struct {
 	// waits for it.
 	Admin func(args ...string) error
 
+	// Dir is where the certificate authority for HTTPS is kept.
+	Dir string
+	// SaveHTTPS keeps the choice about HTTPS. It may be nil.
+	SaveHTTPS func(on bool) error
+
 	// For tests; the zero values are those of Windows.
-	DNSAddr, WebAddr string
-	Rule             func() (Rule, error)
-	Resolves         func() bool
+	DNSAddr, WebAddr, TLSAddr string
+	Rule                      func() (Rule, error)
+	Resolves                  func() bool
+	Store                     *TrustStore
 
 	mu       sync.Mutex
 	on       bool
@@ -43,6 +52,28 @@ type Names struct {
 	pending  bool  // Windows is asking the user
 	resolved bool  // the last answer of Resolves, and when
 	checked  time.Time
+
+	https     bool
+	ca        *CA
+	tls       net.Listener
+	tlsFailed error // why HTTPS does not listen although it is on
+	asking    bool  // Windows is asking the user about the certificate
+}
+
+// TrustStore is the certificates that the system trusts for the user.
+type TrustStore struct {
+	Trusted func(der []byte) (bool, error)
+	Trust   func(der []byte) error // waits for the user's answer to the system
+	Untrust func(der []byte) error // also
+}
+
+var windowsStore = &TrustStore{Trusted, Trust, Untrust}
+
+func (n *Names) store() *TrustStore {
+	if n.Store != nil {
+		return n.Store
+	}
+	return windowsStore
 }
 
 func (n *Names) rule() (Rule, error) {
@@ -91,10 +122,42 @@ func (n *Names) listenLocked() error {
 	}
 	n.dns, n.web = dns, web
 	go (&http.Server{Handler: &Router{List: n.List}, ReadHeaderTimeout: 10 * time.Second}).Serve(web)
+	if n.https {
+		n.tlsFailed = n.listenTLSLocked()
+	}
 	return nil
 }
 
+// listenTLSLocked starts HTTPS if the names are on and there is an authority.
+func (n *Names) listenTLSLocked() error {
+	if n.tls != nil || n.dns == nil || n.ca == nil {
+		return nil
+	}
+	addr := n.TLSAddr
+	if addr == "" {
+		addr = Loopback + ":443"
+	}
+	ln, err := tls.Listen("tcp", addr, &tls.Config{GetCertificate: n.ca.Certificate, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		return err
+	}
+	n.tls = ln
+	// Clients that do not trust the authority end the connection; that is
+	// theirs to report, not for the terminal of tct serve.
+	quiet := log.New(io.Discard, "", 0)
+	go (&http.Server{Handler: &Router{List: n.List}, ReadHeaderTimeout: 10 * time.Second, ErrorLog: quiet}).Serve(ln)
+	return nil
+}
+
+func (n *Names) closeTLSLocked() {
+	if n.tls != nil {
+		n.tls.Close()
+		n.tls = nil
+	}
+}
+
 func (n *Names) closeLocked() {
+	n.closeTLSLocked()
 	if n.dns != nil {
 		n.dns.Close()
 		n.web.Close()
@@ -109,6 +172,17 @@ func (n *Names) Start() {
 	defer n.mu.Unlock()
 	n.on = true
 	n.failed = n.listenLocked()
+}
+
+// StartHTTPS is for the beginning of tct serve, after Start, if HTTPS was on
+// when the last one ended.
+func (n *Names) StartHTTPS() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.https = true
+	if n.ca, n.tlsFailed = OpenCA(n.Dir, false); n.tlsFailed == nil {
+		n.tlsFailed = n.listenTLSLocked()
+	}
 }
 
 // Close ends the servers. The rule stays, for the next tct serve.
@@ -226,4 +300,116 @@ func (n *Names) Set(ctx context.Context, on bool) error {
 		return n.Save(on)
 	}
 	return nil
+}
+
+// HTTPSStatus is how the settings page shows HTTPS for the names.
+func (n *Names) HTTPSStatus() Status {
+	n.mu.Lock()
+	on, names, asking, failed, ca := n.https, n.on, n.asking, n.tlsFailed, n.ca
+	n.mu.Unlock()
+	if asking {
+		return Status{"waiting", "Windows asks about the certificate. Its question may be behind other windows."}
+	}
+	if !on {
+		if left, _ := OpenCA(n.Dir, false); left != nil {
+			if ok, _ := n.store().Trusted(left.DER); ok {
+				return Status{"off", "Windows still trusts the certificate authority of tct. Turn this on and off to end that."}
+			}
+		}
+		return Status{"off", ""}
+	}
+	switch {
+	case failed != nil:
+		return Status{"error", "tct cannot serve HTTPS: " + failed.Error()}
+	case ca == nil:
+		return Status{"error", "The certificate authority of tct is gone. Turn this on again."}
+	case !names:
+		return Status{"error", "The names are off, and HTTPS is for the names. Turn them on."}
+	}
+	if ok, err := n.store().Trusted(ca.DER); err != nil {
+		return Status{"error", "The certificates that Windows trusts cannot be read: " + err.Error()}
+	} else if !ok {
+		return Status{"error", "Windows does not trust the certificate authority of tct. Turn this on again."}
+	}
+	return Status{"on", "https://NAME." + Domain + "/ works in programs that use the certificates of Windows. Others, like Node.js, need the authority as a file: " + ca.File}
+}
+
+// ask runs f, which waits for the user's answer to a question of Windows
+// about the certificate. If ctx ends first it returns, and what the user
+// answers later still happens.
+func (n *Names) ask(ctx context.Context, f func() error) error {
+	n.mu.Lock()
+	if n.asking {
+		n.mu.Unlock()
+		return errors.New("Windows still waits for the answer to its question")
+	}
+	n.asking = true
+	n.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		err := f()
+		n.mu.Lock()
+		n.asking = false
+		n.mu.Unlock()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// SetHTTPS turns HTTPS for the names on or off. Turning it on makes a
+// certificate authority and lets Windows trust it; turning it off ends the
+// trust and deletes the authority with its key. Windows asks the user both
+// times.
+func (n *Names) SetHTTPS(ctx context.Context, on bool) error {
+	n.mu.Lock()
+	names := n.on
+	n.mu.Unlock()
+	if on && !names {
+		return errors.New("turn the names on first: HTTPS is for the names")
+	}
+	ca, err := OpenCA(n.Dir, on)
+	if err != nil {
+		return err
+	}
+	if ca != nil {
+		trusted, err := n.store().Trusted(ca.DER)
+		if err != nil {
+			return err
+		}
+		if on && !trusted {
+			err = n.ask(ctx, func() error { return n.store().Trust(ca.DER) })
+		} else if !on && trusted {
+			err = n.ask(ctx, func() error { return n.store().Untrust(ca.DER) })
+		}
+		if err != nil {
+			return err
+		}
+	}
+	n.mu.Lock()
+	n.https = on
+	if on {
+		n.ca = ca
+		n.tlsFailed = n.listenTLSLocked()
+		err = n.tlsFailed
+	} else {
+		n.closeTLSLocked()
+		n.ca, n.tlsFailed = nil, nil
+		// Nothing trusts it any more, and nothing shall be signed with it.
+		err = RemoveCA(n.Dir)
+	}
+	n.mu.Unlock()
+	if n.SaveHTTPS != nil {
+		if e := n.SaveHTTPS(on); err == nil {
+			err = e
+		}
+	}
+	if err != nil && on {
+		return errors.New("tct cannot serve HTTPS: " + err.Error())
+	}
+	return err
 }

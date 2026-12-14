@@ -12,6 +12,7 @@ import (
 // monitor turned on, for the next tct serve.
 type settings struct {
 	Names bool `json:",omitempty"` // <container>.tct.local
+	HTTPS bool `json:",omitempty"` // https:// for these names
 }
 
 func settingsFile(root string) string { return filepath.Join(root, "settings.json") }
