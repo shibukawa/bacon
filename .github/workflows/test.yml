@@ -33,6 +33,8 @@ jobs:
     env:
       TCT_HOME: ${{ github.workspace }}\.tct-home
       TCT_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
+      # Built, vetted and tested as the README builds tct: without two encoders of bdf.
+      GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
     steps:
       - uses: actions/checkout@v7
         with:
@@ -75,6 +77,8 @@ jobs:
     env:
       TCT_HOME: ${{ github.workspace }}/.tct-home
       TCT_TEST_REQUIRE: '1'
+      # Built, vetted and tested as the README builds tct: without two encoders of bdf.
+      GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
     steps:
       - uses: actions/checkout@v7
         with:

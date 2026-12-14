@@ -61,7 +61,7 @@ func (k *Kernel) setupAudio(dev *vfs.Inode) {
 	dev.SetChild("snd", dir)
 	add := func(name string, minor uint32) {
 		n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
-		n.Rdev = mkdev(sndMajor, minor)
+		n.Rdev = vfs.Mkdev(sndMajor, minor)
 		n.GID = sndGroup
 		dir.SetChild(name, n)
 	}

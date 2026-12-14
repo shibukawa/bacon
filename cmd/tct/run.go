@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
@@ -68,17 +66,11 @@ func cmdImages(args []string) int {
 			names = []string{"<none>"}
 		}
 		for _, n := range names {
-			fmt.Printf("%-40s %-12s %-14s %s\n", image.ShortName(n), strings.TrimPrefix(im.ID, "sha256:")[:12],
+			fmt.Printf("%-40s %-12s %-14s %s\n", image.ShortName(n), image.ShortID(im.ID),
 				fmt.Sprintf("%.1fMB", float64(im.Size)/1e6), im.Created.Format(time.DateTime))
 		}
 	}
 	return 0
-}
-
-func newID() string {
-	var b [32]byte
-	rand.Read(b[:])
-	return hex.EncodeToString(b[:])
 }
 
 func cmdRun(args []string) int {
@@ -195,7 +187,7 @@ func cmdRun(args []string) int {
 		spec.Cols, spec.Rows = uint16(w), uint16(h)
 		enableVTOutput()
 	}
-	id := newID()
+	id := container.NewID()
 	c, err := container.Create(store, id, spec)
 	if err != nil {
 		if restore != nil {

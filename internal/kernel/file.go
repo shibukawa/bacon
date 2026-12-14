@@ -212,6 +212,16 @@ func (t *FDTable) Install(f *File, min int, cloexec bool, limit int) (int, error
 	return -1, EMFILE
 }
 
+// newFD gives f the lowest free descriptor of the process and returns it as
+// the system calls that make a file do.
+func (t *Thread) newFD(f *File, cloexec bool) uint64 {
+	fd, err := t.P.FDs.Install(f, 0, cloexec, t.P.fdLimit())
+	if err != nil {
+		return errno(err)
+	}
+	return uint64(fd)
+}
+
 // InstallAt replaces fd (dup2 semantics). Takes over the caller's ref.
 func (t *FDTable) InstallAt(fd int, f *File, cloexec bool) {
 	t.mu.Lock()

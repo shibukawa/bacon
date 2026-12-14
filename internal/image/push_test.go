@@ -110,14 +110,14 @@ func testImage(t *testing.T, s *Store) *Image {
 	tw.WriteHeader(&tar.Header{Name: "hello", Mode: 0o644, Size: 5, Typeflag: tar.TypeReg})
 	tw.Write([]byte("hello"))
 	tw.Close()
-	diff := digestOf(layer.Bytes())
+	diff := Digest(layer.Bytes())
 	if err := os.WriteFile(s.LayerPath(diff), layer.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	raw := []byte(`{"architecture":"` + Arch + `","os":"linux","config":{},"rootfs":{"type":"layers","diff_ids":["` + diff + `"]}}`)
 	var cfg Config
 	json.Unmarshal(raw, &cfg)
-	im := &Image{ID: digestOf(raw), Names: []string{"docker.io/library/t:1"}, Config: cfg, RawConfig: raw}
+	im := &Image{ID: Digest(raw), Names: []string{"docker.io/library/t:1"}, Config: cfg, RawConfig: raw}
 	if err := s.Save(im); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestPush(t *testing.T) {
 
 	// The exact config bytes are lost (record pulled by an older version),
 	// but the compact form still has the image ID as digest.
-	if b, d := s.ConfigBytes(im); d != im.ID || digestOf(b) != im.ID {
+	if b, d := s.ConfigBytes(im); d != im.ID || Digest(b) != im.ID {
 		t.Fatalf("config digest %s, want %s", d, im.ID)
 	}
 
@@ -153,8 +153,8 @@ func TestPush(t *testing.T) {
 	if reg.uploads != 2 { // layer and config
 		t.Fatalf("%d uploads, want 2", reg.uploads)
 	}
-	if digestOf(reg.manifests["a/t"]["1"]) != res.Digest {
-		t.Fatalf("manifest digest %s does not match result %s", digestOf(reg.manifests["a/t"]["1"]), res.Digest)
+	if Digest(reg.manifests["a/t"]["1"]) != res.Digest {
+		t.Fatalf("manifest digest %s does not match result %s", Digest(reg.manifests["a/t"]["1"]), res.Digest)
 	}
 
 	// Again: the compressed layer is remembered and found in the registry.

@@ -42,7 +42,8 @@ func testID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// counter reads /tmp/n of a container.
+// counter reads /tmp/n of a container. The container runs and writes the file
+// anew each time, emptying it first: an empty file is read again.
 func counter(t *testing.T, c *Container) int {
 	t.Helper()
 	w := vfs.Walker{Root: c.Root}
@@ -51,7 +52,12 @@ func counter(t *testing.T, c *Container) int {
 		t.Fatalf("/tmp/n: %v", err)
 	}
 	b := make([]byte, 32)
-	k, _ := n.Contents().ReadAt(b, 0)
+	var k int
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		if k, _ = n.Contents().ReadAt(b, 0); k > 0 || time.Now().After(end) {
+			break
+		}
+	}
 	v, err := strconv.Atoi(strings.TrimSpace(string(b[:k])))
 	if err != nil {
 		t.Fatalf("/tmp/n = %q", b[:k])
@@ -127,6 +133,51 @@ func checkpointRestore(t *testing.T, memfs bool) {
 	t.Logf("copy continued: first line %q, n=%d after 1s", first, after)
 	if n, _ := strconv.Atoi(strings.TrimPrefix(first, "n=")); n < before-2 || n > before+3 {
 		t.Fatalf("copy started at %s, checkpoint was at n=%d", first, before)
+	}
+}
+
+// TestCheckpointZombie checkpoints a container with a process that ended and
+// that its parent has not asked about. Its address space is released; restoring
+// it once looked at page tables that were no longer there.
+func TestCheckpointZombie(t *testing.T) {
+	whptest.Need(t)
+	store, err := image.Open(image.DefaultRoot())
+	if err != nil {
+		whptest.Skip(t, err)
+	}
+	im, err := store.Lookup("alpine")
+	if err != nil {
+		whptest.Skip(t, "needs the alpine image:", err)
+	}
+	// sleep takes the place of the shell and never waits for its child.
+	const zombies = `n=0; for f in /proc/[0-9]*/stat; do case "$(cat $f 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo $n`
+	var out syncBuf
+	spec := Spec{Image: im, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out,
+		Cmd: []string{"sh", "-c", "(exit 0) & exec sleep 60"}}
+	c, err := Create(store, testID(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Remove()
+	if err := c.Start(); err != nil {
+		c.Close()
+		t.Fatal(err)
+	}
+	waitFor(t, c, "1", "sh", "-c", zombies)
+	nid := testID()
+	ck, err := c.Checkpoint(store, nid)
+	c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Restore(store, nid, spec, ckFile(store, nid, ck))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Remove()
+	defer r.Close()
+	if got := run(t, r, "sh", "-c", zombies); got != "1" {
+		t.Errorf("%s ended processes wait in the copy, want 1", got)
 	}
 }
 

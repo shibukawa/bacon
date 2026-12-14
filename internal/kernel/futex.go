@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/binary"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,6 +42,14 @@ type futexWaiter struct {
 type futexTable struct {
 	mu      sync.Mutex
 	waiters []*futexWaiter
+}
+
+// forget takes a waiter that was not woken off the list. The caller holds
+// ft.mu.
+func (ft *futexTable) forget(w *futexWaiter) {
+	if i := slices.Index(ft.waiters, w); i >= 0 {
+		ft.waiters = slices.Delete(ft.waiters, i, i+1)
+	}
 }
 
 // futexKeyFor returns the key of a futex. As in Linux, only futexes in
@@ -126,12 +135,7 @@ func (t *Thread) futexWait(addr uint64, val uint32, bitset uint32, timeout time.
 	}
 	woken := w.woken
 	if !woken {
-		for i, o := range ft.waiters {
-			if o == w {
-				ft.waiters = append(ft.waiters[:i], ft.waiters[i+1:]...)
-				break
-			}
-		}
+		ft.forget(w)
 	}
 	ft.mu.Unlock()
 	if woken {

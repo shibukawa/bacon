@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"encoding/binary"
 	"io"
 	"strconv"
@@ -138,19 +139,8 @@ func (t *TTY) signalFg(sig int) {
 	t.mu.Lock()
 	k, fg := t.k, t.fg
 	t.mu.Unlock()
-	if k == nil || fg == 0 {
-		return
-	}
-	k.mu.Lock()
-	var ps []*Process
-	for _, p := range k.procs {
-		if p.PGID == fg {
-			ps = append(ps, p)
-		}
-	}
-	k.mu.Unlock()
-	for _, p := range ps {
-		p.signal(SigInfo{Signo: sig, Code: SI_KERNEL})
+	if k != nil && fg != 0 {
+		k.signalGroup(fg, sig)
 	}
 }
 
@@ -339,7 +329,7 @@ func (f *ttyFile) Read(th *Thread, file *File, p []byte) (int, error) {
 			n := copy(p, avail)
 			if t.tio.lflag&tICANON != 0 {
 				// Canonical reads return at most one line.
-				if i := indexByte(t.cooked[:n], '\n'); i >= 0 {
+				if i := bytes.IndexByte(t.cooked[:n], '\n'); i >= 0 {
 					n = i + 1
 				}
 			}
@@ -372,15 +362,6 @@ func (f *ttyFile) Read(th *Thread, file *File, p []byte) (int, error) {
 			return 0, ERESTARTSYS
 		}
 	}
-}
-
-func indexByte(b []byte, c byte) int {
-	for i, x := range b {
-		if x == c {
-			return i
-		}
-	}
-	return -1
 }
 
 func (f *ttyFile) Write(th *Thread, file *File, p []byte) (int, error) {

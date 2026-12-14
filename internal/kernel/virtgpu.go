@@ -60,7 +60,7 @@ func (k *Kernel) setupRenderNode(dev, sys *vfs.Inode) {
 	dri := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("dri", dri)
 	n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
-	n.Rdev = mkdev(drmMajor, renderMinor)
+	n.Rdev = vfs.Mkdev(drmMajor, renderMinor)
 	n.GID = 993 // "render" in Debian's /etc/group; the mode lets anyone in
 	dri.SetChild("renderD128", n)
 

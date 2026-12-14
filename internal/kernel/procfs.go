@@ -564,7 +564,7 @@ func (k *Kernel) SetupMounts() {
 	dev := vfs.NewDir(vfs.NewFS(""), 0o755)
 	chr := func(name string, major, minor uint32, perm uint32) {
 		n := vfs.NewInode(dev.FS, S_IFCHR|perm)
-		n.Rdev = mkdev(major, minor)
+		n.Rdev = vfs.Mkdev(major, minor)
 		dev.SetChild(name, n)
 	}
 	chr("null", 1, 3, 0o666)

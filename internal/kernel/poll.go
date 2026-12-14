@@ -371,11 +371,7 @@ type epollEvent struct {
 func (t *Thread) sysEpollCreate(flags int) uint64 {
 	e := &epollFile{items: map[*File]map[int]*epollItem{}, kick: make(chan struct{}, 1)}
 	f := NewFile(e, nil, O_RDWR, "anon_inode:[eventpoll]")
-	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(fd)
+	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
 
 func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
@@ -613,11 +609,7 @@ func (e *eventFD) Write(t *Thread, f *File, p []byte) (int, error) {
 func (t *Thread) sysEventfd(initval uint32, flags int) uint64 {
 	e := &eventFD{count: uint64(initval), semaphore: flags&1 != 0}
 	f := NewFile(e, nil, O_RDWR|flags&O_NONBLOCK, "anon_inode:[eventfd]")
-	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(fd)
+	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
 
 // ---- timerfd ----
@@ -709,11 +701,7 @@ func (tf *timerFD) Release() {
 func (t *Thread) sysTimerfdCreate(clock, flags int) uint64 {
 	tf := &timerFD{clock: clock}
 	f := NewFile(tf, nil, O_RDWR|flags&O_NONBLOCK, "anon_inode:[timerfd]")
-	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(fd)
+	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
 
 func readItimerspec(b []byte) (interval, value time.Duration) {
@@ -926,9 +914,5 @@ func (t *Thread) sysSignalfd(fd int, maskAddr, size uint64, flags int) uint64 {
 	s := &signalFD{mask: mask, p: t.P, stop: make(chan struct{})}
 	s.poll()
 	f := NewFile(s, nil, O_RDONLY|flags&O_NONBLOCK, "anon_inode:[signalfd]")
-	nfd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(nfd)
+	return t.newFD(f, flags&O_CLOEXEC != 0)
 }

@@ -39,7 +39,7 @@ exercised with curl: create, start, wait, logs, delete).
 ```
 git clone https://github.com/shibukawa/tct
 cd tct
-go build -o bin\tct.exe .\cmd\tct
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin\tct.exe .\cmd\tct
 ```
 
 ## 1. Hypervisor-free tests

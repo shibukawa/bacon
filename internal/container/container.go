@@ -5,6 +5,8 @@ package container
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -97,6 +99,13 @@ type Container struct {
 	unwatch []func() // stop following changes of bind mounts by Windows programs
 
 	mountpoints []*vfs.Inode // of bind mounts
+}
+
+// NewID returns a random ID as Docker has them: 64 hex digits.
+func NewID() string {
+	var b [32]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // layerID is the store-wide id of a layer for the shared page cache: the

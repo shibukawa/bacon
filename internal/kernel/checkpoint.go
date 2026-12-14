@@ -507,6 +507,17 @@ func (c *countWriter) Write(p []byte) (int, error) {
 // errSave aborts a checkpoint (panicked through the saver).
 type errSave struct{ err error }
 
+// recoverSave, deferred, makes that panic the error of saving or restoring.
+func recoverSave(err *error) {
+	if r := recover(); r != nil {
+		e, ok := r.(errSave)
+		if !ok {
+			panic(r)
+		}
+		*err = e.err
+	}
+}
+
 type saver struct {
 	k    *Kernel
 	o    CheckpointOptions
@@ -567,15 +578,7 @@ func (s *saver) run(mem *vm.MemImage) (err error) {
 			err = werr
 		}
 	}()
-	defer func() {
-		if r := recover(); r != nil {
-			e, ok := r.(errSave)
-			if !ok {
-				panic(r)
-			}
-			err = e.err
-		}
-	}()
+	defer recoverSave(&err)
 	s.kernel(mem)
 	return nil
 }

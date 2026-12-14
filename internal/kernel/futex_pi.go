@@ -86,12 +86,7 @@ func (t *Thread) futexLockPI(addr uint64, utime uint64, private, try bool) uint6
 		ft.mu.Lock()
 		woken := w.woken
 		if !woken {
-			for i, o := range ft.waiters {
-				if o == w {
-					ft.waiters = append(ft.waiters[:i], ft.waiters[i+1:]...)
-					break
-				}
-			}
+			ft.forget(w)
 		}
 		ft.mu.Unlock()
 		switch {

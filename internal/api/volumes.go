@@ -76,7 +76,7 @@ func isNotFound(err error) bool {
 // needed; an existing one keeps its labels. The caller holds d.volMu.
 func (d *Daemon) ensureVolumeLocked(name string, labels, opts map[string]string) (*volume, error) {
 	if name == "" {
-		name = newID()
+		name = container.NewID()
 	}
 	if err := checkVolumeName(name); err != nil {
 		return nil, err
@@ -163,7 +163,7 @@ func (d *Daemon) resolveMountsLocked(host HostConfig) ([]mount, error) {
 		case "volume":
 			m.Volume = hm.Source
 			if m.Volume == "" {
-				m.Volume = newID() // anonymous
+				m.Volume = container.NewID() // anonymous
 			}
 			if hm.VolumeOptions != nil {
 				l = hm.VolumeOptions.Labels

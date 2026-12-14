@@ -187,17 +187,22 @@ func (c *Process) takeStopEvent(options int, keep bool) (waitEvent, int) {
 	return 0, 0
 }
 
-// signalGroup sends sig to every process in process group pgid.
-func (k *Kernel) signalGroup(pgid, sig int) {
+// group returns the processes in process group pgid.
+func (k *Kernel) group(pgid int) []*Process {
 	k.mu.Lock()
+	defer k.mu.Unlock()
 	var ps []*Process
 	for _, p := range k.procs {
 		if p.PGID == pgid {
 			ps = append(ps, p)
 		}
 	}
-	k.mu.Unlock()
-	for _, p := range ps {
+	return ps
+}
+
+// signalGroup sends sig to every process in process group pgid.
+func (k *Kernel) signalGroup(pgid, sig int) {
+	for _, p := range k.group(pgid) {
 		p.signal(SigInfo{Signo: sig, Code: SI_KERNEL})
 	}
 }
@@ -205,15 +210,7 @@ func (k *Kernel) signalGroup(pgid, sig int) {
 // orphanedGroup reports whether no member of process group pgid has a
 // parent in another group of the same session: nobody could continue it.
 func (k *Kernel) orphanedGroup(pgid int) bool {
-	k.mu.Lock()
-	var ps []*Process
-	for _, p := range k.procs {
-		if p.PGID == pgid {
-			ps = append(ps, p)
-		}
-	}
-	k.mu.Unlock()
-	for _, p := range ps {
+	for _, p := range k.group(pgid) {
 		p.mu.Lock()
 		parent, zombie := p.parent, p.zombie
 		p.mu.Unlock()
