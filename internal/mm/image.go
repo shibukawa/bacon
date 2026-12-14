@@ -76,6 +76,11 @@ func Import(phys Phys, img *ASImage, moved map[uint64]uint64, file func(int) Bac
 		}
 		as.vmas = append(as.vmas, v)
 	}
+	if img.Root == 0 {
+		// Released: its process ended and waits for its parent to ask. There
+		// are no tables to look at.
+		return as
+	}
 	as.tables.Range(0, UserTop, func(va, d uint64) {
 		as.addRSS(1)
 		if pa, ok := moved[pt.OA(d)]; ok {

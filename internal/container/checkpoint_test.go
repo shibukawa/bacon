@@ -130,6 +130,51 @@ func checkpointRestore(t *testing.T, memfs bool) {
 	}
 }
 
+// TestCheckpointZombie checkpoints a container with a process that ended and
+// that its parent has not asked about. Its address space is released; restoring
+// it once looked at page tables that were no longer there.
+func TestCheckpointZombie(t *testing.T) {
+	whptest.Need(t)
+	store, err := image.Open(image.DefaultRoot())
+	if err != nil {
+		whptest.Skip(t, err)
+	}
+	im, err := store.Lookup("alpine")
+	if err != nil {
+		whptest.Skip(t, "needs the alpine image:", err)
+	}
+	// sleep takes the place of the shell and never waits for its child.
+	const zombies = `n=0; for f in /proc/[0-9]*/stat; do case "$(cat $f 2>/dev/null)" in *") Z "*) n=$((n+1));; esac; done; echo $n`
+	var out syncBuf
+	spec := Spec{Image: im, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out,
+		Cmd: []string{"sh", "-c", "(exit 0) & exec sleep 60"}}
+	c, err := Create(store, testID(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Remove()
+	if err := c.Start(); err != nil {
+		c.Close()
+		t.Fatal(err)
+	}
+	waitFor(t, c, "1", "sh", "-c", zombies)
+	nid := testID()
+	ck, err := c.Checkpoint(store, nid)
+	c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Restore(store, nid, spec, ckFile(store, nid, ck))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Remove()
+	defer r.Close()
+	if got := run(t, r, "sh", "-c", zombies); got != "1" {
+		t.Errorf("%s ended processes wait in the copy, want 1", got)
+	}
+}
+
 // run executes a command in c and returns its output.
 func run(t *testing.T, c *Container, argv ...string) string {
 	t.Helper()
