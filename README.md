@@ -24,8 +24,13 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 ## Build
 
 ```
-go build -o bin/tct.exe ./cmd/tct
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/tct.exe ./cmd/tct
 ```
+
+The tags leave two encoders of [bdf](https://github.com/shibukawa/bdf) out of tct, which makes it
+2 MB smaller: the documents that the monitor shows are converted for this machine only, so
+their fonts and pictures need not be compressed again (WOFF2, WebP). Without the tags tct
+builds and works as well.
 
 ### macOS (experimental)
 
@@ -33,9 +38,9 @@ On Apple Silicon (macOS 13+), tct runs linux/arm64 images on Hypervisor.framewor
 signed with the hypervisor entitlement:
 
 ```
-go build -o bin/tct ./cmd/tct
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/tct ./cmd/tct
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/tct
-go test -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
+go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
 ```
 
 Sound and the GPU need cgo, so a full build takes the Xcode command line tools. Everything else
@@ -62,7 +67,7 @@ On x86-64 Linux, tct runs linux/amd64 images on KVM, as an ordinary user: it onl
 (`sudo usermod -aG kvm $USER`, then log in again).
 
 ```
-go build -o bin/tct ./cmd/tct
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/tct ./cmd/tct
 ```
 
 KVM delivers guest exceptions to the guest instead of to the host process, so each container's

@@ -237,7 +237,7 @@ CPU はファイル I/O を待つ時間を引いた値である。スレッド�
 - gzip、deflate、S3 のクライアントの `aws-chunked` は解く。`Range` の一部だけの応答、TLS、HTTP/2 は対象外。
 - **残す期間**: そのときのコンテナのログが捨てられるまで。ログは新しいほうから 32 MB なので、それより古いファイルを消す。コンテナの削除、`tct serve` の終了、画面の「Delete all」でも消える。異常終了で残ったフォルダは、次の起動時にロックを確かめて消す。
 - **コンテナを待たせない**: 写しの読み手が遅れたり、書き出しが追いつかず 200 MB を超えたりすると、その接続を追うのをやめる。中身を残せなかったファイルも一覧には出し、理由を示す。
-- **変換**: Word、Excel、PowerPoint、PDF、CSV、Parquet は [bdf](https://github.com/shibukawa/bdf) でサーバー側で BDF に変換し、画面は描くだけにする。ファイルはどこから来たか分からないので、変換は 1 件ごとの子プロセスで行い、1 分か 2 GB で打ち切る。Markdown、JSON、HTML、CSS、テキスト、画像は変換せずに出す。
+- **変換**: Word、Excel、PowerPoint、PDF、CSV、Parquet は [bdf](https://github.com/shibukawa/bdf) でサーバー側で BDF に変換し、画面は描くだけにする。ファイルはどこから来たか分からないので、変換は 1 件ごとの子プロセスで行い、1 分か 2 GB で打ち切る。変換結果はこのマシンで見るだけなので、フォントと画像の圧縮し直し (WOFF2、WebP) は要らない。ビルドタグ `bdf_nowebpenc,bdf_nowoff2enc` でその 2 つのエンコーダを外すと tct が 2 MB 小さくなり、変換も速くなる (BDF は 2〜10% 大きくなる)。Markdown、JSON、HTML、CSS、テキスト、画像は変換せずに出す。
 - 描画の JavaScript は npm の `@bdfkit/*` から、使うファイルだけを `internal/monitor/genbdf` が写す (ハッシュを確かめる)。版は Go のモジュールと合わせる。
 
 ## ヘルスチェック
