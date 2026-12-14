@@ -40,6 +40,17 @@ func archive(t *testing.T) (name string, data []byte) {
 	return "pkg.tar.gz", b.Bytes()
 }
 
+// same reports whether two paths name one file; a directory for temporary
+// files may be written in a short and in a long form.
+func same(a, b string) bool {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
+}
+
 func TestDockerFeature(t *testing.T) {
 	root := t.TempDir()
 	// Neither the Path of the user nor ~/.local/bin, and no bacon-docker of
@@ -78,7 +89,7 @@ func TestDockerFeature(t *testing.T) {
 	if err := link.Publish(); err != nil {
 		t.Fatal(err)
 	}
-	if got := findDocker(root); got != inst.Command() {
+	if got := findDocker(root); !same(got, inst.Command()) {
 		t.Errorf("found %q, want %q", got, inst.Command())
 	}
 	state("off", "")
@@ -112,7 +123,7 @@ func TestDockerFeature(t *testing.T) {
 	state("off", "tct docker install")
 	prog := filepath.Join(bin, filepath.Base(inst.Command()))
 	os.WriteFile(prog, []byte("from an installer"), 0o755)
-	if got := findDocker(root); got != prog {
+	if got := findDocker(root); !same(got, prog) {
 		t.Fatalf("found %q, want %q", got, prog)
 	}
 	if err := f.Set(ctx, true); err != nil {
