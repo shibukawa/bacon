@@ -271,6 +271,7 @@ type socket struct {
 	incoming  bool           // accepted from outside of the container
 	tap       atomic.Pointer[Tap]
 	bound     *vfs.Inode
+	flow      flow // while the kernel is watched
 
 	// datagram
 	dgrams []datagram
@@ -471,10 +472,14 @@ func (s *socket) readLoop(c net.Conn) {
 			if s.family != AF_UNIX && !s.hostPeer {
 				s.k.traffic.rx(n)
 			}
+			s.carried(false, buf[:n], preciseNow())
 			if watch {
 				if s.k.watched() {
 					sn.feed(buf[:n], func(x Sighting) {
 						x.At, x.From = preciseNow(), s.remote.ap.Addr().Unmap()
+						if sn.h2 == nil {
+							x.Conn = s.flowConn()
+						}
 						s.k.OnSighting(x)
 					})
 				} else if sn.state != snLost {
@@ -507,7 +512,9 @@ func (s *socket) readLoop(c net.Conn) {
 func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
 	for b := range tx {
 		s.tapSent(b)
+		start := preciseNow()
 		n, err := c.Write(b)
+		s.carried(true, b[:max(n, 0)], start)
 		if s.family != AF_UNIX && !s.hostPeer {
 			s.k.traffic.tx(n)
 		}

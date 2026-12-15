@@ -137,7 +137,8 @@ export class Scene {
   }
 
   // draw shows a moment. packets are { play, road, f (part of the way), back,
-  // error }, stays are { play, node, waits, error, name }.
+  // error, data (a small one that is only data) }, stays are { play, node,
+  // waits, error, name }.
   draw(packets, stays, { selected, jump }) {
     const g = this.g, c = theme(), r = this.ratio, v = this.view;
     if (!this.w) return;
@@ -158,7 +159,7 @@ export class Scene {
       const way = this.road(...p.road);
       if (!way) continue;
       const q = along(way, p.back ? 1 - p.f : p.f);
-      things.push({ d: q.x + q.y, f: () => { this.box(q.x, q.y, 3, .36, .36, p.back ? 6 : 15, p.play.rgb); this.mark(p, q.x, q.y, 11, selected, c); } });
+      things.push({ d: q.x + q.y, f: p.data ? () => this.box(q.x, q.y, 3, .16, .16, 4, p.play.rgb) : () => { this.box(q.x, q.y, 3, .36, .36, p.back ? 6 : 15, p.play.rgb); this.mark(p, q.x, q.y, 11, selected, c); } });
     }
     for (const s of stays) at.get(s.node)?.push(s);
     for (const [k, n] of this.nodes) {

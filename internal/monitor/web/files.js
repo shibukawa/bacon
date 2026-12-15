@@ -1,15 +1,43 @@
-import { h, setText, bytes, clock, count } from "./util.js";
-import { data, remove, viewOnly } from "./api.js";
-import { Loader } from "./traces.js";
+import { h, setText, bytes, count, span } from "./util.js";
+import { data, remove } from "./api.js";
 import { json, markdown, hex } from "./text.js";
 
-// Files are kept while this is on in some page. It stays when the page is
-// loaded again in this tab, but a new one starts without.
-const key = "bacon-files";
-export const keeping = () => sessionStorage.getItem(key) === "1";
-function keep(on) {
-  sessionStorage.setItem(key, on ? "1" : "");
+// The HTTP requests of the services, with their answers, are kept while
+// "http" is on in some page, and with "files" also the files in them. They
+// stay when the page is loaded again in this tab, but a new one starts
+// without.
+const keys = { http: "bacon-http", files: "bacon-files" };
+export const keeping = what => sessionStorage.getItem(keys[what]) === "1" && (what === "http" || keeping("http"));
+function keep(what, on) {
+  sessionStorage.setItem(keys[what], on ? "1" : "");
   dispatchEvent(new Event("keepfiles"));
+}
+
+// KeepBox turns keeping on and off. Files can be kept only with the requests.
+export class KeepBox {
+  constructor(onchange) {
+    const box = (what, text, title) => {
+      const input = h("input", { type: "checkbox", onchange: e => { keep(what, e.target.checked); this.show(); onchange?.(); } });
+      return [input, h("label", { title }, input, " " + text)];
+    };
+    let http, files;
+    [this.http, http] = box("http", "Keep HTTP", "Keep the requests between services and from this machine, and their answers: headers and the start of the bodies");
+    [this.files, files] = box("files", "Keep files", "Also keep the files that the requests send and get, such as uploads and downloads");
+    const clear = h("button", { className: "small", title: "Delete the requests and files that were kept", onclick: async () => {
+      if (!confirm("Delete all requests and files that were kept? The containers do not notice.")) return;
+      try { await remove("files"); setText(clear, "Deleted"); } catch (e) { setText(clear, "Cannot delete: " + e.message); }
+      setTimeout(() => setText(clear, "Delete kept"), 2000);
+    } }, "Delete kept");
+    this.el = h("span", { className: "keep" }, http, files, clear);
+    this.show();
+  }
+
+  show() {
+    this.http.checked = keeping("http");
+    this.files.checked = keeping("files");
+    this.files.disabled = !this.http.checked;
+    this.files.parentElement.classList.toggle("off", this.files.disabled);
+  }
 }
 
 const names = {
@@ -25,77 +53,39 @@ const why = {
 };
 const title = f => f.Name || "(no name)";
 const way = f => f.Upload ? `${f.From || "outside"} → ${f.To}` : `${f.To} → ${f.From || "outside"}`;
-const filter = { q: "", kind: "" }; // stays when the page is left
-
-export function fileRows(files) {
-  return files.map(f => h("tr", {},
-    h("td", { className: "time", title: new Date(f.At).toLocaleString() }, clock(f.At, true)),
-    h("td", { className: "request" }, f.Why && h("span", { className: "state warn", title: why[f.Why] }, "▲"),
-      h("a", { href: "#/files/" + f.ID }, title(f)), h("div", { className: "muted path", title: f.Method + " " + f.Path }, f.Method + " " + f.Path)),
+// fileTable lists the files of a request; each opens over the page.
+const fileTable = files => h("table", { className: "files" },
+  h("thead", {}, h("tr", {}, ["File", "Kind", "Between", "Size"].map((t, i) => h("th", { scope: "col", className: i === 3 ? "num" : "" }, t)))),
+  h("tbody", {}, files.map(f => h("tr", {},
+    h("td", {}, f.Why && h("span", { className: "state warn", title: why[f.Why] }, "▲ "), h("button", { className: "link", onclick: () => openKept("file", f.ID) }, title(f))),
     h("td", {}, names[f.Kind] || f.Kind),
     h("td", {}, h("span", { className: "muted" }, f.Upload ? "Upload " : "Download "), way(f)),
-    h("td", { className: "num" }, f.Status || "–"),
-    h("td", { className: "num" }, bytes(f.Size)),
-    h("td", {}, f.Trace && h("a", { href: "#/traces/" + f.Trace }, "Trace"))));
+    h("td", { className: "num" }, bytes(f.Size))))));
+
+// What was kept of a request, or a file in it, is shown over the page, which
+// stays as it was. Those that were shown before in it can be gone back to.
+const dialog = h("dialog", { className: "kept-dialog", ariaLabel: "HTTP request or file",
+  onclose: () => { view?.close(); view = shown = null; stack = []; },
+  onclick: e => { if (e.target === dialog) dialog.close(); } });
+const back = h("button", { className: "small", hidden: true, onclick: () => { const to = stack.pop(); if (to) openKept(...to, false); } }, "← Back");
+const inside = h("div");
+dialog.append(h("div", { className: "dialog-bar" }, back, h("button", { className: "small", ariaLabel: "Close", title: "Close (Esc)", onclick: () => dialog.close() }, "✕")), inside);
+document.body.append(dialog);
+let view = null, shown = null, stack = [];
+
+// openKept shows a request ("request") or a file ("file") by its ID.
+export function openKept(kind, id, after = true) {
+  if (after && shown) stack.push(shown);
+  view?.close();
+  shown = [kind, id];
+  view = kind === "file" ? new FileView(id) : new RequestView(id);
+  back.hidden = !stack.length;
+  inside.replaceChildren(view.el);
+  if (!dialog.open) dialog.showModal();
 }
 
-export const fileTable = body => h("table", { className: "files" },
-  h("thead", {}, h("tr", {}, ["Time", "File", "Kind", "Between", "Status", "Size", ""].map((t, i) => h("th", { scope: "col", className: i === 4 || i === 5 ? "num" : "" }, t)))), body);
-
-export class Files {
-  constructor() {
-    const set = (k, v) => { filter[k] = v; this.loader.load(); };
-    this.keep = h("input", { type: "checkbox", checked: keeping(), onchange: e => { keep(e.target.checked); this.explain(); } });
-    this.sum = h("span", { className: "muted" });
-    this.clear = h("button", { className: "small", hidden: true, onclick: () => this.deleteAll() }, "Delete all");
-    this.body = h("tbody");
-    this.card = h("section", { className: "card scroll", hidden: true }, fileTable(this.body));
-    this.none = h("div", { className: "empty", hidden: true });
-    this.el = h("div", {}, h("div", { className: "bar" }, h("label", {}, this.keep, " Keep files that services send and receive"),
-      h("input", { type: "search", placeholder: "Name, path or service", ariaLabel: "Name, path or service", value: filter.q, oninput: e => set("q", e.target.value) }),
-      h("select", { ariaLabel: "Kind", onchange: e => set("kind", e.target.value) }, h("option", { value: "" }, "All kinds"),
-        Object.entries(names).map(([k, n]) => h("option", { value: k, selected: k === filter.kind }, n))),
-      this.sum, this.clear), this.card, this.none);
-    document.title = "Files – bacon monitor";
-    viewOnly().then(only => {
-      this.only = only;
-      if (only) { this.keep.parentElement.hidden = true; this.clear.remove(); this.explain(); }
-    });
-    this.loader = new Loader(() => "files?" + new URLSearchParams(filter), (v, err) => this.show(v, err));
-  }
-
-  update(v) { this.loader.update(v.Files); }
-  close() { this.loader.close(); }
-
-  async deleteAll() {
-    if (!confirm("Delete all files that were kept? The containers do not notice.")) return;
-    try { await remove("files"); } catch (e) { setText(this.sum, "Cannot delete the files: " + e.message); return; }
-    this.loader.load();
-  }
-
-  show(v, err) {
-    if (err) return setText(this.sum, "Cannot load the files: " + err.message);
-    this.total = v.Total;
-    setText(this.sum, v.Total ? (v.Files.length < v.Found ? `latest ${v.Files.length} of ${v.Found}` : `${v.Found} of ${v.Total}`) + ` files · ${bytes(v.Bytes)} in all` : "");
-    this.clear.hidden = !v.Total || this.only;
-    this.card.hidden = !v.Files.length;
-    this.none.hidden = !!v.Files.length;
-    const focus = document.activeElement?.getAttribute("href"); // the rows are new
-    this.body.replaceChildren(...fileRows(v.Files));
-    if (focus?.startsWith("#/files/")) this.body.querySelector(`a[href="${CSS.escape(focus)}"]`)?.focus();
-    this.explain();
-  }
-
-  explain() {
-    if (this.total) return this.none.replaceChildren(h("p", {}, "No file matches."));
-    if (this.only) return this.none.replaceChildren(h("h1", {}, "No files"),
-      h("p", {}, "This page is for looking from other machines. Files are kept only while the monitor on the machine of bacon serve asks for them, and their contents are shown only there."));
-    this.none.replaceChildren(h("h1", {}, keeping() ? "No files yet" : "Files are not kept"),
-      h("p", {}, keeping() ? "Files that go through HTTP between services, or from and to this machine, appear here from now on."
-        : "Turn on “Keep files” to look at the uploads and downloads of services. They may have private data, so nothing is kept before."),
-      h("p", {}, "The files are on this machine only, in memory and then in a temporary directory. Each is deleted together with the log of its container from that time. Connections with TLS cannot be read."));
-  }
-}
+// closeKept closes what openKept showed, as another page comes.
+export const closeKept = () => { if (dialog.open) dialog.close(); };
 
 const TEXT = 2 << 20; // bytes of text to show
 
@@ -107,8 +97,7 @@ export class FileView {
     this.info = h("span", { className: "muted" });
     this.tools = h("div", { className: "bar" });
     this.box = h("div", { className: "file" });
-    this.el = h("div", {}, h("div", { className: "title" }, h("a", { href: "#/files" }, "← Files"), this.name, this.info), this.tools, this.box);
-    document.title = "File – bacon monitor";
+    this.el = h("div", {}, h("div", { className: "title" }, this.name, this.info), this.tools, this.box);
     this.load();
   }
 
@@ -129,8 +118,8 @@ export class FileView {
       if (!f) return this.say("This file does not exist any more. Files are deleted with the log from their time.");
       setText(this.name, title(f));
       setText(this.info, `${names[f.Kind] || f.Kind} · ${bytes(f.Size)} · ${way(f)} · ${f.Method} ${f.Path} · ${new Date(f.At).toLocaleString()}`);
-      document.title = title(f) + " – bacon monitor";
-      this.tools.append(h("a", { href: `#/c/${f.Log.slice(0, 12)}/logs` }, "Logs of " + f.To), f.Trace ? h("a", { href: "#/traces/" + f.Trace }, "Trace") : "");
+      this.tools.append(f.Request ? h("button", { className: "small", onclick: () => openKept("request", f.Request) }, "🌏 HTTP") : "",
+        h("a", { href: `#/c/${f.Log.slice(0, 12)}/logs` }, "Logs of " + f.To));
       if (f.Why) return this.say(why[f.Why]);
       this.tools.prepend(h("button", { onclick: () => this.save(f) }, "Save"));
       if (documents.includes(f.Kind)) return await this.document(f);
@@ -191,5 +180,73 @@ export class FileView {
       h("button", { onclick: () => this.viewer.openFind() }, "Find"));
     const pages = this.viewer.view?.pages?.length;
     if (pages) this.tools.append(h("span", { className: "muted" }, count(pages, "page")));
+  }
+}
+
+// Values of these headers let others act as the user. They are shown on a
+// click, so that they are not seen by chance, as on a shared screen.
+const SECRET = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key)$/i;
+
+const hidden = value => {
+  const b = h("button", { className: "small", title: "Show the value", onclick: () => b.replaceWith(value) }, "••••••");
+  return b;
+};
+
+// table shows names and values, or nothing if there are none.
+const table = (title, rows, ...more) => rows.length || more.some(Boolean) ? h("section", { className: "card" }, h("h2", {}, title), ...more.filter(Boolean),
+  rows.length ? h("table", { className: "kv" }, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("th", { scope: "row" }, k), h("td", {}, v))))) : null) : null;
+
+const headerRows = hs => Object.keys(hs || {}).sort().flatMap(k => hs[k].map(v => [k, SECRET.test(k) ? hidden(v) : v]));
+
+// body shows the start of a body that was kept, or why there is none.
+function body(title, text, size, type) {
+  if (!size) return null;
+  if (!text) return table(title, [], h("p", { className: "muted" }, `${bytes(size)}, not text, or compressed in a way that bacon does not read.`));
+  const cut = text.endsWith("…") && size > text.length;
+  let shown = text;
+  if (!cut && /json/i.test(type || "")) try { shown = json(text); } catch { /* as it is */ }
+  return table(title, [], cut && h("p", { className: "muted" }, `The first ${bytes(16384)} of ${bytes(size)}.`), h("pre", { className: "source" }, shown));
+}
+
+// RequestView shows an HTTP request and its answer.
+export class RequestView {
+  constructor(id) {
+    this.id = id;
+    this.abort = new AbortController();
+    this.name = h("h1", {}, "HTTP");
+    this.info = h("span", { className: "muted" });
+    this.tools = h("div", { className: "bar" });
+    this.box = h("div");
+    this.el = h("div", {}, h("div", { className: "title" }, this.name, this.info), this.tools, this.box);
+    this.load();
+  }
+
+  update() {}
+  close() { this.abort.abort(); }
+
+  async load() {
+    this.box.replaceChildren(h("p", { className: "empty" }, "Loading…"));
+    let v;
+    try { v = await data("requests/" + this.id, this.abort.signal, "json"); } catch (e) {
+      if (!this.abort.signal.aborted) this.box.replaceChildren(h("p", { className: "empty" }, e.message));
+      return;
+    }
+    const line = `${v.Method} ${v.Path}${v.Query ? "?" + v.Query : ""}`;
+    setText(this.name, line);
+    setText(this.info, `${v.Status || "no answer"} · ${span(v.Ms)} · ${way(v)} · ${new Date(v.At).toLocaleString()}`);
+    const here = location.hash.includes(v.Trace); // the trace is on the page
+    this.tools.replaceChildren(h("a", { href: `#/c/${v.Log.slice(0, 12)}/logs` }, "Logs of " + v.To), v.Trace && !here ? h("a", { href: "#/traces/" + v.Trace }, "Open the trace") : "");
+    const type = hs => (hs?.["Content-Type"] || [""])[0];
+    const query = [...new URLSearchParams(v.Query || "")];
+    this.box.replaceChildren(...[
+      table("Parameters of the path", (v.Params || []).map(([k, x]) => [k, x]), v.Route && h("p", { className: "muted" }, "Route ", h("code", {}, v.Route))),
+      table("Query", query),
+      table("Request headers", headerRows(v.Header)),
+      table("Form fields", (v.Fields || []).map(f => [f.Name, f.Value])),
+      body("Request body", v.Body, v.BodySize, type(v.Header)),
+      table("Answer headers", headerRows(v.AnswerHeader), h("p", {}, "Status ", h("strong", {}, String(v.Status || "–")), ` · ${bytes(v.AnswerSize)}`)),
+      body("Answer body", v.AnswerBody, v.AnswerSize, type(v.AnswerHeader)),
+      v.Files.length ? h("section", { className: "card scroll" }, h("h2", {}, "📎 Files"), fileTable(v.Files)) : null,
+    ].filter(Boolean));
   }
 }

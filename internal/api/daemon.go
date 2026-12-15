@@ -51,6 +51,9 @@ type Daemon struct {
 	// OnSightings gets requests that arrived in a container with the ID of a
 	// trace, see Ctr.Watch. The same rules apply.
 	OnSightings func(*Ctr, []kernel.Sighting)
+	// OnBursts gets the data that went through TCP connections of a container
+	// meanwhile. The same rules apply.
+	OnBursts func(*Ctr, []kernel.Burst)
 	// OnFile gets files that went through HTTP connections of a container, see
 	// Ctr.KeepFiles. Like OnSpans it must be set early and must not block.
 	OnFile func(*Ctr, httptap.File)
@@ -486,6 +489,9 @@ func (c *Ctr) startLocked(restore bool) error {
 	c.shim.ForwardTo(c.d.ForwardTo)
 	if f := c.d.OnSightings; f != nil {
 		c.shim.OnSightings(func(l []kernel.Sighting) { f(c, l) })
+	}
+	if f := c.d.OnBursts; f != nil {
+		c.shim.OnBursts(func(l []kernel.Burst) { f(c, l) })
 	}
 	if f := c.d.OnFile; f != nil {
 		c.shim.OnFile(func(x httptap.File) { f(c, x) })

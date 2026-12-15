@@ -14,6 +14,14 @@ export function h(tag, props, ...children) {
   return el;
 }
 
+// go shows the page for an address of this page, such as "#/map". The address
+// changes by history.pushState, not by following a link: Safari loads the
+// whole page again for a link that only changes the fragment.
+export function go(address) {
+  if (address !== location.hash) history.pushState(null, "", address);
+  dispatchEvent(new Event("go"));
+}
+
 // setText avoids touching unchanged text, so that a selection survives.
 export function setText(el, s) {
   if (el.textContent !== s) el.textContent = s;

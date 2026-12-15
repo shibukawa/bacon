@@ -200,9 +200,8 @@ bacon ui
 ```
 
 It listens on `127.0.0.1:2370`; `bacon serve -ui HOST:PORT` changes that (only addresses of this
-machine are allowed) and `-ui off` turns it off. It needs the token that
-`bacon ui` passes to the browser, which is new for each run of `bacon serve`. Containers cannot
-connect to it. The page can start, stop, restart and remove containers, pull and remove images,
+machine are allowed) and `-ui off` turns it off. On this machine it needs no token, like the
+Docker API: containers cannot connect to it, and pages of other sites cannot use it. The page can start, stop, restart and remove containers, pull and remove images,
 and remove volumes and networks; it asks before it removes something. It cannot create containers
 or run programs in them: that takes the docker CLI. Images that need a login also come with
 `docker pull`. Values of environment variables are hidden until you show them, but logs and
@@ -269,8 +268,8 @@ find another `docker` first. Tried on Windows 11 (ARM64).
 To look at it from another machine, `bacon serve -ui-remote HOST:PORT` (for example
 `-ui-remote 100.64.1.2:2371` for an address of Tailscale, or `0.0.0.0:2371`) also serves the page
 there, with a token of its own; `bacon ui -remote` prints its addresses with that token. This page has
-the map, traces, logs, processes, graphs and health, but not the values of environment variables
-or the contents of files, and it cannot keep or delete files or change anything else. It is plain HTTP and must be opened
+the map, traces, logs, processes, graphs, health and files (with "Keep files"), but not the values
+of environment variables, and it cannot change containers, images, volumes, networks or settings. It is plain HTTP and must be opened
 with an IP address, so use it on networks that you trust, such as a VPN.
 
 **Traces.** Programs that use [OpenTelemetry](https://opentelemetry.io/) appear under Traces: each
@@ -303,9 +302,11 @@ to another with HTTP or gRPC and a `traceparent` header, and waits there until i
 that header, and the method and path next to it, only while the page is open. Buildings can be dragged; the label
 `bacon.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
 
-**Files.** With "Keep files" on the Files page, bacon keeps the files that containers receive and send
-over HTTP/1 from then on, as long as the page is open: uploads (also of forms and to S3-compatible
-storage) and downloads, of up to 100 MB each. Word, Excel, PowerPoint, PDF, CSV and Parquet files
+**HTTP and files.** With "Keep HTTP" on the Map or Traces page, bacon keeps the HTTP/1 requests
+that containers receive from then on, as long as the page is open, with their answers: the query, the
+headers, form fields and the start of the bodies. A span that handled one has 🌏, which shows it over
+the page, with the parameters of its route. With "Keep files" as well, it also keeps the files in
+them (📎): uploads (also of forms and to S3-compatible storage) and downloads, of up to 100 MB each. Word, Excel, PowerPoint, PDF, CSV and Parquet files
 are shown as they look, with [bdf](https://github.com/shibukawa/bdf); Markdown, JSON, HTML, CSS,
 text and images as well, and any file can be saved. HTML is shown as text and never runs. This is off
 by default, since such files may have private data. They stay on this machine, in memory and in a

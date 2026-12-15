@@ -16,6 +16,10 @@ const (
 	sightPause = 20 * time.Millisecond
 )
 
+// maxBursts is the same for the data that went through connections. A burst
+// that is left out only makes the page show less.
+const maxBursts = 500
+
 // OnSightings sets who gets the requests that arrive in the container with the
 // ID of a trace, while Watch is called. f must not block.
 func (s *Shim) OnSightings(f func([]kernel.Sighting)) {
@@ -28,10 +32,18 @@ func (s *Shim) OnSightings(f func([]kernel.Sighting)) {
 // time from its programs. Whoever is interested calls it every second.
 func (s *Shim) Watch() { s.conn.send(message{Op: opWatch}) }
 
-// passSightings sends what comes from ch until it is closed.
-func passSightings(c *conn, ch <-chan kernel.Sighting) {
+// OnBursts sets who gets the data that went through TCP connections of the
+// container, while Watch is called. f must not block.
+func (s *Shim) OnBursts(f func([]kernel.Burst)) {
+	s.mu.Lock()
+	s.bursts = f
+	s.mu.Unlock()
+}
+
+// pass sends what comes from ch in messages made by msg until it is closed.
+func pass[T any](c *conn, ch <-chan T, msg func([]T) message) {
 	for x := range ch {
-		l := []kernel.Sighting{x}
+		l := []T{x}
 		for more := true; more; {
 			select {
 			case x, ok := <-ch:
@@ -42,7 +54,7 @@ func passSightings(c *conn, ch <-chan kernel.Sighting) {
 				more = false
 			}
 		}
-		if c.send(message{Op: opSeen, Seen: l}) != nil {
+		if c.send(msg(l)) != nil {
 			return
 		}
 		time.Sleep(sightPause)

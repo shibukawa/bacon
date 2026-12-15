@@ -596,7 +596,7 @@ func TestCollector(t *testing.T) {
 		return body
 	}
 	send() // nobody wants it
-	s.KeepFiles(t.TempDir())
+	s.KeepFiles(t.TempDir(), true)
 	if _, err := s.Stats(); err != nil {
 		t.Fatal(err)
 	}

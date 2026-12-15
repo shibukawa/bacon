@@ -80,6 +80,7 @@ type server struct {
 	otlp  *otlp.Receiver // for all runs of the container
 	relay *otlp.Receiver // for spans that a collector passes on
 	sight chan kernel.Sighting
+	burst chan kernel.Burst
 	spans bool // the server wants them
 	files httptap.Store
 }
@@ -137,8 +138,9 @@ type servedProcess struct {
 // serve handles messages until in ends, then ends the container. closing is
 // called in between.
 func serve(in io.Reader, out io.Writer, g guest, closing func()) {
-	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights)}
-	go passSightings(s.conn, s.sight)
+	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights), burst: make(chan kernel.Burst, maxBursts)}
+	go pass(s.conn, s.sight, func(l []kernel.Sighting) message { return message{Op: opSeen, Seen: l} })
+	go pass(s.conn, s.burst, func(l []kernel.Burst) message { return message{Op: opFlow, Flow: l} })
 	s.files.Found = func(f httptap.File) { s.conn.send(message{Op: opKept, Kept: &f}) }
 	// Signals and resizes take locks of the kernel. The loop below must go on
 	// in any case to notice the end of the server.
@@ -198,7 +200,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			if m.Dir == "" {
 				f = s.files.Forget
 			} else {
-				s.files.Keep(m.Dir)
+				s.files.Keep(m.Dir, m.Contents)
 			}
 		case opContent:
 			go s.content(m)
@@ -329,6 +331,12 @@ func (s *server) run(m message) {
 			sp.OnSighting = func(x kernel.Sighting) {
 				select {
 				case s.sight <- x:
+				default:
+				}
+			}
+			sp.OnBurst = func(x kernel.Burst) {
+				select {
+				case s.burst <- x:
 				default:
 				}
 			}

@@ -71,6 +71,7 @@ type traces struct {
 	roads    map[road]bool        // of traces that are gone; false if only health checks used them
 	probings map[string][]probing // by container ID, the latest last
 	atlas    string               // atlas.id that the roads of the traces are from
+	flows    *flows               // what went through the connections; may be nil
 }
 
 func newTraces() *traces {
@@ -152,8 +153,9 @@ type SpanView struct {
 	Attrs         []otlp.Attr
 	Events        []EventView
 	Links         []otlp.Link
-	Cut           bool      `json:",omitempty"`
-	Used          *UsedView `json:",omitempty"`
+	Cut           bool       `json:",omitempty"`
+	Used          *UsedView  `json:",omitempty"`
+	Kept          *SpanFiles `json:",omitempty"` // the request that it handled, if that was kept
 }
 
 // UsedView is what the whole container used during the span.
@@ -429,6 +431,10 @@ func (s *Server) trace(w http.ResponseWriter, r *http.Request) error {
 	if sum == nil {
 		fail(w, 404, "no such trace")
 		return nil
+	}
+	kept := s.ofTrace(sum.ID)
+	for i := range spans {
+		spans[i].Kept = kept[spans[i].ID]
 	}
 	return reply(w, struct {
 		*Summary
