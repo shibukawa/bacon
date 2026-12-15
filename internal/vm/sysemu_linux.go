@@ -177,7 +177,13 @@ func (r seRAM) commit(addr unsafe.Pointer, off, size uint64) error {
 }
 
 func (r seRAM) decommit(addr unsafe.Pointer, off, size uint64) {
-	unix.Fallocate(int(r.f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, int64(off), int64(size))
+	// The next commit maps the same range of the memfd again and takes its
+	// pages as zero (ramChunk.zero), so they must not keep what they held.
+	// Punching a hole reads back as zero; should it fail (on shmem it only
+	// does for a sealed file), the pages are cleared instead.
+	if err := unix.Fallocate(int(r.f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, int64(off), int64(size)); err != nil {
+		clear(unsafe.Slice((*byte)(addr), size))
+	}
 	hostDecommit(addr, size)
 }
 
