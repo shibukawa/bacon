@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // hooked records which chunks are mapped into the partition.
@@ -125,6 +126,33 @@ func TestKeepsNeeded(t *testing.T) {
 	}
 	m.mu.Unlock()
 	waitCommitted(t, m, keepEmpty*commitChunk)
+}
+
+// keptRAM gives a chunk memory once and never takes it: every decommit fails.
+type keptRAM map[uint64]bool
+
+func (r keptRAM) commit(addr unsafe.Pointer, off, size uint64) error {
+	if !r[off] {
+		r[off] = true
+		return hostCommit(addr, size)
+	}
+	return nil
+}
+
+func (r keptRAM) decommit(addr unsafe.Pointer, off, size uint64) error {
+	return errors.New("no")
+}
+
+// Where a decommit failed, the next commit finds the old memory: its pages
+// must not be taken as zero.
+func TestDecommitFails(t *testing.T) {
+	m, _ := hooked(t, 40)
+	m.ram = keptRAM{}
+	for _, pa := range alloc(t, m, 30*chunkPages) {
+		m.FreePage(pa)
+	}
+	waitCommitted(t, m, keepEmpty*commitChunk)
+	alloc(t, m, 40*chunkPages) // checks that each page is zero
 }
 
 // A chunk that cannot be committed must not be lost.

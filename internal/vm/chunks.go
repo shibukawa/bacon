@@ -41,6 +41,7 @@ type ramChunk struct {
 	used  int                     // allocated pages
 	owner *pageOwner              // of its pages, if any are in use
 	file  bool                    // its memory maps a file (commitFile)
+	kept  bool                    // a decommit failed: the memory may still hold what it had
 }
 
 // bitset is a set of small numbers with a fast way to find the first one.
@@ -202,9 +203,15 @@ func (m *PhysMem) commit(i int) error {
 	}
 	c := &m.chunks.c[i]
 	c.file = false
-	for p := range m.pagesIn(i) {
-		c.zero[p/64] |= 1 << (p % 64)
+	// The system zeroes what it commits, but where a decommit failed the
+	// commit can find the old memory still there: its pages are cleared
+	// when they are allocated.
+	if !c.kept {
+		for p := range m.pagesIn(i) {
+			c.zero[p/64] |= 1 << (p % 64)
+		}
 	}
+	c.kept = false
 	m.chunks.holes.clear(i)
 	m.chunks.empty.set(i)
 	return nil
@@ -226,7 +233,9 @@ func (m *PhysMem) commitFile(i int, f *os.File, off int64) error {
 	}
 	if m.mapFn != nil {
 		if err := m.mapFn(start, size); err != nil {
-			hostDecommit(addr, size)
+			if hostDecommit(addr, size) != nil {
+				m.chunks.c[i].kept = true
+			}
 			return err
 		}
 	}
@@ -237,13 +246,18 @@ func (m *PhysMem) commitFile(i int, f *os.File, off int64) error {
 	return nil
 }
 
-// decommit takes the memory of a chunk.
+// decommit takes the memory of a chunk. If that fails, the memory stays and
+// the next commit finds it there, with what it held.
 func (m *PhysMem) decommit(addr unsafe.Pointer, off, size uint64) {
+	var err error
 	if m.ram != nil {
-		m.ram.decommit(addr, off, size)
-		return
+		err = m.ram.decommit(addr, off, size)
+	} else {
+		err = hostDecommit(addr, size)
 	}
-	hostDecommit(addr, size)
+	if err != nil {
+		m.chunks.c[off/commitChunk].kept = true
+	}
 }
 
 // filesMapped counts the chunks commitFile mapped (for tests).
@@ -257,7 +271,6 @@ func (m *PhysMem) release(i int) error {
 			return err
 		}
 	}
-	// If this fails, the memory stays and the next commit finds it there.
 	m.decommit(unsafe.Add(m.host, off), off, size)
 	m.chunks.empty.clear(i)
 	m.chunks.holes.set(i)

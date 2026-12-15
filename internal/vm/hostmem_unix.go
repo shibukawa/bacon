@@ -45,7 +45,9 @@ func hostCommit(addr unsafe.Pointer, size uint64) error {
 	return nil
 }
 
-func hostDecommit(addr unsafe.Pointer, size uint64) { mmapFixed(addr, size, syscall.PROT_NONE) }
+func hostDecommit(addr unsafe.Pointer, size uint64) error {
+	return mmapFixed(addr, size, syscall.PROT_NONE)
+}
 
 func hostRelease(addr unsafe.Pointer, size uint64) {
 	syscall.Syscall(syscall.SYS_MUNMAP, uintptr(addr), uintptr(size), 0)

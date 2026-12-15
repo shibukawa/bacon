@@ -65,7 +65,7 @@ func NewPhysMem(base, size uint64) (*PhysMem, error) {
 // chunk's offset in RAM, addr its address in this process.
 type ramBacking interface {
 	commit(addr unsafe.Pointer, off, size uint64) error
-	decommit(addr unsafe.Pointer, off, size uint64)
+	decommit(addr unsafe.Pointer, off, size uint64) error
 }
 
 // setRAMHooks installs the functions that put [off, off+size) of guest RAM into
