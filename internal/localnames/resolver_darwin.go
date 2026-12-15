@@ -50,6 +50,7 @@ const (
 	// macOS asks only mDNS for names of two labels below .local, like
 	// bacon.local, so the list of the names cannot be opened there.
 	listNote = ""
+	crlURL   = "" // bacon.local itself is not found; nothing on macOS asks
 )
 
 var (

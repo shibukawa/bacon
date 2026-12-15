@@ -180,7 +180,7 @@ func (n *Names) listenLocked() error {
 		return err
 	}
 	n.dns, n.web = dns, web
-	go (&http.Server{Handler: &Router{List: n.List}, ReadHeaderTimeout: 10 * time.Second}).Serve(web)
+	go (&http.Server{Handler: &Router{List: n.List, CRL: n.crl}, ReadHeaderTimeout: 10 * time.Second}).Serve(web)
 	if n.https {
 		n.tlsFailed = n.listenTLSLocked()
 	}
@@ -205,8 +205,20 @@ func (n *Names) listenTLSLocked() error {
 	// Clients that do not trust the authority end the connection; that is
 	// theirs to report, not for the terminal of bacon serve.
 	quiet := log.New(io.Discard, "", 0)
-	go (&http.Server{Handler: &Router{List: n.List}, ReadHeaderTimeout: 10 * time.Second, ErrorLog: quiet}).Serve(ln)
+	go (&http.Server{Handler: &Router{List: n.List, CRL: n.crl}, ReadHeaderTimeout: 10 * time.Second, ErrorLog: quiet}).Serve(ln)
 	return nil
+}
+
+// crl is the list of revoked certificates for the router: nil while HTTPS is
+// off.
+func (n *Names) crl() ([]byte, error) {
+	n.mu.Lock()
+	ca := n.ca
+	n.mu.Unlock()
+	if ca == nil {
+		return nil, nil
+	}
+	return ca.CRL()
 }
 
 func (n *Names) closeTLSLocked() {

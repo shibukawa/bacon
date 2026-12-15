@@ -93,6 +93,9 @@ func Routes(list []Service) map[string]string {
 type Router struct {
 	// List returns the running containers. It is asked at most once a second.
 	List func() []Service
+	// CRL returns the list of revoked certificates of the authority for
+	// HTTPS, nil without an authority. It may be nil.
+	CRL func() ([]byte, error)
 
 	mu     sync.Mutex
 	routes map[string]string
@@ -127,6 +130,10 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "bacon: this address is for names that end in ."+Domain, http.StatusMisdirectedRequest)
 		return
 	}
+	if name == "" && req.URL.Path == crlPath && r.CRL != nil {
+		r.serveCRL(w)
+		return
+	}
 	routes := r.lookup()
 	addr, ok := routes[name]
 	if !ok {
@@ -151,6 +158,20 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		},
 	}
 	proxy.ServeHTTP(w, req)
+}
+
+func (r *Router) serveCRL(w http.ResponseWriter) {
+	crl, err := r.CRL()
+	if err != nil {
+		http.Error(w, "bacon: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if crl == nil {
+		http.Error(w, "bacon: HTTPS for the names is off", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/pkix-crl")
+	w.Write(crl)
 }
 
 // index is the page for the domain itself and for names of no container.

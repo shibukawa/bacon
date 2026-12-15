@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,5 +154,46 @@ func TestHTTPS(t *testing.T) {
 	}
 	if got, err := get(ca, ln.Addr().String(), "example.com"); err == nil {
 		t.Error("another site answered:", got)
+	}
+}
+
+// TestCRL checks the empty list of revoked certificates that the router
+// serves at the domain itself, and that the certificates say where it is.
+func TestCRL(t *testing.T) {
+	ca, err := OpenCA(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Router{List: func() []Service { return nil }, CRL: ca.CRL}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "http://"+Domain+crlPath, nil))
+	if w.Code != 200 || w.Header().Get("Content-Type") != "application/pkix-crl" {
+		t.Fatal(w.Code, w.Header(), w.Body)
+	}
+	crl, err := x509.ParseRevocationList(w.Body.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := crl.CheckSignatureFrom(ca.cert); err != nil {
+		t.Error("not signed by the authority:", err)
+	}
+	if len(crl.RevokedCertificateEntries) != 0 || !crl.NextUpdate.After(time.Now()) {
+		t.Errorf("%d revoked, next update %v", len(crl.RevokedCertificateEntries), crl.NextUpdate)
+	}
+
+	// Without an authority there is no list.
+	r.CRL = func() ([]byte, error) { return nil, nil }
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "http://"+Domain+crlPath, nil))
+	if w.Code != 404 {
+		t.Error("a list without an authority:", w.Code)
+	}
+
+	leaf, err := ca.Certificate(&tls.ClientHelloInfo{ServerName: "web." + Domain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := leaf.Leaf.CRLDistributionPoints; crlURL == "" && len(got) != 0 || crlURL != "" && (len(got) != 1 || got[0] != crlURL) {
+		t.Errorf("distribution points %q, want %q", got, crlURL)
 	}
 }

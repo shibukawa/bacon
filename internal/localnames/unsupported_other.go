@@ -24,6 +24,7 @@ const (
 	TrustNote     = ""
 	AdminHint     = ""
 	listNote      = ""
+	crlURL        = ""
 )
 
 var errUnsupported = errors.New("names for containers are not available on this system yet")

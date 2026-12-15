@@ -76,7 +76,7 @@ func (f httpsFeature) Status() monitor.FeatureStatus {
 	s := f.n.HTTPSStatus()
 	return monitor.FeatureStatus{
 		Name: "https", Title: "HTTPS for the names", State: s.State, Detail: s.Detail,
-		Note: localnames.TrustNote,
+		Note: localnames.TrustNote, Needs: "names",
 		About: "The names also answer at https://NAME." + localnames.Domain + "/. bacon makes a certificate authority for this that can only sign names below ." +
 			localnames.Domain + ", and " + localnames.System + " trusts it for you alone. Turning this off ends the trust and deletes the authority.",
 	}

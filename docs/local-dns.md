@@ -8,7 +8,7 @@
 
 | OS | 方式 | 確かめたこと | 残っていること |
 |---|---|---|---|
-| Windows | NRPT `.tct.local → 127.0.0.2`、`127.0.0.2:53` で待ち受け。A の答えとルーターの待ち受けも `127.0.0.2` にする（2.3） | NRPT 方式そのもの（kiri で）。`127.0.0.2` の 53、80、443 番を管理者なしで開けること。kiri、Tailscale、ICS がいても開けること（2.5） | NRPT から `127.0.0.2` に届くか、サーバーが止まっているとき、グループポリシーのある機械（2.4） |
+| Windows | NRPT `.bacon.local → 127.0.0.2`、`127.0.0.2:53` で待ち受け。A の答えとルーターの待ち受けも `127.0.0.2` にする（2.3） | 実装したもので、設定画面からの有効化と無効化（UAC）。NRPT から `127.0.0.2` に届き、`Resolve-DnsName`、curl.exe、Go、PowerShell、Chrome、Edge で開けた。kiri と同時に動いた（2.6） | サーバーが止まっているとき、グループポリシーのある機械（2.4） |
 | macOS | `/etc/resolver/bacon.local`、`127.0.0.1:15353` で待ち受け。ルーターは `*:80` と `*:443`（3.4） | OS の resolver、curl、Go、Safari。実装したもので、設定画面からの有効化と無効化（3.4） | Chrome、サーバーが止まっているとき、再起動のあと（3.3） |
 | Linux（KVM） | systemd-resolved に `~tct.local` を登録、`127.0.0.1:<53 以外>` で待ち受け。登録の方法は systemd の版で変わる（4.3、4.4） | VM の中で、glibc、curl、Go、Chrome、Firefox。止まっているとき、再起動のあと、消したあと | 実機での確認、`pkexec` からの登録、80 番と 443 番をどうするか、systemd-resolved のない構成（4.7） |
 
@@ -16,7 +16,7 @@ HTTPS 証明書（6）:
 
 | OS | 確かめたこと | 残っていること |
 |---|---|---|
-| Windows | 証明書の形（名前制約を付けた CA、名前ごとの発行、ワイルドカード）。CA のファイルを直接渡した curl.exe、Go、Node、Python で | 信頼ストアへの登録と削除、Chrome と Edge（6.5） |
+| Windows | 実装したもので、ユーザーのストアへの登録と削除（管理者は要らず、Windows が確認する）。curl.exe（`--ssl-no-revoke` なし）、Go、PowerShell、Chrome、Edge（2.6） | Node の `--use-system-ca`、Firefox、ブラウザが名前制約を守るか（6.5） |
 | macOS | 実装したもので、ログインキーチェーンの信頼設定への登録と削除。macOS の curl、Go、Node（CA のファイルを渡して）（3.4） | Safari、Chrome、Firefox |
 | Linux | VM の中で、信頼ストアへの登録と削除（システムのストア、Chrome、Firefox）。証明書の形（名前制約、名前ごとの発行、ワイルドカード）を curl、Go、Python、Node、Chrome、Firefox で（6.6） | 実機と画面のあるブラウザ、`certutil` がないとき、ほかのディストリビューション（6.7） |
 
@@ -132,6 +132,17 @@ Chrome と Edge は独自の DNS を持っているが、NRPT の規則には従
 - コンテナの中の DNS サーバー（`internal/kernel/dns.go`、`127.0.0.11`）は、コンテナの名前に答え、それ以外を外の DNS サーバー（既定は `8.8.8.8` と `1.1.1.1`）に回す。今は `*.tct.local` を引けない。メッセージの組み立てには `golang.org/x/net/dns/dnsmessage` を使っている。ホストの側の DNS サーバーにも同じものを使える。
 - ポートの公開（`-p 80:80`）は、アドレスの指定がなければ `127.0.0.1` で待ち受ける（`internal/api/daemon.go`）。kiri が動いている機械では、`127.0.0.1:80` が kiri とぶつかる。
 - `hostos.OpenURL` は `ShellExecute` を呼んでいる。同じ API に `runas` を渡せば、UAC の確認を出して補助の手順を起動できる。
+
+### 2.6 実装して分かったこと（2026-12-16）
+
+機械は 2.5 と同じ（Windows 11 Home Insider Preview 10.0.29716、ARM64、kiri と Tailscale あり）。設定画面の API から、名前と HTTPS の有効化と無効化を通しで試した。
+
+- **NRPT から `127.0.0.2` に届いた**。UAC で `bacon install names` を管理者として動かすと、`.bacon.local → 127.0.0.2` の規則が入り、`Resolve-DnsName web47.bacon.local` が `127.0.0.2` を返した。curl.exe、Git for Windows の curl、Go、PowerShell の `Invoke-WebRequest`、Chrome と Edge（ヘッドレス）で `http://web47.bacon.local/` がコンテナに届いた。`http://bacon.local/` も引けて、名前の一覧が出た。kiri（`127.0.0.1:80`、`.kiri.local`）はそのまま動いていた。
+- UAC の確認はタスクバーで待つことがある。設定画面は、確認の答えが来るまで「Waiting for your answer」を出す。
+- **HTTPS**: CA はユーザーのストア（`Cert:\CurrentUser\Root`）に入れる。管理者は要らないが、Windows が「セキュリティ警告」で入れるかを聞き、外すときも聞く。入れたあと Go、PowerShell、Chrome、Edge は、そのままつながった。
+- **curl.exe（Schannel）は CRL がないと止まる**。CA をストアに入れても、名前の証明書に失効を調べる先がないと `CRYPT_E_NO_REVOCATION_CHECK (0x80092012)` で失敗した（6.3、6.5 の問いの答え）。Git for Windows の curl も Schannel なので同じだった。そこで、Windows では名前の証明書に CRL の配布点 `http://bacon.local/ca.crl` を書き、ルーターがそこで CA の署名した空の CRL（7 日有効）を返すようにした。これで、どちらの curl も `--ssl-no-revoke` なしでつながった。CRL を取りに行く Windows の CryptNet も NRPT を通るので、`bacon.local` を引ける。macOS では `bacon.local` を引けず、CRL を見るクライアントもないので書かない。
+- 無効にすると、NRPT の規則、`127.0.0.2` の待ち受け（UDP 53、TCP 80 と 443）、ストアの CA、`names` の CA のファイルが残らないことを確かめた。
+- Node（`--use-system-ca`）と Firefox は試していない。
 
 ## 3. 調査結果: macOS（macOS 27.2.1、Apple Silicon）
 
@@ -386,7 +397,7 @@ Debian 13 の VM で systemd-resolved を止め、`/etc/resolv.conf` に上流�
 - **CA の秘密鍵**: 漏れると、その機械に対してどのサイトの証明書でも偽造できる。tct の設定のディレクトリに、本人しか読めない権限で置く。無効にしたときは、信頼ストアから外すだけでなく秘密鍵も消す。
 - **名前の制約**: CA 証明書に X.509 の Name Constraints を付け、`tct.local` の下しか出せないようにすれば、鍵が漏れたときの被害を小さくできる。Windows では、curl.exe（Schannel）、Go、Node、Python が制約を守った（6.4）。Linux では、curl、wget、Go、OpenSSL、Python、Node に加えて、Chrome と Firefox も守った（6.6）。Windows のブラウザと macOS は確かめていない。守らない環境があるなら、効き目は「守る環境では」に限られる。DNS の名前の制約は IP アドレスには及ばないので、kiri と同じく IP アドレスをすべて除外する。
 - **有効期間**: サーバー証明書は短くし（398 日以下）、期限が近づいたら tct が出し直す。CA は長くしてよいが、作り直すと信頼ストアに登録し直すことになり、管理者権限がまた要る。
-- **失効の確認**: Windows の curl.exe は証明書の失効を確認する。失効を調べる先（CRL、OCSP）のない試験用の証明書は、`--ssl-no-revoke` を付けないと通らなかった（6.4）。CA を信頼ストアに入れても止まるようなら、CRL を出すか、`--ssl-no-revoke` を案内するかを決める。
+- **失効の確認**: Windows の curl.exe は証明書の失効を確認する。失効を調べる先（CRL、OCSP）のない試験用の証明書は、`--ssl-no-revoke` を付けないと通らなかった（6.4）。CA を信頼ストアに入れても止まったので、名前の証明書に CRL の配布点を書き、ルーターが空の CRL を返すことにした（2.6）。
 - **443 番ポート**: ルーターが 443 番で待ち受けられるか。Windows は、管理者でなくても `127.0.0.2:443` を開けた。`127.0.0.1:443` は kiri が使っているので、80 番と同じく `127.0.0.2` で待ち受ける（5.1）。macOS は `127.0.0.1:53` を開けなかったので、`127.0.0.1:443` も開けない見込み。そのときに別のポート（URL にポートが付く）にするか、ほかの方法を探すかは決めていない。Linux は 1024 番より下に権限が要る。`127.0.0.2` にしても同じだった（4.6）。
 - **外すとき**: 入れた場所ごとに外し方が違い、跡が残るものがある（Linux は 6.6）。入れた場所を設定に記録しておき、無効にするときにすべて外す。
 - **コンテナの中**: ホストの信頼ストアはコンテナに効かない。コンテナ同士を HTTPS でつなぐ必要があるなら、CA の証明書をコンテナに入れる仕組みが別に要る。DNS と同じく、Docker エイリアスの機能の要件として決める。
@@ -430,12 +441,14 @@ curl.exe の列は `--ssl-no-revoke` を付けた結果である（下の「分�
 
 ### 6.5 Windows で残っている確認
 
+（2.6 で、実装したものを使ってユーザーのストアへの登録と削除、Chrome と Edge、curl.exe を確かめた。以下は調査のときの記録。）
+
 **CA を信頼ストアに入れる操作は、まだ試していない**。調査に使った Claude Code が、ルート証明書をストアに足す操作（`certutil -user -addstore Root`）を安全のために止めた。そのため、次のことが分かっていない。
 
 - ユーザーのストア（`Cert:\CurrentUser\Root`）に入れるのに、6.2 の表のとおり管理者権限が要らないか。Windows が確認のダイアログを出すか。消すときはどうか。
 - マシンのストア（`Cert:\LocalMachine\Root`）に入れる場合との違い（こちらは管理者権限が要るはず）。
 - ストアに入れた CA を、Chrome と Edge が信頼するか。名前制約を守るか。
-- ストアに入れた CA で、curl.exe が `--ssl-no-revoke` なしでつながるか。
+- ~~ストアに入れた CA で、curl.exe が `--ssl-no-revoke` なしでつながるか。~~ つながらなかった。CRL を出すことで解決した（2.6）。
 - Node の `--use-system-ca` で通るか。
 - Firefox（この機械に入っていない）。
 

@@ -46,6 +46,11 @@ const (
 	AdminHint = "run it in a terminal opened as administrator"
 
 	listNote = " http://" + Domain + "/ lists them."
+
+	// crlURL is where the certificates of the names say that their
+	// revocation is checked. Schannel, and so curl on Windows, rejects a
+	// certificate that does not say so (CRYPT_E_NO_REVOCATION_CHECK).
+	crlURL = "http://" + Domain + crlPath
 )
 
 const (

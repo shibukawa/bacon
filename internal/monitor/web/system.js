@@ -4,6 +4,11 @@ import { get, post, viewOnly } from "./api.js";
 const code = s => h("code", {}, s);
 const states = { on: ["good", "●", "On"], off: ["off", "○", "Off"], waiting: ["warn", "◐", "Waiting for your answer"], error: ["bad", "▲", "Problem"] };
 
+// links makes the addresses in a text that can be opened, like
+// http://bacon.local/, into links. Ones with a placeholder like NAME stay text.
+const links = text => text.split(/(https?:\/\/[^\s]+[^\s.,])/).map((part, i) =>
+  i % 2 && !/[A-Z]/.test(part) ? h("a", { href: part, target: "_blank", rel: "noopener" }, part) : part);
+
 // System is the settings page: what this bacon serve is, and what it has set
 // up on this machine.
 export class System {
@@ -17,7 +22,7 @@ export class System {
   }
 
   update() {}
-  close() { this.stop.abort(); }
+  close() { this.stop.abort(); clearTimeout(this.again); }
 
   async load() {
     try {
@@ -37,18 +42,24 @@ export class System {
       a.Remote && ["Page for other machines", h("span", {}, code("http://" + a.Remote), h("div", { className: "muted" }, "Get its address with ", code("bacon ui -remote")))],
     ].filter(Boolean);
     this.el.replaceChildren(h("section", { className: "card" }, h("h3", {}, "This bacon serve"),
-      h("dl", {}, pairs.flatMap(([k, d]) => [h("dt", {}, k), h("dd", {}, d)]))), ...v.Features.map(f => this.feature(f)));
+      h("dl", {}, pairs.flatMap(([k, d]) => [h("dt", {}, k), h("dd", {}, d)]))), ...v.Features.map(f => this.feature(f, v.Features)));
+    // The system may ask the user while this page was opened elsewhere, or
+    // before it was opened: look again until the answer is there.
+    clearTimeout(this.again);
+    if (v.Features.some(f => f.State === "waiting")) this.again = setTimeout(() => this.load(), 2000);
   }
 
   // feature shows something that bacon sets up on this machine, with a button
   // that turns it on or off.
-  feature(f) {
+  feature(f, all) {
     const [cls, icon, word] = states[f.State] || states.error;
     const msg = h("div", { className: "problem", role: "alert" });
     const turn = f.State === "on" ? "off" : "on";
     const asks = f.Note || (f.Admin ? "The system asks for an administrator." : "");
-    const note = h("span", { className: "muted" }, asks);
-    const button = h("button", { disabled: f.State === "waiting", onclick: async () => {
+    // A feature that builds on another one can only be turned on after it.
+    const needs = turn === "on" && f.Needs && all.find(o => o.Name === f.Needs && o.State !== "on");
+    const note = h("span", { className: "muted" }, needs ? `Turn on “${needs.Title}” first.` : asks);
+    const button = h("button", { disabled: f.State === "waiting" || !!needs, onclick: async () => {
       button.disabled = true;
       setText(msg, "");
       if (asks) setText(note, "Waiting. The question of the system may wait in the taskbar or behind other windows.");
@@ -57,7 +68,7 @@ export class System {
     } }, "Turn " + turn);
     return h("section", { className: "card" }, h("h3", {}, f.Title),
       h("p", {}, f.About),
-      h("p", {}, h("i", { className: "state " + cls, ariaHidden: "true" }, icon), " " + word, f.Detail && h("span", { className: "muted" }, " · " + f.Detail)),
+      h("p", {}, h("i", { className: "state " + cls, ariaHidden: "true" }, icon), " " + word, f.Detail && h("span", { className: "muted" }, " · ", ...links(f.Detail))),
       h("div", { className: "bar" }, button, note), msg);
   }
 }

@@ -33,6 +33,9 @@ const (
 	caCertFile = "bacon-ca.crt" // for programs that do not use the system's certificates
 	leafDays   = 90
 	renewDays  = 30 // a certificate with less left is made again
+
+	crlPath = "/ca.crl" // of the router, for the domain itself
+	crlDays = 7         // how long clients may keep the list
 )
 
 // CA signs certificates for names below Domain.
@@ -46,6 +49,8 @@ type CA struct {
 	mu      sync.Mutex
 	leafKey *ecdsa.PrivateKey
 	issued  map[string]*tls.Certificate
+	crl     []byte
+	crlNext time.Time
 }
 
 func serial() *big.Int {
@@ -186,7 +191,7 @@ func (c *CA) Certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if notAfter.After(c.cert.NotAfter) {
 		notAfter = c.cert.NotAfter
 	}
-	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+	tmpl := &x509.Certificate{
 		SerialNumber: serial(),
 		Subject:      pkix.Name{CommonName: name},
 		DNSNames:     []string{name},
@@ -194,7 +199,11 @@ func (c *CA) Certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}, c.cert, &c.leafKey.PublicKey, c.key)
+	}
+	if crlURL != "" {
+		tmpl.CRLDistributionPoints = []string{crlURL}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.cert, &c.leafKey.PublicKey, c.key)
 	if err != nil {
 		return nil, err
 	}
@@ -208,4 +217,27 @@ func (c *CA) Certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	}
 	c.issued[name] = got
 	return got, nil
+}
+
+// CRL returns the list of revoked certificates, which is empty: bacon never
+// revokes one, as its key stays where the authority's is. Some clients do
+// not accept a certificate whose revocation they cannot check.
+func (c *CA) CRL() ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if c.crl != nil && c.crlNext.After(now.AddDate(0, 0, 1)) {
+		return c.crl, nil
+	}
+	next := now.AddDate(0, 0, crlDays)
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(now.Unix()),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: next,
+	}, c.cert, c.key)
+	if err != nil {
+		return nil, err
+	}
+	c.crl, c.crlNext = der, next
+	return der, nil
 }

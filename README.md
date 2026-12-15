@@ -293,13 +293,13 @@ trust the authority, for your account only, and asks again when you turn HTTPS o
 deletes the authority. On macOS the authority goes into your login keychain, trusted for SSL by you
 alone, and macOS asks for your password or Touch ID both times. Programs that do not use the certificates of Windows need the authority as
 a file, `names\bacon-ca.crt`: Node.js takes it in `NODE_EXTRA_CA_CERTS`. `curl.exe` of Windows
-checks whether certificates were revoked, which these cannot say: it needs `--ssl-no-revoke`.
+checks whether certificates were revoked, so on Windows the certificates name a list of revoked
+ones, `http://bacon.local/ca.crl`, which bacon serves and keeps empty.
 
 On macOS 27 (Apple Silicon), turning both on and off from the settings page was tried, with
-`curl`, Go and Node.js (the authority as a file) over HTTP and HTTPS. Answering the names and passing HTTP and HTTPS requests on to containers was tried on Windows 11
-(ARM64), HTTPS with the authority given to curl and Node.js as a file. Adding the rule as
-administrator, letting Windows trust the authority, and so opening a name in a browser, have not
-been tried yet.
+`curl`, Go and Node.js (the authority as a file) over HTTP and HTTPS. On Windows 11
+(ARM64), the same was tried from the settings page, with `curl.exe`, Go, PowerShell, Chrome and
+Edge over HTTP and HTTPS, next to kiri.
 
 #### docker command
 
