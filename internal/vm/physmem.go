@@ -123,7 +123,7 @@ func (m *PhysMem) alloc(owner func() *pageOwner) (uint64, error) {
 
 func (m *PhysMem) allocPage(owner func() *pageOwner) (uint64, error) {
 	m.mu.Lock()
-	pfn, err := m.takePage(owner())
+	pfn, zero, err := m.takePage(owner())
 	if err != nil {
 		m.mu.Unlock()
 		return 0, err
@@ -131,7 +131,12 @@ func (m *PhysMem) allocPage(owner func() *pageOwner) (uint64, error) {
 	m.ref[pfn] = 1
 	m.mu.Unlock()
 	pa := m.Base + uint64(pfn)<<arm64.PageShift
-	clear(m.Page(pa))
+	// A page fresh from the commit is zero already. Not writing it also
+	// matters on macOS, where memory that both this process and the guest
+	// wrote counts twice in the footprint (what Activity Monitor shows).
+	if !zero {
+		clear(m.Page(pa))
+	}
 	return pa, nil
 }
 

@@ -37,6 +37,7 @@ const ownAfter = 256
 
 type ramChunk struct {
 	free  [chunkPages / 64]uint64 // a bit for each free page
+	zero  [chunkPages / 64]uint64 // a bit for each page not used since commit: still zero
 	used  int                     // allocated pages
 	owner *pageOwner              // of its pages, if any are in use
 }
@@ -198,6 +199,10 @@ func (m *PhysMem) commit(i int) error {
 			return err
 		}
 	}
+	c := &m.chunks.c[i]
+	for p := range m.pagesIn(i) {
+		c.zero[p/64] |= 1 << (p % 64)
+	}
 	m.chunks.holes.clear(i)
 	m.chunks.empty.set(i)
 	return nil
@@ -256,9 +261,10 @@ func (m *PhysMem) release(i int) error {
 	return nil
 }
 
-// takePage allocates a page and returns its frame number. The lowest chunk
-// comes first, so that the others can get empty. Called with m.mu held.
-func (m *PhysMem) takePage(o *pageOwner) (uint32, error) {
+// takePage allocates a page and returns its frame number, and whether the page
+// is still zero from the commit. The lowest chunk comes first, so that the
+// others can get empty. Called with m.mu held.
+func (m *PhysMem) takePage(o *pageOwner) (uint32, bool, error) {
 	t := &m.chunks
 	i := o.partly.first()
 	if i < 0 {
@@ -279,7 +285,7 @@ func (m *PhysMem) takePage(o *pageOwner) (uint32, error) {
 			if err == nil {
 				err = ErrNoMem
 			}
-			return 0, err
+			return 0, false, err
 		}
 	}
 	c := &t.c[i]
@@ -287,12 +293,14 @@ func (m *PhysMem) takePage(o *pageOwner) (uint32, error) {
 		if b != 0 {
 			p := w*64 + bits.TrailingZeros64(b)
 			c.free[w] &^= 1 << (p % 64)
+			zero := c.zero[w]&(1<<(p%64)) != 0
+			c.zero[w] &^= 1 << (p % 64)
 			c.used++
 			t.used++
 			if c.used == m.pagesIn(i) {
 				t.clearPartly(i)
 			}
-			return uint32(i*chunkPages + p), nil
+			return uint32(i*chunkPages + p), zero, nil
 		}
 	}
 	panic("vm: no free page in a chunk that has one")
