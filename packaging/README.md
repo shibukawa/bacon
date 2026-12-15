@@ -33,7 +33,7 @@ private.
 ## Windows
 
 `bacon.wxs` is one MSI for x64 and arm64 (`wix build -arch`). It installs for the user
-(`%LOCALAPPDATA%\Programs\bacon`, or `Apps\bacon` when chosen in the dialog; no administrator) or for
+(`%LOCALAPPDATA%\Programs\bacon`; no administrator) or for
 all users (Program Files), and puts the directory on the `Path` of the same: the user's or the
 machine's. `bacon-docker` goes into `docker-cli` below it, which is on `Path` as well. The name
 `docker` that the settings of the monitor may add there is removed with it.
