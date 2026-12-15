@@ -23,10 +23,12 @@
     <!-- The dialogs: license, for whom, features and where. -->
     <Property Id="ApplicationFolderName" Value="bacon" />
     <Property Id="WixAppFolder" Value="WixPerUserFolder" />
-    <!-- For the user, where Windows puts programs of the user, not Apps as
-         WixUI_Advanced would; silent installations too. -->
+    <!-- Where Windows puts programs, not where WixUI_Advanced would (Apps for
+         the user, Program Files (x86) for all users); silent installations too. -->
     <SetProperty Id="WixPerUserFolder" Value="[LocalAppDataFolder]Programs\[ApplicationFolderName]"
                  After="WixSetDefaultPerUserFolder" Sequence="both" />
+    <SetProperty Id="WixPerMachineFolder" Value="[ProgramFiles6432Folder][ApplicationFolderName]"
+                 After="WixSetDefaultPerMachineFolder" Sequence="both" />
     <WixVariable Id="WixUILicenseRtf" Value="$(Stage)\license.rtf" />
     <ui:WixUI Id="WixUI_Advanced" />
 
