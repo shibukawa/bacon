@@ -65,6 +65,15 @@ jobs:
             Select-String -Raw '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'
           exit $LASTEXITCODE
 
+      # bacontest is a module of its own.
+      - name: Test bacontest
+        working-directory: bacontest
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test ./...
+          exit $LASTEXITCODE
+
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -130,6 +139,20 @@ jobs:
           set -o pipefail
           go test -v ./... 2>&1 | tee test.log | grep -E '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'
 
+      # bacontest is a module of its own.
+      - name: Test bacontest
+        working-directory: bacontest
+        run: go vet ./... && go test ./...
+
+      - name: Test bacontest against bacon serve
+        if: matrix.containers
+        run: |
+          sock=$RUNNER_TEMP/bacon.sock
+          ./bacon serve -H unix://$sock --ui off &
+          for i in $(seq 50); do [ -S $sock ] && break; sleep 0.2; done
+          cd bacontest
+          BACONTEST_E2E=1 BACON_HOST=unix://$sock go test -v -run E2E ./...
+
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -181,6 +204,11 @@ jobs:
         run: |
           set -o pipefail
           go test -v -exec "$PWD/tools/darwin/hvexec" ./... 2>&1 | tee test.log | grep -E '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'
+
+      # bacontest is a module of its own.
+      - name: Test bacontest
+        working-directory: bacontest
+        run: go vet ./... && go test ./...
 
       - uses: actions/upload-artifact@v7
         if: failure()
