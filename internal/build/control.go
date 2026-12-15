@@ -102,12 +102,12 @@ type control struct {
 }
 
 func version() *apitypes.BuildkitVersion {
-	return &apitypes.BuildkitVersion{Package: "github.com/moby/buildkit", Version: "v0.35.2", Revision: "tct"}
+	return &apitypes.BuildkitVersion{Package: "github.com/moby/buildkit", Version: "v0.35.2", Revision: "bacon"}
 }
 
 func workers() []*apitypes.WorkerRecord {
 	return []*apitypes.WorkerRecord{{
-		ID: workerID, Labels: map[string]string{"org.mobyproject.buildkit.worker.executor": "tct"},
+		ID: workerID, Labels: map[string]string{"org.mobyproject.buildkit.worker.executor": "bacon"},
 		Platforms: pb.PlatformsFromSpec([]ocispecs.Platform{hostPlatform()}), BuildkitVersion: version(),
 	}}
 }

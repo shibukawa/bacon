@@ -19,8 +19,8 @@ package kernel
 //
 // File layout:
 //
-//	"TCTCKPT1" | guest RAM | blobs | gob(ckImage) | trailer
-//	trailer:  ramLen u64 | blobLen u64 | gobLen u64 | "TCTCKPT1"
+//	"BACONCK1" | guest RAM | blobs | gob(ckImage) | trailer
+//	trailer:  ramLen u64 | blobLen u64 | gobLen u64 | "BACONCK1"
 
 import (
 	"bufio"
@@ -32,16 +32,16 @@ import (
 	"net/netip"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/vm"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
-const ckMagic = "TCTCKPT1"
+const ckMagic = "BACONCK1"
 
 // ckVersion changes whenever the records change incompatibly.
-const ckVersion = 4
+const ckVersion = 5
 
 // Output streams of checkpointed host output (ckOps.Output).
 const (
@@ -507,6 +507,17 @@ func (c *countWriter) Write(p []byte) (int, error) {
 // errSave aborts a checkpoint (panicked through the saver).
 type errSave struct{ err error }
 
+// recoverSave, deferred, makes that panic the error of saving or restoring.
+func recoverSave(err *error) {
+	if r := recover(); r != nil {
+		e, ok := r.(errSave)
+		if !ok {
+			panic(r)
+		}
+		*err = e.err
+	}
+}
+
 type saver struct {
 	k    *Kernel
 	o    CheckpointOptions
@@ -567,15 +578,7 @@ func (s *saver) run(mem *vm.MemImage) (err error) {
 			err = werr
 		}
 	}()
-	defer func() {
-		if r := recover(); r != nil {
-			e, ok := r.(errSave)
-			if !ok {
-				panic(r)
-			}
-			err = e.err
-		}
-	}()
+	defer recoverSave(&err)
 	s.kernel(mem)
 	return nil
 }

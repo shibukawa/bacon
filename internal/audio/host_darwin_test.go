@@ -1,3 +1,5 @@
+//go:build cgo
+
 package audio
 
 import (
@@ -10,10 +12,10 @@ import (
 
 // TestHostPlay plays a faint tone on the default device and checks that Core
 // Audio takes it in real time. It makes sound, so it only runs with
-// TCT_TEST_AUDIO=1.
+// BACON_TEST_AUDIO=1.
 func TestHostPlay(t *testing.T) {
-	if os.Getenv("TCT_TEST_AUDIO") == "" {
-		t.Skip("set TCT_TEST_AUDIO=1 to use the sound card")
+	if os.Getenv("BACON_TEST_AUDIO") == "" {
+		t.Skip("set BACON_TEST_AUDIO=1 to use the sound card")
 	}
 	const rate, freq, amp = 44100, 1000, 0.01
 	h := &Host{Logf: t.Logf}
@@ -61,8 +63,8 @@ func TestHostPlay(t *testing.T) {
 // TestHostRecord records the microphone and checks that it comes in real
 // time. macOS must have allowed the terminal to use it.
 func TestHostRecord(t *testing.T) {
-	if os.Getenv("TCT_TEST_AUDIO") == "" {
-		t.Skip("set TCT_TEST_AUDIO=1 to use the sound card")
+	if os.Getenv("BACON_TEST_AUDIO") == "" {
+		t.Skip("set BACON_TEST_AUDIO=1 to use the sound card")
 	}
 	if micAccess() != micAllowed {
 		t.Skip("the microphone is not allowed (yet) for this terminal")

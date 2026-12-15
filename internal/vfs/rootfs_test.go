@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 func TestSaveRoot(t *testing.T) {

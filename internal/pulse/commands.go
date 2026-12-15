@@ -1,7 +1,7 @@
 package pulse
 
 import (
-	"github.com/shibukawa/tct/internal/audio"
+	"github.com/shibukawa/bacon/internal/audio"
 )
 
 // minVersion is the oldest client protocol understood (PulseAudio 1.0).
@@ -801,7 +801,7 @@ func (s *Server) findRecord(device uint32) *record {
 var deviceSpec = sampleSpec{format: 5, channels: 2, rate: 48000}
 
 func (c *conn) serverInfo(tag uint32, r *reader) {
-	w := reply(tag).str("pulseaudio").str("16.1 (tct)").str("root").str(c.s.Hostname).
+	w := reply(tag).str("pulseaudio").str("16.1 (bacon)").str("root").str(c.s.Hostname).
 		spec(deviceSpec).str(sinkName)
 	if c.s.Record {
 		w.str(sourceName)
@@ -819,7 +819,7 @@ func putDevice(w *writer, index uint32, name, desc string, l *level, monitorOf u
 	} else {
 		w.str(monitorName)
 	}
-	w.usec(uint64(deviceTime.Microseconds())).str("tct").u32(flags).
+	w.usec(uint64(deviceTime.Microseconds())).str("bacon").u32(flags).
 		props(proplist{"device.description": desc, "device.class": "sound"}).usec(uint64(deviceTime.Microseconds())).
 		volume(volumeNorm).u32(state).u32(volumeNorm + 1).u32(invalidIndex).
 		u32(0).null(). // ports
@@ -895,7 +895,7 @@ func (s *Server) getProps(p *proplist) proplist {
 
 func (s *Server) putClient(w *writer, c *conn) {
 	p := s.getProps(&c.props)
-	w.u32(c.index).str(p["application.name"]).u32(invalidIndex).str("tct").props(p)
+	w.u32(c.index).str(p["application.name"]).u32(invalidIndex).str("bacon").props(p)
 }
 
 func (c *conn) clientInfo(tag uint32, r *reader) {
@@ -934,7 +934,7 @@ func (s *Server) putPlayback(w *writer, p *playback) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	w.cvolume(p.level.vol).usec(p.spec.usec(int64(len(p.q)))).usec(uint64(deviceTime.Microseconds())).
-		str("windows").str("tct").boolean(p.level.muted).props(props).boolean(p.corked).
+		str("windows").str("bacon").boolean(p.level.muted).props(props).boolean(p.corked).
 		boolean(true).boolean(true).format(p.formatInfo())
 }
 
@@ -943,7 +943,7 @@ func (s *Server) putRecord(w *writer, r *record) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	w.usec(r.spec.usec(int64(len(r.buf)))).usec(uint64(deviceTime.Microseconds())).
-		str("windows").str("tct").props(props).boolean(r.corked).
+		str("windows").str("bacon").props(props).boolean(r.corked).
 		cvolume(r.level.vol).boolean(r.level.muted).boolean(true).boolean(true).format(r.formatInfo())
 }
 

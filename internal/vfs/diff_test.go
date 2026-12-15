@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // layer writes the changes since s to a file and returns it with its entries.

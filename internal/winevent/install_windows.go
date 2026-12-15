@@ -24,7 +24,7 @@ func installDir() (string, error) {
 	}
 	// Not from the environment, which an unprivileged user can set.
 	p, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
-	return filepath.Join(p, "tct"), err
+	return filepath.Join(p, "bacon"), err
 }
 
 func wevtutil(args ...string) error {
@@ -40,8 +40,8 @@ func wevtutil(args ...string) error {
 }
 
 const (
-	dllName      = "tct-events.dll"
-	manifestName = "tct-events.man"
+	dllName      = "bacon-events.dll"
+	manifestName = "bacon-events.man"
 )
 
 // Install registers the event log, replacing an earlier registration. Running

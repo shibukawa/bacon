@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // countingReader tracks the offset of a sequential reader that can also seek,
@@ -118,10 +118,10 @@ func applyTar(root *Inode, blob LayerBlob, whiteouts bool, chown func(*Inode), i
 			continue
 		case tar.TypeChar:
 			n = NewInode(root.FS, S_IFCHR|perm)
-			n.Rdev = mkdev(h.Devmajor, h.Devminor)
+			n.Rdev = Mkdev(uint32(h.Devmajor), uint32(h.Devminor))
 		case tar.TypeBlock:
 			n = NewInode(root.FS, S_IFBLK|perm)
-			n.Rdev = mkdev(h.Devmajor, h.Devminor)
+			n.Rdev = Mkdev(uint32(h.Devmajor), uint32(h.Devminor))
 		case tar.TypeFifo:
 			n = NewInode(root.FS, S_IFIFO|perm)
 		default:
@@ -151,8 +151,14 @@ func applyTar(root *Inode, blob LayerBlob, whiteouts bool, chown func(*Inode), i
 	return nil
 }
 
-func mkdev(major, minor int64) uint64 {
+// Mkdev returns the number of a device as Linux encodes it (st_rdev).
+func Mkdev(major, minor uint32) uint64 {
 	return uint64(minor&0xff) | uint64(major&0xfff)<<8 | uint64(minor&^0xff)<<12 | uint64(major&^0xfff)<<32
+}
+
+// DevMajorMinor returns the parts of a device number.
+func DevMajorMinor(rdev uint64) (major, minor uint32) {
+	return uint32(rdev>>8&0xfff | rdev>>32&^0xfff), uint32(rdev&0xff | rdev>>12&^0xff)
 }
 
 func applyMeta(n *Inode, h *tar.Header) {

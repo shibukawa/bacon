@@ -17,6 +17,8 @@ type Moves struct {
 	Hops   []Hop
 	New    bool `json:",omitempty"` // the page did not ask since it came
 	Cut    bool `json:",omitempty"` // there are too many to show all
+
+	start int64 // Unix ns
 }
 
 // Visit is the time that a request spends at a place, waiting included.
@@ -35,6 +37,12 @@ type Hop struct {
 	Visit      int     // at To
 	Sent, Done float64 // Done is when the answer is back; -1: there is none
 	Orphan     bool    `json:",omitempty"` // From is not known, as the parent was not received
+
+	// What went through the connection for the request and for the answer,
+	// if that is known.
+	Go, Back []Flow `json:",omitempty"`
+
+	parent string // ID of the span that the request names as its parent
 }
 
 const maxVisits = 400
@@ -82,7 +90,7 @@ func (t *trace) moves(resolve resolver) Moves {
 	rs, _ := arrange(t.spans)
 	start, _ := t.span()
 	at := func(ns int64) float64 { return float64(ns-start) / msec }
-	m := Moves{Summary: t.summary(), Visits: []Visit{}, Hops: []Hop{}}
+	m := Moves{Summary: t.summary(), Visits: []Visit{}, Hops: []Hop{}, start: start}
 
 	// visit has the visit that a span is part of.
 	visit := make(map[string]int, len(rs))
@@ -97,11 +105,11 @@ func (t *trace) moves(resolve resolver) Moves {
 		return p
 	}
 	// enter adds a visit and the hop to it, which comes from the visit of p.
-	enter := func(v Visit, from string, p *record, sent, done float64, orphan bool) int {
+	enter := func(v Visit, from string, p *record, sent, done float64, orphan bool, parent string) int {
 		m.Visits = append(m.Visits, v)
 		i := len(m.Visits) - 1
 		if from != "" {
-			h := Hop{From: from, To: v.Node, By: -1, Visit: i, Sent: sent, Done: done, Orphan: orphan}
+			h := Hop{From: from, To: v.Node, By: -1, Visit: i, Sent: sent, Done: done, Orphan: orphan, parent: parent}
 			if p != nil && done >= 0 {
 				h.By = visit[p.ID]
 			}
@@ -148,7 +156,7 @@ func (t *trace) moves(resolve resolver) Moves {
 					from = q.from.key()
 				}
 			}
-			visit[r.ID] = enter(v, from, nil, v.Start, -1, false)
+			visit[r.ID] = enter(v, from, nil, v.Start, -1, false, "")
 		case p != nil && p.from.key() == node:
 			visit[r.ID] = visit[p.ID]
 		case p != nil:
@@ -161,16 +169,16 @@ func (t *trace) moves(resolve resolver) Moves {
 					done = -1
 				}
 			}
-			visit[r.ID] = enter(v, p.from.key(), p, sent, done, false)
+			visit[r.ID] = enter(v, p.from.key(), p, sent, done, false, r.Parent)
 		case r.Kind == "server":
-			visit[r.ID] = enter(v, outsideKey+r.from.Project, nil, v.Start, v.End, r.Parent != "")
+			visit[r.ID] = enter(v, outsideKey+r.from.Project, nil, v.Start, v.End, r.Parent != "", r.Parent)
 		default:
-			visit[r.ID] = enter(v, "", nil, 0, 0, false)
+			visit[r.ID] = enter(v, "", nil, 0, 0, false, "")
 		}
 		if r.calls() && !inner[r.ID] {
 			if to := resolve(node, r.peer()); to != "" {
 				v.Node = to
-				enter(v, node, r, v.Start, v.End, false)
+				enter(v, node, r, v.Start, v.End, false, "")
 				if r.Kind == "producer" {
 					queue[r.ID] = to
 				}

@@ -6,8 +6,8 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/pcache"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 var ErrNoMem = errors.New("vm: out of guest memory")
@@ -30,6 +30,10 @@ type PhysMem struct {
 	imgHits  uint64                // reuses of a cached page (pages saved)
 
 	mapFn, unmapFn func(off, size uint64) error // see setRAMHooks
+
+	// ram, if set, gives the chunks their memory instead of anonymous host
+	// memory, so that other processes can map guest RAM too (sysemu_linux.go).
+	ram ramBacking
 
 	// Windows expose host memory that is not guest RAM; see window.go.
 	windows winTable
@@ -55,6 +59,13 @@ func NewPhysMem(base, size uint64) (*PhysMem, error) {
 	}
 	m.initChunks()
 	return m, nil
+}
+
+// ramBacking provides the host memory of guest RAM chunks. off is the
+// chunk's offset in RAM, addr its address in this process.
+type ramBacking interface {
+	commit(addr unsafe.Pointer, off, size uint64) error
+	decommit(addr unsafe.Pointer, off, size uint64) error
 }
 
 // setRAMHooks installs the functions that put [off, off+size) of guest RAM into
@@ -112,7 +123,7 @@ func (m *PhysMem) alloc(owner func() *pageOwner) (uint64, error) {
 
 func (m *PhysMem) allocPage(owner func() *pageOwner) (uint64, error) {
 	m.mu.Lock()
-	pfn, err := m.takePage(owner())
+	pfn, zero, err := m.takePage(owner())
 	if err != nil {
 		m.mu.Unlock()
 		return 0, err
@@ -120,7 +131,12 @@ func (m *PhysMem) allocPage(owner func() *pageOwner) (uint64, error) {
 	m.ref[pfn] = 1
 	m.mu.Unlock()
 	pa := m.Base + uint64(pfn)<<arm64.PageShift
-	clear(m.Page(pa))
+	// A page fresh from the commit is zero already. Not writing it also
+	// matters on macOS, where memory that both this process and the guest
+	// wrote counts twice in the footprint (what Activity Monitor shows).
+	if !zero {
+		clear(m.Page(pa))
+	}
 	return pa, nil
 }
 

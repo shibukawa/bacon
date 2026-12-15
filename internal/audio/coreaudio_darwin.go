@@ -56,33 +56,23 @@ const (
 	micAllowed   = 3
 )
 
-func micAccess() int { return int(C.tct_mic_access()) }
+func micAccess() int { return int(C.bacon_mic_access()) }
 
 type stream struct {
+	silentStream
 	host    *Host
-	format  Format
-	lock    sync.Locker
 	capture bool
-	pull    func([]float32) int
-	push    func([]float32)
-	tick    func()
 
 	mask uint32
 	perm []int // nil if the channel order needs no change
 
-	kick, quit, done chan struct{}
-
 	// Guarded by lock.
-	running   bool
-	flush     bool
-	queued    int // frames in the device at updated
-	updated   time.Time
 	latency   int
 	lastError string
 }
 
 func (h *Host) Play(p Player) Stream {
-	return h.open(&stream{host: h, format: p.Format, lock: p.Lock, pull: p.Pull, tick: p.Tick})
+	return h.open(&stream{host: h, silentStream: silentStream{format: p.Format, lock: p.Lock, pull: p.Pull, tick: p.Tick}})
 }
 
 func (h *Host) Record(r Recorder) Stream {
@@ -94,68 +84,23 @@ func (h *Host) Record(r Recorder) Stream {
 		}
 		return openSilent(&silentStream{format: r.Format, lock: r.Lock, push: r.Push, tick: r.Tick})
 	}
-	return h.open(&stream{host: h, format: r.Format, lock: r.Lock, push: r.Push, tick: r.Tick, capture: true})
+	return h.open(&stream{host: h, silentStream: silentStream{format: r.Format, lock: r.Lock, push: r.Push, tick: r.Tick}, capture: true})
 }
 
 func (h *Host) open(s *stream) Stream {
-	initOnce.Do(func() { C.tct_audio_init() })
+	initOnce.Do(func() { C.bacon_audio_init() })
 	s.mask, s.perm = s.format.order()
 	if identity(s.perm) {
 		s.perm = nil
 	} else if s.capture {
 		s.perm = inverse(s.perm)
 	}
-	s.kick, s.quit, s.done = make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+	s.init()
 	go s.run()
 	return s
 }
 
-func (s *stream) wake() {
-	select {
-	case s.kick <- struct{}{}:
-	default:
-	}
-}
-
-func (s *stream) Start() {
-	if !s.running {
-		s.running, s.updated = true, time.Now()
-		s.wake()
-	}
-}
-
-func (s *stream) Stop() {
-	if s.running {
-		s.queued = s.Queued()
-		s.running = false
-		s.wake()
-	}
-}
-
-func (s *stream) Flush() {
-	s.flush, s.queued = true, 0
-	s.wake()
-}
-
 func (s *stream) Latency() int { return s.latency }
-
-func (s *stream) Queued() int { return estimate(s.running, s.queued, s.updated, s.format.Rate) }
-
-func (s *stream) Close() {
-	close(s.quit)
-	<-s.done
-}
-
-func (s *stream) setQueued(n int) { s.queued, s.updated = n, time.Now() }
-
-func (s *stream) quitting() bool {
-	select {
-	case <-s.quit:
-		return true
-	default:
-		return false
-	}
-}
 
 // run uses the default device until that fails or changes, and the silent
 // clock while there is none.
@@ -165,7 +110,7 @@ func (s *stream) run() {
 		d, err := s.openDevice()
 		if err != nil {
 			s.report(err)
-			s.silentClock()
+			s.silence(time.Now().Add(reopenCheck)) // then look for a device again
 			continue
 		}
 		err = d.run()
@@ -213,7 +158,7 @@ func status(st C.OSStatus) error {
 
 type device struct {
 	s         *stream
-	a         *C.tct_audio
+	a         *C.bacon_audio
 	id        C.AudioObjectID
 	frames    int // what is handed over ahead of time
 	buf, perm []float32
@@ -224,7 +169,7 @@ type device struct {
 
 func (s *stream) openDevice() (*device, error) {
 	ch := s.format.Channels
-	d := &device{s: s, id: C.tct_default_device(boolInt(s.capture))}
+	d := &device{s: s, id: C.bacon_default_device(boolInt(s.capture))}
 	if d.id == C.kAudioObjectUnknown {
 		return nil, errors.New("no default device")
 	}
@@ -232,7 +177,7 @@ func (s *stream) openDevice() (*device, error) {
 		switch micAccess() {
 		case micAllowed:
 		case micUndecided:
-			askOnce.Do(func() { C.tct_mic_request() })
+			askOnce.Do(func() { C.bacon_mic_request() })
 			return nil, errors.New("waiting for the permission to use the microphone")
 		default:
 			return nil, errors.New("macOS denies access to the microphone (System Settings > Privacy & Security > Microphone)")
@@ -241,16 +186,16 @@ func (s *stream) openDevice() (*device, error) {
 	d.frames = s.format.Rate * int(bufferTime/time.Millisecond) / 1000
 	// The ring holds more than is handed over, so that the callback may still
 	// read what a flush dropped while new sound comes in.
-	d.a = C.tct_audio_new(C.uint32_t(ch), C.uint32_t(4*d.frames))
+	d.a = C.bacon_audio_new(C.uint32_t(ch), C.uint32_t(4*d.frames))
 	var lat C.double
 	var st C.OSStatus
 	if s.capture {
-		st = C.tct_record_open(d.a, C.double(s.format.Rate), C.uint32_t(s.format.Rate*int(period/time.Millisecond)/1000), &lat)
+		st = C.bacon_record_open(d.a, C.double(s.format.Rate), C.uint32_t(s.format.Rate*int(period/time.Millisecond)/1000), &lat)
 	} else {
-		st = C.tct_play_open(d.a, C.double(s.format.Rate), C.uint32_t(s.mask), &lat)
+		st = C.bacon_play_open(d.a, C.double(s.format.Rate), C.uint32_t(s.mask), &lat)
 	}
 	if err := status(st); err != nil {
-		C.tct_audio_free(d.a)
+		C.bacon_audio_free(d.a)
 		return nil, fmt.Errorf("cannot open a %d Hz, %d channel stream: %w", s.format.Rate, ch, err)
 	}
 	d.buf = make([]float32, d.frames*ch)
@@ -272,8 +217,8 @@ func boolInt(b bool) C.int {
 }
 
 func (d *device) close() {
-	C.tct_audio_close(d.a)
-	C.tct_audio_free(d.a)
+	C.bacon_audio_close(d.a)
+	C.bacon_audio_free(d.a)
 }
 
 func (d *device) run() error {
@@ -299,10 +244,10 @@ func (d *device) run() error {
 		}
 		if now := time.Now(); now.After(check) {
 			check = now.Add(reopenCheck)
-			if C.tct_default_device(boolInt(s.capture)) != d.id {
+			if C.bacon_default_device(boolInt(s.capture)) != d.id {
 				return nil
 			}
-			calls := C.tct_audio_calls(d.a)
+			calls := C.bacon_audio_calls(d.a)
 			if d.started && now.Sub(d.startedAt) > reopenCheck && calls == d.calls {
 				return errors.New("the device stopped")
 			}
@@ -318,22 +263,22 @@ func (d *device) step() error {
 	if s.flush {
 		s.flush = false
 		if s.capture {
-			C.tct_record_flush(d.a)
+			C.bacon_record_flush(d.a)
 		} else {
-			C.tct_play_flush(d.a)
+			C.bacon_play_flush(d.a)
 		}
 		s.setQueued(0)
 	}
 	if !s.running {
 		if d.started {
 			d.started = false
-			return status(C.tct_audio_stop(d.a))
+			return status(C.bacon_audio_stop(d.a))
 		}
 		return nil
 	}
 	if s.capture {
 		if !d.started {
-			C.tct_record_flush(d.a) // what came in before the last stop
+			C.bacon_record_flush(d.a) // what came in before the last stop
 			if err := d.start(); err != nil {
 				return err
 			}
@@ -349,13 +294,13 @@ func (d *device) step() error {
 }
 
 func (d *device) start() error {
-	d.started, d.startedAt, d.calls = true, time.Now(), C.tct_audio_calls(d.a)
-	return status(C.tct_audio_start(d.a))
+	d.started, d.startedAt, d.calls = true, time.Now(), C.bacon_audio_calls(d.a)
+	return status(C.bacon_audio_start(d.a))
 }
 
 func (d *device) play() {
 	s, ch := d.s, d.s.format.Channels
-	fill := int(C.tct_play_fill(d.a))
+	fill := int(C.bacon_play_fill(d.a))
 	if free := d.frames - fill; free > 0 {
 		if n := s.pull(d.buf[:free*ch]); n > 0 {
 			src := d.buf[:n*ch]
@@ -363,7 +308,7 @@ func (d *device) play() {
 				permute(d.perm[:n*ch], src, s.perm)
 				src = d.perm[:n*ch]
 			}
-			C.tct_play_write(d.a, (*C.float)(unsafe.Pointer(&src[0])), C.uint32_t(n))
+			C.bacon_play_write(d.a, (*C.float)(unsafe.Pointer(&src[0])), C.uint32_t(n))
 			fill += n
 		}
 	}
@@ -373,7 +318,7 @@ func (d *device) play() {
 func (d *device) record() {
 	s, ch := d.s, d.s.format.Channels
 	for {
-		n := int(C.tct_record_read(d.a, (*C.float)(unsafe.Pointer(&d.buf[0])), C.uint32_t(d.frames)))
+		n := int(C.bacon_record_read(d.a, (*C.float)(unsafe.Pointer(&d.buf[0])), C.uint32_t(d.frames)))
 		if n == 0 {
 			return
 		}
@@ -383,27 +328,5 @@ func (d *device) record() {
 			out = d.perm[:n*ch]
 		}
 		s.push(out)
-	}
-}
-
-// silentClock stands in for a missing device until it is time to look for
-// one again.
-func (s *stream) silentClock() {
-	c := newSilentClock(s.format)
-	t := time.NewTicker(silentPeriod)
-	defer t.Stop()
-	for end := time.Now().Add(reopenCheck); time.Now().Before(end); {
-		select {
-		case <-s.quit:
-			return
-		case <-t.C:
-		case <-s.kick:
-		}
-		s.lock.Lock()
-		s.setQueued(c.step(s.running, &s.flush, s.pull, s.push))
-		s.lock.Unlock()
-		if s.tick != nil {
-			s.tick()
-		}
 	}
 }

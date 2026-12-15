@@ -7,7 +7,10 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	"golang.org/x/sys/cpu"
+
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 const (
@@ -52,11 +55,31 @@ func encodeStat(s Stat) []byte {
 	return b
 }
 
-func cpuinfo() string {
+// vectorFlags returns the cpuinfo flags of what the guest has beyond SSE.
+func vectorFlags(m *vm.Machine) string {
+	flags := ""
+	add := func(has bool, f string) {
+		if has {
+			flags += " " + f
+		}
+	}
+	// With NoAVX or without XSAVE, HasAVX is false although the CPU has it.
+	avx := m.HasAVX()
+	add(avx, "xsave avx")
+	add(avx && cpu.X86.HasF16C, "f16c")
+	add(avx && cpu.X86.HasFMA, "fma")
+	add(cpu.X86.HasBMI1, "bmi1")
+	add(avx && cpu.X86.HasAVX2, "avx2")
+	add(cpu.X86.HasBMI2, "bmi2")
+	return flags
+}
+
+func cpuinfo(m *vm.Machine) string {
+	flags := vectorFlags(m)
 	var sb strings.Builder
 	for i := 0; i < runtime.NumCPU(); i++ {
-		fmt.Fprintf(&sb, "processor\t: %d\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 0\nmodel name\t: tct virtual CPU\nstepping\t: 0\ncpu MHz\t\t: 2000.000\ncache size\t: 0 KB\nphysical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\ncpu cores\t: %d\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx lm constant_tsc pni ssse3 cx16 sse4_1 sse4_2 popcnt\nbogomips\t: 4000.00\nclflush size\t: 64\naddress sizes\t: 39 bits physical, 48 bits virtual\n\n",
-			i, runtime.NumCPU(), i, runtime.NumCPU())
+		fmt.Fprintf(&sb, "processor\t: %d\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 0\nmodel name\t: bacon virtual CPU\nstepping\t: 0\ncpu MHz\t\t: 2000.000\ncache size\t: 0 KB\nphysical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\ncpu cores\t: %d\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx lm constant_tsc pni ssse3 cx16 sse4_1 sse4_2 popcnt%s\nbogomips\t: 4000.00\nclflush size\t: 64\naddress sizes\t: 39 bits physical, 48 bits virtual\n\n",
+			i, runtime.NumCPU(), i, runtime.NumCPU(), flags)
 	}
 	return sb.String()
 }

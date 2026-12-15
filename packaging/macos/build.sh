@@ -1,0 +1,68 @@
+#!/bin/sh
+# Builds bacon-$VERSION-macos-arm64.pkg into $OUT, on a Mac with the Xcode
+# command line tools (sound and the GPU need cgo).
+#
+#   VERSION=1.2.3 packaging/macos/build.sh
+#
+# bacon is signed ad hoc with the hypervisor entitlement, as the README
+# builds it; the package itself is not signed (there is no Developer ID).
+set -eu
+VERSION=${VERSION:-0.0.0}
+OUT=${OUT:-dist}
+
+cd "$(dirname "$0")/../.."
+stage=packaging/macos/_stage # go ignores _ directories; bacon-docker's licenses have .go files
+rm -rf "$stage"
+mkdir -p "$stage" "$OUT"
+prefix=usr/local/bacon
+
+# The package bacon: the command, its licence and the uninstaller.
+root=$stage/bacon
+mkdir -p "$root/$prefix/bin" "$root/usr/local/bin"
+CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
+	-ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
+	-o "$root/$prefix/bin/bacon" ./cmd/bacon
+codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$prefix/bin/bacon"
+cp LICENSE NOTICE "$root/$prefix/"
+cp packaging/macos/uninstall.sh "$root/$prefix/uninstall"
+chmod 755 "$root/$prefix/uninstall"
+ln -s ../bacon/bin/bacon "$root/usr/local/bin/bacon"
+xattr -cr "$root" # pkgbuild would carry quarantine and the like into the package
+pkgbuild --root "$root" --identifier io.github.shibukawa.bacon --version "$VERSION" \
+	--install-location / "$stage/bacon.pkg"
+
+# The package bacon-docker, from bacon-contrib: the docker CLI that bacon runs
+# for compose, build and the like, from /usr/local/bacon/docker-cli. It is not
+# on PATH; users run bacon.
+root=$stage/docker
+go run ./tools/package contrib -goos darwin -goarch arm64 -out "$root/$prefix/docker-cli"
+xattr -cr "$root"
+pkgbuild --root "$root" --identifier io.github.shibukawa.bacon.docker --version "$VERSION" \
+	--install-location / "$stage/bacon-docker.pkg"
+
+# The package of the app, bacon.app in /Applications: the tray app, which
+# runs bacon serve while it runs (gui/). It must stay where it is installed:
+# a package would otherwise move the install to a copy found elsewhere.
+root=$stage/app
+app=$root/Applications/bacon.app
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+(cd gui && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CGO_LDFLAGS=-mmacosx-version-min=13.0 \
+	go build -ldflags "-s -w" -o "../$app/Contents/MacOS/bacon-desktop" .)
+(cd gui && go run ./mkicon -iconset "../$stage/bacon.iconset")
+iconutil -c icns "$stage/bacon.iconset" -o "$app/Contents/Resources/bacon.icns"
+sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
+codesign -f -s - "$app"
+xattr -cr "$root"
+pkgbuild --analyze --root "$root" "$stage/app.plist"
+plutil -replace 0.BundleIsRelocatable -bool NO "$stage/app.plist"
+pkgbuild --root "$root" --component-plist "$stage/app.plist" --identifier io.github.shibukawa.bacon.app \
+	--version "$VERSION" --install-location / "$stage/bacon-app.pkg"
+
+# The installer with all three.
+mkdir -p "$stage/resources"
+cp packaging/macos/resources/* "$stage/resources/"
+# In a fixed-width font, so that the license keeps its indentation.
+go run ./tools/package rtf -font Menlo -in LICENSE -out "$stage/resources/license.rtf"
+sed "s/@VERSION@/$VERSION/g" packaging/macos/Distribution.xml >"$stage/Distribution.xml"
+productbuild --distribution "$stage/Distribution.xml" --package-path "$stage" \
+	--resources "$stage/resources" "$OUT/bacon-$VERSION-macos-arm64.pkg"

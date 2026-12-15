@@ -17,22 +17,22 @@ import (
 	"sync"
 	"sync/atomic"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/virgl"
-	"github.com/shibukawa/tct/internal/vm"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/virgl"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 const (
 	drmMajor    = 226
 	renderMinor = 128
 
-	gpuSysDevice = "/sys/devices/platform/tct-gpu"
+	gpuSysDevice = "/sys/devices/platform/bacon-gpu"
 )
 
 var (
-	gpuDebug   = os.Getenv("TCT_TRACE_VIRTGPU") != ""
+	gpuDebug   = os.Getenv("BACON_TRACE_VIRTGPU") != ""
 	gpuNextCtx atomic.Uint32
 	gpuNextRes atomic.Uint32
 )
@@ -60,17 +60,17 @@ func (k *Kernel) setupRenderNode(dev, sys *vfs.Inode) {
 	dri := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("dri", dri)
 	n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
-	n.Rdev = mkdev(drmMajor, renderMinor)
+	n.Rdev = vfs.Mkdev(drmMajor, renderMinor)
 	n.GID = 993 // "render" in Debian's /etc/group; the mode lets anyone in
 	dri.SetChild("renderD128", n)
 
-	// /sys/devices/platform/tct-gpu is the device; its drm/renderD128 is the
+	// /sys/devices/platform/bacon-gpu is the device; its drm/renderD128 is the
 	// node, which /sys/dev/char/226:128 and /sys/class/drm/renderD128 point to.
 	plat := dir(dir(sys, "devices"), "platform")
-	gpu := dir(plat, "tct-gpu")
+	gpu := dir(plat, "bacon-gpu")
 	link(gpu, "subsystem", "/sys/bus/platform")
 	link(gpu, "driver", "/sys/bus/platform/drivers/virtio_gpu")
-	text(gpu, "uevent", "DRIVER=virtio_gpu\nOF_FULLNAME=/tct-gpu\nOF_COMPATIBLE_0=tct,virtio-gpu\nOF_COMPATIBLE_N=1\nMODALIAS=platform:tct-gpu\n")
+	text(gpu, "uevent", "DRIVER=virtio_gpu\nOF_FULLNAME=/bacon-gpu\nOF_COMPATIBLE_0=bacon,virtio-gpu\nOF_COMPATIBLE_N=1\nMODALIAS=platform:bacon-gpu\n")
 	node := dir(dir(gpu, "drm"), "renderD128")
 	link(node, "device", gpuSysDevice)
 	link(node, "subsystem", "/sys/class/drm")
@@ -121,7 +121,7 @@ func (b *gpuBO) put() {
 }
 
 // object returns the shared object that maps the resource, mapping it into
-// tct and the guest physical address space the first time.
+// bacon and the guest physical address space the first time.
 func (b *gpuBO) object(length uint64) (*mm.SharedObject, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -141,7 +141,7 @@ func (b *gpuBO) object(length uint64) (*mm.SharedObject, error) {
 		})
 		if err != nil {
 			virgl.Unmap(res)
-			fmt.Fprintf(os.Stderr, "tct: virtgpu: cannot map resource %d (%#x+%#x): %v\n", res, host, size, err)
+			fmt.Fprintf(os.Stderr, "bacon: virtgpu: cannot map resource %d (%#x+%#x): %v\n", res, host, size, err)
 			return nil, ENOMEM
 		}
 		b.w, b.obj = w, mm.NewHostObject(b.mem, w.PA, span/mm.PageSize)
@@ -564,8 +564,8 @@ func (g *virtgpuFile) contextInit(t *Thread, b []byte) error {
 		return EEXIST
 	}
 	id := gpuNextCtx.Add(1)
-	if err := virgl.CreateContext(id, capset, "tct", g.fenceDone); err != nil {
-		fmt.Fprintf(os.Stderr, "tct: virtgpu: %v\n", err)
+	if err := virgl.CreateContext(id, capset, "bacon", g.fenceDone); err != nil {
+		fmt.Fprintf(os.Stderr, "bacon: virtgpu: %v\n", err)
 		return ENOMEM
 	}
 	g.ctx = id

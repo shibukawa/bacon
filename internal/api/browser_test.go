@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 func TestRefusesWebPages(t *testing.T) {

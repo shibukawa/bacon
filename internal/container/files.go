@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // Operations of FilesRequest.
@@ -65,7 +65,7 @@ func (c *Container) Files(f FilesRequest, live bool, in io.Reader, out io.Writer
 	}
 	switch f.Op {
 	case FilesStat:
-		st := FileStat{Name: name, Size: n.Size(), Mode: goMode(n.Mode), Mtime: n.Mtime}
+		st := FileStat{Name: name, Size: n.Size(), Mode: vfs.FileMode(n.Mode), Mtime: n.Mtime}
 		if n.IsSymlink() {
 			st.LinkTarget = c.linkTarget(p, n)
 		}
@@ -103,28 +103,4 @@ func (c *Container) linkTarget(p string, n *vfs.Inode) string {
 		return path.Clean(t)
 	}
 	return path.Join(path.Dir(p), n.Link())
-}
-
-func goMode(m uint32) os.FileMode {
-	out := os.FileMode(m & 0o777)
-	switch m & linux.S_IFMT {
-	case linux.S_IFDIR:
-		out |= os.ModeDir
-	case linux.S_IFLNK:
-		out |= os.ModeSymlink
-	case linux.S_IFCHR:
-		out |= os.ModeDevice | os.ModeCharDevice
-	case linux.S_IFBLK:
-		out |= os.ModeDevice
-	case linux.S_IFIFO:
-		out |= os.ModeNamedPipe
-	case linux.S_IFSOCK:
-		out |= os.ModeSocket
-	}
-	for bit, f := range map[uint32]os.FileMode{0o4000: os.ModeSetuid, 0o2000: os.ModeSetgid, 0o1000: os.ModeSticky} {
-		if m&bit != 0 {
-			out |= f
-		}
-	}
-	return out
 }

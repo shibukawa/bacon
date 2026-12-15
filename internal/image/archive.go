@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,7 +60,7 @@ func (s *Store) SaveTar(w io.Writer, ims []*Image, tags [][]string) error {
 			if !written[name] {
 				f, err := os.Open(s.LayerPath(d))
 				if err != nil {
-					return fmt.Errorf("layer %s: %w", shortID(d), err)
+					return fmt.Errorf("layer %s: %w", ShortID(d), err)
 				}
 				fi, err := f.Stat()
 				if err == nil {
@@ -193,12 +192,11 @@ func (s *Store) LoadTar(r io.Reader) ([]Loaded, error) {
 			}
 			n, err := s.importLayer(p, cfg.RootFS.DiffIDs[i])
 			if err != nil {
-				return out, fmt.Errorf("layer %s: %w", shortID(cfg.RootFS.DiffIDs[i]), err)
+				return out, fmt.Errorf("layer %s: %w", ShortID(cfg.RootFS.DiffIDs[i]), err)
 			}
 			total += n
 		}
-		sum := sha256.Sum256(raw)
-		im := &Image{ID: "sha256:" + hex.EncodeToString(sum[:]), Config: cfg, RawConfig: raw, Size: total, Created: time.Now()}
+		im := &Image{ID: Digest(raw), Config: cfg, RawConfig: raw, Size: total, Created: time.Now()}
 		for _, t := range m.RepoTags {
 			im.Names = append(im.Names, NormalizeName(t))
 		}
@@ -266,7 +264,7 @@ func (s *Store) importLayer(p, diffID string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if "sha256:"+hex.EncodeToString(h.Sum(nil)) != diffID {
+	if HashDigest(h) != diffID {
 		return 0, errors.New("layer diff ID mismatch")
 	}
 	if err := tmp.Sync(); err != nil {
@@ -331,7 +329,7 @@ func (s *Store) RemoveUnusedLayers(extra []*Image) int64 {
 		p := filepath.Join(s.Root, "layers", e.Name())
 		fi, err := e.Info()
 		if err != nil || time.Since(fi.ModTime()) < time.Hour {
-			// Perhaps just pulled by another tct process that has not
+			// Perhaps just pulled by another bacon process that has not
 			// saved the image yet.
 			continue
 		}

@@ -1,4 +1,4 @@
-// Package pcache is a page cache shared by all tct processes (containers)
+// Package pcache is a page cache shared by all bacon processes (containers)
 // of one image store: pages of image layer files, which never change, are
 // kept once in a named shared memory section that every container's VM
 // maps read-only into its guest physical address space.
@@ -42,7 +42,7 @@ type Key struct {
 }
 
 const (
-	magic    = 0x7463742d70636163 // "tct-pcac"
+	magic    = 0x6261636f6e2d7063 // "bacon-pc"
 	maxSlots = 64
 
 	// Header.
@@ -99,11 +99,11 @@ var (
 )
 
 // Default returns the process's cache for the store at root, or nil if it
-// is disabled (TCT_PAGECACHE_MB=0) or unavailable. The first call decides.
+// is disabled (BACON_PAGECACHE_MB=0) or unavailable. The first call decides.
 func Default(root string) *Cache {
 	defaultOnce.Do(func() {
 		mb := 1024
-		if v := os.Getenv("TCT_PAGECACHE_MB"); v != "" {
+		if v := os.Getenv("BACON_PAGECACHE_MB"); v != "" {
 			if n, err := strconv.Atoi(v); err == nil {
 				mb = n
 			}
@@ -113,15 +113,15 @@ func Default(root string) *Cache {
 		}
 		c, err := Open(root, uint64(mb)<<20)
 		if err != nil {
-			if os.Getenv("TCT_DEBUG") != "" {
-				fmt.Fprintln(os.Stderr, "tct: shared page cache disabled:", err)
+			if os.Getenv("BACON_DEBUG") != "" {
+				fmt.Fprintln(os.Stderr, "bacon: shared page cache disabled:", err)
 			}
 			return
 		}
 		defaultCache = c
-		if os.Getenv("TCT_DEBUG") != "" {
+		if os.Getenv("BACON_DEBUG") != "" {
 			p, f := c.Usage()
-			fmt.Fprintf(os.Stderr, "tct: shared page cache %s: slot %d, %d pages filled, %d pinned\n", root, c.slot, f, p)
+			fmt.Fprintf(os.Stderr, "bacon: shared page cache %s: slot %d, %d pages filled, %d pinned\n", root, c.slot, f, p)
 		}
 	})
 	return defaultCache
@@ -133,7 +133,7 @@ func Default(root string) *Cache {
 func Open(root string, size uint64) (*Cache, error) {
 	h := fnv.New64a()
 	h.Write([]byte(root))
-	name := fmt.Sprintf("tct-pcache-%016x", h.Sum64())
+	name := fmt.Sprintf("bacon-pcache-%016x", h.Sum64())
 	npages := uint32(size / PageSize)
 	if npages < 512 {
 		return nil, errors.New("pcache: too small")
@@ -339,9 +339,10 @@ func (c *Cache) get(k Key, load func([]byte), attempt int) (uint32, bool) {
 	c.mu.Unlock()
 
 	// Others (also our other threads) skip the page until it is valid.
-	p := c.Page(i)
-	clear(p)
-	load(p[:k.N])
+	c.fill(i, func(p []byte) {
+		clear(p)
+		load(p[:k.N])
+	})
 	atomic.StoreUint32(c.p32(e+eState), stValid)
 	c.Stats.Loads.Add(1)
 	c.mu.Lock()

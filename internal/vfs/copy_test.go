@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 func putNode(t *testing.T, dir *Inode, name string, mode uint32, data string) *Inode {

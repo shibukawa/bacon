@@ -22,8 +22,8 @@ import (
 	fstypes "github.com/tonistiigi/fsutil/types"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // localOpt selects the files of a build context to transfer.
@@ -379,20 +379,15 @@ func statHeader(s *fstypes.Stat) *tar.Header {
 type treeFS struct{ root *vfs.Inode }
 
 func statOf(name string, n *vfs.Inode) *fstypes.Stat {
-	s := &fstypes.Stat{Path: name, Mode: uint32(goMode(n.Mode)), Uid: n.UID, Gid: n.GID, ModTime: n.Mtime.UnixNano(), Xattrs: n.Xattr}
-	typ := map[uint32]os.FileMode{
-		linux.S_IFLNK: os.ModeSymlink, linux.S_IFIFO: os.ModeNamedPipe, linux.S_IFSOCK: os.ModeSocket,
-		linux.S_IFBLK: os.ModeDevice, linux.S_IFCHR: os.ModeDevice | os.ModeCharDevice,
-	}[n.Mode&linux.S_IFMT]
-	s.Mode |= uint32(typ)
+	s := &fstypes.Stat{Path: name, Mode: uint32(vfs.FileMode(n.Mode)), Uid: n.UID, Gid: n.GID, ModTime: n.Mtime.UnixNano(), Xattrs: n.Xattr}
 	switch {
 	case n.IsReg():
 		s.Size = n.Size()
 	case n.IsSymlink():
 		s.Linkname = n.Link()
-	case typ&os.ModeDevice != 0:
-		s.Devmajor = int64(n.Rdev>>8&0xfff | n.Rdev>>32&^0xfff)
-		s.Devminor = int64(n.Rdev&0xff | n.Rdev>>12&^0xff)
+	case s.Mode&uint32(os.ModeDevice) != 0:
+		major, minor := vfs.DevMajorMinor(n.Rdev)
+		s.Devmajor, s.Devminor = int64(major), int64(minor)
 	}
 	return s
 }

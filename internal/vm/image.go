@@ -7,8 +7,8 @@ import (
 	"os"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/pcache"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 // Checkpoints (container fork). Save writes guest RAM and Load puts it back
@@ -235,6 +235,7 @@ func (m *PhysMem) loadChunks(r io.Reader, img *MemImage) error {
 		}
 		pos += int64(len(b))
 		ch, n := &t.c[i], m.pagesIn(i)
+		ch.zero = [chunkPages / 64]uint64{} // holds what was saved
 		copy(m.ref[i*chunkPages:], ref[:n])
 		ref = ref[n:]
 		if ch.owner = t.anon; img.File[k] {

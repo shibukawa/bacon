@@ -13,12 +13,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,7 +32,7 @@ import (
 // Arch is the image architecture this build runs (GOARCH naming: arm64, amd64).
 const Arch = runtime.GOARCH
 
-// Store is the on-disk image store (TCT_HOME, default ~/.tct).
+// Store is the on-disk image store (BACON_HOME, default ~/.bacon).
 type Store struct {
 	Root string
 	mu   sync.Mutex
@@ -39,11 +41,11 @@ type Store struct {
 }
 
 func DefaultRoot() string {
-	if v := os.Getenv("TCT_HOME"); v != "" {
+	if v := os.Getenv("BACON_HOME"); v != "" {
 		return v
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".tct")
+	return filepath.Join(home, ".bacon")
 }
 
 func Open(root string) (*Store, error) {
@@ -119,30 +121,34 @@ func (s *Store) blobPath(digest string) string {
 
 // putBlob keeps an exact copy of a small blob (config, manifest).
 func (s *Store) putBlob(b []byte) (string, error) {
-	d := digestOf(b)
+	d := Digest(b)
 	return d, WriteFile(s.blobPath(d), b)
 }
 
 // Blob returns the exact bytes of digest. JSON reformatted by the image
 // record (raw) is accepted if it, or its compact form, still matches.
 func (s *Store) Blob(digest string, raw []byte) ([]byte, bool) {
-	if b, err := os.ReadFile(s.blobPath(digest)); err == nil && digestOf(b) == digest {
+	if b, err := os.ReadFile(s.blobPath(digest)); err == nil && Digest(b) == digest {
 		return b, true
 	}
-	if digestOf(raw) == digest {
+	if Digest(raw) == digest {
 		return raw, true
 	}
 	var buf bytes.Buffer
-	if json.Compact(&buf, raw) == nil && digestOf(buf.Bytes()) == digest {
+	if json.Compact(&buf, raw) == nil && Digest(buf.Bytes()) == digest {
 		return buf.Bytes(), true
 	}
 	return nil, false
 }
 
-func digestOf(b []byte) string {
+// Digest returns the digest of b as registries write it.
+func Digest(b []byte) string {
 	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
+
+// HashDigest returns the digest of what a SHA-256 hash has read.
+func HashDigest(h hash.Hash) string { return "sha256:" + hex.EncodeToString(h.Sum(nil)) }
 
 // ConfigBytes returns the image config as stored in registries, and its
 // digest: the image ID, unless the original bytes are lost (images pulled
@@ -156,7 +162,7 @@ func (s *Store) ConfigBytes(im *Image) ([]byte, string) {
 		buf.Reset()
 		buf.Write(im.RawConfig)
 	}
-	return buf.Bytes(), digestOf(buf.Bytes())
+	return buf.Bytes(), Digest(buf.Bytes())
 }
 
 // LayerPath returns the uncompressed tar for a diff ID.
@@ -260,7 +266,7 @@ func (s *Store) save(im *Image, merge bool) error {
 		changed := false
 		var keep []string
 		for _, n := range o.Names {
-			if contains(im.Names, n) {
+			if slices.Contains(im.Names, n) {
 				changed = true
 				continue
 			}
@@ -279,7 +285,7 @@ func (s *Store) save(im *Image, merge bool) error {
 				im.Hidden = false
 			}
 			for _, n := range o.Names {
-				if merge && !contains(im.Names, n) {
+				if merge && !slices.Contains(im.Names, n) {
 					im.Names = append(im.Names, n)
 				}
 			}
@@ -294,15 +300,6 @@ func (s *Store) save(im *Image, merge bool) error {
 
 func (s *Store) Remove(id string) error {
 	return os.Remove(s.imagePath(id))
-}
-
-func contains(ss []string, s string) bool {
-	for _, x := range ss {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // ---- references ----
@@ -466,7 +463,7 @@ func (c *client) authenticate(hdr string) error {
 	if user == "" && secret != "" {
 		q.Set("scope", strings.Join(scopes, " ")) // one form value, space separated
 		q.Set("grant_type", "refresh_token")
-		q.Set("client_id", "tct")
+		q.Set("client_id", "bacon")
 		q.Set("refresh_token", secret)
 		req, err = http.NewRequestWithContext(c.ctx, "POST", params["realm"], strings.NewReader(q.Encode()))
 		if err == nil {
@@ -573,8 +570,7 @@ func (c *client) getManifest(ref string) (*manifest, string, []byte, error) {
 	if m.MediaType == "" {
 		m.MediaType = resp.Header.Get("Content-Type")
 	}
-	sum := sha256.Sum256(b)
-	digest := "sha256:" + hex.EncodeToString(sum[:])
+	digest := Digest(b)
 	if strings.HasPrefix(ref, "sha256:") && ref != digest {
 		return nil, "", nil, fmt.Errorf("manifest digest mismatch")
 	}
@@ -646,7 +642,7 @@ func (c *client) resolve() (m *manifest, digest string, rawCfg []byte, cfg Confi
 	if err != nil {
 		return
 	}
-	if sum := sha256.Sum256(rawCfg); "sha256:"+hex.EncodeToString(sum[:]) != m.Config.Digest {
+	if Digest(rawCfg) != m.Config.Digest {
 		err = errors.New("config digest mismatch")
 		return
 	}
@@ -685,7 +681,7 @@ func (s *Store) PullWith(ctx context.Context, refStr string, opt PullOptions) (*
 	var total int64
 	for i, l := range m.Layers {
 		diffID := cfg.RootFS.DiffIDs[i]
-		short := shortID(l.Digest)
+		short := ShortID(l.Digest)
 		if fi, err := os.Stat(s.LayerPath(diffID)); err == nil {
 			if verifyFile(s.LayerPath(diffID), diffID) {
 				total += fi.Size()
@@ -721,7 +717,8 @@ func (s *Store) PullWith(ctx context.Context, refStr string, opt PullOptions) (*
 	return im, nil
 }
 
-func shortID(d string) string {
+// ShortID returns the first 12 digits of a digest, as lists show it.
+func ShortID(d string) string {
 	d = strings.TrimPrefix(d, "sha256:")
 	if len(d) > 12 {
 		return d[:12]
@@ -791,10 +788,10 @@ func (s *Store) fetchLayer(c *client, l descriptor, diffID string, cb func(int64
 		return 0, err
 	}
 	io.Copy(io.Discard, src) // drain trailing bytes for the digest
-	if "sha256:"+hex.EncodeToString(compressedHash.Sum(nil)) != l.Digest {
+	if HashDigest(compressedHash) != l.Digest {
 		return 0, errors.New("layer digest mismatch")
 	}
-	if "sha256:"+hex.EncodeToString(diffHash.Sum(nil)) != diffID {
+	if HashDigest(diffHash) != diffID {
 		return 0, errors.New("layer diff ID mismatch")
 	}
 	if err := tmp.Sync(); err != nil {
@@ -832,7 +829,7 @@ func (s *Store) AddLayer(write func(w io.Writer) error) (diffID string, size int
 	if err := tmp.Close(); err != nil {
 		return "", 0, err
 	}
-	diffID = "sha256:" + hex.EncodeToString(h.Sum(nil))
+	diffID = HashDigest(h)
 	p := s.LayerPath(diffID)
 	if old, err := os.Stat(p); err == nil && old.Size() == fi.Size() {
 		return diffID, fi.Size(), nil // possibly open, so it could not be replaced
@@ -851,7 +848,7 @@ func verifyFile(path, digest string) bool {
 	if _, err := io.Copy(h, f); err != nil {
 		return false
 	}
-	return "sha256:"+hex.EncodeToString(h.Sum(nil)) == digest
+	return HashDigest(h) == digest
 }
 
 // VerifyImage reports layers of im that are missing or corrupted.

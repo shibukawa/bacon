@@ -3,13 +3,13 @@ package kernel
 // /dev/dxg: the GPU paravirtualisation interface of WSL2. Linux GPU libraries
 // shipped with Windows drivers (libcuda.so, libdxcore.so, ...) talk to it
 // with ioctls that mirror the D3DKMT* functions of gdi32.dll. WSL2 forwards
-// them over VMBus; tct calls the functions directly, translating pointers.
+// them over VMBus; bacon calls the functions directly, translating pointers.
 //
 // The structures have the same layout on both sides. Memory the driver shares
 // with the caller (fences, locked allocations) appears at a host address and
 // is mapped into the guest through a vm.Window.
 //
-// Prototype: all guest processes share tct's D3DKMT process, hence one GPU
+// Prototype: all guest processes share bacon's D3DKMT process, hence one GPU
 // virtual address space.
 
 import (
@@ -21,10 +21,10 @@ import (
 	"syscall"
 	"unsafe"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/vm"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 const dxgMinor = 258
@@ -41,7 +41,7 @@ func InitGPU() error { return nil }
 
 func (k *Kernel) setupGPU(dev, sys *vfs.Inode) {
 	n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
-	n.Rdev = mkdev(10, dxgMinor)
+	n.Rdev = vfs.Mkdev(10, dxgMinor)
 	dev.SetChild("dxg", n)
 }
 
@@ -245,7 +245,7 @@ func (d *dxgFile) Release() {
 	d.fences, d.objs, d.allocs, d.reserved = nil, nil, nil, nil
 }
 
-var dxgDebug = os.Getenv("TCT_TRACE_DXG") != ""
+var dxgDebug = os.Getenv("BACON_TRACE_DXG") != ""
 
 func (d *dxgFile) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 	if cmd>>8&0xff != 0x47 {
@@ -515,7 +515,7 @@ func (c *dxgCall) mapHost(host uintptr, size uint64, handle uint32, writable boo
 	mem, as := c.t.P.k.M.Mem, c.t.P.MM
 	w, err := mem.AddWindow(host, size, writable, nil)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tct: dxg: cannot map host memory %#x+%#x: %v\n", host, size, err)
+		fmt.Fprintf(os.Stderr, "bacon: dxg: cannot map host memory %#x+%#x: %v\n", host, size, err)
 		return 0, ENOMEM
 	}
 	prot := mm.PROT_READ
@@ -551,7 +551,7 @@ func (c *dxgCall) unmapFence(handle uint32) {
 
 // createAllocation copies the nested allocation descriptors. An allocation
 // may use the caller's memory (pSystemMem); the driver needs that memory
-// contiguous in tct's address space, see hostMemory.
+// contiguous in bacon's address space, see hostMemory.
 func (c *dxgCall) createAllocation() (int32, error) {
 	const infoSize = 96
 	flags, count := c.u32(56), int(c.u32(44))

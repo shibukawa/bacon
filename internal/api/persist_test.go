@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 func TestContainersOutliveDaemon(t *testing.T) {
@@ -18,7 +19,7 @@ func TestContainersOutliveDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	im := &image.Image{ID: "sha256:" + newID(), Names: []string{image.NormalizeName("img")}, RawConfig: []byte("{}")}
+	im := &image.Image{ID: "sha256:" + container.NewID(), Names: []string{image.NormalizeName("img")}, RawConfig: []byte("{}")}
 	im.Config.Config.Cmd = []string{"/prog"}
 	if err := store.Save(im); err != nil {
 		t.Fatal(err)

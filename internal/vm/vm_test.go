@@ -5,10 +5,10 @@ package vm_test
 import (
 	"testing"
 
-	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/whptest"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/whptest"
 )
 
 func TestEL0Syscalls(t *testing.T) {

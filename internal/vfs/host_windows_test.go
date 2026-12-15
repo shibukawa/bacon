@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // Files on a bind mount keep their host handle open; removing and renaming

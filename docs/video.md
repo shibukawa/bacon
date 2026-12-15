@@ -1,17 +1,17 @@
 # Hardware video codecs
 
-`tct run --device /dev/video10 IMAGE ...` gives the container the H.264 and HEVC codecs of the GPU,
-from any vendor. It works with the docker CLI too, through `tct serve`.
+`bacon run --device /dev/video10 IMAGE ...` gives the container the H.264 and HEVC codecs of the GPU,
+from any vendor. It works with the docker CLI too, through `bacon serve`.
 
 ```
-tct run --rm --device /dev/video10 -v C:\video:/v my-ffmpeg \
+bacon run --rm --device /dev/video10 -v C:\video:/v my-ffmpeg \
   ffmpeg -c:v h264_v4l2m2m -i /v/in.mp4 -c:v hevc_v4l2m2m -b:v 6M /v/out.mp4
 ```
 
 ## How it works
 
 ```
-ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> tct -> hwmediacodec -> NVDEC/NVENC or Media Foundation
+ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC or Media Foundation
 ```
 
 The container sees a V4L2 memory-to-memory decoder (`/dev/video10`) and encoder (`/dev/video11`), the
@@ -23,11 +23,11 @@ and the container gets no access to one.
 |---|---|---|
 | NVIDIA (x64) | NVDEC, NVENC | tested: RTX 2060 Max-Q |
 | AMD | Media Foundation | tested: Radeon of a Ryzen 9 4900HS |
-| Intel | Media Foundation | not tested in tct |
+| Intel | Media Foundation | not tested in bacon |
 | Qualcomm (ARM64) | Media Foundation | not tested; builds |
 
 With several GPUs NVIDIA comes first. Set `HWMEDIACODEC_BACKENDS=mediafoundation` in the environment
-of tct (not of the container) to skip it.
+of bacon (not of the container) to skip it.
 
 `--gpus all` (see [gpu.md](gpu.md)) is the other way to NVIDIA's codecs, for programs that use
 CUDA, NVENC or NVDEC directly.
@@ -42,7 +42,7 @@ CUDA, NVENC or NVDEC directly.
 
 - 8-bit 4:2:0 only (NV12 and YU12). No AV1, VP9 or 10-bit HEVC, no B-frames from the encoder.
 - The encoder chooses the level itself. The level controls are accepted and have no effect.
-- Every picture is copied between the GPU, tct and the container.
+- Every picture is copied between the GPU, bacon and the container.
 - NVIDIA's driver limits the number of encoders open at once (3 with driver 512.78). Another one
   fails; it does not move to a second GPU.
 - ffmpeg 5.1 hangs when the picture size changes in mid-stream: it waits for its own buffers.

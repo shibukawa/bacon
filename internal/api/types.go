@@ -1,6 +1,6 @@
 package api
 
-import "github.com/shibukawa/tct/internal/image"
+import "github.com/shibukawa/bacon/internal/image"
 
 type ContainerConfig struct {
 	Hostname     string              `json:"Hostname"`
@@ -53,6 +53,26 @@ type Device struct {
 	CgroupPermissions string `json:"CgroupPermissions"`
 }
 
+type DeviceRequest struct {
+	Driver       string     `json:"Driver"`
+	Count        int        `json:"Count"`
+	DeviceIDs    []string   `json:"DeviceIDs"`
+	Capabilities [][]string `json:"Capabilities"`
+}
+
+// wantsGPU reports whether a request is for GPUs: docker run --gpus asks
+// for the capability "gpu".
+func (r DeviceRequest) wantsGPU() bool {
+	for _, caps := range r.Capabilities {
+		for _, c := range caps {
+			if c == "gpu" {
+				return true
+			}
+		}
+	}
+	return r.Driver == "nvidia"
+}
+
 type HostConfig struct {
 	Binds         []string                 `json:"Binds"`
 	NetworkMode   string                   `json:"NetworkMode"`
@@ -61,18 +81,20 @@ type HostConfig struct {
 		Name              string `json:"Name"`
 		MaximumRetryCount int    `json:"MaximumRetryCount"`
 	} `json:"RestartPolicy"`
-	AutoRemove  bool     `json:"AutoRemove"`
-	ExtraHosts  []string `json:"ExtraHosts"`
-	Links       []string `json:"Links,omitempty"`
-	Devices     []Device `json:"Devices"`
-	Memory      int64    `json:"Memory"`
-	Init        *bool    `json:"Init,omitempty"`
-	Privileged  bool     `json:"Privileged"`
-	CapAdd      []string `json:"CapAdd"`
-	CapDrop     []string `json:"CapDrop"`
-	SecurityOpt []string `json:"SecurityOpt"`
-	Mounts      []Mount  `json:"Mounts"`
-	ConsoleSize [2]uint  `json:"ConsoleSize"`
+	AutoRemove bool     `json:"AutoRemove"`
+	ExtraHosts []string `json:"ExtraHosts"`
+	Links      []string `json:"Links,omitempty"`
+	Devices    []Device `json:"Devices"`
+	// DeviceRequests asks for GPUs (docker run --gpus).
+	DeviceRequests []DeviceRequest `json:"DeviceRequests,omitempty"`
+	Memory         int64           `json:"Memory"`
+	Init           *bool           `json:"Init,omitempty"`
+	Privileged     bool            `json:"Privileged"`
+	CapAdd         []string        `json:"CapAdd"`
+	CapDrop        []string        `json:"CapDrop"`
+	SecurityOpt    []string        `json:"SecurityOpt"`
+	Mounts         []Mount         `json:"Mounts"`
+	ConsoleSize    [2]uint         `json:"ConsoleSize"`
 	// Tmpfs maps mount points to options (docker run --tmpfs).
 	Tmpfs map[string]string `json:"Tmpfs,omitempty"`
 }

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/audio"
+	"github.com/shibukawa/bacon/internal/audio"
 )
 
 // Backend is what the server plays and records through.

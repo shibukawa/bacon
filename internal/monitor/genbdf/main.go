@@ -21,13 +21,13 @@ import (
 	"strings"
 )
 
-const version = "0.2.1"
+const version = "0.2.3"
 
 // integrity has the hashes of the packages in the registry.
 var integrity = map[string]string{
-	"core":   "sha512-KhjSGURsPkeAOw79BNk7Zm+tngLw9lU/FfmMAMeNK/LST8TSruKAGuH4IZj5DZHvJZ81hGbUfVI+igM3aygV5Q==",
-	"render": "sha512-2YbAVvF1oDxpeFU2HSQILo/YeQc69XUUKlEhDAi5equ2XOj9AUkdfqx1LvnkPE1LnusMw7UZzM6iggTixDx8OQ==",
-	"viewer": "sha512-WuNGOcdtOczBOS5OtGNjJRPGVlQbwEThZVhZ7aIFMXRG6Paau+IIurRL3kk7uLaoYiSEu7gNfh023IeugkY+6A==",
+	"core":   "sha512-/lO5l2ak1S9UgdbTY0zhIGKtkBumQb2MIYsrvJfgkGbaFvVNJQiS7pk/hdSZXUj9tZsKTMb38ZNx/WR960g0pQ==",
+	"render": "sha512-6JnHU0pcfwxV9dKJ1Y+k9V0epNfPj0dgZd0B1+8n2E8WZFn5DciAw4kkXGCsa2r8JbwOuWBwBD0s5Llq6iKvmA==",
+	"viewer": "sha512-Uv7qrpj/SskMz1jBghWlnaoaR1IpsbFRDvotAj8wlU0zrP7Rfcsm6a8hFttbRlprDdMKI7Elyp3xGlvfFhJEgw==",
 }
 
 var (

@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shibukawa/tct/internal/api"
+	"github.com/shibukawa/bacon/internal/api"
 )
 
 // Requests of health checks come all the time and say little, so the page
 // leaves their traces out unless it is asked for them. This file decides what
-// such a request is. One that is taken for a health check by mistake is hidden,
+// such a request is, also for sights, which have no spans yet. One that is taken for a health check by mistake is hidden,
 // so only clear cases count:
 //
 //   - The request that started the trace, or each of them, asks for a path that
@@ -93,6 +93,11 @@ func (r *record) asks() (method, path string) {
 
 func reads(method string) bool { return method == "" || method == "GET" || method == "HEAD" }
 
+// asksHealth reports whether a request for a path is clearly for a health check.
+func asksHealth(method, path string) bool {
+	return healthPath(path) && (reads(method) || strings.HasPrefix(path, "/"+grpcHealth+"/"))
+}
+
 // healthCheck reports whether a request is clearly for a health check by its name.
 func (r *record) healthCheck() bool {
 	if r.Kind != "server" && r.Kind != "client" {
@@ -102,8 +107,7 @@ func (r *record) healthCheck() bool {
 		strings.HasPrefix(strings.TrimPrefix(r.Name, "/"), grpcHealth+"/") {
 		return true
 	}
-	method, path := r.asks()
-	return healthPath(path) && (reads(method) || strings.HasPrefix(path, "/"+grpcHealth+"/"))
+	return asksHealth(r.asks())
 }
 
 // refused reports whether the answer was an error that SDKs do not mark as one

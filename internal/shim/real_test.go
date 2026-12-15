@@ -24,12 +24,12 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
-	"github.com/shibukawa/tct/internal/whptest"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
+	"github.com/shibukawa/bacon/internal/whptest"
 )
 
 // realImage returns an image with the program testdata/prog and other files.
@@ -557,13 +557,14 @@ func TestCollector(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 	start := time.Now()
+	asks := map[int]string{2: "GET /", 3: " "}                // gRPC sent the path before anybody looked
 	for n, send := range map[int]func(int){2: get, 3: call} { // on the same connections
 		start := time.Now()
 		send(n)
 		select {
 		case l := <-seen:
 			x := l[0]
-			if len(l) != 1 || x.Trace != fmt.Sprintf("%032x", n) || x.Parent != fmt.Sprintf("%016x", n) || x.From != kernel.NewNetConfig().Gateway {
+			if len(l) != 1 || x.Trace != fmt.Sprintf("%032x", n) || x.Parent != fmt.Sprintf("%016x", n) || x.From != kernel.NewNetConfig().Gateway || x.Method+" "+x.Path != asks[n] {
 				t.Errorf("%d: %+v", n, l)
 			}
 			if d := time.Unix(0, x.At).Sub(start); d < -time.Millisecond || d > time.Second {
@@ -581,8 +582,14 @@ func TestCollector(t *testing.T) {
 	}
 
 	// Files on their way to the container.
-	files := make(chan httptap.File, 10)
-	s.OnFile(func(f httptap.File) { files <- f })
+	files, requests := make(chan httptap.File, 10), make(chan httptap.File, 10)
+	s.OnFile(func(f httptap.File) {
+		if f.Kind == httptap.KindRequest {
+			requests <- f
+		} else {
+			files <- f
+		}
+	})
 	send := func() string {
 		body := strings.Repeat(fmt.Sprintln(time.Now().UnixNano()), 10000) // more than a message has
 		q, _ := http.NewRequest("PUT", "http://"+ports[80]+"/dir/x.csv?key=1", strings.NewReader(body))
@@ -595,15 +602,24 @@ func TestCollector(t *testing.T) {
 		return body
 	}
 	send() // nobody wants it
-	s.KeepFiles(t.TempDir())
+	s.KeepFiles(t.TempDir(), true)
 	if _, err := s.Stats(); err != nil {
 		t.Fatal(err)
 	}
 	body := send()
+	var r httptap.File
+	select {
+	case r = <-requests:
+		if r.Method != "PUT" || r.Path != "/dir/x.csv" || r.Query != "key=1" || r.Status != 200 || r.BodySize != int64(len(body)) {
+			t.Errorf("request %+v", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the request was not seen")
+	}
 	select {
 	case f := <-files:
 		b, err := s.File(f.ID)
-		if f.Name != "x.csv" || f.Path != "/dir/x.csv" || f.Status != 200 || !f.Upload || f.Kind != "csv" || f.Size != int64(len(body)) || string(b) != body || err != nil {
+		if f.Name != "x.csv" || f.Path != "/dir/x.csv" || f.Status != 200 || !f.Upload || f.Kind != "csv" || f.Size != int64(len(body)) || string(b) != body || err != nil || f.Exchange != r.ID {
 			t.Errorf("%+v, %d bytes, %v", f, len(b), err)
 		}
 		s.ForgetFiles()
@@ -613,8 +629,8 @@ func TestCollector(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("the file was not seen")
 	}
-	if len(files) > 0 {
-		t.Errorf("%+v", <-files)
+	if len(files) > 0 || len(requests) > 0 {
+		t.Errorf("more: %d files, %d requests", len(files), len(requests))
 	}
 	s.Kill()
 	<-p.Done()

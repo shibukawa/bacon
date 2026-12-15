@@ -1,12 +1,12 @@
-# A service to upload and share files, to try the monitor of tct with. See
+# A service to upload and share files, to try the monitor of bacon with. See
 # README.md.
 name: share
 
 x-app: &app
   build: .
-  image: tct-example-share
+  image: bacon-example-share
   labels: &labels
-    tct.otel: "1" # send traces to the monitor
+    bacon.otel: "1" # send traces to the monitor
 
 services:
   web:
@@ -45,7 +45,7 @@ services:
     image: redis:8-alpine
     command: redis-server --appendonly yes
     volumes: ["sessions:/data"]
-    labels: { tct.ui.shape: db }
+    labels: { bacon.ui.shape: db }
     healthcheck: &redis
       test: ["CMD", "redis-cli", "ping"]
       start_period: 20s
@@ -57,7 +57,7 @@ services:
   cache:
     image: redis:8-alpine
     command: redis-server --save "" --maxmemory 32mb --maxmemory-policy allkeys-lru
-    labels: { tct.ui.shape: cache }
+    labels: { bacon.ui.shape: cache }
     healthcheck: *redis
 
   # Uses the service all the time: docker compose --profile traffic up

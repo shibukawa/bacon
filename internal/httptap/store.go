@@ -27,8 +27,9 @@ type Store struct {
 	// Found is called for each new file. It must be set before the first use.
 	Found func(File)
 
-	until atomic.Int64 // ns after epoch
-	held  atomic.Int64 // bytes in memory
+	until    atomic.Int64 // ns after epoch
+	contents atomic.Bool  // keep files with their contents, not only the requests
+	held     atomic.Int64 // bytes in memory
 
 	mu    sync.Mutex
 	dir   string
@@ -42,10 +43,11 @@ type Store struct {
 
 var epoch = time.Now()
 
-// Keep makes the store look for files for some seconds; whoever wants them
-// calls it every second. After some time in memory they go to dir, with the
-// name that Name returns.
-func (s *Store) Keep(dir string) {
+// Keep makes the store look for requests for some seconds, and with files for
+// files in them; whoever wants them calls it every second. After some time in
+// memory the contents of files go to dir, with the name that Name returns.
+func (s *Store) Keep(dir string, files bool) {
+	s.contents.Store(files)
 	s.mu.Lock()
 	s.dir = dir
 	if s.last == 0 {
@@ -69,10 +71,10 @@ func (s *Store) Forget() {
 	s.files, s.bytes = nil, 0
 }
 
-func (s *Store) add(f *File) {
+func (s *Store) add(f *File) uint64 {
 	if !s.wanted() {
 		s.held.Add(-int64(len(f.body)))
-		return
+		return 0
 	}
 	s.mu.Lock()
 	s.last++
@@ -96,6 +98,7 @@ func (s *Store) add(f *File) {
 		// files come faster than they can be written, see maxHeld.
 		s.write(memoryTime)
 	}
+	return info.ID
 }
 
 func (s *Store) tick() {

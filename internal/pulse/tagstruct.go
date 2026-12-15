@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/shibukawa/tct/internal/audio"
+	"github.com/shibukawa/bacon/internal/audio"
 )
 
 // The tagged values that make up a control message.

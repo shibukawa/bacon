@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vfs"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 func genFileNode(gen func() []byte) *vfs.Inode {
@@ -72,7 +72,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 			m[itoa(p.PID)] = k.pidDir(p)
 		}
 		m["meminfo"] = genText(k.meminfo)
-		m["cpuinfo"] = genText(cpuinfo)
+		m["cpuinfo"] = genText(func() string { return cpuinfo(k.M) })
 		m["vmstat"] = genText(func() string {
 			free := k.M.Mem.Size/mm.PageSize - uint64(k.M.Mem.Used())
 			return fmt.Sprintf("nr_free_pages %d\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\n", free) // no disk, no swap
@@ -88,7 +88,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 			return fmt.Sprintf("%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], run, all, k.lastID())
 		})
 		m["version"] = genText(func() string {
-			return "Linux version 6.12.0-tct (tct@tct) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
+			return "Linux version 6.12.0-bacon (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
 		})
 		m["filesystems"] = genText(func() string {
 			return "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\n"
@@ -112,7 +112,7 @@ func (k *Kernel) procSys() *vfs.Inode {
 			"kernel": dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{
 					"hostname":           genText(func() string { return k.Hostname + "\n" }),
-					"osrelease":          val("6.12.0-tct"),
+					"osrelease":          val("6.12.0-bacon"),
 					"ostype":             val("Linux"),
 					"pid_max":            val("4194304"),
 					"threads-max":        val("63508"),
@@ -564,7 +564,7 @@ func (k *Kernel) SetupMounts() {
 	dev := vfs.NewDir(vfs.NewFS(""), 0o755)
 	chr := func(name string, major, minor uint32, perm uint32) {
 		n := vfs.NewInode(dev.FS, S_IFCHR|perm)
-		n.Rdev = mkdev(major, minor)
+		n.Rdev = vfs.Mkdev(major, minor)
 		dev.SetChild(name, n)
 	}
 	chr("null", 1, 3, 0o666)

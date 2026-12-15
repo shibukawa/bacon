@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"sync"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 type iface struct {
@@ -68,11 +68,7 @@ func (t *Thread) newNetlink(typ, proto, flags int) uint64 {
 	}
 	nl := &netlinkSock{proto: proto, pid: uint32(t.P.PID)}
 	f := NewFile(nl, nil, O_RDWR|flags&O_NONBLOCK, "socket:[netlink]")
-	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(fd)
+	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
 
 func (t *Thread) netlinkFile(fd int) (*netlinkSock, bool) {

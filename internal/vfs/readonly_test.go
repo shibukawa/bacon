@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/bacon/internal/linux"
 )
 
 func TestReadOnlyHostDir(t *testing.T) {

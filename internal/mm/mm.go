@@ -14,8 +14,8 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/pcache"
-	"github.com/shibukawa/tct/internal/pt"
+	"github.com/shibukawa/bacon/internal/pcache"
+	"github.com/shibukawa/bacon/internal/pt"
 )
 
 const (
@@ -336,6 +336,44 @@ type AddressSpace struct {
 	// running this address space must invalidate their TLB when it changes.
 	TLBGen  atomic.Uint64
 	pending []uint64 // pages awaiting TLB shootdown
+	tlbLog  tlbLog
+}
+
+// tlbLog remembers what the last invalidations were for, so that a vCPU
+// whose flushes are costly (vm without a hypervisor) can flush less.
+type tlbLog struct {
+	mu   sync.Mutex
+	ring [64]struct{ start, end uint64 }
+	n    uint64 // invalidations recorded
+}
+
+// invalidate bumps TLBGen for a change to the mappings of [start, end).
+func (as *AddressSpace) invalidate(start, end uint64) {
+	l := &as.tlbLog
+	l.mu.Lock()
+	r := &l.ring[l.n%uint64(len(l.ring))]
+	r.start, r.end = start, end
+	as.TLBGen.Add(1)
+	l.n++
+	l.mu.Unlock()
+}
+
+// Invalidated calls fn for the ranges whose mappings changed after TLB
+// generation since. It reports false if they are not all known any more;
+// then everything must be flushed.
+func (as *AddressSpace) Invalidated(since uint64, fn func(start, end uint64)) bool {
+	l := &as.tlbLog
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	count := as.TLBGen.Load() - since
+	if count > l.n || count > uint64(len(l.ring)) {
+		return false // or TLBGen was set (checkpoint), or since is ahead
+	}
+	for i := l.n - count; i < l.n; i++ {
+		r := &l.ring[i%uint64(len(l.ring))]
+		fn(r.start, r.end)
+	}
+	return true
 }
 
 func New(phys Phys, asid uint16) (*AddressSpace, error) {
@@ -510,6 +548,12 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 		}
 	}
 	as.vmas = out
+	as.dropPages(start, end)
+}
+
+// dropPages takes the pages in a range out of the page tables. The caller
+// holds as.mu.
+func (as *AddressSpace) dropPages(start, end uint64) {
 	removed := false
 	as.tables.Range(start, end, func(va, d uint64) {
 		as.tables.Unmap(va)
@@ -518,7 +562,7 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 		removed = true
 	})
 	if removed {
-		as.TLBGen.Add(1)
+		as.invalidate(start, end)
 	}
 }
 
@@ -643,7 +687,7 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 		sw := d & (pt.SwCOW | pt.SwShared)
 		as.tables.Set(va, pt.PTE(pt.OA(d), p)|sw)
 	})
-	as.TLBGen.Add(1)
+	as.invalidate(addr, end)
 	return nil
 }
 
@@ -799,11 +843,11 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 		} else {
 			as.tables.Set(page, pt.PTE(old, prot)|d&pt.SwShared)
 		}
-		as.TLBGen.Add(1)
+		as.invalidate(page, page+PageSize)
 		return FaultHandled
 	}
 	// Spurious (stale TLB): ask for invalidation.
-	as.TLBGen.Add(1)
+	as.invalidate(page, page+PageSize)
 	return FaultHandled
 }
 
@@ -838,7 +882,7 @@ func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
 				copy(as.phys.Page(pa), as.phys.Page(old))
 				as.deferFree(old)
 				as.tables.Set(page, pt.PTE(pa, toArmProt(v.Prot)))
-				as.TLBGen.Add(1)
+				as.invalidate(page, page+PageSize)
 				return as.phys.Page(pa)[va-page:], nil
 			}
 			return as.phys.Page(old)[va-page:], nil
@@ -934,7 +978,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 		ferr = child.tables.Set(va, d)
 		child.addRSS(1)
 	})
-	as.TLBGen.Add(1)
+	as.invalidate(0, UserTop)
 	return child, ferr
 }
 
@@ -1042,17 +1086,7 @@ func (as *AddressSpace) SharedAt(va uint64) bool {
 func (as *AddressSpace) DiscardPages(addr, length uint64) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	end := addr + pageUp(length)
-	removed := false
-	as.tables.Range(pageDown(addr), end, func(va, d uint64) {
-		as.tables.Unmap(va)
-		as.rss--
-		as.deferFree(pt.OA(d))
-		removed = true
-	})
-	if removed {
-		as.TLBGen.Add(1)
-	}
+	as.dropPages(pageDown(addr), addr+pageUp(length))
 }
 
 // MergeAdjacent merges the VMA containing va with its successor if they are
@@ -1114,7 +1148,8 @@ func (as *AddressSpace) Mremap(old, oldSize, newSize, newAddr uint64, flags int)
 		as.tables.Set(newAddr+(m.va-old), m.d)
 	}
 	as.insert(&nv)
-	as.TLBGen.Add(1)
+	as.invalidate(old, old+oldSize)
+	as.invalidate(newAddr, newAddr+newSize)
 	return newAddr, nil
 }
 

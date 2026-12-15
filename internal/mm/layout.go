@@ -4,7 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 
-	"github.com/shibukawa/tct/internal/pt"
+	"github.com/shibukawa/bacon/internal/pt"
 )
 
 // Layout is where the parts of a process image go. Forked address spaces
@@ -20,7 +20,7 @@ type Layout struct {
 // fixedLayout is used without ASLR (ADDR_NO_RANDOMIZE).
 var fixedLayout = Layout{PIEBase: pt.PIEBase, MmapTop: pt.MmapTop, StackTop: pt.StackTop}
 
-// Ranges of the random offsets, as on x86_64 Linux. tct uses them on arm64 too.
+// Ranges of the random offsets, as on x86_64 Linux. bacon uses them on arm64 too.
 const (
 	mmapRandom  = 1 << 40 // PIE base and mmap base
 	stackRandom = 1 << 34

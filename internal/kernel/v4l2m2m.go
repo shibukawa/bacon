@@ -9,9 +9,9 @@ import (
 
 	"github.com/shibukawa/hwmediacodec"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/video"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/video"
 )
 
 // This file is the engine of the V4L2 codec devices (v4l2.go): two queues of

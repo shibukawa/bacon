@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/loader"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/pcache"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/winevent"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/loader"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/pcache"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 // inodeReader reads a file for mappings. It goes through the inode because a
@@ -25,7 +25,7 @@ type inodeReader struct {
 }
 
 // CacheID allows sharing read-only pages. Files on bind mounts can change on
-// the host without tct noticing, so their pages are not kept.
+// the host without bacon noticing, so their pages are not kept.
 func (r inodeReader) CacheID() uint64 {
 	if r.ino.Host != "" {
 		return 0
@@ -145,6 +145,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		}
 		break
 	}
+	exe := t.exePath(name, ino)
 	creds := p.creds()
 	secure, err := creds.exec(ino)
 	if err != nil {
@@ -255,11 +256,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	p.Sig.mu.Unlock()
 	t.altSP, t.altSize, t.altFlags = 0, 0, SS_DISABLE
 	t.clearTID = 0
-	p.Exe = vfs.Walker{Root: p.FS.Root}.Path(ino)
-	if p.Exe == "/" {
-		p.Exe = execPath
-	}
-	p.Exe = resolvedExePath(p, execPath)
+	p.Exe = exe
 	p.Argv = argv
 	p.Envp = envp
 	p.Comm = path.Base(execPath)
@@ -290,12 +287,23 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	return nil
 }
 
-func resolvedExePath(p *Process, name string) string {
+// exePath returns the path of the executable ino that name leads to, as
+// /proc/PID/exe has it: without symbolic links, and for a script it is the
+// interpreter.
+func (t *Thread) exePath(name string, ino *vfs.Inode) string {
+	p, w := t.P, t.walker()
+	if n, dir, base, err := w.LookupEntry(p.cwd(), name, true); err == nil && n == ino && dir != nil {
+		return path.Join(w.Path(dir), base)
+	}
+	// A link of /proc has no directory entry. A program that runs itself
+	// again through /proc/self/exe stays where it is.
+	if n, err := w.Lookup(p.cwd(), p.Exe, true); err == nil && n == ino {
+		return p.Exe
+	}
 	if strings.HasPrefix(name, "/") {
 		return path.Clean(name)
 	}
-	cwd := p.walker().Path(p.cwd())
-	return path.Join(cwd, name)
+	return path.Join(w.Path(p.cwd()), name)
 }
 
 func (t *Thread) readStrings(addr uint64) ([]string, error) {
@@ -323,22 +331,7 @@ func (t *Thread) readStrings(addr uint64) ([]string, error) {
 }
 
 func (t *Thread) sysExecve(pathname, argvp, envpp uint64) uint64 {
-	name, err := t.P.MM.CopyInString(pathname, 4096)
-	if err != nil {
-		return errno(EFAULT)
-	}
-	argv, err := t.readStrings(argvp)
-	if err != nil {
-		return errno(err)
-	}
-	envp, err := t.readStrings(envpp)
-	if err != nil {
-		return errno(err)
-	}
-	if err := t.execve(name, argv, envp); err != nil {
-		return errno(err)
-	}
-	return 0
+	return t.sysExecveat(AT_FDCWD, pathname, argvp, envpp, 0)
 }
 
 func (t *Thread) sysExecveat(dirfd int, pathname, argvp, envpp uint64, flags int) uint64 {

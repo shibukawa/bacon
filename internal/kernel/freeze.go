@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // ---- stopping the threads ----

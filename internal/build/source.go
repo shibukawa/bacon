@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +23,8 @@ import (
 
 	"github.com/moby/buildkit/solver/pb"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // source runs a source operation.
@@ -262,7 +261,7 @@ func (j *job) httpSource(u string, attrs map[string]string, t *task) (*ref, erro
 		return nil, err
 	}
 	done()
-	sum := "sha256:" + hex.EncodeToString(h.Sum(nil))
+	sum := image.HashDigest(h)
 	if want := attrs[pb.AttrHTTPChecksum]; want != "" && want != sum {
 		return nil, fmt.Errorf("digest mismatch %s: %s", sum, want)
 	}

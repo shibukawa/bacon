@@ -4,8 +4,8 @@ import (
 	"net"
 	"net/netip"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // ServeUnix creates a unix stream socket at path that host code answers:
@@ -47,7 +47,7 @@ func (s *socket) connectHost(target *socket, sa sockAddr) uint64 {
 // RelayName is the name of RelayAddr in containers. A collector that runs in a
 // container sends traces there: its own ports would be at the addresses that
 // other programs use.
-const RelayName = "otel.tct.internal"
+const RelayName = "otel.bacon.internal"
 
 // RelayAddr always belongs to host code, see Kernel.HostPorts.
 var RelayAddr = netip.MustParseAddr("127.0.0.12")

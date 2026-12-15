@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/shibukawa/bacon/internal/container"
 )
 
 // network is a network as recorded by the daemon. Every container has its own
@@ -64,7 +66,7 @@ type endpoint struct {
 func builtinNetworks() map[string]*network {
 	nets := map[string]*network{}
 	for name, driver := range map[string]string{"bridge": "bridge", "host": "host", "none": "null"} {
-		n := &network{ID: newID(), Created: time.Now(), builtin: true}
+		n := &network{ID: container.NewID(), Created: time.Now(), builtin: true}
 		n.Name, n.Driver = name, driver
 		nets[n.ID] = n
 	}
@@ -102,7 +104,7 @@ func (d *Daemon) createNetwork(req NetworkCreateRequest) (*network, error) {
 	if req.Driver == "" || req.Driver == "default" {
 		req.Driver = "bridge"
 	}
-	n := &network{ID: newID(), Created: time.Now(), NetworkCreateRequest: req}
+	n := &network{ID: container.NewID(), Created: time.Now(), NetworkCreateRequest: req}
 	if err := n.checkIPAM(); err != nil {
 		return nil, err
 	}

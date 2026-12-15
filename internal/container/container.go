@@ -5,6 +5,8 @@ package container
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,13 +19,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/pcache"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/winevent"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/pcache"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 type Bind struct {
@@ -53,16 +55,19 @@ type Spec struct {
 	Binds         []Bind
 	ExtraHosts    []string
 	Trace         io.Writer `json:"-"`
-	RAM           uint64
-	GPU           bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
-	Publish       map[uint16]string   // container TCP port -> host listen address
-	MemFS         bool                // keep the writable layer in memory; discard on stop
-	Audio         kernel.AudioMode    // set by AddDevice
-	Video         bool                // set by AddDevice
-	NoNetwork     bool                // only loopback
-	Network       *kernel.NetworkSpec // other containers; nil = none
-	Caps          *kernel.CapSet      // nil = kernel.DefaultCaps
-	NoNewPrivs    bool
+	// TraceOutput has a shim write the trace to the container's standard
+	// error rather than its own (bacon run --strace through bacon serve).
+	TraceOutput bool
+	RAM         uint64
+	GPU         bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
+	Publish     map[uint16]string   // container TCP port -> host listen address
+	MemFS       bool                // keep the writable layer in memory; discard on stop
+	Audio       kernel.AudioMode    // set by AddDevice
+	Video       bool                // set by AddDevice
+	NoNetwork   bool                // only loopback
+	Network     *kernel.NetworkSpec // other containers; nil = none
+	Caps        *kernel.CapSet      // nil = kernel.DefaultCaps
+	NoNewPrivs  bool
 	// Prepare runs after the file systems are mounted and before the first
 	// process starts (image builds add their mounts here). It is not
 	// passed to a shim process (see package shim).
@@ -71,6 +76,8 @@ type Spec struct {
 	HostPorts func(dst netip.AddrPort) func(net.Conn) `json:"-"`
 	// OnSighting is kernel.Kernel.OnSighting.
 	OnSighting func(kernel.Sighting) `json:"-"`
+	// OnBurst is kernel.Kernel.OnBurst.
+	OnBurst func(kernel.Burst) `json:"-"`
 	// NewTap is kernel.Kernel.NewTap.
 	NewTap func(from netip.Addr) kernel.Tap `json:"-"`
 	// DefaultEnv is for variables that neither the image nor Env sets.
@@ -97,6 +104,13 @@ type Container struct {
 	unwatch []func() // stop following changes of bind mounts by Windows programs
 
 	mountpoints []*vfs.Inode // of bind mounts
+}
+
+// NewID returns a random ID as Docker has them: 64 hex digits.
+func NewID() string {
+	var b [32]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // layerID is the store-wide id of a layer for the shared page cache: the
@@ -214,7 +228,7 @@ func (c *Container) boot() error {
 		}
 	}
 	vcpus := defaultVCPUs()
-	if n, err := strconv.Atoi(os.Getenv("TCT_VCPUS")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(os.Getenv("BACON_VCPUS")); err == nil && n > 0 {
 		vcpus = uint32(n) // for testing: few VPs force threads to share them
 	}
 	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store)})
@@ -230,7 +244,7 @@ func (c *Container) boot() error {
 	c.K = k
 	k.Trace = spec.Trace
 	k.Events = c.events()
-	k.TraceFaults = os.Getenv("TCT_TRACE_FAULTS") != ""
+	k.TraceFaults = os.Getenv("BACON_TRACE_FAULTS") != ""
 	if spec.Hostname != "" {
 		k.Hostname = spec.Hostname
 	} else {
@@ -238,7 +252,7 @@ func (c *Container) boot() error {
 	}
 	k.GPU = spec.GPU
 	k.Audio = spec.Audio
-	k.HostPorts, k.OnSighting, k.NewTap = spec.HostPorts, spec.OnSighting, spec.NewTap
+	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
@@ -448,7 +462,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		return nil, err
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
-	c.K.HostPorts, c.K.OnSighting, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.NewTap
+	c.K.HostPorts, c.K.OnSighting, c.K.OnBurst, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err
@@ -520,6 +534,7 @@ func (c *Container) unmountBinds() {
 }
 
 func (c *Container) bind(b Bind) error {
+	b.Host = vfs.Resolve(b.Host) // a link to a file, too, mounts the file
 	src, err := vfs.NewHostDir(b.Host)
 	if err != nil {
 		// Single-file binds: mount the parent directory's file node.

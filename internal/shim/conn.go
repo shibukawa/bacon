@@ -4,7 +4,7 @@
 // Windows lets a process map guest memory for only one partition at a time
 // (WHvMapGpaRange fails with ERROR_VID_PARTITION_ALREADY_EXISTS for the
 // second one), so one process cannot run several containers. The server
-// starts "tct shim" for each container and talks to it over the child's stdin
+// starts "bacon shim" for each container and talks to it over the child's stdin
 // and stdout. Closing its stdin ends the container, which also
 // happens when the server dies.
 //
@@ -23,10 +23,10 @@ import (
 	"io"
 	"sync"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 // message is sent in both directions. ID names a request or a container
@@ -36,26 +36,28 @@ type message struct {
 	ID uint64 `json:",omitempty"`
 
 	// Requests, answered by opReply with the same ID.
-	Start  *startRequest           `json:",omitempty"`
-	Exec   *container.ExecSpec     `json:",omitempty"`
-	Files  *container.FilesRequest `json:",omitempty"` // with Start, which says how to open the container
-	Stdin  bool                    `json:",omitempty"` // with Start and Exec: opData follows
-	Error  string                  `json:",omitempty"`
-	PID    int                     `json:",omitempty"` // reply to Start and Exec
-	Procs  []kernel.ProcInfo       `json:",omitempty"` // reply to opTop
-	Stats  *Stats                  `json:",omitempty"` // reply to opStats
-	NewID  string                  `json:",omitempty"` // with opCheckpoint
-	Handle uint64                  `json:",omitempty"` // reply to opCheckpoint: of the open checkpoint file, in the child
-	Ports  map[uint16]string       `json:",omitempty"` // reply to opPorts
-	Addr   string                  `json:",omitempty"` // reply to Start: where peers connect
-	Peers  []kernel.Peer           `json:",omitempty"` // with opPeers
-	Spans  *otlp.Batch             `json:",omitempty"` // with opSpans
-	Seen   []kernel.Sighting       `json:",omitempty"` // with opSeen
-	Times  [][2]int64              `json:",omitempty"` // with opUsed: starts and ends in Unix ns
-	Used   []*otlp.Used            `json:",omitempty"` // reply to opUsed
-	Dir    string                  `json:",omitempty"` // with opKeep; empty: forget them
-	Kept   *httptap.File           `json:",omitempty"` // with opKept
-	File   uint64                  `json:",omitempty"` // with opContent: its ID
+	Start    *startRequest           `json:",omitempty"`
+	Exec     *container.ExecSpec     `json:",omitempty"`
+	Files    *container.FilesRequest `json:",omitempty"` // with Start, which says how to open the container
+	Stdin    bool                    `json:",omitempty"` // with Start and Exec: opData follows
+	Error    string                  `json:",omitempty"`
+	PID      int                     `json:",omitempty"` // reply to Start and Exec
+	Procs    []kernel.ProcInfo       `json:",omitempty"` // reply to opTop
+	Stats    *Stats                  `json:",omitempty"` // reply to opStats
+	NewID    string                  `json:",omitempty"` // with opCheckpoint
+	Handle   uint64                  `json:",omitempty"` // reply to opCheckpoint: of the open checkpoint file, in the child
+	Ports    map[uint16]string       `json:",omitempty"` // reply to opPorts
+	Addr     string                  `json:",omitempty"` // reply to Start: where peers connect
+	Peers    []kernel.Peer           `json:",omitempty"` // with opPeers
+	Spans    *otlp.Batch             `json:",omitempty"` // with opSpans
+	Seen     []kernel.Sighting       `json:",omitempty"` // with opSeen
+	Flow     []kernel.Burst          `json:",omitempty"` // with opFlow
+	Times    [][2]int64              `json:",omitempty"` // with opUsed: starts and ends in Unix ns
+	Used     []*otlp.Used            `json:",omitempty"` // reply to opUsed
+	Dir      string                  `json:",omitempty"` // with opKeep; empty: forget them
+	Contents bool                    `json:",omitempty"` // with opKeep: also the files in the requests
+	Kept     *httptap.File           `json:",omitempty"` // with opKept
+	File     uint64                  `json:",omitempty"` // with opContent: its ID
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -89,6 +91,7 @@ const (
 	opSpans = "spans" // traces that programs sent; only with startRequest.Spans
 	opWatch = "watch" // look for requests with traces for watchTime; has no reply
 	opSeen  = "seen"  // such requests
+	opFlow  = "flow"  // data that went through connections meanwhile
 	opKeep  = "keep"  // keep files that go through HTTP, for some seconds; has no reply
 	opKept  = "kept"  // such a file, without its content
 	// opContent asks for a file from the byte Size on. The reply has some of

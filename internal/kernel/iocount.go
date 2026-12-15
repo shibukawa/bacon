@@ -5,9 +5,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vfs"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // ioCount counts the I/O of a process or of the container.
@@ -15,7 +15,7 @@ import (
 // calls count what read and write calls of all kinds transferred, whatever
 // the file is. files count what was read from and written to files of the
 // host, by calls, mappings and page faults. Files in memory are not included,
-// nor are pages that were in tct's page cache. Windows' cache may have had the
+// nor are pages that were in bacon's page cache. Windows' cache may have had the
 // data, so this is not what the disk did.
 type ioCount struct {
 	callsRead, callsWrite ioDir

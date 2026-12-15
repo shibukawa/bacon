@@ -4,7 +4,7 @@
 // architecture for the address space code.
 package pt
 
-import a "github.com/shibukawa/tct/internal/amd64"
+import a "github.com/shibukawa/bacon/internal/amd64"
 
 type (
 	Tables = a.Tables

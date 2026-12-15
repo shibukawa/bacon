@@ -11,7 +11,7 @@ package virgl
 #include <sys/uio.h>
 
 // The parts of virglrenderer.h used here (callbacks version 3). The library
-// is opened with dlopen, so its header is not needed to build tct.
+// is opened with dlopen, so its header is not needed to build bacon.
 
 struct vr_callbacks {
 	int version;
@@ -56,11 +56,11 @@ static void (*p_detach)(int, int);
 static int (*p_ctx_fence)(uint32_t, uint32_t, uint32_t, uint64_t);
 static int (*p_map_info)(uint32_t, uint32_t *);
 
-extern void tctVirglContextFence(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id);
+extern void baconVirglContextFence(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id);
 
 static void write_fence(void *cookie, uint32_t fence) {}
 static void write_context_fence(void *cookie, uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id) {
-	tctVirglContextFence(ctx_id, ring_idx, fence_id);
+	baconVirglContextFence(ctx_id, ring_idx, fence_id);
 }
 
 static struct vr_callbacks cbs = {
@@ -134,11 +134,11 @@ var (
 	fenceCB = map[uint32]func(ring uint32, id uint64){}
 )
 
-// libraryPaths lists where virglrenderer is looked for: $TCT_VIRGL_LIB,
+// libraryPaths lists where virglrenderer is looked for: $BACON_VIRGL_LIB,
 // next to the executable (lib/ beside bin/), then Homebrew's prefixes.
 func libraryPaths() []string {
 	var l []string
-	if p := os.Getenv("TCT_VIRGL_LIB"); p != "" {
+	if p := os.Getenv("BACON_VIRGL_LIB"); p != "" {
 		l = append(l, p)
 	}
 	if exe, err := os.Executable(); err == nil {
@@ -199,8 +199,8 @@ func serverEnv(lib string) {
 	}
 }
 
-//export tctVirglContextFence
-func tctVirglContextFence(ctx C.uint32_t, ring C.uint32_t, id C.uint64_t) {
+//export baconVirglContextFence
+func baconVirglContextFence(ctx C.uint32_t, ring C.uint32_t, id C.uint64_t) {
 	fenceMu.Lock()
 	cb := fenceCB[uint32(ctx)]
 	fenceMu.Unlock()

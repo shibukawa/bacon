@@ -10,10 +10,10 @@ import (
 
 // Definitions of the provider, its channel and events. Once released, an event
 // must not change its fields: installed definitions may be older or newer than
-// the tct that writes. Add a new ID instead.
+// the bacon that writes. Add a new ID instead.
 const (
-	ProviderName = "tct"
-	ChannelName  = "tct/Operational" // the log, as Get-WinEvent -LogName wants it
+	ProviderName = "bacon"
+	ChannelName  = "bacon/Operational" // the log, as Get-WinEvent -LogName wants it
 
 	channelValue   = 16 // the first value for custom channels
 	channelKeyword = 1 << 63
@@ -23,8 +23,8 @@ const (
 	levelInfo    = 4
 )
 
-// {B1F2A6D4-5C0E-4B7A-9D39-7E1C8A4F6023}
-var providerGUID = windows.GUID{Data1: 0xb1f2a6d4, Data2: 0x5c0e, Data3: 0x4b7a, Data4: [8]byte{0x9d, 0x39, 0x7e, 0x1c, 0x8a, 0x4f, 0x60, 0x23}}
+// {69A4262D-4D1B-4762-8F89-86B6A5B7C05E}
+var providerGUID = windows.GUID{Data1: 0x69a4262d, Data2: 0x4d1b, Data3: 0x4762, Data4: [8]byte{0x8f, 0x89, 0x86, 0xb6, 0xa5, 0xb7, 0xc0, 0x5e}}
 
 type event struct {
 	id      uint16
@@ -94,9 +94,9 @@ func manifest(dll string) []byte {
 <instrumentationManifest xmlns="http://schemas.microsoft.com/win/2004/08/events">
   <instrumentation xmlns:win="http://manifests.microsoft.com/win/2004/08/windows/events" xmlns:xs="http://www.w3.org/2001/XMLSchema">
     <events>
-      <provider name="%s" guid="%s" symbol="TctProvider" resourceFileName="%s" messageFileName="%[3]s">
+      <provider name="%s" guid="%s" symbol="BaconProvider" resourceFileName="%s" messageFileName="%[3]s">
         <channels>
-          <channel name="%[4]s" chid="Operational" symbol="TctOperational" value="%[5]d" type="Operational" enabled="true">
+          <channel name="%[4]s" chid="Operational" symbol="BaconOperational" value="%[5]d" type="Operational" enabled="true">
             <logging>
               <maxSize>%[6]d</maxSize>
             </logging>

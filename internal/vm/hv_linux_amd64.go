@@ -24,6 +24,10 @@ package vm
 // Cancel sets the run structure's immediate_exit and sends the VP's thread
 // SIGURG (which the Go runtime tolerates at any time), so that KVM_RUN
 // returns EINTR whether the thread is about to enter the guest or in it.
+//
+// Without /dev/kvm (or with BACON_BACKEND=ptrace), the machine runs guest code
+// in traced processes instead (sysemu_linux.go); se and stub are then set
+// and every method below hands over to the se* version.
 
 import (
 	"encoding/binary"
@@ -36,8 +40,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/shibukawa/tct/internal/amd64"
-	"github.com/shibukawa/tct/internal/kvm"
+	"github.com/shibukawa/bacon/internal/amd64"
+	"github.com/shibukawa/bacon/internal/kvm"
 )
 
 // Layout of the stub in the guest's virtual address space.
@@ -68,11 +72,14 @@ const userFlags = 0x250DD5
 type machState struct {
 	vm      *kvm.VM
 	cpuid   []kvm.CPUIDEntry
+	avx     bool
 	ktabs   *amd64.Tables
 	stackPA []uint64 // per VP: the ring-0 stack page
 	vps     []kvmVP
 	vpMu    sync.Mutex // creating vCPUs
 	slots   slotTable
+
+	se *seMachine // running without KVM
 }
 
 type kvmVP struct {
@@ -82,10 +89,13 @@ type kvmVP struct {
 
 type vpState struct {
 	c        *kvm.VCPU
-	stack    []byte // host view of the VP's ring-0 stack page
-	inUser   bool   // stopped in user mode, not in the stub
-	canceled bool   // a cancel came while an exception was being reported
-	wantRoot uint64 // CR3 for the next Run (SetRoot)
+	stack    []byte     // host view of the VP's ring-0 stack page
+	inUser   bool       // stopped in user mode, not in the stub
+	xsave    *kvm.Xsave // for GetRegs and SetRegs, with AVX
+	canceled bool       // a cancel came while an exception was being reported
+	wantRoot uint64     // CR3 for the next Run (SetRoot)
+
+	stub *seStub // running without KVM
 }
 
 // slotTable hands out KVM memory slots for windows.
@@ -102,7 +112,37 @@ const (
 	slotFirst  = 2 // of the windows
 )
 
+// NewMachine uses KVM if it can and runs without it otherwise. The
+// environment variable BACON_BACKEND (kvm or ptrace) makes the choice.
 func NewMachine(cfg Config) (*Machine, error) {
+	switch b := os.Getenv("BACON_BACKEND"); b {
+	case "kvm":
+		return newKVMMachine(cfg)
+	case "ptrace":
+		return newSEMachine(cfg)
+	case "":
+		if kerr := kvm.Open(); kerr != nil {
+			m, err := newSEMachine(cfg)
+			if err != nil {
+				return nil, fmt.Errorf("%w; without KVM: %w", kerr, err)
+			}
+			return m, nil
+		}
+		return newKVMMachine(cfg)
+	default:
+		return nil, fmt.Errorf("BACON_BACKEND=%s: not kvm or ptrace", b)
+	}
+}
+
+// Backend names what runs the guest's code: "kvm" or "ptrace".
+func (m *Machine) Backend() string {
+	if m.se != nil {
+		return "ptrace"
+	}
+	return "kvm"
+}
+
+func newKVMMachine(cfg Config) (*Machine, error) {
 	if err := kvm.Open(); err != nil {
 		return nil, err
 	}
@@ -120,6 +160,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return nil, err
 	}
 	bits := physBits(cpuid)
+	cpuid, avx := vectorCPUID(cpuid, !cfg.NoAVX)
 	if RAMBase+cfg.RAM > 1<<bits {
 		return nil, fmt.Errorf("RAM %d exceeds %d physical address bits", cfg.RAM, bits)
 	}
@@ -144,7 +185,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return nil, err
 	}
 	m := &Machine{
-		machState: machState{vm: v, cpuid: cpuid, vps: make([]kvmVP, cfg.VCPU)},
+		machState: machState{vm: v, cpuid: cpuid, avx: avx, vps: make([]kvmVP, cfg.VCPU)},
 		Mem:       mem,
 	}
 	m.slots = slotTable{next: slotFirst, byGPA: map[uint64]uint32{}}
@@ -179,6 +220,72 @@ func physBits(cpuid []kvm.CPUIDEntry) uint {
 		}
 	}
 	return 36
+}
+
+// HasAVX reports whether the guest can use AVX.
+func (m *Machine) HasAVX() bool { return m.avx }
+
+// vectorCPUID removes from the CPUID leaves the vector extensions whose
+// registers the guest cannot use: all but SSE, and AVX if the CPU has it and
+// want is set, which it reports.
+func vectorCPUID(cpuid []kvm.CPUIDEntry, want bool) ([]kvm.CPUIDEntry, bool) {
+	avx := false
+	for _, e := range cpuid {
+		if e.Function == 0xD && e.Index == 0 {
+			avx = want && e.EAX&xcr0AVX == xcr0AVX
+		}
+	}
+	bit := func(n ...uint) (m uint32) {
+		for _, i := range n {
+			m |= 1 << i
+		}
+		return m
+	}
+	// hide clears bits that need more than AVX, and others without AVX.
+	hide := func(reg *uint32, more, needAVX uint32) {
+		*reg &^= more
+		if !avx {
+			*reg &^= needAVX
+		}
+	}
+	out := make([]kvm.CPUIDEntry, 0, len(cpuid))
+	for _, e := range cpuid {
+		switch e.Function {
+		case 1:
+			hide(&e.ECX, 0, bit(12, 26, 27, 28, 29)) // FMA XSAVE OSXSAVE AVX F16C
+		case 7:
+			switch e.Index {
+			case 0:
+				// MPX; AVX512 F DQ IFMA PF ER CD BW VL
+				hide(&e.EBX, bit(14, 16, 17, 21, 26, 27, 28, 30, 31), bit(5)) // AVX2
+				// AVX512 VBMI VBMI2 VNNI BITALG VPOPCNTDQ
+				hide(&e.ECX, bit(1, 6, 11, 12, 14), bit(9, 10)) // VAES VPCLMULQDQ
+				// AVX512 4VNNIW 4FMAPS VP2INTERSECT FP16; AMX BF16 TILE INT8
+				hide(&e.EDX, bit(2, 3, 8, 22, 23, 24, 25), 0)
+			case 1:
+				// AVX512-BF16, AMX-FP16
+				hide(&e.EAX, bit(5, 21), bit(0, 1, 2, 4, 23)) // SHA512 SM3 SM4 AVX-VNNI AVX-IFMA
+				// AMX-COMPLEX, AVX10, APX
+				hide(&e.EDX, bit(8, 19, 21), bit(4, 5, 10)) // AVX-VNNI-INT8 NE-CONVERT VNNI-INT16
+			}
+		case 0xD: // XSAVE: the components and their sizes
+			switch {
+			case !avx || e.Index > 2:
+				continue
+			case e.Index == 0:
+				e.EAX, e.EBX, e.ECX, e.EDX = xcr0AVX, XsaveSize, XsaveSize, 0
+			case e.Index == 1:
+				e.EAX &^= bit(3, 4) // XSAVES, XFD
+				e.EBX, e.ECX, e.EDX = 0, 0, 0
+			}
+		case 0x1D, 0x1E, 0x24: // AMX, AVX10
+			continue
+		case 0x8000_0001:
+			hide(&e.ECX, 0, bit(11, 16)) // XOP FMA4
+		}
+		out = append(out, e)
+	}
+	return out, avx
 }
 
 // buildKernel puts the stub into guest memory and makes its page tables the
@@ -229,6 +336,11 @@ func (m *Machine) buildKernel(nvp uint32) error {
 
 // Close destroys the VM. Threads must have released their vCPUs.
 func (m *Machine) Close() {
+	if m.se != nil {
+		m.Mem.Close()
+		m.se.close()
+		return
+	}
 	m.Mem.StopRelease()
 	for i := range m.vps {
 		if c := m.vps[i].c.Load(); c != nil {
@@ -282,6 +394,9 @@ func (m *Machine) unmapWindow(gpa, size uint64) error {
 // use. The thread stays locked to the goroutine until unbindVP, so that
 // cancelVP can signal it.
 func (m *Machine) bindVP(v *VCPU, idx uint32) error {
+	if m.se != nil {
+		return m.seBind(v, idx)
+	}
 	vp := &m.vps[idx]
 	c := vp.c.Load()
 	if c == nil {
@@ -309,6 +424,10 @@ func (m *Machine) bindVP(v *VCPU, idx uint32) error {
 
 // unbindVP is called on v's thread before its VP goes back to the pool.
 func (m *Machine) unbindVP(v *VCPU) {
+	if m.se != nil {
+		m.seUnbind(v)
+		return
+	}
 	m.vps[v.Index].tid.Store(0)
 	v.c = nil
 	runtime.UnlockOSThread()
@@ -319,6 +438,10 @@ var pid = os.Getpid()
 // cancelVP makes VP i leave the guest. A cancel of a VP that is not running
 // makes its next Run return at once, which every thread tolerates.
 func (m *Machine) cancelVP(i uint32) error {
+	if m.se != nil {
+		m.se.cancel(i)
+		return nil
+	}
 	vp := &m.vps[i]
 	c := vp.c.Load()
 	if c == nil {
@@ -345,6 +468,9 @@ func userData(base uint64) kvm.Segment {
 
 // initMode puts a newly bound VP into the stub with no user context yet.
 func (v *VCPU) initMode() error {
+	if v.stub != nil {
+		return v.seInitMode()
+	}
 	m := v.m
 	v.stack = m.Mem.Page(m.stackPA[v.Index])
 	clear(v.stack[rsp0Off:])
@@ -359,6 +485,15 @@ func (v *VCPU) initMode() error {
 	s.GDT = kvm.DTable{Base: vpVA(v.Index) + gdtOff, Limit: amd64.GDTLimit}
 	s.IDT = kvm.DTable{Base: idtVA, Limit: amd64.IDTLimit}
 	s.CR0, s.CR3, s.CR4, s.EFER = amd64.CR0, m.ktabs.Root, amd64.CR4, amd64.EFERSyscall
+	if m.avx {
+		s.CR4 |= amd64.CR4OSXSAVE
+		if v.xsave == nil {
+			v.xsave = new(kvm.Xsave)
+		}
+		if err := v.c.SetXCR0(xcr0AVX); err != nil {
+			return fmt.Errorf("kvm: XCR0: %w", err)
+		}
+	}
 	if err := v.c.SetSregs(&s); err != nil {
 		return fmt.Errorf("kvm: special registers: %w", err)
 	}
@@ -440,6 +575,9 @@ func gprs(g *kvm.Regs) [16]*uint64 {
 
 // GetRegs reads the full user context.
 func (v *VCPU) GetRegs(r *Regs) error {
+	if v.stub != nil {
+		return v.seGetRegs(r)
+	}
 	for i, p := range gprs(v.c.Regs()) {
 		r.GPR[i] = *p
 	}
@@ -449,6 +587,14 @@ func (v *VCPU) GetRegs(r *Regs) error {
 		return err
 	}
 	r.FSBase, r.GSBase = s.FS.Base, s.GS.Base
+	if v.m.avx {
+		if err := v.c.GetXsave(v.xsave); err != nil {
+			return err
+		}
+		r.GetXsave(v.xsave[:])
+		return nil
+	}
+	r.YMMH = [16][2]uint64{}
 	var f kvm.FPU
 	if err := v.c.GetFPU(&f); err != nil {
 		return err
@@ -468,6 +614,9 @@ func (v *VCPU) GetRegs(r *Regs) error {
 
 // SetRegs loads a full user context; the next Run continues at r.RIP.
 func (v *VCPU) SetRegs(r *Regs) error {
+	if v.stub != nil {
+		return v.seSetRegs(r)
+	}
 	g := v.c.Regs()
 	for i, p := range gprs(g) {
 		if i != RSP {
@@ -478,6 +627,10 @@ func (v *VCPU) SetRegs(r *Regs) error {
 	v.setUser(r.RIP, r.GPR[RSP], r.RFLAGS)
 	if err := v.setBases(&r.FSBase, &r.GSBase); err != nil {
 		return err
+	}
+	if v.m.avx {
+		r.PutXsave(v.xsave[:])
+		return v.c.SetXsave(v.xsave)
 	}
 	f := kvm.FPU{
 		FCW: uint16(r.FpCS[0]), FSW: uint16(r.FpCS[0] >> 16), FTWX: uint8(r.FpCS[0] >> 32), LastOpcode: uint16(r.FpCS[0] >> 48),
@@ -496,6 +649,16 @@ func (v *VCPU) SetRegs(r *Regs) error {
 
 // setBases changes the FS and GS bases that are not nil.
 func (v *VCPU) setBases(fs, gs *uint64) error {
+	if s := v.stub; s != nil {
+		if fs != nil {
+			s.regs.Fs_base = *fs
+		}
+		if gs != nil {
+			s.regs.Gs_base = *gs
+		}
+		s.dirty = true
+		return nil
+	}
 	var s kvm.Sregs
 	if err := v.c.GetSregs(&s); err != nil {
 		return err
@@ -511,18 +674,27 @@ func (v *VCPU) setBases(fs, gs *uint64) error {
 
 // UserSP returns the stack pointer.
 func (v *VCPU) UserSP() (uint64, error) {
+	if v.stub != nil {
+		return v.stub.regs.Rsp, nil
+	}
 	_, rsp, _ := v.user()
 	return rsp, nil
 }
 
 // FSBase / SetFSBase / GSBase / SetGSBase implement arch_prctl.
 func (v *VCPU) FSBase() (uint64, error) {
+	if v.stub != nil {
+		return v.stub.regs.Fs_base, nil
+	}
 	var s kvm.Sregs
 	err := v.c.GetSregs(&s)
 	return s.FS.Base, err
 }
 
 func (v *VCPU) GSBase() (uint64, error) {
+	if v.stub != nil {
+		return v.stub.regs.Gs_base, nil
+	}
 	var s kvm.Sregs
 	err := v.c.GetSregs(&s)
 	return s.GS.Base, err
@@ -562,6 +734,9 @@ func (v *VCPU) enterStub(cr3 uint64) error {
 // Run enters the guest. flush requests a TLB invalidation first (done by
 // reloading CR3). It returns the next trap.
 func (v *VCPU) Run(flush bool, t *Trap) error {
+	if v.stub != nil {
+		return v.seRunTrap(flush, t)
+	}
 	if v.canceled {
 		v.canceled = false
 		return ErrCanceled
@@ -690,6 +865,10 @@ func (v *VCPU) trap(t *Trap) error {
 // ReturnSyscall completes a SYSCALL with result ret, emulating its effects
 // on RCX and R11.
 func (v *VCPU) ReturnSyscall(t *Trap, ret uint64) error {
+	if v.stub != nil {
+		v.seReturnSyscall(t, ret)
+		return nil
+	}
 	next := t.arch.rip + 2
 	v.setPC(next)
 	g := v.c.Regs()
@@ -700,12 +879,20 @@ func (v *VCPU) ReturnSyscall(t *Trap, ret uint64) error {
 
 // Resume continues after a fixed fault (re-executing the instruction).
 func (v *VCPU) Resume(t *Trap) error {
+	if s := v.stub; s != nil {
+		s.regs.Rip, s.dirty = t.arch.resumeRIP, true
+		return nil
+	}
 	v.setPC(t.arch.resumeRIP)
 	return nil
 }
 
 // RestartSyscall makes the next Run execute the SYSCALL again.
 func (v *VCPU) RestartSyscall(t *Trap) error {
+	if s := v.stub; s != nil {
+		s.regs.Rip, s.regs.Rax, s.dirty = t.arch.rip, t.Nr, true
+		return nil
+	}
 	v.setPC(t.arch.rip)
 	v.c.Regs().RAX = t.Nr
 	v.c.MarkRegs()
@@ -714,6 +901,10 @@ func (v *VCPU) RestartSyscall(t *Trap) error {
 
 // SetSyscallRet overrides the result register.
 func (v *VCPU) SetSyscallRet(ret uint64) error {
+	if s := v.stub; s != nil {
+		s.regs.Rax, s.dirty = ret, true
+		return nil
+	}
 	v.c.Regs().RAX = ret
 	v.c.MarkRegs()
 	return nil
@@ -721,6 +912,9 @@ func (v *VCPU) SetSyscallRet(ret uint64) error {
 
 // DebugState describes where the vCPU is (for diagnostics).
 func (v *VCPU) DebugState() string {
+	if v.stub != nil {
+		return v.seDebugState()
+	}
 	g := v.c.Regs()
 	rip, rsp, rflags := v.user()
 	var s kvm.Sregs

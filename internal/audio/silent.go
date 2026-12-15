@@ -56,8 +56,9 @@ func (c *silentClock) step(running bool, flush *bool, pull func([]float32) int, 
 	return c.pad
 }
 
-// silentStream is a Stream without a device. Its fields are guarded by lock,
-// like those of a real stream.
+// silentStream is a Stream without a device. A stream with a device embeds
+// it: for what both have, and for the time without the device. The fields
+// after tick are guarded by lock.
 type silentStream struct {
 	format Format
 	lock   sync.Locker
@@ -73,9 +74,16 @@ type silentStream struct {
 }
 
 func openSilent(s *silentStream) Stream {
-	s.kick, s.quit, s.done = make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
-	go s.run()
+	s.init()
+	go func() {
+		defer close(s.done)
+		s.silence(time.Time{})
+	}()
 	return s
+}
+
+func (s *silentStream) init() {
+	s.kick, s.quit, s.done = make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
 }
 
 func (s *silentStream) wake() {
@@ -123,12 +131,24 @@ func (s *silentStream) Close() {
 	<-s.done
 }
 
-func (s *silentStream) run() {
-	defer close(s.done)
+func (s *silentStream) setQueued(n int) { s.queued, s.updated = n, time.Now() }
+
+func (s *silentStream) quitting() bool {
+	select {
+	case <-s.quit:
+		return true
+	default:
+		return false
+	}
+}
+
+// silence moves the sound on the silent clock until the stream is closed, or
+// until end if that is set.
+func (s *silentStream) silence(end time.Time) {
 	c := newSilentClock(s.format)
 	t := time.NewTicker(silentPeriod)
 	defer t.Stop()
-	for {
+	for end.IsZero() || time.Now().Before(end) {
 		select {
 		case <-s.quit:
 			return
@@ -136,7 +156,7 @@ func (s *silentStream) run() {
 		case <-s.kick:
 		}
 		s.lock.Lock()
-		s.queued, s.updated = c.step(s.running, &s.flush, s.pull, s.push), time.Now()
+		s.setQueued(c.step(s.running, &s.flush, s.pull, s.push))
 		s.lock.Unlock()
 		if s.tick != nil {
 			s.tick()

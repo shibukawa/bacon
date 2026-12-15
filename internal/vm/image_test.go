@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/whptest"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/whptest"
 )
 
 // TestSaveLoad saves one machine's RAM, closes it (one partition with
@@ -32,6 +32,7 @@ func TestSaveLoad(t *testing.T) {
 	}
 	src.Mem.Ref(pas[5])
 	src.Mem.FreePage(pas[10])
+	src.Mem.FreePage(pas[1500]) // in a chunk that the new machine gets for the load
 	var buf bytes.Buffer
 	img, err := src.Mem.Save(&buf)
 	if err != nil {
@@ -49,7 +50,7 @@ func TestSaveLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, pa := range pas {
-		if i != 10 && dst.Mem.Page(pa)[0] != byte(i) {
+		if i != 10 && i != 1500 && dst.Mem.Page(pa)[0] != byte(i) {
 			t.Fatalf("page %d differs", i)
 		}
 	}
@@ -59,8 +60,12 @@ func TestSaveLoad(t *testing.T) {
 	if dst.Mem.Used() != used {
 		t.Fatalf("used %d, want %d", dst.Mem.Used(), used)
 	}
-	if pa, _ := dst.Mem.AllocPage(); pa != pas[10] {
-		t.Fatalf("free page %#x not reused (got %#x)", pas[10], pa)
+	for _, i := range []int{10, 1500} {
+		if pa, _ := dst.Mem.AllocPage(); pa != pas[i] {
+			t.Fatalf("free page %#x not reused (got %#x)", pas[i], pa)
+		} else if dst.Mem.Page(pa)[0] != 0 {
+			t.Fatalf("reused page %d still holds what was saved", i)
+		}
 	}
 }
 

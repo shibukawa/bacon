@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vfs"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 func timeNs(t time.Time) int64 { return t.UnixNano() }
@@ -316,14 +316,6 @@ func (d devFile) Mmap(off, length uint64) (*mm.SharedObject, uint64, error) {
 
 type mappable interface {
 	Mmap(off, length uint64) (*mm.SharedObject, uint64, error)
-}
-
-func mkdev(major, minor uint32) uint64 {
-	return uint64(minor&0xff) | uint64(major&0xfff)<<8 | uint64(minor&^0xff)<<12
-}
-
-func devMajorMinor(rdev uint64) (uint32, uint32) {
-	return uint32(rdev>>8&0xfff | rdev>>32&^0xfff), uint32(rdev&0xff | rdev>>12&^0xff)
 }
 
 // ---- pipes ----

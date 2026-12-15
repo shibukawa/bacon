@@ -3,8 +3,8 @@ package kernel
 import (
 	"encoding/binary"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vm"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // Signal frame layout (arm64 struct rt_sigframe).

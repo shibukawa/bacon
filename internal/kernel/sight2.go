@@ -1,20 +1,21 @@
 package kernel
 
 import (
-	"bytes"
 	"encoding/binary"
 
 	"golang.org/x/net/http2/hpack"
 )
 
 // http2Sniffer reads the frames of a client of HTTP/2 as far as that is needed
-// to find the traceparent headers of its requests. gRPC is HTTP/2, too.
+// to find the traceparent headers of its requests, and what these ask for.
+// gRPC is HTTP/2, too.
 //
 // Headers are compressed with a table that the client builds with them. Its
 // entries are counted from the newest, so a connection that is not followed
 // from the start can be read, too: only older entries are unknown. The value
 // of traceparent is new in most requests and so is not in the table. Where
-// the name is unknown, the strict format of the value is enough.
+// the name is unknown, the strict format of the value is enough. A path that was
+// sent before stays unknown until the client drops it from the table.
 type http2Sniffer struct {
 	head  []byte // of a frame, if it has not arrived completely
 	left  int    // of the frame
@@ -32,6 +33,7 @@ type http2Sniffer struct {
 type http2Field struct {
 	name          http2Name
 	trace, parent string // empty if it is not for a trace
+	value         string // of nameMethod and namePath, empty if it does not matter
 }
 
 type http2Name uint8
@@ -40,6 +42,8 @@ const (
 	nameUnknown http2Name = iota // sent before the connection was followed
 	nameOther
 	nameTraceparent
+	nameMethod
+	namePath
 )
 
 const (
@@ -50,12 +54,28 @@ const (
 	maxHTTP2Block = 64 << 10
 	// maxHTTP2Table is more than fit in the usual 4 KiB (128).
 	maxHTTP2Table = 1024
-	staticFields  = 61 // traceparent is not one of them
+	staticFields  = 61
 
 	flagEndHeaders, flagPadded, flagPriority = 0x4, 0x8, 0x20
 )
 
-var huffTraceparent = hpack.AppendHuffmanString(nil, "traceparent")
+// http2Names are the headers that matter, by their names as they are and
+// compressed. These differ, as names have only ASCII.
+var http2Names = func() map[string]http2Name {
+	m := map[string]http2Name{}
+	for s, n := range map[string]http2Name{"traceparent": nameTraceparent, ":method": nameMethod, ":path": namePath} {
+		m[s], m[string(hpack.AppendHuffmanString(nil, s))] = n, n
+	}
+	return m
+}()
+
+// http2Static has the static fields that matter; traceparent is not one.
+var http2Static = [...]http2Field{
+	2: {name: nameMethod, value: "GET"},
+	3: {name: nameMethod, value: "POST"},
+	4: {name: namePath, value: "/"},
+	5: {name: namePath, value: "/index.html"},
+}
 
 // startsFrame reports whether b, which arrived at some time of a connection,
 // may start with a frame of a client. If it does not after all, the frames
@@ -69,7 +89,7 @@ func startsFrame(b []byte) bool {
 }
 
 // feed reads what arrived. It returns false if that is not HTTP/2.
-func (h *http2Sniffer) feed(b []byte, found func(trace, parent string)) bool {
+func (h *http2Sniffer) feed(b []byte, found func(Sighting)) bool {
 	for len(b) > 0 {
 		if h.left > 0 {
 			n := min(h.left, len(b))
@@ -138,7 +158,7 @@ func (h *http2Sniffer) frame(head []byte) bool {
 }
 
 // endPart is called at the end of a frame with headers.
-func (h *http2Sniffer) endPart(found func(trace, parent string)) bool {
+func (h *http2Sniffer) endPart(found func(Sighting)) bool {
 	h.in = false
 	if h.flags&(flagPadded|flagPriority) != 0 && !h.unpad() {
 		return false
@@ -147,13 +167,13 @@ func (h *http2Sniffer) endPart(found func(trace, parent string)) bool {
 		return true
 	}
 	h.open = false
-	f, ok := h.read(h.block)
+	x, ok := h.read(h.block)
 	h.block = h.block[:0]
 	if cap(h.block) > 4<<10 {
 		h.block = nil
 	}
-	if ok && f.trace != "" && h.stream > h.last {
-		found(f.trace, f.parent)
+	if ok && x.Trace != "" && h.stream > h.last {
+		found(x)
 	}
 	h.last = max(h.last, h.stream)
 	return ok
@@ -181,9 +201,9 @@ func (h *http2Sniffer) unpad() bool {
 	return true
 }
 
-// read reads the headers of a request (RFC 7541) and returns the first that is
-// for a trace.
-func (h *http2Sniffer) read(b []byte) (out http2Field, ok bool) {
+// read reads the headers of a request (RFC 7541). The first that is for a trace
+// counts.
+func (h *http2Sniffer) read(b []byte) (out Sighting, ok bool) {
 	for len(b) > 0 {
 		var f http2Field
 		var i int
@@ -210,13 +230,11 @@ func (h *http2Sniffer) read(b []byte) (out http2Field, ok bool) {
 				f.name = h.entry(i).name
 			} else {
 				var s []byte
-				var huff bool
-				if s, huff, b, ok = hpackString(b); !ok {
+				if s, _, b, ok = hpackString(b); !ok {
 					return out, false
 				}
-				f.name = nameOther
-				if huff && bytes.Equal(s, huffTraceparent) || !huff && string(s) == "traceparent" {
-					f.name = nameTraceparent
+				if f.name = http2Names[string(s)]; f.name == nameUnknown {
+					f.name = nameOther
 				}
 			}
 			var s []byte
@@ -224,11 +242,17 @@ func (h *http2Sniffer) read(b []byte) (out http2Field, ok bool) {
 			if s, huff, b, ok = hpackString(b); !ok {
 				return out, false
 			}
-			if f.name != nameOther {
+			switch f.name {
+			case nameUnknown, nameTraceparent:
 				f.trace, f.parent = traceOf(s, huff)
 				if f.trace != "" {
 					f.name = nameTraceparent
 				}
+			case nameMethod:
+				f.value = shortValue(s, huff, maxSightMethod)
+			case namePath:
+				// A limit for what the query may add to the path.
+				f.value = string(pathOf([]byte(shortValue(s, huff, maxSniffLine))))
 			}
 			if add {
 				if len(h.table) == 2*maxHTTP2Table {
@@ -237,14 +261,25 @@ func (h *http2Sniffer) read(b []byte) (out http2Field, ok bool) {
 				h.table = append(h.table, f)
 			}
 		}
-		if out.trace == "" {
-			out = f
+		switch {
+		case f.name == nameMethod:
+			out.Method = f.value
+		case f.name == namePath:
+			out.Path = f.value
+		case out.Trace == "":
+			out.Trace, out.Parent = f.trace, f.parent
 		}
+	}
+	if out.Method == "" || out.Path == "" {
+		out.Method, out.Path = "", ""
 	}
 	return out, true
 }
 
 func (h *http2Sniffer) entry(i int) http2Field {
+	if i < len(http2Static) && http2Static[i].name != nameUnknown {
+		return http2Static[i]
+	}
 	if i <= staticFields {
 		return http2Field{name: nameOther}
 	}
@@ -269,6 +304,24 @@ func traceOf(v []byte, huff bool) (trace, parent string) {
 		return trace, parent
 	}
 	return "", ""
+}
+
+// shortValue returns a value, or "" if it has more than most bytes.
+func shortValue(v []byte, huff bool, most int) string {
+	if len(v) > 4*most { // a character takes up to 30 bits
+		return ""
+	}
+	s := string(v)
+	if huff {
+		var err error
+		if s, err = hpack.HuffmanDecodeToString(v); err != nil {
+			return ""
+		}
+	}
+	if len(s) > most {
+		return ""
+	}
+	return s
 }
 
 // hpackInt reads a number that starts in the low bits of b.

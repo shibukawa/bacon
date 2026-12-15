@@ -7,10 +7,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
 
-	"github.com/shibukawa/tct/internal/build"
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/build"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // newBuilder sets up image builds for the daemon.
@@ -124,7 +123,7 @@ func (s *Server) classicBuild(w http.ResponseWriter, r *http.Request) {
 	}
 	im, err := s.D.Builder.Build(r.Context(), o)
 	if err != nil {
-		out.send(map[string]any{"errorDetail": map[string]string{"message": err.Error()}, "error": err.Error()})
+		out.send(streamError(err))
 		return
 	}
 	out.send(map[string]any{"aux": map[string]string{"ID": im.ID}})
@@ -132,7 +131,7 @@ func (s *Server) classicBuild(w http.ResponseWriter, r *http.Request) {
 		out.send(map[string]any{"stream": im.ID + "\n"})
 		return
 	}
-	fmt.Fprintf(out, "Successfully built %s\n", strings.TrimPrefix(im.ID, "sha256:")[:12])
+	fmt.Fprintf(out, "Successfully built %s\n", image.ShortID(im.ID))
 	for _, t := range o.Tags {
 		fmt.Fprintf(out, "Successfully tagged %s\n", image.ShortName(image.NormalizeName(t)))
 	}

@@ -1,5 +1,5 @@
 // Package monitor is the built-in web page that shows what the containers of
-// tct serve do. It only reads.
+// bacon serve do. It only reads.
 package monitor
 
 import (
@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 const (

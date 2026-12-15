@@ -1,5 +1,5 @@
-// x86-64 checks for tct: run inside a container, e.g.
-//   tct run --rm -v <repo>\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/stress.c -o /tmp/s && /tmp/s"
+// x86-64 checks for bacon: run inside a container, e.g.
+//   bacon run --rm -v <repo>\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/stress.c -o /tmp/s && /tmp/s"
 #define _GNU_SOURCE
 #include <cpuid.h>
 #include <errno.h>
@@ -144,7 +144,7 @@ int main(int argc, char **argv) {
   unsigned a, b, c, d;
   __cpuid(1, a, b, c, d);
   printf("  cpuid: osxsave=%d avx=%d sse4.2=%d\n", !!(c & bit_OSXSAVE), !!(c & bit_AVX), !!(c & bit_SSE4_2));
-  CHECK("cpuid: osxsave off", !(c & bit_OSXSAVE));
+  CHECK("cpuid: avx needs osxsave", !(c & bit_AVX) || (c & bit_OSXSAVE));
   printf("%d failed\n", failed);
   return failed != 0;
 }

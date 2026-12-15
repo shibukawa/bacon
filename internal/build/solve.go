@@ -22,8 +22,8 @@ import (
 	digest "github.com/opencontainers/go-digest"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // job is one build.

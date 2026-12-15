@@ -3,7 +3,7 @@ package vm
 import (
 	"errors"
 
-	"github.com/shibukawa/tct/internal/pcache"
+	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 // TrapKind classifies why a guest thread stopped.
@@ -35,6 +35,13 @@ type Trap struct {
 	arch archTrap
 }
 
+// TLBLog says which ranges of an address space changed after a TLB
+// generation (mm.AddressSpace.Invalidated). A backend whose flushes are
+// costly can flush just those; false means everything.
+type TLBLog interface {
+	Invalidated(since uint64, fn func(start, end uint64)) bool
+}
+
 // ErrCanceled is returned when the run was canceled (signal delivery etc).
 var ErrCanceled = errors.New("vcpu canceled")
 
@@ -43,6 +50,8 @@ type Config struct {
 	VCPU uint32
 	// Shared is the cross-container page cache to map (nil: none).
 	Shared *pcache.Cache
+	// NoAVX hides AVX from an x86-64 guest, as on a host without it.
+	NoAVX bool
 }
 
 const RAMBase = 0x4000_0000

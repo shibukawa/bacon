@@ -9,11 +9,11 @@ import (
 	"net/netip"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/winevent"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 // Checkpoint is a checkpoint file opened for restoring (see checkpoint.go).
@@ -93,15 +93,7 @@ func (c *Checkpoint) Restore(o RestoreOptions) (_ *Restored, err error) {
 		return nil, err
 	}
 	l := newRestorer(c, o, moved)
-	defer func() {
-		if r := recover(); r != nil {
-			e, ok := r.(errSave)
-			if !ok {
-				panic(r)
-			}
-			err = e.err
-		}
-	}()
+	defer recoverSave(&err)
 	l.kernel()
 	return &Restored{K: l.k, Init: l.k.init, TTY: l.tty(c.img.MainTTY), l: l}, nil
 }

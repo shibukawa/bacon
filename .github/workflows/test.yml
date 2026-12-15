@@ -31,8 +31,10 @@ jobs:
       run:
         shell: pwsh
     env:
-      TCT_HOME: ${{ github.workspace }}\.tct-home
-      TCT_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
+      BACON_HOME: ${{ github.workspace }}\.bacon-home
+      BACON_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
+      # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
+      GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,17 +43,17 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - run: go build -o tct.exe ./cmd/tct
+      - run: go build -o bacon.exe ./cmd/bacon
       - run: go vet ./...
 
       - name: Run a container
         if: matrix.containers
         run: |
           foreach ($i in 'alpine', 'redis:alpine', 'python:3-alpine') {
-            .\tct.exe pull $i
+            .\bacon.exe pull $i
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          .\tct.exe run --rm alpine uname -a
+          .\bacon.exe run --rm alpine uname -a
           exit $LASTEXITCODE
 
       - name: Test
@@ -69,12 +71,25 @@ jobs:
           if-no-files-found: ignore
 
   linux:
-    # The x64 runners have KVM; the runner's user needs to be allowed to open it.
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The x64 runners have KVM; the runner's user needs to be allowed to
+          # open it.
+          - os: ubuntu-24.04
+            containers: true
+          # There is no backend for Linux on arm64 yet: the tests that run
+          # containers are skipped, the rest has to pass.
+          - os: ubuntu-24.04-arm
+            containers: false
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      TCT_HOME: ${{ github.workspace }}/.tct-home
-      TCT_TEST_REQUIRE: '1'
+      BACON_HOME: ${{ github.workspace }}/.bacon-home
+      BACON_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
+      # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
+      GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
     steps:
       - uses: actions/checkout@v7
         with:
@@ -84,6 +99,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Allow the use of KVM
+        if: matrix.containers
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
@@ -92,13 +108,14 @@ jobs:
       # Runners differ, and some failures depend on the CPU.
       - run: lscpu
 
-      - run: go build -o tct ./cmd/tct
+      - run: go build -o bacon ./cmd/bacon
       - run: go vet ./...
 
       - name: Run a container
+        if: matrix.containers
         run: |
-          for i in alpine redis:alpine python:3-alpine; do ./tct pull $i; done
-          ./tct run --rm alpine uname -a
+          for i in alpine redis:alpine python:3-alpine; do ./bacon pull $i; done
+          ./bacon run --rm alpine uname -a
 
       - name: Test
         run: |
@@ -108,7 +125,50 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: test-log-linux
+          name: test-log-${{ matrix.os }}
+          path: test.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  macos:
+    # Apple Silicon. The runners are virtual machines themselves and may not
+    # let processes create VMs: then the tests that run containers are
+    # skipped, the rest has to pass. Sound and Vulkan are built (cgo), but
+    # the sound card is not used without BACON_TEST_AUDIO.
+    # Off while the repository is private, where macOS minutes count ten
+    # times; it runs again once the repository is public.
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      BACON_HOME: ${{ github.workspace }}/.bacon-home
+      # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
+      GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Whether this runner is a virtual machine (kern.hv_vmm_present: 1).
+      - run: sw_vers; sysctl machdep.cpu.brand_string kern.hv_vmm_present || true
+
+      - run: |
+          go build -o bacon ./cmd/bacon
+          codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bacon
+      - run: go vet ./...
+
+      - name: Test
+        run: |
+          set -o pipefail
+          go test -v -exec "$PWD/tools/darwin/hvexec" ./... 2>&1 | tee test.log | grep -E '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-log-macos
           path: test.log
           retention-days: 7
           if-no-files-found: ignore

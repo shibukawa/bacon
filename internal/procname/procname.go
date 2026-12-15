@@ -2,9 +2,9 @@
 // Manager, Get-Process, Activity Monitor, ps and the like under the name of
 // their image, such as "nginx@container.exe" ("nginx@container" outside
 // Windows). Systems take that name from the executable file, so they are
-// started through hard links to tct.
+// started through hard links to bacon.
 //
-// tct.exe must not get a version resource with a FileDescription: Task Manager
+// bacon.exe must not get a version resource with a FileDescription: Task Manager
 // would show that, the same for all links, instead of the file name.
 package procname
 
@@ -22,7 +22,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // The names end in suffix (suffix_*.go). '@' cannot occur in a repository
@@ -100,7 +100,7 @@ func clean(name string) string {
 
 // ensureExe returns a path to self's content under the given file name. It is
 // a hard link, or a copy if self is on another volume. Links live in a
-// directory per build of tct, so replacing tct.exe does not leave containers
+// directory per build of bacon, so replacing bacon.exe does not leave containers
 // running an old build.
 func ensureExe(root, self, name string) (string, error) {
 	fi, err := os.Stat(self)

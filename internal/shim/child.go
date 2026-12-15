@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 // guest is the container in the child process. Tests replace it.
@@ -61,7 +61,7 @@ func Serve() int {
 	os.Stdout = os.Stderr // keep stray output away from the messages
 	stdin := bufio.NewReader(os.Stdin)
 	if b, err := stdin.Peek(9); err != nil || b[8] != '{' { // see conn
-		fmt.Fprintln(os.Stderr, "tct: this command is used internally by tct serve")
+		fmt.Fprintln(os.Stderr, "bacon: this command is used internally by bacon serve")
 		return 2
 	}
 	serve(stdin, out, &realGuest{}, func() {
@@ -80,6 +80,7 @@ type server struct {
 	otlp  *otlp.Receiver // for all runs of the container
 	relay *otlp.Receiver // for spans that a collector passes on
 	sight chan kernel.Sighting
+	burst chan kernel.Burst
 	spans bool // the server wants them
 	files httptap.Store
 }
@@ -113,7 +114,7 @@ func (s *server) receive(r *startRequest) {
 	s.relay.Relay = true
 	if r.ForwardTo != "" {
 		s.otlp.Forward = otlp.NewForwarder(r.ForwardTo, func(err error) {
-			fmt.Fprintf(os.Stderr, "tct: traces of container %.12s are not forwarded: %v\n", r.ID, err)
+			fmt.Fprintf(os.Stderr, "bacon: traces of container %.12s are not forwarded: %v\n", r.ID, err)
 		}).Add
 	}
 }
@@ -137,8 +138,9 @@ type servedProcess struct {
 // serve handles messages until in ends, then ends the container. closing is
 // called in between.
 func serve(in io.Reader, out io.Writer, g guest, closing func()) {
-	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights)}
-	go passSightings(s.conn, s.sight)
+	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights), burst: make(chan kernel.Burst, maxBursts)}
+	go pass(s.conn, s.sight, func(l []kernel.Sighting) message { return message{Op: opSeen, Seen: l} })
+	go pass(s.conn, s.burst, func(l []kernel.Burst) message { return message{Op: opFlow, Flow: l} })
 	s.files.Found = func(f httptap.File) { s.conn.send(message{Op: opKept, Kept: &f}) }
 	// Signals and resizes take locks of the kernel. The loop below must go on
 	// in any case to notice the end of the server.
@@ -198,7 +200,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			if m.Dir == "" {
 				f = s.files.Forget
 			} else {
-				s.files.Keep(m.Dir)
+				s.files.Keep(m.Dir, m.Contents)
 			}
 		case opContent:
 			go s.content(m)
@@ -313,6 +315,9 @@ func (s *server) run(m message) {
 	var err error
 	if m.Start != nil && m.Start.Trace {
 		m.Start.Spec.Trace = os.Stderr
+		if m.Start.Spec.TraceOutput {
+			m.Start.Spec.Trace = stderr
+		}
 	}
 	if p.main {
 		sp := &m.Start.Spec
@@ -329,6 +334,12 @@ func (s *server) run(m message) {
 			sp.OnSighting = func(x kernel.Sighting) {
 				select {
 				case s.sight <- x:
+				default:
+				}
+			}
+			sp.OnBurst = func(x kernel.Burst) {
+				select {
+				case s.burst <- x:
 				default:
 				}
 			}
@@ -554,7 +565,7 @@ func (g *realGuest) save() {
 		return
 	}
 	if err := g.c.Save(); err != nil {
-		fmt.Fprintf(os.Stderr, "tct: container %.12s: cannot save its files: %v\n", g.c.ID, err)
+		fmt.Fprintf(os.Stderr, "bacon: container %.12s: cannot save its files: %v\n", g.c.ID, err)
 		return
 	}
 	g.unsaved = false

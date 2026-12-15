@@ -22,6 +22,9 @@ const (
 	setFPU            = 0x41A0AE8D
 	setCPUID2         = 0x4008AE90
 	setMSRs           = 0x4008AE89
+	getXsave          = 0x9000AEA4
+	setXsave          = 0x5000AEA5
+	setXCRs           = 0x4188AEA7
 )
 
 const (
@@ -174,6 +177,30 @@ func (c *VCPU) GetFPU(f *FPU) error { return c.ioctl(getFPU, unsafe.Pointer(f)) 
 
 // SetFPU loads the x87 and SSE state.
 func (c *VCPU) SetFPU(f *FPU) error { return c.ioctl(setFPU, unsafe.Pointer(f)) }
+
+// Xsave is struct kvm_xsave: an XSAVE image in the standard format.
+type Xsave [4096]byte
+
+// GetXsave reads the x87, SSE and AVX state.
+func (c *VCPU) GetXsave(x *Xsave) error { return c.ioctl(getXsave, unsafe.Pointer(x)) }
+
+// SetXsave loads the x87, SSE and AVX state.
+func (c *VCPU) SetXsave(x *Xsave) error { return c.ioctl(setXsave, unsafe.Pointer(x)) }
+
+// SetXCR0 sets the extended control register 0. SetCPUID must come first.
+func (c *VCPU) SetXCR0(v uint64) error {
+	var x struct { // struct kvm_xcrs
+		n, flags uint32
+		xcrs     [16]struct {
+			xcr, _ uint32
+			value  uint64
+		}
+		_ [16]uint64
+	}
+	x.n = 1
+	x.xcrs[0].value = v
+	return c.ioctl(setXCRs, unsafe.Pointer(&x))
+}
 
 // LoadRegs writes the general purpose registers right away (outside a
 // Run, e.g. before the first one).

@@ -47,6 +47,8 @@ const (
 const (
 	CR0 = 1<<0 | 1<<1 | 1<<4 | 1<<5 | 1<<16 | 1<<31 // PE MP ET NE WP PG
 	CR4 = 1<<5 | 1<<9 | 1<<10                       // PAE OSFXSR OSXMMEXCPT
+	// CR4OSXSAVE is added to CR4 if the guest has AVX; then XCR0 is set too.
+	CR4OSXSAVE = 1 << 18
 	// EFER: LME | LMA | NXE. SCE is deliberately clear so that the
 	// SYSCALL instruction raises #UD, which the host intercepts.
 	EFER = 1<<8 | 1<<10 | 1<<11
@@ -216,6 +218,9 @@ func Writable(d uint64) bool { return d&bitP != 0 && d&bitRW != 0 }
 
 // Readable reports whether user code may read via the entry.
 func Readable(d uint64) bool { return d&bitP != 0 && d&bitUS != 0 }
+
+// Executable reports whether user code may execute via the entry.
+func Executable(d uint64) bool { return Readable(d) && d&bitNX == 0 }
 
 func MakeWritable(d uint64) uint64 { return d | bitRW }
 func MakeReadOnly(d uint64) uint64 { return d &^ bitRW }

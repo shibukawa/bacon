@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // Copying files into and out of a container's tree (docker cp).
@@ -210,7 +210,7 @@ func importEntry(w Walker, dir, at *Inode, base string, h *tar.Header, r io.Read
 	case tar.TypeSymlink:
 		n.Target = h.Linkname
 	case tar.TypeChar, tar.TypeBlock:
-		n.Rdev = mkdev(h.Devmajor, h.Devminor)
+		n.Rdev = Mkdev(uint32(h.Devmajor), uint32(h.Devminor))
 	case tar.TypeReg, tar.TypeRegA:
 		d, err := n.Writable()
 		if err != nil {

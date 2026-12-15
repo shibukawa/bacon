@@ -24,13 +24,13 @@ func (s *Server) checkBrowser(r *http.Request) error {
 	// Browsers add Origin to all requests of pages that can change something.
 	// Sec-Fetch-Site is "none" if the user entered the address.
 	if site := r.Header.Get("Sec-Fetch-Site"); len(r.Header["Origin"]) > 0 || site != "" && site != "none" {
-		return &apiError{403, "tct: the Docker Engine API does not accept requests from web pages"}
+		return &apiError{403, "bacon: the Docker Engine API does not accept requests from web pages"}
 	}
 	// A page of a site whose name was changed to resolve to this machine (DNS
 	// rebinding) counts as the same site for the browser, which then sends
 	// neither. The name is still in Host.
 	if !s.knownHost(r.Host) {
-		return &apiError{403, "tct: the Docker Engine API was reached under an unknown host name; use an IP address, localhost or the name given to tct serve -H"}
+		return &apiError{403, "bacon: the Docker Engine API was reached under an unknown host name; use an IP address, localhost or the name given to bacon serve -H"}
 	}
 	return nil
 }

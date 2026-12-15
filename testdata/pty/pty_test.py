@@ -1,5 +1,5 @@
 # Exercises pseudo-terminals inside a container:
-#   tct run --rm -v %CD%\testdata\pty:/t:ro python:3-slim python /t/pty_test.py
+#   bacon run --rm -v %CD%\testdata\pty:/t:ro python:3-slim python /t/pty_test.py
 import errno, fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time, tty
 
 def check(name, ok, info=""):

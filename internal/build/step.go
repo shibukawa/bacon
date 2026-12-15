@@ -2,7 +2,6 @@ package build
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,14 +14,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 
 	gwpb "github.com/moby/buildkit/frontend/gateway/pb"
 	"github.com/moby/buildkit/session/secrets"
 	"github.com/moby/buildkit/solver/pb"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/procname"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/procname"
 )
 
 // Each RUN step has a process of its own. Windows lets a process map guest
@@ -107,7 +106,7 @@ func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	// Ctrl+C in a console must reach only the parent.
 	hostos.Detach(cmd)
-	tail := &tailWriter{w: j.e.Trace}
+	tail := &hostos.TailWriter{W: j.e.Trace}
 	cmd.Stderr = tail
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -174,25 +173,6 @@ func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
 	return outs, nil
 }
 
-// tailWriter forwards to w and keeps the end of the output.
-type tailWriter struct {
-	w   io.Writer
-	buf []byte
-}
-
-func (t *tailWriter) Write(p []byte) (int, error) {
-	if t.w != nil {
-		t.w.Write(p)
-	}
-	t.buf = append(t.buf, p...)
-	if n := len(t.buf) - 4096; n > 0 {
-		t.buf = append([]byte(nil), t.buf[n:]...)
-	}
-	return len(p), nil
-}
-
-func (t *tailWriter) String() string { return string(bytes.TrimSpace(t.buf)) }
-
 // ServeStep is the child process of a RUN step. It returns the exit code.
 func ServeStep() int {
 	out := &messageWriter{w: os.Stdout}
@@ -200,7 +180,7 @@ func ServeStep() int {
 	stdin := bufio.NewReader(os.Stdin)
 	line, err := stdin.ReadBytes('\n')
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct: this command is used internally by builds")
+		fmt.Fprintln(os.Stderr, "bacon: this command is used internally by builds")
 		return 2
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())

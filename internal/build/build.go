@@ -16,11 +16,11 @@ import (
 	gwclient "github.com/moby/buildkit/frontend/gateway/client"
 	"github.com/tonistiigi/fsutil"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
-// Options describes a build started in this process (tct build and docker's
+// Options describes a build started in this process (bacon build and docker's
 // classic build API).
 type Options struct {
 	// The context: a directory, a tar stream, or a URL.

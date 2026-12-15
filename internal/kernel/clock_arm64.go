@@ -7,10 +7,10 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vdso"
-	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vdso"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // kclock derives the container's clocks from the generic timer counter,

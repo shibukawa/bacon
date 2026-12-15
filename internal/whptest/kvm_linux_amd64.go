@@ -1,5 +1,5 @@
 package whptest
 
-import "github.com/shibukawa/tct/internal/kvm"
+import "github.com/shibukawa/bacon/internal/kvm"
 
 var kvmOpen = kvm.Open

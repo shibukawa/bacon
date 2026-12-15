@@ -12,7 +12,7 @@ can clone it.
 | | before | now (macOS) |
 |---|---|---|
 | fork via the API | 162–179 ms | 45–47 ms |
-| `tct fork` (CLI) | ~170 ms | ~70 ms |
+| `bacon fork` (CLI) | ~170 ms | ~70 ms |
 
 On Linux (KVM, the backend of PR #28; AMD Ryzen AI, x86-64, ext4 on NVMe)
 the same container uses 35 MB of guest RAM and its writable layer has 985
@@ -115,7 +115,7 @@ API ~40 ms, restore ~15 ms.
 | shared-cache page copies out of the gob records | `vm/image.go` | done | done (portable) | done (portable) |
 | map RAM from the checkpoint instead of reading it | `vm/hostmem_*.go` (`hostMapFile`) | done (`mmap MAP_PRIVATE`) | done (placeholders, `MapViewOfFile3` `PAGE_WRITECOPY`) | done (`hostmem_unix.go`; works with the KVM backend) |
 | cheaper flush when replacing small files | `image/sync_*.go` (`syncFile`) | done (`fsync` instead of `F_FULLFSYNC`) | done (`NtFlushBuffersFileEx` `FLUSH_FLAGS_NO_SYNC`) | not needed |
-| checkpoint in memory, not on disk | `container/ckdir_*.go` (`memCheckpointDir`) | not needed | not looked at | done (`/dev/shm/tct-UID`) |
+| checkpoint in memory, not on disk | `container/ckdir_*.go` (`memCheckpointDir`) | not needed | not looked at | done (`/dev/shm/bacon-UID`) |
 | hand the open checkpoint to the copy | `container/ckfile_*.go`, `shim` | not needed (opens it) | done (`DuplicateHandle`) | not needed |
 
 ### 1. Copying the writable layer (the largest cost left on Windows and Linux)
@@ -251,9 +251,9 @@ checkpoint on ext4, and 653 MB with it on tmpfs: 38 MB less per fork, the
 size of the checkpoint (the rest is the writable layer copy). The fork
 time stays the same (66–74 ms either way, within noise).
 
-So on Linux `CheckpointPath` is `/dev/shm/tct-UID/ID.checkpoint`
+So on Linux `CheckpointPath` is `/dev/shm/bacon-UID/ID.checkpoint`
 (`container/ckdir_linux.go`). /dev/shm is shared by all users, so it is
-used only if it is tmpfs and `tct-UID` is a directory (not a link) of this
+used only if it is tmpfs and `bacon-UID` is a directory (not a link) of this
 user with mode 0700; otherwise the checkpoint stays in the container's
 directory as before. The daemon removes the file if the copy never
 restored it. While the copy runs, the pages it has not written stay in
@@ -289,7 +289,7 @@ Defender, see above), the source creates it with `DELETE` access and
 `FILE_SHARE_DELETE`, and keeps a second handle when it closes it
 (`container.Checkpoint` returns it). Closing the first is not the last close,
 so it starts no scan. The shim sends the handle's value with its reply;
-`tct serve` moves it into its own process (`DuplicateHandle` with
+`bacon serve` moves it into its own process (`DuplicateHandle` with
 `DUPLICATE_CLOSE_SOURCE`) and, once the copy's shim runs, duplicates it into
 that process (`startRequest.Checkpoint`). `container.Restore` reads and maps
 the checkpoint through it and deletes the file through it

@@ -1,12 +1,12 @@
 // Package guestguard keeps containers away from the Docker Engine API.
 //
-// Guest sockets are host sockets of the tct process that runs the container,
+// Guest sockets are host sockets of the bacon process that runs the container,
 // and host.docker.internal maps to the host's loopback address, so a container
 // could otherwise reach the unauthenticated API and start a container with any
 // host directory mounted. A process marks itself (a named event on Windows, a
 // file on macOS) before a guest connects to the host, and the API listener drops connections owned by such a process.
 // Checking the peer rather than the destination also covers containers of
-// other tct processes and APIs bound to a non-loopback address.
+// other bacon processes and APIs bound to a non-loopback address.
 package guestguard
 
 import (
@@ -17,7 +17,7 @@ import (
 	"net/netip"
 	"sync"
 
-	"github.com/shibukawa/tct/internal/winevent"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 // Listener wraps ln so that Accept drops connections made by containers.
@@ -47,7 +47,7 @@ func (l *listener) Accept() (net.Conn, error) {
 		l.mu.Lock()
 		if !l.seen[pid] {
 			l.seen[pid] = true
-			fmt.Fprintf(l.log, "tct: refused API connection from %s: %v\n", c.RemoteAddr(), err)
+			fmt.Fprintf(l.log, "bacon: refused API connection from %s: %v\n", c.RemoteAddr(), err)
 			winevent.APIRefused(pid, c.RemoteAddr().String(), err.Error())
 		}
 		l.mu.Unlock()
@@ -58,6 +58,12 @@ func (l *listener) Accept() (net.Conn, error) {
 // whose process cannot be determined is refused too: a guest could otherwise
 // send a request and close its socket before the lookup.
 func checkPeer(c net.Conn) (uint32, error) {
+	if pid, ok, err := peerPID(c); ok {
+		if err != nil {
+			return pid, err
+		}
+		return checkProcess(pid, nil)
+	}
 	local, ok1 := addrPort(c.LocalAddr())
 	remote, ok2 := addrPort(c.RemoteAddr())
 	if !ok1 || !ok2 {
@@ -82,14 +88,27 @@ func checkOwner(local, remote netip.AddrPort) (uint32, error) {
 	if pid == 0 {
 		return 0, errors.New("cannot determine the connecting process")
 	}
+	return checkProcess(pid, func() bool {
+		again, err := ownerPID(local, remote)
+		return err == nil && again == pid
+	})
+}
+
+// checkProcess checks the process pid that connected. owns, if not nil,
+// reports whether it still has the connection.
+func checkProcess(pid uint32, owns func() bool) (uint32, error) {
+	if pid == 0 {
+		return 0, errors.New("cannot determine the connecting process")
+	}
 	p, err := openProcess(pid)
 	if err != nil {
 		return pid, fmt.Errorf("cannot open process %d: %w", pid, err)
 	}
 	defer p.close()
 	// While p is open the process it names cannot change, so if the
-	// process still owns the connection, p is the right one.
-	if again, err := ownerPID(local, remote); err != nil || again != pid {
+	// process still owns the connection, p is the right one. The peer of a
+	// socket or pipe is recorded when it connects, and cannot change.
+	if owns != nil && !owns() {
 		return pid, errors.New("the connecting process closed the connection")
 	}
 	if p.runsContainers() {

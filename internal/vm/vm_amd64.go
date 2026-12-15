@@ -9,6 +9,7 @@ package vm
 //	type vpState struct   // embedded in VCPU
 //	func NewMachine(Config) (*Machine, error)
 //	func (*Machine) Close()
+//	func (*Machine) HasAVX() bool // the guest can use AVX
 //	func (*Machine) bindVP(v *VCPU, idx uint32) error // v's thread takes VP idx (pool)
 //	func (*Machine) unbindVP(v *VCPU)                 // before the VP goes back to the pool
 //	func (*Machine) cancelVP(idx uint32) error        // from any thread
@@ -34,6 +35,7 @@ const (
 	rflagsDefault = 0x202
 	fcwDefault    = 0x037F
 	mxcsrDefault  = 0x1F80
+	mxcsrMask     = 0xFFFF
 )
 
 // Machine is one VM: RAM and a pool of vCPUs.
@@ -52,12 +54,17 @@ type VCPU struct {
 	root  uint64
 	// FlushGen is the address space TLB generation this vCPU has seen.
 	FlushGen uint64
-	parked   bool // holds no VP; the context is in saved
-	saved    Regs
+	// TLB describes the changes behind FlushGen, if set; with SetRoot.
+	TLB    TLBLog
+	parked bool // holds no VP; the context is in saved
+	saved  Regs
 	// Fetch reads guest user memory; used to decode the faulting
 	// instruction when the hypervisor does not report its bytes.
 	Fetch func(va uint64, b []byte) error
 }
+
+// HasAVX reports whether the guest can use AVX (see Machine.HasAVX).
+func (v *VCPU) HasAVX() bool { return v.m.HasAVX() }
 
 // Regs is the user thread context.
 type Regs struct {
@@ -67,6 +74,7 @@ type Regs struct {
 	FSBase uint64
 	GSBase uint64
 	XMM    [16][2]uint64
+	YMMH   [16][2]uint64 // upper halves of YMM0-15; 0 without AVX
 	ST     [8][2]uint64
 	FpCS   [2]uint64 // WHV_X64_FP_CONTROL_STATUS_REGISTER
 	XmmCS  [2]uint64 // WHV_X64_XMM_CONTROL_STATUS_REGISTER (MXCSR in [1] low 32 bits)
@@ -97,7 +105,7 @@ func NewUserRegs(pc, sp uint64) Regs {
 	r := Regs{RIP: pc, RFLAGS: rflagsDefault}
 	r.GPR[RSP] = sp
 	r.FpCS[0] = fcwDefault
-	r.XmmCS[1] = mxcsrDefault | 0xFFFF<<32
+	r.XmmCS[1] = mxcsrDefault | mxcsrMask<<32
 	return r
 }
 

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/api"
+	"github.com/shibukawa/bacon/internal/api"
 )
 
 // MapNode is a place on the map: a service with all its containers, or
@@ -221,6 +221,7 @@ func (t *traces) draw(a *atlas, since int64, health bool) mapView {
 		}
 		if tr.seen == nil || fresh {
 			m := tr.moves(a.resolve)
+			t.flows.carry(&m, a)
 			tr.seen = append([]road{}, m.roads()...)
 			m.New = tr.first > since
 			if hide {
@@ -325,6 +326,7 @@ func (s *Server) moves(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	m := e.Value.(*trace).moves(a.resolve)
+	s.traces.flows.carry(&m, a)
 	s.traces.mu.Unlock()
 	return reply(w, m)
 }

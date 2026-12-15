@@ -5,12 +5,12 @@ import (
 	"path"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 // AddDevice adds a device in the syntax of docker run --device:
 // PATH[:CONTAINERPATH][:PERMISSIONS]. There is no Linux host to take devices
-// from; the known names stand for devices tct emulates.
+// from; the known names stand for devices bacon emulates.
 func (s *Spec) AddDevice(dev string) error {
 	host, rest, _ := strings.Cut(dev, ":")
 	guest, _, _ := strings.Cut(rest, ":")
@@ -28,7 +28,7 @@ func (s *Spec) AddDevice(dev string) error {
 	case "/dev/video10", "/dev/video11":
 		s.Video = true
 	default:
-		return fmt.Errorf("device %s: not available in tct", host)
+		return fmt.Errorf("device %s: not available in bacon", host)
 	}
 	return nil
 }

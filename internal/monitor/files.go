@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/hostos"
-	"github.com/shibukawa/tct/internal/httptap"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/hostos"
+	"github.com/shibukawa/bacon/internal/httptap"
 )
 
 // Files that services send and receive are kept while a page asks for that. A
@@ -28,9 +28,11 @@ const (
 
 type keptFile struct {
 	httptap.File
-	by    origin
-	peer  string // service at the other end, or ""
-	named bool   // peer was looked up
+	by     origin
+	peer   string  // service at the other end, or ""
+	named  bool    // peer was looked up
+	span   spanRef // of a request, see linkRequests
+	linked bool    // span is known, or not looked for any more
 }
 
 func (f *keptFile) key() string { return fileKey(f.by.ID, f.ID) }
@@ -42,9 +44,10 @@ func fileKey(container string, id uint64) string {
 // filestore knows all files. Their contents are in the processes of the
 // containers at first, and then in dir.
 type filestore struct {
-	wanted atomic.Int32 // pages that ask to keep files
-	dir    string       // with a directory for each container
-	lock   *os.File     // in dir
+	wanted   atomic.Int32 // pages that ask to keep requests
+	contents atomic.Int32 // and of those, to keep files with their contents
+	dir      string       // with a directory for each container
+	lock     *os.File     // in dir
 
 	mu      sync.Mutex
 	files   []*keptFile // oldest first
@@ -52,7 +55,7 @@ type filestore struct {
 	version int64
 }
 
-const tempPrefix = "tct-monitor-"
+const tempPrefix = "bacon-monitor-"
 
 // open makes the directory, and deletes those of earlier servers.
 func (s *filestore) open(temp string) error {
@@ -102,7 +105,7 @@ func (s *filestore) keep(c *api.Ctr) {
 		return
 	}
 	if err := os.MkdirAll(s.dirOf(c.ID), 0o700); err == nil {
-		c.KeepFiles(s.dirOf(c.ID))
+		c.KeepFiles(s.dirOf(c.ID), s.contents.Load() > 0)
 	}
 }
 
@@ -133,11 +136,24 @@ func (s *filestore) expire(start func(container string) (int64, bool)) {
 	}
 	var gone []*keptFile
 	s.mu.Lock()
-	n, bytes := len(s.files), s.bytes
+	n, requests, bytes := 0, 0, s.bytes
+	for _, f := range s.files {
+		if f.Kind == httptap.KindRequest {
+			requests++
+		} else {
+			n++
+		}
+	}
 	s.files = slices.DeleteFunc(s.files, func(f *keptFile) bool {
 		x, known := starts[f.by.ID]
-		old := known && (!x.ok || f.At < x.at) || bytes > keptBytes || n > keptFiles
-		if old {
+		old := known && (!x.ok || f.At < x.at)
+		if f.Kind == httptap.KindRequest {
+			if old = old || requests > keptRequests; old {
+				requests--
+			}
+			return old
+		}
+		if old = old || bytes > keptBytes || n > keptFiles; old {
 			gone = append(gone, f)
 			n--
 			bytes -= f.Size
@@ -307,6 +323,8 @@ type FileView struct {
 	Size     int64
 	Why      string `json:",omitempty"`
 	Trace    string `json:",omitempty"` // ID, if its spans are known
+	Span     string `json:",omitempty"` // that handled the request, if it is known
+	Request  string `json:",omitempty"` // ID of the request that the file came with
 	Log      string // ID of the container
 }
 
@@ -314,21 +332,34 @@ const listedFiles = 500
 
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) error {
 	if s.files.dir == "" {
-		fail(w, 503, "there is no directory for files; see the output of tct serve")
+		fail(w, 503, "there is no directory for files; see the output of bacon serve")
 		return nil
 	}
 	q := strings.ToLower(r.URL.Query().Get("q"))
 	kind, only := r.URL.Query().Get("kind"), r.URL.Query().Get("id")
+	s.linkRequests()
 	s.files.name(s.atlas)
 	s.files.mu.Lock()
+	spans := map[string]spanRef{} // of requests, by ID
+	for _, f := range s.files.files {
+		if f.Kind == httptap.KindRequest {
+			spans[f.key()] = f.span
+		}
+	}
 	out := struct {
 		Files        []FileView
 		Found, Total int
 		Bytes        int64
-	}{[]FileView{}, 0, len(s.files.files), s.files.bytes}
+	}{[]FileView{}, 0, len(s.files.files) - len(spans), s.files.bytes}
 	for i := len(s.files.files) - 1; i >= 0; i-- {
 		f := s.files.files[i]
+		if f.Kind == httptap.KindRequest {
+			continue
+		}
 		v := f.view()
+		if ref := spans[v.Request]; ref.span != "" {
+			v.Trace, v.Span = ref.trace, ref.span
+		}
 		if kind != "" && kind != v.Kind || only != "" && only != v.ID ||
 			!strings.Contains(strings.ToLower(v.Name+"\n"+v.Path+"\n"+v.To), q) {
 			continue
@@ -342,7 +373,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) error {
 	slices.SortStableFunc(out.Files, func(a, b FileView) int { return cmp.Compare(b.At, a.At) })
 	for i := range out.Files {
 		if t := out.Files[i].Trace; t != "" && !s.traces.has(t) {
-			out.Files[i].Trace = ""
+			out.Files[i].Trace, out.Files[i].Span = "", ""
 		}
 	}
 	return reply(w, out)
@@ -356,6 +387,12 @@ func (f *keptFile) view() FileView {
 	v.From = f.peer
 	if p := strings.Split(f.Trace, "-"); len(p) >= 4 && len(p[1]) == 32 {
 		v.Trace = p[1]
+	}
+	if f.span.span != "" {
+		v.Trace, v.Span = f.span.trace, f.span.span
+	}
+	if f.Exchange != 0 {
+		v.Request = fileKey(f.by.ID, f.Exchange)
 	}
 	return v
 }

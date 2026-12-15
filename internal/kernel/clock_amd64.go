@@ -1,8 +1,8 @@
 package kernel
 
 import (
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // kclock on x86-64 reads the host's clocks in system calls; there is no

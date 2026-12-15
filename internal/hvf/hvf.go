@@ -9,102 +9,58 @@
 // entitlement (see tools/darwin).
 package hvf
 
-/*
-#cgo LDFLAGS: -framework Hypervisor
-#include <Hypervisor/Hypervisor.h>
-#include <stdlib.h>
-#include <string.h>
-#include <mach/mach_time.h>
-
-// Register names with this bit are system registers (hv_sys_reg_t).
-#define TCT_SYS 0x80000000u
-
-static hv_return_t tct_get_regs(hv_vcpu_t v, const uint32_t *names, uint64_t *vals, int n) {
-	for (int i = 0; i < n; i++) {
-		uint32_t k = names[i];
-		hv_return_t r = (k & TCT_SYS) ? hv_vcpu_get_sys_reg(v, (hv_sys_reg_t)(k & 0xffff), &vals[i])
-		                              : hv_vcpu_get_reg(v, (hv_reg_t)k, &vals[i]);
-		if (r != HV_SUCCESS) return r;
-	}
-	return HV_SUCCESS;
-}
-
-static hv_return_t tct_set_regs(hv_vcpu_t v, const uint32_t *names, const uint64_t *vals, int n) {
-	for (int i = 0; i < n; i++) {
-		uint32_t k = names[i];
-		hv_return_t r = (k & TCT_SYS) ? hv_vcpu_set_sys_reg(v, (hv_sys_reg_t)(k & 0xffff), vals[i])
-		                              : hv_vcpu_set_reg(v, (hv_reg_t)k, vals[i]);
-		if (r != HV_SUCCESS) return r;
-	}
-	return HV_SUCCESS;
-}
-
-// The SIMD registers are vector types, which Go cannot pass.
-static hv_return_t tct_get_q(hv_vcpu_t v, void *out) {
-	for (int i = 0; i < 32; i++) {
-		hv_simd_fp_uchar16_t x;
-		hv_return_t r = hv_vcpu_get_simd_fp_reg(v, (hv_simd_fp_reg_t)(HV_SIMD_FP_REG_Q0 + i), &x);
-		if (r != HV_SUCCESS) return r;
-		memcpy((char *)out + 16 * i, &x, 16);
-	}
-	return HV_SUCCESS;
-}
-
-static hv_return_t tct_set_q(hv_vcpu_t v, const void *in) {
-	for (int i = 0; i < 32; i++) {
-		hv_simd_fp_uchar16_t x;
-		memcpy(&x, (const char *)in + 16 * i, 16);
-		hv_return_t r = hv_vcpu_set_simd_fp_reg(v, (hv_simd_fp_reg_t)(HV_SIMD_FP_REG_Q0 + i), x);
-		if (r != HV_SUCCESS) return r;
-	}
-	return HV_SUCCESS;
-}
-
-// tct_exit is what Run reports. For an exception it also holds X0..X8,
-// read in the same call because a hypercall's arguments are always needed.
-typedef struct {
-	uint32_t reason;
-	uint64_t syndrome, va, pa;
-	uint64_t x[9];
-} tct_exit;
-
-static hv_return_t tct_run(hv_vcpu_t v, const hv_vcpu_exit_t *e, tct_exit *out) {
-	hv_return_t r = hv_vcpu_run(v);
-	if (r != HV_SUCCESS) return r;
-	out->reason = e->reason;
-	if (e->reason == HV_EXIT_REASON_EXCEPTION) {
-		out->syndrome = e->exception.syndrome;
-		out->va = e->exception.virtual_address;
-		out->pa = e->exception.physical_address;
-		for (int i = 0; i < 9; i++) {
-			r = hv_vcpu_get_reg(v, (hv_reg_t)(HV_REG_X0 + i), &out->x[i]);
-			if (r != HV_SUCCESS) return r;
-		}
-	}
-	return HV_SUCCESS;
-}
-
-// tct_map takes the host address as an integer: it is not Go memory.
-static hv_return_t tct_map(uintptr_t addr, hv_ipa_t ipa, size_t size, hv_memory_flags_t flags) {
-	return hv_vm_map((void *)addr, ipa, size, flags);
-}
-
-static hv_return_t tct_vm_create(uint32_t ipa) {
-	hv_vm_config_t c = hv_vm_config_create();
-	hv_return_t r = HV_SUCCESS;
-	if (ipa) r = hv_vm_config_set_ipa_size(c, ipa);
-	if (r == HV_SUCCESS) r = hv_vm_create(c);
-	os_release(c);
-	return r;
-}
-*/
-import "C"
-
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"unsafe"
+
+	"github.com/shibukawa/bacon/internal/cfunc"
 )
+
+// The framework's functions that are called one at a time. Those on a running
+// vCPU go through call lists (calls.go).
+const framework = "/System/Library/Frameworks/Hypervisor.framework/Hypervisor"
+
+var (
+	vmConfigCreate      = cfunc.New(framework, "hv_vm_config_create")
+	vmConfigSetIPASize  = cfunc.New(framework, "hv_vm_config_set_ipa_size")
+	vmConfigGetMaxIPA   = cfunc.New(framework, "hv_vm_config_get_max_ipa_size")
+	vmGetMaxVCPUCount   = cfunc.New(framework, "hv_vm_get_max_vcpu_count")
+	vmCreate            = cfunc.New(framework, "hv_vm_create")
+	vmDestroy           = cfunc.New(framework, "hv_vm_destroy")
+	vmMap               = cfunc.New(framework, "hv_vm_map")
+	vmUnmap             = cfunc.New(framework, "hv_vm_unmap")
+	vcpuCreate          = cfunc.New(framework, "hv_vcpu_create")
+	vcpuDestroy         = cfunc.New(framework, "hv_vcpu_destroy")
+	vcpuRun             = cfunc.New(framework, "hv_vcpu_run")
+	vcpuGetReg          = cfunc.New(framework, "hv_vcpu_get_reg")
+	vcpuSetReg          = cfunc.New(framework, "hv_vcpu_set_reg")
+	vcpuGetSysReg       = cfunc.New(framework, "hv_vcpu_get_sys_reg")
+	vcpuSetSysReg       = cfunc.New(framework, "hv_vcpu_set_sys_reg")
+	vcpuGetSIMDReg      = cfunc.New(framework, "hv_vcpu_get_simd_fp_reg")
+	vcpuSetSIMDReg      = cfunc.New(framework, "hv_vcpu_set_simd_fp_reg")
+	vcpuGetVTimerOffset = cfunc.New(framework, "hv_vcpu_get_vtimer_offset")
+	vcpusExit           = cfunc.New(framework, "hv_vcpus_exit")
+	osRelease           = cfunc.New("", "os_release")
+	machContinuousTime  = cfunc.New("", "mach_continuous_time")
+	machAbsoluteTime    = cfunc.New("", "mach_absolute_time")
+)
+
+// load finds all of the framework's functions, so that a macOS without one of
+// them is reported instead of crashing at its first use.
+var load = sync.OnceValue(func() error {
+	for _, f := range []*cfunc.Func{
+		vmConfigCreate, vmConfigSetIPASize, vmConfigGetMaxIPA, vmGetMaxVCPUCount, vmCreate, vmDestroy, vmMap, vmUnmap,
+		vcpuCreate, vcpuDestroy, vcpuRun, vcpuGetReg, vcpuSetReg, vcpuGetSysReg, vcpuSetSysReg,
+		vcpuGetSIMDReg, vcpuSetSIMDReg, vcpuGetVTimerOffset, vcpusExit, osRelease,
+	} {
+		if _, err := f.Find(); err != nil {
+			return fmt.Errorf("Hypervisor.framework: %w", err)
+		}
+	}
+	return nil
+})
 
 // Error is a failing hv_return_t.
 type Error struct {
@@ -124,26 +80,31 @@ func (e *Error) Error() string {
 	return e.Op + ": " + name
 }
 
-func check(op string, r C.hv_return_t) error {
-	if r != C.HV_SUCCESS {
-		return &Error{op, uint32(r)}
+const hvSuccess = 0
+
+func check(op string, r uint32) error {
+	if r != hvSuccess {
+		return &Error{op, r}
 	}
 	return nil
 }
 
-// Memory flags for Map; the same values as WHP's.
+// result makes the hv_return_t of a cfunc call an error.
+func result(op string, r uintptr) error { return check(op, uint32(r)) }
+
+// Memory flags for Map (hv_memory_flags_t); the same values as WHP's.
 const (
-	MapRead    = C.HV_MEMORY_READ
-	MapWrite   = C.HV_MEMORY_WRITE
-	MapExecute = C.HV_MEMORY_EXEC
+	MapRead    = 1
+	MapWrite   = 2
+	MapExecute = 4
 )
 
-// Exit reasons.
+// Exit reasons (hv_exit_reason_t).
 const (
-	ExitCanceled  = C.HV_EXIT_REASON_CANCELED
-	ExitException = C.HV_EXIT_REASON_EXCEPTION
-	ExitVTimer    = C.HV_EXIT_REASON_VTIMER_ACTIVATED
-	ExitUnknown   = C.HV_EXIT_REASON_UNKNOWN
+	ExitCanceled  = 0
+	ExitException = 1
+	ExitVTimer    = 2
+	ExitUnknown   = 3
 )
 
 // Reg names a register for GetRegs and SetRegs: general registers as
@@ -152,31 +113,37 @@ type Reg uint32
 
 const sysBit = 0x80000000
 
-func sys(r C.hv_sys_reg_t) Reg { return Reg(r) | sysBit }
+// sys names a system register by its encoding in MRS and MSR, which is how
+// hv_sys_reg_t numbers them.
+func sys(op0, op1, crn, crm, op2 Reg) Reg {
+	return op0<<14 | op1<<11 | crn<<7 | crm<<3 | op2 | sysBit
+}
+
+const (
+	X0   Reg = 0
+	Pc   Reg = 31
+	Fpcr Reg = 32
+	Fpsr Reg = 33
+	Cpsr Reg = 34
+)
 
 var (
-	X0   = Reg(C.HV_REG_X0)
-	Pc   = Reg(C.HV_REG_PC)
-	Cpsr = Reg(C.HV_REG_CPSR)
-	Fpcr = Reg(C.HV_REG_FPCR)
-	Fpsr = Reg(C.HV_REG_FPSR)
-
-	SpEl0      = sys(C.HV_SYS_REG_SP_EL0)
-	SpEl1      = sys(C.HV_SYS_REG_SP_EL1)
-	ElrEl1     = sys(C.HV_SYS_REG_ELR_EL1)
-	SpsrEl1    = sys(C.HV_SYS_REG_SPSR_EL1)
-	EsrEl1     = sys(C.HV_SYS_REG_ESR_EL1)
-	FarEl1     = sys(C.HV_SYS_REG_FAR_EL1)
-	SctlrEl1   = sys(C.HV_SYS_REG_SCTLR_EL1)
-	TcrEl1     = sys(C.HV_SYS_REG_TCR_EL1)
-	MairEl1    = sys(C.HV_SYS_REG_MAIR_EL1)
-	CpacrEl1   = sys(C.HV_SYS_REG_CPACR_EL1)
-	Ttbr0El1   = sys(C.HV_SYS_REG_TTBR0_EL1)
-	Ttbr1El1   = sys(C.HV_SYS_REG_TTBR1_EL1)
-	VbarEl1    = sys(C.HV_SYS_REG_VBAR_EL1)
-	TpidrEl0   = sys(C.HV_SYS_REG_TPIDR_EL0)
-	TpidrEl1   = sys(C.HV_SYS_REG_TPIDR_EL1)
-	CntkctlEl1 = sys(C.HV_SYS_REG_CNTKCTL_EL1)
+	SpEl0      = sys(3, 0, 4, 1, 0)
+	SpEl1      = sys(3, 4, 4, 1, 0)
+	ElrEl1     = sys(3, 0, 4, 0, 1)
+	SpsrEl1    = sys(3, 0, 4, 0, 0)
+	EsrEl1     = sys(3, 0, 5, 2, 0)
+	FarEl1     = sys(3, 0, 6, 0, 0)
+	SctlrEl1   = sys(3, 0, 1, 0, 0)
+	TcrEl1     = sys(3, 0, 2, 0, 2)
+	MairEl1    = sys(3, 0, 10, 2, 0)
+	CpacrEl1   = sys(3, 0, 1, 0, 2)
+	Ttbr0El1   = sys(3, 0, 2, 0, 0)
+	Ttbr1El1   = sys(3, 0, 2, 0, 1)
+	VbarEl1    = sys(3, 0, 12, 0, 0)
+	TpidrEl0   = sys(3, 3, 13, 0, 2)
+	TpidrEl1   = sys(3, 0, 13, 0, 4)
+	CntkctlEl1 = sys(3, 0, 14, 1, 0)
 )
 
 // Xn returns the name of general register n (0-30).
@@ -184,8 +151,11 @@ func Xn(n int) Reg { return X0 + Reg(n) }
 
 // MaxIPABits returns the widest guest physical address space a VM can have.
 func MaxIPABits() int {
-	var n C.uint32_t
-	if C.hv_vm_config_get_max_ipa_size(&n) != C.HV_SUCCESS {
+	var n uint32
+	if load() != nil {
+		return 36
+	}
+	if r, _ := vmConfigGetMaxIPA.Call(uintptr(unsafe.Pointer(&n))); uint32(r) != hvSuccess {
 		return 36
 	}
 	return int(n)
@@ -193,34 +163,68 @@ func MaxIPABits() int {
 
 // MaxVCPUs returns how many vCPUs a VM can have.
 func MaxVCPUs() uint32 {
-	var n C.uint32_t
-	if C.hv_vm_get_max_vcpu_count(&n) != C.HV_SUCCESS {
+	var n uint32
+	if load() != nil {
 		return 0
 	}
-	return uint32(n)
+	if r, _ := vmGetMaxVCPUCount.Call(uintptr(unsafe.Pointer(&n))); uint32(r) != hvSuccess {
+		return 0
+	}
+	return n
 }
+
+// createVM creates the process's VM; ipaBits 0 stands for the default.
+func createVM(ipaBits int) error {
+	if err := load(); err != nil {
+		return err
+	}
+	cfg, _ := vmConfigCreate.Call()
+	defer osRelease.Call(cfg)
+	if ipaBits != 0 {
+		r, _ := vmConfigSetIPASize.Call(cfg, uintptr(ipaBits))
+		if err := result("hv_vm_config_set_ipa_size", r); err != nil {
+			return err
+		}
+	}
+	r, _ := vmCreate.Call(cfg)
+	return result("hv_vm_create", r)
+}
+
+// ErrNotSigned is why a program without the hypervisor entitlement cannot
+// create a VM.
+var ErrNotSigned = errors.New("Hypervisor.framework is not available: the program must be signed with the com.apple.security.hypervisor entitlement (see tools/darwin)")
+
+const hvDenied = 0xfae94007
 
 var (
 	vmMu    sync.Mutex
 	vmLive  bool
-	present = sync.OnceValue(func() bool {
+	present = sync.OnceValue(func() error {
 		// Creating a VM is the only reliable test: it fails without the
 		// entitlement or on a machine without virtualization.
 		vmMu.Lock()
 		defer vmMu.Unlock()
 		if vmLive {
-			return true
+			return nil
 		}
-		if C.tct_vm_create(0) != C.HV_SUCCESS {
-			return false
+		err := createVM(0)
+		if err == nil {
+			vmDestroy.Call()
+			return nil
 		}
-		C.hv_vm_destroy()
-		return true
+		if e, ok := err.(*Error); ok && e.Code == hvDenied {
+			return ErrNotSigned
+		}
+		// Virtual Macs, such as CI runners, usually cannot nest VMs.
+		return fmt.Errorf("Hypervisor.framework cannot create a VM on this Mac (%w)", err)
 	})
 )
 
 // Present reports whether this process can create a VM.
-func Present() bool { return present() }
+func Present() bool { return present() == nil }
+
+// Unavailable says why this process cannot create a VM, or returns nil.
+func Unavailable() error { return present() }
 
 // VM is the process's virtual machine.
 type VM struct{ closed bool }
@@ -233,7 +237,7 @@ func NewVM(ipaBits int) (*VM, error) {
 	if vmLive {
 		return nil, &Error{"hv_vm_create", 0xfae94002}
 	}
-	if err := check("hv_vm_create", C.tct_vm_create(C.uint32_t(ipaBits))); err != nil {
+	if err := createVM(ipaBits); err != nil {
 		return nil, err
 	}
 	vmLive = true
@@ -248,7 +252,8 @@ func (v *VM) Close() error {
 		return nil
 	}
 	// It fails while a thread still has a vCPU; the VM then stays.
-	if err := check("hv_vm_destroy", C.hv_vm_destroy()); err != nil {
+	r, _ := vmDestroy.Call()
+	if err := result("hv_vm_destroy", r); err != nil {
 		return err
 	}
 	v.closed, vmLive = true, false
@@ -258,96 +263,145 @@ func (v *VM) Close() error {
 // Map maps host memory [host, host+size) at guest physical address gpa. All
 // three must be multiples of the host page size (16 KB).
 func (v *VM) Map(host uintptr, gpa, size uint64, flags uint32) error {
-	return check("hv_vm_map", C.tct_map(C.uintptr_t(host), C.hv_ipa_t(gpa), C.size_t(size), C.hv_memory_flags_t(flags)))
+	r, _ := vmMap.Call(host, uintptr(gpa), uintptr(size), uintptr(flags))
+	return result("hv_vm_map", r)
 }
 
 // Unmap removes guest physical [gpa, gpa+size).
 func (v *VM) Unmap(gpa, size uint64) error {
-	return check("hv_vm_unmap", C.hv_vm_unmap(C.hv_ipa_t(gpa), C.size_t(size)))
+	r, _ := vmUnmap.Call(uintptr(gpa), uintptr(size))
+	return result("hv_vm_unmap", r)
+}
+
+// exitInfo is hv_vcpu_exit_t, where the framework describes the last exit.
+type exitInfo struct {
+	reason   uint32
+	syndrome uint64
+	va, pa   uint64
 }
 
 // VCPU is a virtual processor, owned by the OS thread that created it.
 type VCPU struct {
-	id   C.hv_vcpu_t
-	exit *C.hv_vcpu_exit_t
-	out  *C.tct_exit // C memory: cgo forbids passing Go pointers kept by C
-	regs *C.uint64_t // scratch for register batches (64 entries)
-	nms  *C.uint32_t
-	q    unsafe.Pointer // 512 bytes for the SIMD registers
+	id   uint64
+	exit *exitInfo // the framework's memory
+	s    *scratch
 }
+
+// scratch is what the call lists of a vCPU point to. It has no Go pointers,
+// and comes from a pool because that puts it on the heap, where it does not
+// move.
+type scratch struct {
+	q     [32][2]uint64 // first, to be aligned to 16 bytes
+	regs  [maxBatch]uint64
+	x     [9]uint64
+	run   [10]call // hv_vcpu_run, then X0..X8 into x
+	calls [maxBatch]call
+	args  [2]uintptr
+}
+
+const maxBatch = 64
+
+var scratches = sync.Pool{New: func() any { return new(scratch) }}
 
 // NewVCPU creates a vCPU owned by the calling thread, which must be locked.
 func NewVCPU() (*VCPU, error) {
-	c := &VCPU{}
-	if err := check("hv_vcpu_create", C.hv_vcpu_create(&c.id, &c.exit, nil)); err != nil {
+	if err := load(); err != nil {
 		return nil, err
 	}
-	c.out = (*C.tct_exit)(C.calloc(1, C.size_t(unsafe.Sizeof(C.tct_exit{}))))
-	c.regs = (*C.uint64_t)(C.calloc(64, 8))
-	c.nms = (*C.uint32_t)(C.calloc(64, 4))
-	c.q = C.calloc(32, 16)
-	return c, nil
+	var id uint64
+	var exit *exitInfo
+	r, _ := vcpuCreate.Call(uintptr(unsafe.Pointer(&id)), uintptr(unsafe.Pointer(&exit)), 0)
+	if err := result("hv_vcpu_create", r); err != nil {
+		return nil, err
+	}
+	s := scratches.Get().(*scratch)
+	// A hypercall's arguments are always needed, so a run reads them too.
+	s.run[0] = call{fn: vcpuRun.Addr(), a: [3]uintptr{uintptr(id)}}
+	for i := range s.x {
+		s.run[1+i] = call{fn: vcpuGetReg.Addr(), a: [3]uintptr{uintptr(id), uintptr(Xn(i)), uintptr(unsafe.Pointer(&s.x[i]))}}
+	}
+	return &VCPU{id: id, exit: exit, s: s}, nil
 }
 
 // ID returns the vCPU's identifier, for Exit.
-func (c *VCPU) ID() uint64 { return uint64(c.id) }
+func (c *VCPU) ID() uint64 { return c.id }
 
 // Close destroys the vCPU. Call it from the owning thread.
 func (c *VCPU) Close() error {
-	err := check("hv_vcpu_destroy", C.hv_vcpu_destroy(c.id))
-	C.free(unsafe.Pointer(c.out))
-	C.free(unsafe.Pointer(c.regs))
-	C.free(unsafe.Pointer(c.nms))
-	C.free(c.q)
+	r, _ := vcpuDestroy.Call(uintptr(c.id))
+	scratches.Put(c.s)
 	*c = VCPU{}
-	return err
+	return result("hv_vcpu_destroy", r)
 }
 
-func (c *VCPU) batch(names []Reg) (*[64]C.uint32_t, *[64]C.uint64_t) {
-	if len(names) > 64 {
+func (c *VCPU) do(calls []call) uint32 { return do(calls, &c.s.args) }
+
+// batch prepares the calls gen or, for system registers, sys for names.
+func (c *VCPU) batch(names []Reg, gen, sys *cfunc.Func) []call {
+	if len(names) > maxBatch {
 		panic("hvf: too many registers")
 	}
-	nms := (*[64]C.uint32_t)(unsafe.Pointer(c.nms))
+	calls := c.s.calls[:len(names)]
+	genFn, sysFn := gen.Addr(), sys.Addr()
 	for i, n := range names {
-		nms[i] = C.uint32_t(n)
+		fn := genFn
+		if n&sysBit != 0 {
+			fn, n = sysFn, n&^sysBit
+		}
+		calls[i].fn, calls[i].a[0], calls[i].a[1] = fn, uintptr(c.id), uintptr(n)
 	}
-	return nms, (*[64]C.uint64_t)(unsafe.Pointer(c.regs))
+	return calls
 }
 
 // GetRegs reads registers into vals.
 func (c *VCPU) GetRegs(names []Reg, vals []uint64) error {
-	_, v := c.batch(names)
-	if err := check("hv_vcpu_get_reg", C.tct_get_regs(c.id, c.nms, c.regs, C.int(len(names)))); err != nil {
+	if len(names) == 0 {
+		return nil
+	}
+	calls := c.batch(names, vcpuGetReg, vcpuGetSysReg)
+	for i := range calls {
+		calls[i].a[2] = uintptr(unsafe.Pointer(&c.s.regs[i]))
+	}
+	if err := check("hv_vcpu_get_reg", c.do(calls)); err != nil {
 		return err
 	}
-	for i := range names {
-		vals[i] = uint64(v[i])
-	}
+	copy(vals[:len(names)], c.s.regs[:])
 	return nil
 }
 
 // SetRegs writes registers.
 func (c *VCPU) SetRegs(names []Reg, vals []uint64) error {
-	_, v := c.batch(names)
-	for i := range names {
-		v[i] = C.uint64_t(vals[i])
+	if len(names) == 0 {
+		return nil
 	}
-	return check("hv_vcpu_set_reg", C.tct_set_regs(c.id, c.nms, c.regs, C.int(len(names))))
+	calls := c.batch(names, vcpuSetReg, vcpuSetSysReg)
+	for i := range calls {
+		calls[i].a[2] = uintptr(vals[i])
+	}
+	return check("hv_vcpu_set_reg", c.do(calls))
 }
 
 // GetQ reads Q0..Q31 (low, high halves).
 func (c *VCPU) GetQ(q *[32][2]uint64) error {
-	if err := check("hv_vcpu_get_simd_fp_reg", C.tct_get_q(c.id, c.q)); err != nil {
+	calls, fn := c.s.calls[:len(q)], vcpuGetSIMDReg.Addr()
+	for i := range calls {
+		calls[i].fn = fn
+		calls[i].a = [3]uintptr{uintptr(c.id), uintptr(i), uintptr(unsafe.Pointer(&c.s.q[i]))}
+	}
+	if err := check("hv_vcpu_get_simd_fp_reg", c.do(calls)); err != nil {
 		return err
 	}
-	*q = *(*[32][2]uint64)(c.q)
+	*q = c.s.q
 	return nil
 }
 
 // SetQ writes Q0..Q31.
 func (c *VCPU) SetQ(q *[32][2]uint64) error {
-	*(*[32][2]uint64)(c.q) = *q
-	return check("hv_vcpu_set_simd_fp_reg", C.tct_set_q(c.id, c.q))
+	calls, fn := c.s.calls[:len(q)], vcpuSetSIMDReg.Addr()
+	for i := range calls {
+		calls[i] = call{fn: fn, a: [3]uintptr{uintptr(c.id), uintptr(i)}, v: q[i]}
+	}
+	return check("hv_vcpu_set_simd_fp_reg", c.do(calls))
 }
 
 // Exit describes why Run returned.
@@ -360,16 +414,13 @@ type Exit struct {
 
 // Run runs the vCPU until it exits.
 func (c *VCPU) Run(e *Exit) error {
-	if err := check("hv_vcpu_run", C.tct_run(c.id, c.exit, c.out)); err != nil {
+	if err := check("hv_vcpu_run", c.do(c.s.run[:])); err != nil {
 		return err
 	}
-	o := c.out
-	e.Reason = uint32(o.reason)
+	e.Reason = c.exit.reason
 	if e.Reason == ExitException {
-		e.Syndrome, e.VA, e.PA = uint64(o.syndrome), uint64(o.va), uint64(o.pa)
-		for i := range e.X {
-			e.X[i] = uint64(o.x[i])
-		}
+		e.Syndrome, e.VA, e.PA = c.exit.syndrome, c.exit.va, c.exit.pa
+		e.X = c.s.x
 	}
 	return nil
 }
@@ -377,20 +428,20 @@ func (c *VCPU) Run(e *Exit) error {
 // VTimerOffset returns the offset of the guest's counter: guest CNTVCT =
 // host CNTVCT - offset.
 func (c *VCPU) VTimerOffset() (uint64, error) {
-	var off C.uint64_t
-	err := check("hv_vcpu_get_vtimer_offset", C.hv_vcpu_get_vtimer_offset(c.id, &off))
-	return uint64(off), err
+	var off uint64
+	r, _ := vcpuGetVTimerOffset.Call(uintptr(c.id), uintptr(unsafe.Pointer(&off)))
+	return off, result("hv_vcpu_get_vtimer_offset", r)
 }
 
 // Exit makes the vCPU with the given ID leave the guest (Run returns
 // ExitCanceled). Any thread may call it.
 func ExitVCPU(id uint64) error {
-	v := C.hv_vcpu_t(id)
-	return check("hv_vcpus_exit", C.hv_vcpus_exit(&v, 1))
+	r, _ := vcpusExit.Call(uintptr(unsafe.Pointer(&id)), 1)
+	return result("hv_vcpus_exit", r)
 }
 
 // ContinuousTime and AbsoluteTime are the host's counters, in counter ticks:
 // mach_continuous_time includes the time the host slept,
 // mach_absolute_time (CNTVCT_EL0 in host processes) does not.
-func ContinuousTime() uint64 { return uint64(C.mach_continuous_time()) }
-func AbsoluteTime() uint64   { return uint64(C.mach_absolute_time()) }
+func ContinuousTime() uint64 { r, _ := machContinuousTime.Call(); return uint64(r) }
+func AbsoluteTime() uint64   { r, _ := machAbsoluteTime.Call(); return uint64(r) }

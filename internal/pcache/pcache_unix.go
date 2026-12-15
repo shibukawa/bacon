@@ -9,7 +9,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 )
 
 // Supported reports whether the cache works on this OS.

@@ -4,8 +4,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // Poll events.
@@ -210,6 +210,16 @@ func (t *FDTable) Install(f *File, min int, cloexec bool, limit int) (int, error
 	}
 	f.DecRef()
 	return -1, EMFILE
+}
+
+// newFD gives f the lowest free descriptor of the process and returns it as
+// the system calls that make a file do.
+func (t *Thread) newFD(f *File, cloexec bool) uint64 {
+	fd, err := t.P.FDs.Install(f, 0, cloexec, t.P.fdLimit())
+	if err != nil {
+		return errno(err)
+	}
+	return uint64(fd)
 }
 
 // InstallAt replaces fd (dup2 semantics). Takes over the caller's ref.

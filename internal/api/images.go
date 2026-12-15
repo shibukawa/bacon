@@ -7,11 +7,12 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // registryAuth decodes the X-Registry-Auth header the docker CLI sends
@@ -100,7 +101,7 @@ func (s *Server) imageTag(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 	n := image.NormalizeName(ref)
-	if !containsStr(im.Names, n) {
+	if !slices.Contains(im.Names, n) {
 		im.Names = append(im.Names, n)
 	}
 	if err := s.D.Store.SetNames(im); err != nil { // also moves the name off another image
@@ -183,34 +184,11 @@ func (s *Server) imagesPrune(w http.ResponseWriter, r *http.Request) {
 			all = true
 		}
 	}
-	inUse := map[string]bool{}
-	for _, c := range s.D.list() {
-		inUse[c.Image.ID] = true
-	}
-	ims, err := s.D.Store.Images()
+	deleted, freed, err := s.D.PruneImages(all)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	deleted := []map[string]string{}
-	for _, im := range ims {
-		if inUse[im.ID] || len(im.Names) > 0 && !all {
-			continue
-		}
-		if s.D.Store.Remove(im.ID) == nil {
-			for _, n := range im.Names {
-				deleted = append(deleted, map[string]string{"Untagged": image.ShortName(n)})
-			}
-			deleted = append(deleted, map[string]string{"Deleted": im.ID})
-			s.D.event("image", "delete", im.ID, nil)
-		}
-	}
-	// Containers keep their image record even if it was removed (rmi -f).
-	var keep []*image.Image
-	for _, c := range s.D.list() {
-		keep = append(keep, c.Image)
-	}
-	freed := s.D.Store.RemoveUnusedLayers(keep)
 	writeJSON(w, 200, map[string]any{"ImagesDeleted": deleted, "SpaceReclaimed": freed})
 }
 
@@ -283,7 +261,7 @@ func (s *Server) imagesSave(w http.ResponseWriter, names []string) {
 			return
 		}
 		var t []string
-		if norm := image.NormalizeName(n); containsStr(im.Names, norm) {
+		if norm := image.NormalizeName(n); slices.Contains(im.Names, norm) {
 			t = []string{image.ShortName(norm)}
 		}
 		ims = append(ims, im)
@@ -333,15 +311,6 @@ func matchesReference(im *image.Image, refs []string) bool {
 			if image.NormalizeName(ref) == n {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-func containsStr(ss []string, s string) bool {
-	for _, x := range ss {
-		if x == s {
-			return true
 		}
 	}
 	return false

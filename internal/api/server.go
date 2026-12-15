@@ -13,26 +13,46 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 const (
 	APIVersion    = "1.47"
 	MinAPIVersion = "1.24"
-	Version       = "0.1.0-tct"
 )
+
+// Version is the version of bacon. Releases set it when they build:
+//
+//	go build -ldflags "-X github.com/shibukawa/bacon/internal/api.Version=1.2.3" ./cmd/bacon
+var Version = "0.0.0-dev"
+
+// Commit is the git commit that bacon was built from, if the build knew it.
+var Commit = sync.OnceValue(func() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" && len(s.Value) >= 12 {
+				return s.Value[:12]
+			}
+		}
+	}
+	return "unknown"
+})
 
 // Server is the HTTP front end.
 type Server struct {
 	D    *Daemon
 	Host string // name that clients may use for this machine, besides the usual ones
-	mux  *http.ServeMux
+	// Shutdown, if not nil, ends the program after POST /bacon/shutdown has
+	// stopped the containers.
+	Shutdown func()
+	mux      *http.ServeMux
 }
 
 func NewServer(d *Daemon) *Server {
@@ -47,7 +67,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.URL.Path = versionPrefix.ReplaceAllString(r.URL.Path, "")
 	w.Header().Set("Api-Version", APIVersion)
 	w.Header().Set("Ostype", "linux")
-	w.Header().Set("Server", "tct/"+Version)
+	w.Header().Set("Server", "bacon/"+Version)
 	if s.D.Trace != nil {
 		fmt.Fprintf(s.D.Trace, "API %s %s\n", r.Method, r.URL.String())
 	}
@@ -81,6 +101,7 @@ func qbool(r *http.Request, k string) bool {
 func (s *Server) routes() {
 	m := s.mux
 	m.HandleFunc("GET /_ping", s.ping)
+	m.HandleFunc("POST /bacon/shutdown", s.shutdown)
 	m.HandleFunc("HEAD /_ping", s.ping)
 	m.HandleFunc("GET /version", s.version)
 	m.HandleFunc("GET /info", s.info)
@@ -147,15 +168,15 @@ func (s *Server) ping(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
-		"Platform":      map[string]string{"Name": "tct"},
+		"Platform":      map[string]string{"Name": "bacon"},
 		"Version":       Version,
 		"ApiVersion":    APIVersion,
 		"MinAPIVersion": MinAPIVersion,
-		"GitCommit":     "tct",
+		"GitCommit":     Commit(),
 		"GoVersion":     runtime.Version(),
 		"Os":            "linux",
 		"Arch":          image.Arch,
-		"KernelVersion": "6.12.0-tct",
+		"KernelVersion": "6.12.0-bacon",
 		"BuildTime":     time.Now().Format(time.RFC3339),
 		"Components": []map[string]any{{
 			"Name": "Engine", "Version": Version,
@@ -179,20 +200,20 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	ims, _ := s.D.Store.Visible()
 	host, _ := os.Hostname()
 	writeJSON(w, 200, map[string]any{
-		"ID": "tct", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": 0,
-		"ContainersStopped": stopped, "Images": len(ims), "Driver": "tct-layers",
+		"ID": "bacon", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": 0,
+		"ContainersStopped": stopped, "Images": len(ims), "Driver": "bacon-layers",
 		"DriverStatus": [][2]string{}, "MemoryLimit": true, "SwapLimit": false,
 		"CpuCfsPeriod": false, "CpuCfsQuota": false, "IPv4Forwarding": true,
 		"Debug": false, "NFd": 0, "NGoroutines": runtime.NumGoroutine(),
 		"SystemTime": time.Now().Format(time.RFC3339Nano), "LoggingDriver": "json-file",
 		"CgroupDriver": "none", "CgroupVersion": "2", "NEventsListener": 0,
-		"KernelVersion": "6.12.0-tct", "OperatingSystem": "tct (Linux syscall emulation on Windows Hypervisor Platform)",
+		"KernelVersion": "6.12.0-bacon", "OperatingSystem": "bacon (Linux syscall emulation on Windows Hypervisor Platform)",
 		"OSVersion": "", "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
 		"IndexServerAddress": "https://index.docker.io/v1/", "NCPU": runtime.NumCPU(),
 		"MemTotal": 8 << 30, "DockerRootDir": s.D.Store.Root, "Name": host,
 		"ServerVersion": Version, "Labels": []string{}, "ExperimentalBuild": false,
-		"SecurityOptions": []string{}, "Runtimes": map[string]any{"tct": map[string]string{"path": "tct"}},
-		"DefaultRuntime": "tct", "Swarm": map[string]any{"LocalNodeState": "inactive"},
+		"SecurityOptions": []string{}, "Runtimes": map[string]any{"bacon": map[string]string{"path": "bacon"}},
+		"DefaultRuntime": "bacon", "Swarm": map[string]any{"LocalNodeState": "inactive"},
 		"Plugins":        map[string]any{"Volume": []string{"local"}, "Network": []string{"bridge"}, "Log": []string{"json-file"}},
 		"RegistryConfig": map[string]any{"IndexConfigs": map[string]any{}, "InsecureRegistryCIDRs": []string{}},
 	})
@@ -215,13 +236,9 @@ func imageSummary(im *image.Image) map[string]any {
 		digests = append(digests, image.ShortName(ref.String()))
 		break
 	}
-	created := im.Created.Unix()
-	if t, err := time.Parse(time.RFC3339Nano, im.Config.Created); err == nil {
-		created = t.Unix()
-	}
 	return map[string]any{
 		"Id": im.ID, "ParentId": "", "RepoTags": tags, "RepoDigests": digests,
-		"Created": created, "Size": im.Size, "SharedSize": -1, "VirtualSize": im.Size,
+		"Created": imageCreated(im).Unix(), "Size": im.Size, "SharedSize": -1, "VirtualSize": im.Size,
 		"Labels": im.Config.Config.Labels, "Containers": -1,
 	}
 }
@@ -262,22 +279,10 @@ func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if p := q.Get("platform"); p != "" && !strings.Contains(p, image.Arch) {
-		writeErr(w, badRequest("tct only supports linux/"+image.Arch+" images"))
+		writeErr(w, badRequest("bacon only supports linux/"+image.Arch+" images"))
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
-	fl, _ := w.(http.Flusher)
-	enc := json.NewEncoder(w)
-	var mu sync.Mutex
-	send := func(v any) {
-		mu.Lock()
-		enc.Encode(v)
-		if fl != nil {
-			fl.Flush()
-		}
-		mu.Unlock()
-	}
+	send := jsonStream(w)
 	r0 := image.ParseRef(ref)
 	send(map[string]string{"status": "Pulling from " + r0.Repo, "id": r0.Tag})
 	im, err := s.D.Store.PullWith(r.Context(), ref, image.PullOptions{Creds: registryAuth(r), Progress: func(id, status string, cur, total int64) {
@@ -288,7 +293,7 @@ func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 		send(m)
 	}})
 	if err != nil {
-		send(map[string]any{"errorDetail": map[string]string{"message": err.Error()}, "error": err.Error()})
+		send(streamError(err))
 		return
 	}
 	send(map[string]string{"status": "Digest: " + im.Digest})
@@ -312,7 +317,7 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 			"Parent": "", "Comment": "", "Created": im.Config.Created, "DockerVersion": "",
 			"Author": "", "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
 			"Size": im.Size, "VirtualSize": im.Size,
-			"GraphDriver": map[string]any{"Name": "tct-layers", "Data": map[string]string{}},
+			"GraphDriver": map[string]any{"Name": "bacon-layers", "Data": map[string]string{}},
 			"RootFS":      map[string]any{"Type": "layers", "Layers": im.Config.RootFS.DiffIDs},
 			"Metadata":    map[string]any{"LastTagTime": im.Created.Format(time.RFC3339Nano)},
 		}
@@ -335,34 +340,10 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) imageDelete(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	im, err := s.D.Store.Lookup(name)
+	out, err := s.D.RemoveImage(r.PathValue("name"), qbool(r, "force"))
 	if err != nil {
-		writeErr(w, notFound("No such image: "+name))
+		writeErr(w, err)
 		return
-	}
-	for _, c := range s.D.list() {
-		if c.Image.ID == im.ID && !qbool(r, "force") {
-			writeErr(w, conflict(fmt.Sprintf("conflict: unable to remove repository reference %q (must force) - container %s is using its referenced image %s", name, c.ID[:12], strings.TrimPrefix(im.ID, "sha256:")[:12])))
-			return
-		}
-	}
-	norm := image.NormalizeName(name)
-	var out []map[string]string
-	var keep []string
-	for _, n := range im.Names {
-		if n == norm {
-			out = append(out, map[string]string{"Untagged": image.ShortName(n)})
-		} else {
-			keep = append(keep, n)
-		}
-	}
-	if len(out) > 0 && len(keep) > 0 {
-		im.Names = keep
-		s.D.Store.SetNames(im)
-	} else {
-		s.D.Store.Remove(im.ID)
-		out = append(out, map[string]string{"Deleted": im.ID})
 	}
 	writeJSON(w, 200, out)
 }
@@ -392,7 +373,7 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p := r.URL.Query().Get("platform"); p != "" && !strings.Contains(p, image.Arch) {
-		writeErr(w, badRequest("tct only supports linux/"+image.Arch))
+		writeErr(w, badRequest("bacon only supports linux/"+image.Arch))
 		return
 	}
 	c, err := s.D.Create(r.URL.Query().Get("name"), req.ContainerConfig, req.HostConfig, req.NetworkingConfig)
@@ -403,7 +384,7 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
 }
 
-// containerFork copies a running container (tct extension).
+// containerFork copies a running container (bacon extension).
 func (s *Server) containerFork(w http.ResponseWriter, r *http.Request) {
 	src := s.ctr(w, r)
 	if src == nil {
@@ -439,14 +420,7 @@ func cmdString(c *Ctr) string {
 }
 
 func (c *Ctr) argv() []string {
-	ep := c.Image.Config.Config.Entrypoint
-	if c.Config.Entrypoint != nil {
-		ep = c.Config.Entrypoint
-	}
-	cmd := c.Image.Config.Config.Cmd
-	if len(c.Config.Cmd) > 0 || c.Config.Entrypoint != nil {
-		cmd = c.Config.Cmd
-	}
+	ep, cmd := c.command()
 	return append(append([]string{}, ep...), cmd...)
 }
 
@@ -623,7 +597,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"Id": c.ID, "Created": c.Created.Format(time.RFC3339Nano), "Path": path, "Args": args,
 		"State": state, "Image": c.Image.ID, "Name": "/" + c.Name, "RestartCount": c.restarts,
-		"Driver": "tct-layers", "Platform": "linux", "HostConfig": c.Host, "Config": cfgOut,
+		"Driver": "bacon-layers", "Platform": "linux", "HostConfig": c.Host, "Config": cfgOut,
 		"Mounts": c.mountsInfo(), "LogPath": "",
 		"NetworkSettings": map[string]any{
 			"IPAddress": c.ipAddress(), "Gateway": gatewayIP, "Ports": portsOut,
@@ -664,10 +638,7 @@ func stopTimeout(r *http.Request, c *Ctr) time.Duration {
 			return time.Duration(n) * time.Second
 		}
 	}
-	if c.Config.StopTimeout != nil {
-		return time.Duration(*c.Config.StopTimeout) * time.Second
-	}
-	return 10 * time.Second
+	return c.StopTimeout()
 }
 
 func (s *Server) containerStop(w http.ResponseWriter, r *http.Request) {
@@ -691,8 +662,7 @@ func (s *Server) containerRestart(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	c.Stop(stopTimeout(r, c), 0)
-	if err := c.Start(); err != nil {
+	if err := c.Restart(stopTimeout(r, c)); err != nil {
 		writeErr(w, err)
 		return
 	}

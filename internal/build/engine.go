@@ -1,6 +1,6 @@
 // Package build runs image builds. The Dockerfile frontend, the LLB format
 // and the client protocol come from BuildKit; the LLB operations are executed
-// here: file operations directly on vfs trees and RUN steps in tct
+// here: file operations directly on vfs trees and RUN steps in bacon
 // containers, so neither runc nor mounts on the host are involved.
 //
 // Every intermediate result is a stack of uncompressed layers in the image
@@ -25,8 +25,8 @@ import (
 
 	"github.com/moby/buildkit/session"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // Engine executes builds and owns the build cache.
@@ -105,7 +105,7 @@ func (e *Engine) end() {
 
 // memory is the RAM of a RUN step's VM.
 func memory() uint64 {
-	if n, err := strconv.Atoi(os.Getenv("TCT_BUILD_MEMORY")); err == nil && n >= 256 {
+	if n, err := strconv.Atoi(os.Getenv("BACON_BUILD_MEMORY")); err == nil && n >= 256 {
 		return uint64(n) << 20
 	}
 	return 4 << 30

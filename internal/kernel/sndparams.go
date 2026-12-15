@@ -5,8 +5,8 @@ import (
 	"math"
 	"math/bits"
 
-	"github.com/shibukawa/tct/internal/audio"
-	. "github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/bacon/internal/audio"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // Negotiation of ALSA hardware parameters: the configuration space of struct

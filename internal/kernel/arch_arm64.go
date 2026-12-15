@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // struct epoll_event is 16 bytes (naturally aligned) on arm64.
@@ -46,7 +48,7 @@ func encodeStat(s Stat) []byte {
 	return b
 }
 
-func cpuinfo() string {
+func cpuinfo(*vm.Machine) string {
 	var sb strings.Builder
 	for i := 0; i < runtime.NumCPU(); i++ {
 		fmt.Fprintf(&sb, "processor\t: %d\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\nCPU implementer\t: 0x51\nCPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x001\nCPU revision\t: 0\n\n", i)

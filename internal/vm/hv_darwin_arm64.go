@@ -1,14 +1,13 @@
 package vm
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"sync/atomic"
 
-	"github.com/shibukawa/tct/internal/arm64"
-	"github.com/shibukawa/tct/internal/hvf"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/hvf"
 )
 
 // The Hypervisor.framework part of an arm64 machine (see vm_arm64.go).
@@ -44,8 +43,8 @@ func init() {
 }
 
 func NewMachine(cfg Config) (*Machine, error) {
-	if !hvf.Present() {
-		return nil, errors.New("Hypervisor.framework is not available: tct must be signed with the com.apple.security.hypervisor entitlement (see tools/darwin)")
+	if err := hvf.Unavailable(); err != nil {
+		return nil, err
 	}
 	if cfg.RAM == 0 {
 		cfg.RAM = 1 << 30
@@ -90,6 +89,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		m.Close()
 		return nil, err
 	}
+	go mem.remapLoop()
 	return m, nil
 }
 

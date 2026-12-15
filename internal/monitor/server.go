@@ -19,8 +19,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/httptap"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 //go:generate go run ./genbdf
@@ -33,10 +34,18 @@ var webFiles embed.FS
 // serve on other ports of this machine.
 type Server struct {
 	Token string
+	// ViewToken is for the page served by Viewer, which may be reached from
+	// other machines.
+	ViewToken string
+	// About and Features are for the settings page. They are set before the
+	// server is used.
+	About    About
+	Features []Feature
 
 	hub    *hub
 	traces *traces
 	sights sights
+	flows  flows
 	files  filestore
 	mux    *http.ServeMux
 
@@ -51,16 +60,20 @@ type Server struct {
 func New(d *api.Daemon) *Server {
 	b := make([]byte, 32)
 	rand.Read(b)
-	s := &Server{Token: hex.EncodeToString(b), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux(), relayed: make(chan relayed, 16), converting: make(chan struct{}, 1)}
-	d.OnSpans, d.OnSightings, d.OnCheck = s.receive, s.sights.receive, s.checked
+	v := make([]byte, 32)
+	rand.Read(v)
+	s := &Server{Token: hex.EncodeToString(b), ViewToken: hex.EncodeToString(v), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux(), relayed: make(chan relayed, 16), converting: make(chan struct{}, 1)}
+	d.OnSpans, d.OnCheck, d.OnBursts = s.receive, s.checked, s.flows.receive
+	d.OnSightings = func(c *api.Ctr, l []kernel.Sighting) { s.sights.receive(c, l); s.flows.saw(c, l) }
+	s.traces.flows = &s.flows
 	d.OnFile = func(c *api.Ctr, f httptap.File) { s.files.add(originOf(c), f) }
 	s.hub.keep = s.files.keep
 	web, _ := fs.Sub(webFiles, "web")
 	s.mux.Handle("GET /", http.FileServerFS(web))
 	handle := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
 		s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if !s.authorized(r) {
-				fail(w, 401, "the token is missing or of an earlier run of tct serve; open the monitor with: tct ui")
+			if !s.authorized(r, viewing(r)) {
+				fail(w, 401, "the token is missing or of an earlier run of bacon serve; get the address with: bacon ui --remote")
 				return
 			}
 			if err := f(w, r); err != nil {
@@ -72,7 +85,30 @@ func New(d *api.Daemon) *Server {
 			}
 		})
 	}
+	// private is for what only the page on this machine may have: values of
+	// environment variables. Files that services send are on both pages, as
+	// the token of the other one protects them as well.
+	private := func(f func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			if viewing(r) {
+				fail(w, 403, "this page is only for looking; open the monitor on the machine of bacon serve for this")
+				return nil
+			}
+			return f(w, r)
+		}
+	}
 	data := func(pattern string, f func(http.ResponseWriter, *http.Request) error) { handle("GET /api/"+pattern, f) }
+	// change is for what changes containers, images, volumes, networks or the
+	// settings of this machine: only the page on this machine may ask for it.
+	change := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
+		handle(pattern, private(func(w http.ResponseWriter, r *http.Request) error {
+			if !ownPage(r) {
+				fail(w, 403, "only the monitor's own page may change something")
+				return nil
+			}
+			return f(w, r)
+		}))
+	}
 	ctr := func(f func(http.ResponseWriter, *http.Request, *api.Ctr) error) func(http.ResponseWriter, *http.Request) error {
 		return func(w http.ResponseWriter, r *http.Request) error {
 			c, err := d.Lookup(r.PathValue("id"))
@@ -82,13 +118,15 @@ func New(d *api.Daemon) *Server {
 			return f(w, r, c)
 		}
 	}
-	data("{$}", func(w http.ResponseWriter, r *http.Request) error { return reply(w, map[string]any{}) })
+	data("{$}", func(w http.ResponseWriter, r *http.Request) error {
+		return reply(w, map[string]any{"ViewOnly": viewing(r)})
+	})
 	data("containers", s.containers)
 	data("containers/{id}", ctr(s.container))
 	data("containers/{id}/processes", ctr(s.processes))
 	data("containers/{id}/logs", ctr(s.logs))
 	data("containers/{id}/health", ctr(s.health))
-	data("containers/{id}/env", ctr(s.env))
+	data("containers/{id}/env", private(ctr(s.env)))
 	data("metrics", s.metrics)
 	data("stream", s.stream)
 	data("map", s.drawMap)
@@ -98,7 +136,20 @@ func New(d *api.Daemon) *Server {
 	data("files", s.listFiles)
 	data("files/{id}", s.file)
 	data("files/{id}/{as}", s.file)
+	data("requests/{id}", s.request)
 	handle("DELETE /api/files", s.clearFiles)
+	change("POST /api/containers/{id}/{action}", ctr(s.act))
+	change("DELETE /api/containers/{id}", ctr(s.removeContainer))
+	data("images", s.images)
+	change("POST /api/images/pull", s.pull)
+	change("POST /api/images/prune", s.pruneImages)
+	change("DELETE /api/images", s.removeImage)
+	data("volumes", s.volumes)
+	change("DELETE /api/volumes/{name}", s.removeVolume)
+	data("networks", s.networks)
+	change("DELETE /api/networks/{id}", s.removeNetwork)
+	data("settings", private(s.settings))
+	change("POST /api/settings/{name}", s.setFeature)
 	data("", func(w http.ResponseWriter, r *http.Request) error {
 		fail(w, 404, "no such resource")
 		return nil
@@ -120,9 +171,46 @@ func (s *Server) KeepFiles(temp string) error { return s.files.open(temp) }
 // Close deletes the files that were kept.
 func (s *Server) Close() { s.files.close() }
 
-func (s *Server) authorized(r *http.Request) bool {
+// authorized reports whether r may have the data. The page for other machines
+// needs ViewToken. On this machine no token is needed, as for the Engine API:
+// ServeHTTP takes only names of this machine, guestguard refuses containers,
+// and other pages in a browser cannot read the answers. What those could send
+// anyway is refused by ownPage. Token is still taken.
+func (s *Server) authorized(r *http.Request, view bool) bool {
+	if view {
+		return hasToken(r, s.ViewToken)
+	}
+	return ownPage(r) || hasToken(r, s.Token)
+}
+
+func hasToken(r *http.Request, want string) bool {
 	t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	return ok && subtle.ConstantTimeCompare([]byte(t), []byte(s.Token)) == 1
+	return ok && subtle.ConstantTimeCompare([]byte(t), []byte(want)) == 1
+}
+
+type viewKey struct{}
+
+// viewing reports whether r came through Viewer.
+func viewing(r *http.Request) bool { return r.Context().Value(viewKey{}) != nil }
+
+// Viewer returns a handler of the page for other machines. It takes
+// ViewToken, and leaves out the values of environment variables, and it
+// changes no container, image, volume, network or setting. Logs, command
+// lines, traces and the files that services send are there as they are. As the page is reached by an address of this
+// machine, other names are refused, against DNS rebinding.
+func (s *Server) Viewer() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.secure(w)
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err != nil && !strings.EqualFold(host, "localhost") {
+			fail(w, 403, "open the monitor with the IP address of this machine")
+			return
+		}
+		s.mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), viewKey{}, true)))
+	})
 }
 
 // local reports whether the Host header names this machine itself. Other names
@@ -139,6 +227,15 @@ func local(host string) bool {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.secure(w)
+	if !local(r.Host) {
+		fail(w, 403, "the monitor is only available as localhost or 127.0.0.1")
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) secure(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
@@ -146,11 +243,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cache-Control", "no-store")
-	if !local(r.Host) {
-		fail(w, 403, "the monitor is only available as localhost or 127.0.0.1")
-		return
-	}
-	s.mux.ServeHTTP(w, r)
 }
 
 func fail(w http.ResponseWriter, code int, msg string) {
@@ -265,12 +357,18 @@ func (l *lines) flush() error {
 	return l.rc.Flush()
 }
 
-// stream sends the overview every second, and sightings at once. With ?files=1
-// files are kept meanwhile.
+// stream sends the overview every second, and sightings at once; those of
+// health checks only with ?health=1. With ?http=1 the HTTP requests of the
+// containers are kept meanwhile, and with ?files=1 also the files in them.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
-	if r.URL.Query().Get("files") == "1" {
+	q := r.URL.Query()
+	if files := q.Get("files") == "1"; files || q.Get("http") == "1" {
 		s.files.wanted.Add(1)
 		defer s.files.wanted.Add(-1)
+		if files {
+			s.files.contents.Add(1)
+			defer s.files.contents.Add(-1)
+		}
 	}
 	s.hub.viewers.Add(1)
 	defer s.hub.viewers.Add(-1)
@@ -280,6 +378,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
 	seen, pos, stop := s.sights.follow()
 	defer stop()
 	maps := mapmaker{make: s.atlas}
+	all, checks := showHealth(r), healthSights{}
 	for {
 		if l.write(s.overview()) != nil || l.flush() != nil {
 			return nil
@@ -291,6 +390,12 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
 			case <-seen:
 				var news []sighted
 				news, pos = s.sights.after(pos)
+				if !all {
+					news = checks.pass(maps.get(), news)
+				}
+				if len(news) == 0 {
+					continue
+				}
 				if l.write(map[string]any{"Seen": maps.get().place(news)}) != nil || l.flush() != nil {
 					return nil
 				}

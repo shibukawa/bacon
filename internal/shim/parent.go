@@ -2,7 +2,6 @@ package shim
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -11,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
-	"github.com/shibukawa/tct/internal/procname"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
+	"github.com/shibukawa/bacon/internal/procname"
 )
 
 // Command starts a process that calls Serve. Empty means this program with
@@ -37,7 +36,7 @@ type Shim struct {
 	conn     *conn
 	cmd      *exec.Cmd
 	stdin    io.Closer
-	stderr   *tailWriter
+	stderr   *hostos.TailWriter
 	dead     chan struct{} // closed when the process is gone
 
 	mu     sync.Mutex
@@ -48,6 +47,7 @@ type Shim struct {
 	spans  func(otlp.Batch)
 
 	sightings func([]kernel.Sighting)
+	bursts    func([]kernel.Burst)
 	forwardTo string
 	onFile    func(httptap.File)
 }
@@ -122,7 +122,7 @@ func Launch(root, id string, keep bool, l Label) (*Shim, error) {
 	// Ctrl+C in a console must reach only the server.
 	hostos.Detach(cmd)
 	s := &Shim{
-		root: root, id: id, keep: keep, cmd: cmd, stderr: &tailWriter{w: os.Stderr}, dead: make(chan struct{}),
+		root: root, id: id, keep: keep, cmd: cmd, stderr: &hostos.TailWriter{W: os.Stderr}, dead: make(chan struct{}),
 		calls: map[uint64]chan message{}, procs: map[uint64]*Process{},
 	}
 	cmd.Stderr = s.stderr
@@ -211,6 +211,15 @@ func (s *Shim) handle(m message) {
 		s.mu.Unlock()
 		if f != nil {
 			f(m.Seen)
+		}
+		return
+	}
+	if m.Op == opFlow {
+		s.mu.Lock()
+		f := s.bursts
+		s.mu.Unlock()
+		if f != nil {
+			f(m.Flow)
 		}
 		return
 	}
@@ -466,21 +475,3 @@ func (s *Shim) end(remove bool) {
 		s.Terminate()
 	}
 }
-
-// tailWriter forwards to w and keeps the end of the output.
-type tailWriter struct {
-	w   io.Writer
-	buf []byte
-}
-
-func (t *tailWriter) Write(p []byte) (int, error) {
-	t.w.Write(p)
-	t.buf = append(t.buf, p...)
-	if n := len(t.buf) - 4096; n > 0 {
-		t.buf = append([]byte(nil), t.buf[n:]...)
-	}
-	return len(p), nil
-}
-
-// String may be called after the process ended.
-func (t *tailWriter) String() string { return string(bytes.TrimSpace(t.buf)) }

@@ -1,9 +1,8 @@
-// Package api implements the Docker Engine API on top of tct containers.
+// Package api implements the Docker Engine API on top of bacon containers.
 package api
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -18,14 +17,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shibukawa/tct/internal/build"
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
-	"github.com/shibukawa/tct/internal/procname"
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/build"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
+	"github.com/shibukawa/bacon/internal/procname"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 // Daemon owns all containers.
@@ -52,6 +51,9 @@ type Daemon struct {
 	// OnSightings gets requests that arrived in a container with the ID of a
 	// trace, see Ctr.Watch. The same rules apply.
 	OnSightings func(*Ctr, []kernel.Sighting)
+	// OnBursts gets the data that went through TCP connections of a container
+	// meanwhile. The same rules apply.
+	OnBursts func(*Ctr, []kernel.Burst)
 	// OnFile gets files that went through HTTP connections of a container, see
 	// Ctr.KeepFiles. Like OnSpans it must be set early and must not block.
 	OnFile func(*Ctr, httptap.File)
@@ -124,12 +126,6 @@ var nouns = []string{"babbage", "curie", "darwin", "euler", "feynman", "gauss", 
 func randInt(n int) int {
 	v, _ := rand.Int(rand.Reader, big.NewInt(int64(n)))
 	return int(v.Int64())
-}
-
-func newID() string {
-	var b [32]byte
-	rand.Read(b[:])
-	return hex.EncodeToString(b[:])
 }
 
 func (d *Daemon) uniqueName() string {
@@ -258,7 +254,7 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 func (d *Daemon) newCtr(name string, cfg ContainerConfig, host HostConfig, im *image.Image) *Ctr {
 	return &Ctr{
 		rows: uint16(host.ConsoleSize[0]), cols: uint16(host.ConsoleSize[1]),
-		d: d, ID: newID(), Name: strings.TrimPrefix(name, "/"), Created: time.Now(),
+		d: d, ID: container.NewID(), Name: strings.TrimPrefix(name, "/"), Created: time.Now(),
 		Config: cfg, Host: host, Image: im, state: "created",
 		exitCh: make(chan struct{}), removed: make(chan struct{}), out: newLogBuffer(),
 	}
@@ -290,10 +286,10 @@ func (c *Ctr) spec() (container.Spec, error) {
 		}
 	}
 	// A tmpfs on / (docker run --tmpfs / or --mount type=tmpfs,target=/)
-	// or the "tct.memfs" label (-l tct.memfs) keeps the writable layer in
+	// or the "bacon.memfs" label (-l bacon.memfs) keeps the writable layer in
 	// memory and discards it on stop. The label's presence enables it
 	// unless set to an explicit false value.
-	if v, ok := cfg.Labels["tct.memfs"]; ok && v != "0" && v != "false" {
+	if v, ok := cfg.Labels["bacon.memfs"]; ok && v != "0" && v != "false" {
 		spec.MemFS = true
 	}
 	if _, ok := host.Tmpfs["/"]; ok {
@@ -304,7 +300,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.MemFS = true
 		}
 	}
-	if v, ok := cfg.Labels["tct.otel"]; ok && v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo != "") {
+	if v, ok := cfg.Labels["bacon.otel"]; ok && v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo != "") {
 		spec.DefaultEnv = otelEnv(c.Service())
 	}
 	if cfg.Entrypoint != nil {
@@ -314,6 +310,17 @@ func (c *Ctr) spec() (container.Spec, error) {
 	for _, m := range c.mounts {
 		m.OwnerOnly = m.Volume != ""
 		spec.Binds = append(spec.Binds, m.Bind)
+	}
+	for _, r := range host.DeviceRequests {
+		if r.wantsGPU() {
+			spec.AddGPU()
+			break
+		}
+	}
+	// The label "bacon.strace" (bacon run --strace) traces the system calls
+	// of the container to its standard error.
+	if v, ok := cfg.Labels["bacon.strace"]; ok && v != "0" && v != "false" {
+		spec.Trace, spec.TraceOutput = io.Discard, true // the shim writes to the container's output
 	}
 	for _, dev := range host.Devices {
 		if err := spec.AddDevice(dev.PathOnHost + ":" + dev.PathInContainer); err != nil {
@@ -481,7 +488,7 @@ func (c *Ctr) startLocked(restore bool) error {
 			c.up.Store(false)
 		}
 	}()
-	token := newID() // as long as a token has to be
+	token := container.NewID() // as long as a token has to be
 	spec.Network = c.networkSpec(token)
 	fresh, err := c.launchLocked()
 	if err != nil {
@@ -493,6 +500,9 @@ func (c *Ctr) startLocked(restore bool) error {
 	c.shim.ForwardTo(c.d.ForwardTo)
 	if f := c.d.OnSightings; f != nil {
 		c.shim.OnSightings(func(l []kernel.Sighting) { f(c, l) })
+	}
+	if f := c.d.OnBursts; f != nil {
+		c.shim.OnBursts(func(l []kernel.Burst) { f(c, l) })
 	}
 	if f := c.d.OnFile; f != nil {
 		c.shim.OnFile(func(x httptap.File) { f(c, x) })
@@ -686,7 +696,7 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 		sh.Close()
 	} else if c.kept() {
 		if err := shim.Remove(d.Store.Root, c.ID); err != nil {
-			fmt.Fprintf(os.Stderr, "tct: files of a removed container are left: %v\n", err)
+			fmt.Fprintf(os.Stderr, "bacon: files of a removed container are left: %v\n", err)
 		}
 	}
 	d.mu.Lock()
@@ -780,7 +790,7 @@ func (d *Daemon) NewExec(c *Ctr, cfg ExecConfig) (*Exec, error) {
 	if !running {
 		return nil, conflict(fmt.Sprintf("container %s is not running", c.ID))
 	}
-	e := &Exec{ID: newID(), Ctr: c, Config: cfg, done: make(chan struct{})}
+	e := &Exec{ID: container.NewID(), Ctr: c, Config: cfg, done: make(chan struct{})}
 	d.mu.Lock()
 	d.execs[e.ID] = e
 	d.mu.Unlock()

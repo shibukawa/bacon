@@ -3,8 +3,6 @@ package build
 import (
 	"archive/tar"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,8 +17,8 @@ import (
 	"github.com/moby/buildkit/session/filesync"
 	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // checkExporters rejects unsupported outputs before any work is done.
@@ -112,8 +110,7 @@ func (j *job) exportImage(out *exported, names []string) (im *image.Image, err e
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(raw)
-	id := "sha256:" + hex.EncodeToString(sum[:])
+	id := image.Digest(raw)
 	_, done := t.status("writing image "+id, 0)
 	im = &image.Image{ID: id, Digest: id, RawConfig: raw, Created: time.Now()}
 	if err := json.Unmarshal(raw, &im.Config); err != nil {
@@ -174,7 +171,7 @@ func imageConfig(out *exported) ([]byte, error) {
 	}
 	now := time.Now().UTC()
 	for ; n < layers; n++ {
-		history = append(history, ocispecs.History{Created: &now, Comment: "tct"})
+		history = append(history, ocispecs.History{Created: &now, Comment: "bacon"})
 	}
 	for i := range history {
 		if history[i].Created == nil {

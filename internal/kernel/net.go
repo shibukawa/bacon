@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/shibukawa/tct/internal/guestguard"
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/guestguard"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 const (
@@ -271,6 +271,7 @@ type socket struct {
 	incoming  bool           // accepted from outside of the container
 	tap       atomic.Pointer[Tap]
 	bound     *vfs.Inode
+	flow      flow // while the kernel is watched
 
 	// datagram
 	dgrams []datagram
@@ -471,10 +472,15 @@ func (s *socket) readLoop(c net.Conn) {
 			if s.family != AF_UNIX && !s.hostPeer {
 				s.k.traffic.rx(n)
 			}
+			s.carried(false, buf[:n], preciseNow())
 			if watch {
 				if s.k.watched() {
-					sn.feed(buf[:n], func(trace, parent string) {
-						s.k.OnSighting(Sighting{trace, parent, preciseNow(), s.remote.ap.Addr().Unmap()})
+					sn.feed(buf[:n], func(x Sighting) {
+						x.At, x.From = preciseNow(), s.remote.ap.Addr().Unmap()
+						if sn.h2 == nil {
+							x.Conn = s.flowConn()
+						}
+						s.k.OnSighting(x)
 					})
 				} else if sn.state != snLost {
 					sn.lose()
@@ -506,7 +512,9 @@ func (s *socket) readLoop(c net.Conn) {
 func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
 	for b := range tx {
 		s.tapSent(b)
+		start := preciseNow()
 		n, err := c.Write(b)
+		s.carried(true, b[:max(n, 0)], start)
 		if s.family != AF_UNIX && !s.hostPeer {
 			s.k.traffic.tx(n)
 		}
@@ -570,11 +578,7 @@ func (t *Thread) installSocket(s *socket, flags int) uint64 {
 	s.ino.Store(sockIDs.next())
 	f := NewFile(s, nil, O_RDWR|flags&O_NONBLOCK, "socket:["+strconv.FormatUint(s.ino.Load(), 10)+"]")
 	s.file = f
-	fd, err := t.P.FDs.Install(f, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
-	if err != nil {
-		return errno(err)
-	}
-	return uint64(fd)
+	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
 
 // sockCounter hands out the numbers of sockets.

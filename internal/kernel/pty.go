@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"sync"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // Pseudo-terminals. Every terminal of the container, whether a guest made it
@@ -38,7 +38,7 @@ func (pt *ptyTable) init() *vfs.Inode {
 	pt.dir = vfs.NewDir(vfs.NewFS(""), 0o755)
 	pt.ttys = map[int]*TTY{}
 	n := vfs.NewInode(pt.dir.FS, S_IFCHR|0o666)
-	n.Rdev = mkdev(5, 2)
+	n.Rdev = vfs.Mkdev(5, 2)
 	pt.dir.SetChild("ptmx", n)
 	return pt.dir
 }
@@ -55,7 +55,7 @@ func (pt *ptyTable) add(t *TTY, uid uint32) error {
 		return ENOSPC
 	}
 	n := vfs.NewInode(pt.dir.FS, S_IFCHR|0o620)
-	n.Rdev = mkdev(ptsDev, uint32(i))
+	n.Rdev = vfs.Mkdev(ptsDev, uint32(i))
 	n.UID, n.GID = uid, ptsGID
 	t.index, t.ino = i, n
 	pt.ttys[i] = t
