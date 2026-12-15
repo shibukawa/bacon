@@ -89,6 +89,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		m.Close()
 		return nil, err
 	}
+	go mem.remapLoop()
 	return m, nil
 }
 

@@ -40,6 +40,7 @@ type ramChunk struct {
 	zero  [chunkPages / 64]uint64 // a bit for each page not used since commit: still zero
 	used  int                     // allocated pages
 	owner *pageOwner              // of its pages, if any are in use
+	file  bool                    // its memory maps a file (commitFile)
 }
 
 // bitset is a set of small numbers with a fast way to find the first one.
@@ -200,6 +201,7 @@ func (m *PhysMem) commit(i int) error {
 		}
 	}
 	c := &m.chunks.c[i]
+	c.file = false
 	for p := range m.pagesIn(i) {
 		c.zero[p/64] |= 1 << (p % 64)
 	}
@@ -228,6 +230,7 @@ func (m *PhysMem) commitFile(i int, f *os.File, off int64) error {
 			return err
 		}
 	}
+	m.chunks.c[i].file = true
 	m.chunks.holes.clear(i)
 	m.chunks.empty.set(i)
 	filesMapped.Add(1)
