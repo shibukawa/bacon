@@ -31,11 +31,11 @@ xattr -cr "$root" # pkgbuild would carry quarantine and the like into the packag
 pkgbuild --root "$root" --identifier io.github.shibukawa.bacon --version "$VERSION" \
 	--install-location / "$stage/bacon.pkg"
 
-# The package bacon-docker, from bacon-contrib.
+# The package bacon-docker, from bacon-contrib: the docker CLI that bacon runs
+# for compose, build and the like, from /usr/local/bacon/docker-cli. It is not
+# on PATH; users run bacon.
 root=$stage/docker
-mkdir -p "$root/usr/local/bin"
 go run ./tools/package contrib -goos darwin -goarch arm64 -out "$root/$prefix/docker-cli"
-ln -s ../bacon/docker-cli/bacon-docker "$root/usr/local/bin/bacon-docker"
 xattr -cr "$root"
 pkgbuild --root "$root" --identifier io.github.shibukawa.bacon.docker --version "$VERSION" \
 	--install-location / "$stage/bacon-docker.pkg"

@@ -10,6 +10,9 @@ on:
       - packaging/**
       - tools/package/**
       - internal/dockercli/**
+      - internal/alias/**
+      - internal/apisock/**
+      - cmd/bacon-alias/**
       - .github/workflows/release.yml
   workflow_dispatch:
 
@@ -97,11 +100,14 @@ jobs:
         run: |
           sudo apt-get install -y ./dist/bacon_*.deb
           bacon version
-          bacon-docker --version
-          bacon-docker compose version
+          # bacon starts bacon serve and leaves compose to its docker CLI,
+          # which is not on PATH.
+          bacon compose version
+          ! command -v bacon-docker
           dpkg -L bacon | grep -v /licenses/
           # The name docker stays Docker's own.
           ! dpkg -L bacon | grep -E '^/usr/s?bin/docker$|/docker-cli/docker$'
+          bacon serve stop
           sudo apt-get remove -y bacon
           ! test -e /usr/bin/bacon
           ! test -e /usr/lib/bacon
@@ -110,8 +116,8 @@ jobs:
           docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -euxc '
             dnf install -y /dist/bacon-*.x86_64.rpm
             bacon version
-            bacon-docker --version
-            bacon-docker compose version
+            bacon compose version
+            bacon serve stop
             dnf remove -y bacon
             ! test -e /usr/bin/bacon'
       - uses: actions/upload-artifact@v7
@@ -142,11 +148,12 @@ jobs:
           sudo installer -pkg dist/bacon-*-macos-arm64.pkg -target /
           bacon version
           codesign -d --entitlements - /usr/local/bacon/bin/bacon | grep -q com.apple.security.hypervisor
-          bacon-docker --version
-          bacon-docker compose version
+          bacon compose version
+          ! command -v bacon-docker
           # The name docker stays Docker's own.
           ! pkgutil --files io.github.shibukawa.bacon.docker | grep -E '^usr/local/bin/docker$|/docker-cli/docker$'
           sudo /usr/local/bacon/uninstall
+          ! pgrep -f "bacon serve"
           ! test -e /usr/local/bin/bacon
           ! test -e /usr/local/bacon
       - uses: actions/upload-artifact@v7

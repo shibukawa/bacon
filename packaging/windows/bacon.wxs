@@ -6,8 +6,9 @@
 
   It installs for the user (no administrator, %LOCALAPPDATA%) or for all users
   (Program Files), as chosen in the installer or with MSIINSTALLPERUSER=1 /
-  ALLUSERS=1 on the command line. bacon-docker comes with bacon; the name
-  docker is left to the settings of the monitor.
+  ALLUSERS=1 on the command line. Terminals find bacon on Path. bacon-docker
+  comes with it, in docker-cli, for bacon to run; the name docker is the
+  user's choice (bacon install docker, which uses bacon-alias.exe).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -19,6 +20,31 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/shibukawa/bacon" />
+
+    <!-- A bacon that is installed already (for the user, for all users): its
+         bacon serve runs from bacon.exe, which an update or removal could not
+         replace while it runs, so it is stopped first, with its containers.
+         Removing bacon also removes the name docker of this user. -->
+    <Property Id="OLDBACONUSER">
+      <RegistrySearch Root="HKCU" Key="Software\bacon" Name="InstallDir" Type="directory">
+        <FileSearch Name="bacon.exe" />
+      </RegistrySearch>
+    </Property>
+    <Property Id="OLDBACONMACHINE">
+      <RegistrySearch Root="HKLM" Key="Software\bacon" Name="InstallDir" Type="directory">
+        <FileSearch Name="bacon.exe" />
+      </RegistrySearch>
+    </Property>
+    <CustomAction Id="StopServeUser" Directory="TARGETDIR" ExeCommand="&quot;[OLDBACONUSER]&quot; serve stop" Execute="immediate" Return="ignore" />
+    <CustomAction Id="StopServeMachine" Directory="TARGETDIR" ExeCommand="&quot;[OLDBACONMACHINE]&quot; serve stop" Execute="immediate" Return="ignore" />
+    <CustomAction Id="UnaliasUser" Directory="TARGETDIR" ExeCommand="&quot;[OLDBACONUSER]&quot; uninstall docker" Execute="immediate" Return="ignore" />
+    <CustomAction Id="UnaliasMachine" Directory="TARGETDIR" ExeCommand="&quot;[OLDBACONMACHINE]&quot; uninstall docker" Execute="immediate" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="StopServeUser" Before="InstallValidate" Condition="OLDBACONUSER" />
+      <Custom Action="StopServeMachine" After="StopServeUser" Condition="OLDBACONMACHINE" />
+      <Custom Action="UnaliasUser" After="StopServeMachine" Condition="OLDBACONUSER AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="UnaliasMachine" After="UnaliasUser" Condition="OLDBACONMACHINE AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
 
     <!-- The dialogs: license, for whom, features and where. -->
     <Property Id="ApplicationFolderName" Value="bacon" />
@@ -41,9 +67,12 @@
 
     <Feature Id="Bacon" Title="bacon" AllowAbsent="no" Level="1" Display="expand"
              ConfigurableDirectory="APPLICATIONFOLDER"
-             Description="bacon, which runs Linux containers, and bacon-docker, Docker's command with compose and buildx set up for bacon serve (built by bacon-contrib). Terminals find both on Path. The name docker stays Docker's own; the settings of the monitor can give it to bacon-docker.">
+             Description="bacon, which runs Linux containers and takes the commands of docker, with the docker CLI it uses for compose and build (built by bacon-contrib). Terminals find bacon on Path. The name docker stays Docker's own unless you run: bacon install docker">
       <Component Directory="APPLICATIONFOLDER">
         <File Source="$(Stage)\bacon.exe" KeyPath="yes" />
+      </Component>
+      <Component Directory="APPLICATIONFOLDER">
+        <File Source="$(Stage)\bacon-alias.exe" KeyPath="yes" />
       </Component>
       <Component Directory="APPLICATIONFOLDER">
         <File Source="$(Stage)\LICENSE" KeyPath="yes" />
@@ -55,35 +84,20 @@
       <Component Id="BaconPathUser" Directory="APPLICATIONFOLDER" Condition="NOT ALLUSERS=1"
                  Guid="97BFEB2A-EFC1-40EE-93F6-8E71D0D0EA81">
         <RegistryValue Root="HKCU" Key="Software\bacon" Name="Path" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\bacon" Name="InstallDir" Type="string" Value="[APPLICATIONFOLDER]" />
         <Environment Id="BaconPathUser" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set"
                      Part="last" System="no" Permanent="no" />
       </Component>
       <Component Id="BaconPathMachine" Directory="APPLICATIONFOLDER" Condition="ALLUSERS=1"
                  Guid="ABD86430-DA13-47EA-B665-7CEF76CF920E">
         <RegistryValue Root="HKLM" Key="Software\bacon" Name="Path" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\bacon" Name="InstallDir" Type="string" Value="[APPLICATIONFOLDER]" />
         <Environment Id="BaconPathMachine" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set"
                      Part="last" System="yes" Permanent="no" />
       </Component>
 
-      <!-- bacon-docker, in docker-cli. -->
+      <!-- bacon-docker, in docker-cli: bacon finds it there. -->
       <ComponentGroupRef Id="DockerCli" />
-      <Component Id="DockerPathUser" Directory="DOCKERCLIFOLDER" Condition="NOT ALLUSERS=1"
-                 Guid="73F16920-5FAF-4334-92FA-78C7D87AD868">
-        <RegistryValue Root="HKCU" Key="Software\bacon" Name="DockerPath" Type="integer" Value="1" KeyPath="yes" />
-        <Environment Id="DockerPathUser" Name="PATH" Value="[DOCKERCLIFOLDER]" Action="set"
-                     Part="last" System="no" Permanent="no" />
-      </Component>
-      <Component Id="DockerPathMachine" Directory="DOCKERCLIFOLDER" Condition="ALLUSERS=1"
-                 Guid="6E02E62D-86B4-469C-8E94-8D2F4721C7D6">
-        <RegistryValue Root="HKLM" Key="Software\bacon" Name="DockerPath" Type="integer" Value="1" KeyPath="yes" />
-        <Environment Id="DockerPathMachine" Name="PATH" Value="[DOCKERCLIFOLDER]" Action="set"
-                     Part="last" System="yes" Permanent="no" />
-      </Component>
-      <!-- The name docker, which the settings of the monitor may have made. -->
-      <Component Id="DockerName" Directory="DOCKERCLIFOLDER" Guid="2E6CD375-AFD2-487C-AEAA-0B67C15E2B27">
-        <RegistryValue Root="HKMU" Key="Software\bacon" Name="DockerName" Type="integer" Value="1" KeyPath="yes" />
-        <RemoveFile Id="DockerName" Name="docker.exe" On="uninstall" />
-      </Component>
     </Feature>
   </Package>
 </Wix>

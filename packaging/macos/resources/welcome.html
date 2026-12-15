@@ -17,15 +17,14 @@
 <body>
 <p>bacon runs Linux containers (linux/arm64 images) on Hypervisor.framework, with the Docker Engine API.</p>
 
-<p>This installs:</p>
-<table>
-  <tr><th>bacon</th><td><code>/usr/local/bin/bacon</code></td></tr>
-  <tr><th>bacon-docker</th><td>Docker's command for bacon, with compose and buildx<br><code>/usr/local/bin/bacon-docker</code></td></tr>
-</table>
-
-<p>Both are kept in <code>/usr/local/bacon</code>. The name <code>docker</code> stays Docker's own:
-to give it to bacon-docker as well, turn that on in the settings of the monitor (<code>bacon ui</code>).</p>
-
+<p>This installs <code>bacon</code> (<code>/usr/local/bin/bacon</code>), which takes the commands of docker:</p>
+<pre>bacon run -it --rm alpine
+bacon ps
+bacon compose up</pre>
+<p>It starts its server by itself when needed. For compose, build and the like it uses Docker's command,
+which comes with it, with compose and buildx. Everything is kept in <code>/usr/local/bacon</code>.</p>
+<p>The name <code>docker</code> stays Docker's own. To have <code>docker</code> run bacon, run
+<code>bacon install docker</code>, or turn it on in the settings of the monitor (<code>bacon ui</code>).</p>
 <p>Images and containers are kept in <code>~/.bacon</code>. To remove bacon later, run:</p>
 <pre>sudo /usr/local/bacon/uninstall</pre>
 </body>

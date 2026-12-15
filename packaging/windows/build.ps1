@@ -35,6 +35,7 @@ try {
         Run go build -tags bdf_nowebpenc,bdf_nowoff2enc `
             -ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$Version" `
             -o "$stage\bacon.exe" ./cmd/bacon
+        Run go build -ldflags '-s -w' -o "$stage\bacon-alias.exe" ./cmd/bacon-alias
     } finally {
         Remove-Item Env:GOARCH, Env:CGO_ENABLED
     }

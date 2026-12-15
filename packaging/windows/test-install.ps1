@@ -32,21 +32,31 @@ function Check([string]$name, [string[]]$properties, [string]$dir, [string]$scop
 
     $path = (PathOf $scope) -split ';'
     if ($path -notcontains $dir.TrimEnd('\') -and $path -notcontains "$dir") { throw "${name}: $dir is not on the $scope Path: $path" }
+    # bacon-docker is for bacon to run, not on Path.
     $docker_dir = Join-Path $dir 'docker-cli'
-    $docker_exe = Join-Path $docker_dir 'bacon-docker.exe'
-    & $docker_exe --version
-    if ($LASTEXITCODE) { throw "${name}: bacon-docker failed" }
-    & $docker_exe compose version
-    if ($LASTEXITCODE) { throw "${name}: the compose plugin is not found" }
-    if (-not ((PathOf $scope) -split ';' | Where-Object { $_.TrimEnd('\') -eq $docker_dir })) { throw "${name}: $docker_dir is not on Path" }
-    # The installer takes no name docker; the settings of the monitor may add
-    # it, and uninstalling removes it.
-    if (Test-Path (Join-Path $docker_dir 'docker.exe')) { throw "${name}: docker.exe was installed" }
-    New-Item -ItemType HardLink -Path (Join-Path $docker_dir 'docker.exe') -Target $docker_exe | Out-Null
+    if (-not (Test-Path (Join-Path $docker_dir 'bacon-docker.exe'))) { throw "${name}: no bacon-docker.exe" }
+    if ((PathOf $scope) -split ';' | Where-Object { $_.TrimEnd('\') -eq $docker_dir }) { throw "${name}: $docker_dir is on Path" }
+    # bacon starts bacon serve and leaves compose to bacon-docker.
+    & $exe compose version
+    if ($LASTEXITCODE) { throw "${name}: bacon compose version failed" }
+    # The name docker: only when asked for, and removing bacon removes it.
+    if (Get-Command docker -ErrorAction SilentlyContinue | Where-Object { $_.Source -like "$dir*" }) { throw "${name}: docker was installed" }
+    & $exe install docker
+    if ($LASTEXITCODE) { throw "${name}: bacon install docker failed" }
+    $alias = "$env:LOCALAPPDATA\bacon\alias"
+    & "$alias\docker.exe" version
+    if ($LASTEXITCODE) { throw "${name}: docker (bacon) version failed" }
+    # A bacon serve that runs from the installation must not keep it from
+    # being removed.
+    & $exe service start
+    if ($LASTEXITCODE) { throw "${name}: bacon service start failed" }
 
     Msiexec @('/x', $Msi) "$name-uninstall.log"
     if (Test-Path $dir) { throw "${name}: $dir is left: $(Get-ChildItem -Recurse $dir | Select-Object -ExpandProperty FullName)" }
     if ((PathOf $scope) -split ';' | Where-Object { $_ -like "$dir*" }) { throw "${name}: Path still has $dir" }
+    if (Test-Path "$alias\docker.exe") { throw "${name}: the name docker is left" }
+    if ((PathOf 'user') -split ';' | Where-Object { $_.TrimEnd('\') -eq $alias }) { throw "${name}: the user's Path still has $alias" }
+    if (Get-Process bacon -ErrorAction SilentlyContinue) { throw "${name}: bacon serve still runs" }
 }
 
 Check 'user' @('MSIINSTALLPERUSER=1', 'ALLUSERS=2') "$env:LOCALAPPDATA\Programs\bacon\" 'user'

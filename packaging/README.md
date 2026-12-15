@@ -2,12 +2,14 @@
 
 How the installers of bacon are made. To install bacon, see [Install](../README.md#install).
 
-Each installer has **bacon** and **bacon-docker**, Docker's command for bacon, from
-[bacon-contrib](https://github.com/shibukawa/bacon-contrib), which builds it so that neither this
-repository nor its users need the tools for that. The installers take the release and the SHA-256
-that `bacon docker install` takes (`internal/dockercli`), so both install the same files. Raising
-the release there raises it here. No installer takes the name `docker`: that stays Docker's own
-until the settings of the monitor give it to bacon-docker.
+Each installer has **bacon** and **bacon-docker**, the docker CLI that bacon runs for compose,
+build and the like, from [bacon-contrib](https://github.com/shibukawa/bacon-contrib), which builds
+it so that neither this repository nor its users need the tools for that. bacon-docker is beside
+bacon, not on `PATH`. The installers take the release and the SHA-256 that `bacon install
+docker-cli` takes (`internal/dockercli`), so both install the same files. Raising the release there
+raises it here. No installer takes the name `docker`: that stays Docker's own until `bacon install
+docker`. Removing bacon stops `bacon serve` of the user who removes it, which runs from the
+installed program, and removes that user's name `docker` and `bacon service`.
 
 Other files of bacon-contrib go in the same way when bacon uses them (virglrenderer, once bacon
 runs Vulkan on Windows): `tools/package` fetches and checks them, and the installers carry them.
@@ -32,8 +34,11 @@ private.
 `bacon.wxs` is one MSI for x64 and arm64 (`wix build -arch`). It installs for the user
 (`%LOCALAPPDATA%\Programs\bacon`; no administrator) or for
 all users (Program Files), and puts the directory on the `Path` of the same: the user's or the
-machine's. `bacon-docker` goes into `docker-cli` below it, which is on `Path` as well. The name
-`docker` that the settings of the monitor may add there is removed with it.
+machine's. `bacon-docker` goes into `docker-cli` below it, and `bacon-alias.exe` beside bacon: the
+small program that `bacon install docker` copies as `docker.exe`. The installation records its
+directory (`InstallDir` in `Software\bacon`); before an update or removal, custom actions run the
+installed `bacon.exe serve stop`, since Windows cannot replace a program that runs, and on removal
+`bacon.exe uninstall docker`.
 
 The files of bacon-docker (about 550, most of them licenses) are listed by
 `go run ./tools/package wxs`, with identifiers made from their paths, so that an upgrade replaces
@@ -43,7 +48,7 @@ them. `test-install.ps1` installs for the user and for all users.
 
 `productbuild` makes one package of two, `io.github.shibukawa.bacon` and
 `io.github.shibukawa.bacon.docker`, installed together. bacon goes to
-`/usr/local/bacon` (`bin/bacon`, `docker-cli/`, `uninstall`) with links in `/usr/local/bin`.
+`/usr/local/bacon` (`bin/bacon`, `docker-cli/`, `uninstall`) with the link `/usr/local/bin/bacon`.
 `/usr/local/bacon/bin` leaves room for `lib/` and `libexec/` beside it, where bacon looks for
 virglrenderer.
 
@@ -53,5 +58,5 @@ not notarized, since there is no Developer ID.
 ## Linux
 
 One package, `bacon`, as `.deb` and `.rpm`: `/usr/bin/bacon`, and bacon-docker in
-`/usr/lib/bacon/docker-cli` with the link `/usr/bin/bacon-docker`. Only x64: bacon does not run containers on Linux on arm64
+`/usr/lib/bacon/docker-cli`. Only x64: bacon does not run containers on Linux on arm64
 yet. `postinstall.sh` says how to get access to `/dev/kvm` and changes nothing.
