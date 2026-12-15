@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package main
 
@@ -11,7 +11,7 @@ import (
 )
 
 func cmdNames([]string) int {
-	fmt.Fprintln(os.Stderr, "bacon: names for containers are only available on Windows so far")
+	fmt.Fprintln(os.Stderr, "bacon: names for containers are only available on Windows and macOS so far")
 	return 1
 }
 

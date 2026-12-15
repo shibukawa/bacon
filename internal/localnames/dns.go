@@ -3,7 +3,8 @@
 // bacon.local with one loopback address, where a router passes HTTP requests on
 // to the published port of the container that the Host header names. The
 // system only asks the DNS server after a rule for the domain was registered
-// with it, which needs an administrator once (see nrpt_windows.go).
+// with it, which needs an administrator once (see nrpt_windows.go and
+// resolver_darwin.go).
 package localnames
 
 import (

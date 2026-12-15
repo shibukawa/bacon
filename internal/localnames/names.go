@@ -1,3 +1,5 @@
+//go:build windows || darwin
+
 package localnames
 
 import (
@@ -17,20 +19,21 @@ import (
 
 // Status is how the settings page shows the names.
 type Status struct {
-	State  string // on, off, waiting (for the user to answer Windows) or error
+	State  string // on, off, waiting (for the user to answer the system) or error
 	Detail string
 }
 
 // Names runs the DNS server and the router, and has the rule registered with
-// Windows that makes it ask them.
+// the system that makes it ask them (see the files of each system, like
+// nrpt_windows.go and resolver_darwin.go).
 type Names struct {
 	// List returns the running containers.
 	List func() []Service
 	// Save keeps the choice for the next bacon serve. It may be nil.
 	Save func(on bool) error
-	// Admin runs this program as administrator with the arguments "names
-	// install" or "names uninstall", which Windows asks the user about, and
-	// waits for it.
+	// Admin changes the rule as administrator, with the arguments of bacon
+	// that do it ("install names" or "uninstall names"). The system asks the
+	// user first; Admin waits for the answer.
 	Admin func(args ...string) error
 
 	// Dir is where the certificate authority for HTTPS is kept.
@@ -38,7 +41,7 @@ type Names struct {
 	// SaveHTTPS keeps the choice about HTTPS. It may be nil.
 	SaveHTTPS func(on bool) error
 
-	// For tests; the zero values are those of Windows.
+	// For tests; the zero values are those of the system.
 	DNSAddr, WebAddr, TLSAddr string
 	Rule                      func() (Rule, error)
 	Resolves                  func() bool
@@ -49,7 +52,7 @@ type Names struct {
 	dns      *DNS
 	web      net.Listener
 	failed   error // why the servers do not listen although the names are on
-	pending  bool  // Windows is asking the user
+	pending  bool  // the system is asking the user
 	resolved bool  // the last answer of Resolves, and when
 	checked  time.Time
 
@@ -57,7 +60,7 @@ type Names struct {
 	ca        *CA
 	tls       net.Listener
 	tlsFailed error // why HTTPS does not listen although it is on
-	asking    bool  // Windows is asking the user about the certificate
+	asking    bool  // the system is asking the user about the certificate
 }
 
 // TrustStore is the certificates that the system trusts for the user.
@@ -67,13 +70,13 @@ type TrustStore struct {
 	Untrust func(der []byte) error // also
 }
 
-var windowsStore = &TrustStore{Trusted, Trust, Untrust}
+var systemStore = &TrustStore{Trusted, Trust, Untrust}
 
 func (n *Names) store() *TrustStore {
 	if n.Store != nil {
 		return n.Store
 	}
-	return windowsStore
+	return systemStore
 }
 
 func (n *Names) rule() (Rule, error) {
@@ -109,13 +112,13 @@ func (n *Names) listenLocked() error {
 	}
 	dnsAddr, webAddr := n.DNSAddr, n.WebAddr
 	if dnsAddr == "" {
-		dnsAddr, webAddr = Loopback+":53", Loopback+":80"
+		dnsAddr, webAddr = sys.dnsAddr, sys.webAddr
 	}
 	dns, err := ServeDNS(dnsAddr, netip.MustParseAddr(Loopback))
 	if err != nil {
 		return err
 	}
-	web, err := net.Listen("tcp", webAddr)
+	web, err := listen(webAddr)
 	if err != nil {
 		dns.Close()
 		return err
@@ -135,12 +138,13 @@ func (n *Names) listenTLSLocked() error {
 	}
 	addr := n.TLSAddr
 	if addr == "" {
-		addr = Loopback + ":443"
+		addr = sys.tlsAddr
 	}
-	ln, err := tls.Listen("tcp", addr, &tls.Config{GetCertificate: n.ca.Certificate, MinVersion: tls.VersionTLS12})
+	plain, err := listen(addr)
 	if err != nil {
 		return err
 	}
+	ln := tls.NewListener(plain, &tls.Config{GetCertificate: n.ca.Certificate, MinVersion: tls.VersionTLS12})
 	n.tls = ln
 	// Clients that do not trust the authority end the connection; that is
 	// theirs to report, not for the terminal of bacon serve.
@@ -192,31 +196,29 @@ func (n *Names) Close() {
 	n.closeLocked()
 }
 
-const byHand = "in a terminal opened as administrator: bacon names "
-
 func (n *Names) Status() Status {
 	n.mu.Lock()
 	on, pending, failed := n.on, n.pending, n.failed
 	n.mu.Unlock()
 	if pending {
-		return Status{"waiting", "Windows asks for an administrator. Its question may wait in the taskbar."}
+		return Status{"waiting", sys.adminWait}
 	}
 	rule, err := n.rule()
 	switch {
 	case !on && len(rule.Servers) > 0:
-		return Status{"off", "Windows still has the rule for ." + Domain + ". Remove it by turning this on and off, or " + byHand + "uninstall"}
+		return Status{"off", sys.ruleLeft + ". Remove it by turning this on and off, or " + sys.byHand("uninstall")}
 	case !on:
 		return Status{"off", ""}
 	case failed != nil:
 		return Status{"error", "bacon cannot listen for the names: " + failed.Error()}
 	case err != nil:
-		return Status{"error", "The rules of Windows cannot be read: " + err.Error()}
+		return Status{"error", sys.ruleUnread + err.Error()}
 	case len(rule.Servers) == 0:
-		return Status{"error", "Windows has no rule for ." + Domain + ". Turn this on again, or " + byHand + "install"}
-	case !slices.Equal(rule.Servers, []string{Loopback}):
-		return Status{"error", "The rule of Windows sends ." + Domain + " to " + strings.Join(rule.Servers, ", ") + " and not to " + Loopback + ". Turn this on again."}
+		return Status{"error", sys.noRule + ". Turn this on again, or " + sys.byHand("install")}
+	case !slices.Equal(rule.Servers, []string{sys.server}):
+		return Status{"error", sys.ruleSends + " ." + Domain + " to " + strings.Join(rule.Servers, ", ") + " and not to " + sys.server + ". Turn this on again."}
 	case !n.resolves():
-		d := "Windows has the rule, but does not find the names."
+		d := sys.notFound
 		if rule.Policy {
 			d += " This PC gets rules from Group Policy, and Windows then ignores rules like this one."
 		}
@@ -231,13 +233,13 @@ func (n *Names) admin(ctx context.Context, verb string) error {
 	n.mu.Lock()
 	if n.pending {
 		n.mu.Unlock()
-		return errors.New("Windows still waits for the answer to its question")
+		return errors.New(sys.name + " still waits for the answer to its question")
 	}
 	n.pending = true
 	n.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
-		err := n.Admin("names", verb)
+		err := n.Admin(verb, "names")
 		n.mu.Lock()
 		n.pending, n.checked = false, time.Time{}
 		n.mu.Unlock()
@@ -251,8 +253,8 @@ func (n *Names) admin(ctx context.Context, verb string) error {
 	}
 }
 
-// Set turns the names on or off. If the rule of Windows has to change it
-// waits for the user to answer Windows' question.
+// Set turns the names on or off. If the rule of the system has to change it
+// waits for the user to answer the system's question.
 func (n *Names) Set(ctx context.Context, on bool) error {
 	n.mu.Lock()
 	was := n.on
@@ -269,15 +271,15 @@ func (n *Names) Set(ctx context.Context, on bool) error {
 	if err != nil {
 		return err
 	}
-	if registered := slices.Equal(rule.Servers, []string{Loopback}); on && !registered || !on && len(rule.Servers) > 0 {
+	if registered := slices.Equal(rule.Servers, []string{sys.server}); on && !registered || !on && len(rule.Servers) > 0 {
 		verb := "uninstall"
 		if on {
 			verb = "install"
 		}
 		err := n.admin(ctx, verb)
 		if err == nil {
-			if rule, err = n.rule(); err == nil && on != slices.Equal(rule.Servers, []string{Loopback}) {
-				err = errors.New("the rule of Windows did not change")
+			if rule, err = n.rule(); err == nil && on != slices.Equal(rule.Servers, []string{sys.server}) {
+				err = errors.New(sys.rule + " did not change")
 			}
 		}
 		if err != nil {
@@ -287,7 +289,7 @@ func (n *Names) Set(ctx context.Context, on bool) error {
 			if errors.Is(err, ErrRefused) || ctx.Err() != nil {
 				return err
 			}
-			return errors.New("the rule of Windows could not be changed: " + err.Error() + ". To see why, run " + byHand + verb)
+			return errors.New(sys.rule + " could not be changed: " + err.Error() + ". To see why, run " + sys.byHand(verb))
 		}
 	}
 	n.mu.Lock()
@@ -308,12 +310,12 @@ func (n *Names) HTTPSStatus() Status {
 	on, names, asking, failed, ca := n.https, n.on, n.asking, n.tlsFailed, n.ca
 	n.mu.Unlock()
 	if asking {
-		return Status{"waiting", "Windows asks about the certificate. Its question may be behind other windows."}
+		return Status{"waiting", sys.certWait}
 	}
 	if !on {
 		if left, _ := OpenCA(n.Dir, false); left != nil {
 			if ok, _ := n.store().Trusted(left.DER); ok {
-				return Status{"off", "Windows still trusts the certificate authority of bacon. Turn this on and off to end that."}
+				return Status{"off", sys.name + " still trusts the certificate authority of bacon. Turn this on and off to end that."}
 			}
 		}
 		return Status{"off", ""}
@@ -327,21 +329,21 @@ func (n *Names) HTTPSStatus() Status {
 		return Status{"error", "The names are off, and HTTPS is for the names. Turn them on."}
 	}
 	if ok, err := n.store().Trusted(ca.DER); err != nil {
-		return Status{"error", "The certificates that Windows trusts cannot be read: " + err.Error()}
+		return Status{"error", "The certificates that " + sys.name + " trusts cannot be read: " + err.Error()}
 	} else if !ok {
-		return Status{"error", "Windows does not trust the certificate authority of bacon. Turn this on again."}
+		return Status{"error", sys.name + " does not trust the certificate authority of bacon. Turn this on again."}
 	}
-	return Status{"on", "https://NAME." + Domain + "/ works in programs that use the certificates of Windows. Others, like Node.js, need the authority as a file: " + ca.File}
+	return Status{"on", "https://NAME." + Domain + "/ works in programs that use the certificates of " + sys.name + ". Others, like " + sys.others + ", need the authority as a file: " + ca.File}
 }
 
-// ask runs f, which waits for the user's answer to a question of Windows
+// ask runs f, which waits for the user's answer to a question of the system
 // about the certificate. If ctx ends first it returns, and what the user
 // answers later still happens.
 func (n *Names) ask(ctx context.Context, f func() error) error {
 	n.mu.Lock()
 	if n.asking {
 		n.mu.Unlock()
-		return errors.New("Windows still waits for the answer to its question")
+		return errors.New(sys.name + " still waits for the answer to its question")
 	}
 	n.asking = true
 	n.mu.Unlock()
@@ -362,8 +364,8 @@ func (n *Names) ask(ctx context.Context, f func() error) error {
 }
 
 // SetHTTPS turns HTTPS for the names on or off. Turning it on makes a
-// certificate authority and lets Windows trust it; turning it off ends the
-// trust and deletes the authority with its key. Windows asks the user both
+// certificate authority and lets the system trust it; turning it off ends the
+// trust and deletes the authority with its key. The system asks the user both
 // times.
 func (n *Names) SetHTTPS(ctx context.Context, on bool) error {
 	n.mu.Lock()
