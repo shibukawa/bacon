@@ -31,16 +31,34 @@ xattr -cr "$root" # pkgbuild would carry quarantine and the like into the packag
 pkgbuild --root "$root" --identifier io.github.shibukawa.bacon --version "$VERSION" \
 	--install-location / "$stage/bacon.pkg"
 
-# The package bacon-docker, from bacon-contrib.
+# The package bacon-docker, from bacon-contrib: the docker CLI that bacon runs
+# for compose, build and the like, from /usr/local/bacon/docker-cli. It is not
+# on PATH; users run bacon.
 root=$stage/docker
-mkdir -p "$root/usr/local/bin"
 go run ./tools/package contrib -goos darwin -goarch arm64 -out "$root/$prefix/docker-cli"
-ln -s ../bacon/docker-cli/bacon-docker "$root/usr/local/bin/bacon-docker"
 xattr -cr "$root"
 pkgbuild --root "$root" --identifier io.github.shibukawa.bacon.docker --version "$VERSION" \
 	--install-location / "$stage/bacon-docker.pkg"
 
-# The installer with both.
+# The package of the app, bacon.app in /Applications: the tray app, which
+# runs bacon serve while it runs (gui/). It must stay where it is installed:
+# a package would otherwise move the install to a copy found elsewhere.
+root=$stage/app
+app=$root/Applications/bacon.app
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+(cd gui && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CGO_LDFLAGS=-mmacosx-version-min=13.0 \
+	go build -ldflags "-s -w" -o "../$app/Contents/MacOS/bacon-desktop" .)
+(cd gui && go run ./mkicon -iconset "../$stage/bacon.iconset")
+iconutil -c icns "$stage/bacon.iconset" -o "$app/Contents/Resources/bacon.icns"
+sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
+codesign -f -s - "$app"
+xattr -cr "$root"
+pkgbuild --analyze --root "$root" "$stage/app.plist"
+plutil -replace 0.BundleIsRelocatable -bool NO "$stage/app.plist"
+pkgbuild --root "$root" --component-plist "$stage/app.plist" --identifier io.github.shibukawa.bacon.app \
+	--version "$VERSION" --install-location / "$stage/bacon-app.pkg"
+
+# The installer with all three.
 mkdir -p "$stage/resources"
 cp packaging/macos/resources/* "$stage/resources/"
 # In a fixed-width font, so that the license keeps its indentation.

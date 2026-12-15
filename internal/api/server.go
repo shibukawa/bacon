@@ -49,7 +49,10 @@ var Commit = sync.OnceValue(func() string {
 type Server struct {
 	D    *Daemon
 	Host string // name that clients may use for this machine, besides the usual ones
-	mux  *http.ServeMux
+	// Shutdown, if not nil, ends the program after POST /bacon/shutdown has
+	// stopped the containers.
+	Shutdown func()
+	mux      *http.ServeMux
 }
 
 func NewServer(d *Daemon) *Server {
@@ -98,6 +101,7 @@ func qbool(r *http.Request, k string) bool {
 func (s *Server) routes() {
 	m := s.mux
 	m.HandleFunc("GET /_ping", s.ping)
+	m.HandleFunc("POST /bacon/shutdown", s.shutdown)
 	m.HandleFunc("HEAD /_ping", s.ping)
 	m.HandleFunc("GET /version", s.version)
 	m.HandleFunc("GET /info", s.info)

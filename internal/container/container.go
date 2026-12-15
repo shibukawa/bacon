@@ -55,16 +55,19 @@ type Spec struct {
 	Binds         []Bind
 	ExtraHosts    []string
 	Trace         io.Writer `json:"-"`
-	RAM           uint64
-	GPU           bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
-	Publish       map[uint16]string   // container TCP port -> host listen address
-	MemFS         bool                // keep the writable layer in memory; discard on stop
-	Audio         kernel.AudioMode    // set by AddDevice
-	Video         bool                // set by AddDevice
-	NoNetwork     bool                // only loopback
-	Network       *kernel.NetworkSpec // other containers; nil = none
-	Caps          *kernel.CapSet      // nil = kernel.DefaultCaps
-	NoNewPrivs    bool
+	// TraceOutput has a shim write the trace to the container's standard
+	// error rather than its own (bacon run --strace through bacon serve).
+	TraceOutput bool
+	RAM         uint64
+	GPU         bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
+	Publish     map[uint16]string   // container TCP port -> host listen address
+	MemFS       bool                // keep the writable layer in memory; discard on stop
+	Audio       kernel.AudioMode    // set by AddDevice
+	Video       bool                // set by AddDevice
+	NoNetwork   bool                // only loopback
+	Network     *kernel.NetworkSpec // other containers; nil = none
+	Caps        *kernel.CapSet      // nil = kernel.DefaultCaps
+	NoNewPrivs  bool
 	// Prepare runs after the file systems are mounted and before the first
 	// process starts (image builds add their mounts here). It is not
 	// passed to a shim process (see package shim).
@@ -529,6 +532,7 @@ func (c *Container) unmountBinds() {
 }
 
 func (c *Container) bind(b Bind) error {
+	b.Host = vfs.Resolve(b.Host) // a link to a file, too, mounts the file
 	src, err := vfs.NewHostDir(b.Host)
 	if err != nil {
 		// Single-file binds: mount the parent directory's file node.

@@ -1,25 +1,29 @@
 package main
 
 import (
-	"flag"
+	"bufio"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/spf13/pflag"
 	"golang.org/x/term"
 
+	"github.com/shibukawa/bacon/internal/api"
 	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/procname"
 )
-
-type multiFlag []string
-
-func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
-func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 func openStore() *image.Store {
 	s, err := image.Open(image.DefaultRoot())
@@ -30,215 +34,357 @@ func openStore() *image.Store {
 	return s
 }
 
-func printProgress(id, status string, cur, total int64) {
-	if status == "Downloading" {
-		fmt.Fprintf(os.Stderr, "\r%s: Downloading %6.1f/%6.1f MB", id, float64(cur)/1e6, float64(total)/1e6)
-		return
-	}
-	fmt.Fprintf(os.Stderr, "\r%s: %-40s\n", id, status)
+// runOptions are the flags of bacon run that bacon itself understands.
+type runOptions struct {
+	detach, interactive, tty, rm, init, privileged bool
+	memfs, strace, inProcess                       bool
+	name, workdir, user, hostname, entrypoint      string
+	network, restart, memory, gpus, platform, pull string
+	stopSignal                                     string
+	stopTimeout                                    int
+	env, envFile, publish, volume, addHost         []string
+	device, label, tmpfs, capAdd, capDrop, secOpt  []string
 }
 
-func cmdPull(args []string) int {
-	if len(args) != 1 {
-		usage()
-	}
-	s := openStore()
-	im, err := s.Pull(args[0], printProgress)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "bacon: pull:", err)
-		return 1
-	}
-	fmt.Printf("Digest: %s\nStatus: Downloaded image for %s\n", im.Digest, image.NormalizeName(args[0]))
-	return 0
+func runFlags(o *runOptions) *pflag.FlagSet {
+	fs := newFlags("run")
+	fs.BoolVarP(&o.detach, "detach", "d", false, "run in the background and print the container ID")
+	fs.BoolVarP(&o.interactive, "interactive", "i", false, "keep stdin open")
+	fs.BoolVarP(&o.tty, "tty", "t", false, "allocate a pseudo-TTY")
+	fs.BoolVar(&o.rm, "rm", false, "remove the container when it exits")
+	fs.StringVar(&o.name, "name", "", "name of the container")
+	fs.StringArrayVarP(&o.env, "env", "e", nil, "set an environment variable (KEY=VALUE, or KEY from here)")
+	fs.StringArrayVar(&o.envFile, "env-file", nil, "read environment variables from a file")
+	fs.StringArrayVarP(&o.publish, "publish", "p", nil, "publish a port: [IP:]HOSTPORT:CONTAINERPORT (127.0.0.1 if no IP)")
+	fs.StringArrayVarP(&o.volume, "volume", "v", nil, "bind mount HOSTPATH:/path[:ro] or use volume NAME:/path")
+	fs.StringVarP(&o.workdir, "workdir", "w", "", "working directory")
+	fs.StringVarP(&o.user, "user", "u", "", "user[:group]")
+	fs.StringVarP(&o.hostname, "hostname", "h", "", "hostname")
+	fs.StringVar(&o.entrypoint, "entrypoint", "\x00", "override the entrypoint")
+	fs.StringVarP(&o.memory, "memory", "m", "", "memory of the container, like 512m or 4g")
+	fs.StringVar(&o.network, "network", "", "connect to a network")
+	fs.StringArrayVarP(&o.label, "label", "l", nil, "set a label KEY=VALUE")
+	fs.StringVar(&o.restart, "restart", "", "restart policy: no, always, unless-stopped, on-failure[:N]")
+	fs.StringArrayVar(&o.addHost, "add-host", nil, "add HOST:IP to /etc/hosts")
+	fs.StringArrayVar(&o.device, "device", nil, "add a device: /dev/snd (sound and microphone), /dev/snd/pcmC0D0p (sound only), /dev/video10 (hardware video decoder and encoder)")
+	fs.StringVar(&o.gpus, "gpus", "", "expose the host GPUs: all (experimental)")
+	fs.StringArrayVar(&o.tmpfs, "tmpfs", nil, "mount a tmpfs (/ keeps the writable layer in memory)")
+	fs.BoolVar(&o.init, "init", false, "run an init process as PID 1")
+	fs.BoolVar(&o.privileged, "privileged", false, "give all capabilities")
+	fs.StringArrayVar(&o.capAdd, "cap-add", nil, "add a capability")
+	fs.StringArrayVar(&o.capDrop, "cap-drop", nil, "drop a capability")
+	fs.StringArrayVar(&o.secOpt, "security-opt", nil, "security option (no-new-privileges)")
+	fs.StringVar(&o.stopSignal, "stop-signal", "", "signal that stops the container")
+	fs.IntVar(&o.stopTimeout, "stop-timeout", -1, "seconds to wait before killing the container on stop")
+	fs.StringVar(&o.platform, "platform", "", "platform of the image (only the one of this machine)")
+	fs.StringVar(&o.pull, "pull", "missing", "pull the image: missing, always, never")
+	fs.BoolVar(&o.memfs, "memfs", false, "keep the writable layer in memory; discard all changes on exit")
+	fs.BoolVar(&o.strace, "strace", false, "trace system calls to standard error")
+	fs.BoolVar(&o.inProcess, "in-process", false, "run the container in this process, without bacon serve (for debugging)")
+	fs.MarkHidden("in-process")
+	return fs
 }
 
-func cmdImages(args []string) int {
-	s := openStore()
-	ims, err := s.Visible()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "bacon:", err)
-		return 1
-	}
-	fmt.Printf("%-40s %-12s %-14s %s\n", "REPOSITORY:TAG", "IMAGE ID", "SIZE", "PULLED")
-	for _, im := range ims {
-		names := im.Names
-		if len(names) == 0 {
-			names = []string{"<none>"}
-		}
-		for _, n := range names {
-			fmt.Printf("%-40s %-12s %-14s %s\n", image.ShortName(n), image.ShortID(im.ID),
-				fmt.Sprintf("%.1fMB", float64(im.Size)/1e6), im.Created.Format(time.DateTime))
-		}
-	}
-	return 0
-}
+const runSynopsis = "[OPTIONS] IMAGE [COMMAND] [ARG...]"
 
 func cmdRun(args []string) int {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	interactive := fs.Bool("i", false, "keep stdin open")
-	tty := fs.Bool("t", false, "allocate a pseudo-TTY")
-	it := fs.Bool("it", false, "-i -t")
-	rm := fs.Bool("rm", false, "remove the container when it exits")
-	memfs := fs.Bool("memfs", false, "keep the writable layer in memory; discard all changes on exit")
-	strace := fs.Bool("strace", false, "trace system calls")
-	workdir := fs.String("w", "", "working directory")
-	user := fs.String("u", "", "user[:group]")
-	hostname := fs.String("h", "", "hostname")
-	entry := fs.String("entrypoint", "\x00", "override the entrypoint")
-	mem := fs.Int("m", 2048, "memory in MB")
-	gpus := fs.String("gpus", "", "expose the host GPUs: all (experimental)")
-	var envs, vols, hosts, ports, devices multiFlag
-	fs.Var(&ports, "p", "publish HOSTPORT:CONTAINERPORT (binds 127.0.0.1)")
-	fs.Var(&envs, "e", "set environment variable")
-	fs.Var(&vols, "v", "bind mount HOST:CONTAINER[:ro]")
-	fs.Var(&devices, "device", "add a device: /dev/snd (sound and microphone), /dev/snd/pcmC0D0p (sound only), /dev/video10 (hardware video decoder and encoder)")
-	fs.Var(&hosts, "add-host", "add host:ip to /etc/hosts")
-	fs.Parse(args)
+	var o runOptions
+	fs := runFlags(&o)
+	parseFlags(fs, "run", args, runSynopsis)
 	if fs.NArg() < 1 {
-		usage()
-	}
-	if *it {
-		*interactive, *tty = true, true
-	}
-	store := openStore()
-	ref := fs.Arg(0)
-	im, err := store.Lookup(ref)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Unable to find image '%s' locally\n", ref)
-		im, err = store.Pull(ref, printProgress)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "bacon: pull:", err)
-			return 125
-		}
-	}
-	if !procname.Named() {
-		if code, ok := runNamed(store.Root, procname.ForImage(ref, im.Names)); ok {
-			return code
-		}
-	}
-	spec := container.Spec{
-		Image: im, ImageName: ref, Cmd: fs.Args()[1:], Env: envs, WorkingDir: *workdir, User: *user,
-		Hostname: *hostname, TTY: *tty, ExtraHosts: hosts, RAM: uint64(*mem) << 20,
-		MemFS:  *memfs,
-		Stdout: os.Stdout, Stderr: os.Stderr,
-	}
-	if *entry != "\x00" {
-		spec.EntrypointSet = true
-		if *entry != "" {
-			spec.Entrypoint = []string{*entry}
-		}
-	}
-	spec.Publish = map[uint16]string{}
-	for _, p := range ports {
-		hp, cp, ok := strings.Cut(p, ":")
-		if !ok {
-			hp, cp = p, p
-		}
-		host := "127.0.0.1:" + hp
-		if i := strings.LastIndex(p, ":"); strings.Count(p, ":") == 2 {
-			host, cp = p[:i], p[i+1:]
-		}
-		n, err := strconv.Atoi(strings.TrimSuffix(cp, "/tcp"))
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "bacon: bad -p", p)
-			return 125
-		}
-		spec.Publish[uint16(n)] = host
-	}
-	for _, v := range vols {
-		b, err := parseVolume(v)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "bacon:", err)
-			return 125
-		}
-		spec.Binds = append(spec.Binds, b)
-	}
-	if *gpus != "" {
-		if *gpus != "all" {
-			fmt.Fprintln(os.Stderr, "bacon: --gpus supports only \"all\"")
-			return 125
-		}
-		addGPU(&spec)
-	}
-	for _, d := range devices {
-		if err := spec.AddDevice(d); err != nil {
-			fmt.Fprintln(os.Stderr, "bacon:", err)
-			return 125
-		}
-	}
-	if *strace {
-		spec.Trace = os.Stderr
-	}
-	if *interactive {
-		spec.Stdin = os.Stdin
-	}
-	var restore func()
-	if *tty {
-		fd := int(os.Stdin.Fd())
-		if term.IsTerminal(fd) && *interactive {
-			if st, err := term.MakeRaw(fd); err == nil {
-				restore = func() { term.Restore(fd, st) }
-			}
-		}
-		w, h, err := term.GetSize(int(os.Stdout.Fd()))
-		if err != nil {
-			w, h = 80, 24
-		}
-		spec.Cols, spec.Rows = uint16(w), uint16(h)
-		enableVTOutput()
-	}
-	id := container.NewID()
-	c, err := container.Create(store, id, spec)
-	if err != nil {
-		if restore != nil {
-			restore()
-		}
-		fmt.Fprintln(os.Stderr, "bacon:", err)
+		fmt.Fprintf(os.Stderr, "%s run requires at least 1 argument.\nSee '%s run --help'.\n", prog(), prog())
 		return 125
 	}
-	defer c.Close()
-	if *rm {
-		defer c.Remove()
+	ref, cmd := fs.Arg(0), fs.Args()[1:]
+	if o.inProcess {
+		return runInProcess(&o, ref, cmd)
 	}
-	if err := c.Start(); err != nil {
-		c.Remove()
-		if restore != nil {
-			restore()
-		}
-		fmt.Fprintln(os.Stderr, "bacon:", err)
-		return 127
+	if o.tty && o.interactive && !term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprintln(os.Stderr, "the input device is not a TTY")
+		return 1
 	}
-	// Forward Ctrl-C (non-tty mode) and terminal resizes.
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt)
-	go func() {
-		for range sigs {
-			c.K.Signal(1, 2)
+	req, err := o.createRequest(ref, cmd)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\nSee '%s run --help'.\n", prog(), err, prog())
+		return 125
+	}
+	e := mustEngine()
+	q := url.Values{}
+	if o.name != "" {
+		q.Set("name", o.name)
+	}
+	if o.platform != "" {
+		q.Set("platform", o.platform)
+	}
+	if o.pull == "always" {
+		if err := e.pull(ref, o.platform); err != nil {
+			return failRun(err)
 		}
-	}()
-	if c.TTY != nil {
+	}
+	var created struct{ Id string }
+	err = e.do("POST", "/containers/create?"+q.Encode(), req, &created)
+	if he := (*httpError)(nil); errors.As(err, &he) && he.code == 404 && o.pull == "missing" {
+		fmt.Fprintf(os.Stderr, "Unable to find image '%s' locally\n", ref)
+		if err := e.pull(ref, o.platform); err != nil {
+			return failRun(err)
+		}
+		err = e.do("POST", "/containers/create?"+q.Encode(), req, &created)
+	}
+	if err != nil {
+		return failRun(err)
+	}
+	return e.runContainer(created.Id, &o)
+}
+
+// runContainer starts a created container, and unless detached, connects
+// the terminal to it until it ends.
+func (e *engine) runContainer(id string, o *runOptions) int {
+	ctr := "/containers/" + id
+	if o.detach {
+		if err := e.do("POST", ctr+"/start", nil, nil); err != nil {
+			e.do("DELETE", ctr+"?force=1", nil, nil)
+			return failRun(err)
+		}
+		fmt.Println(id)
+		return 0
+	}
+	conn, br, err := e.hijack("POST", ctr+"/attach?stream=1&stdout=1&stderr=1&stdin="+bool01(o.interactive), nil)
+	if err != nil {
+		e.do("DELETE", ctr+"?force=1", nil, nil)
+		return failRun(err)
+	}
+	defer conn.Close()
+	cond := "next-exit"
+	if o.rm {
+		cond = "removed"
+	}
+	waitRes, err := e.request("POST", ctr+"/wait?condition="+cond, nil)
+	if err != nil {
+		e.do("DELETE", ctr+"?force=1", nil, nil)
+		return failRun(err)
+	}
+	defer waitRes.Body.Close()
+	restore := func() {}
+	if o.tty && o.interactive {
+		restore = rawTerminal()
+	}
+	if err := e.do("POST", ctr+"/start", nil, nil); err != nil {
+		restore()
+		e.do("DELETE", ctr+"?force=1", nil, nil)
+		return failRun(err)
+	}
+	done := make(chan struct{})
+	defer close(done)
+	if o.tty {
+		go e.followSize(ctr+"/resize", done)
+	} else {
+		// Without a TTY, Ctrl+C is a signal for the container.
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sigs)
 		go func() {
-			for {
-				time.Sleep(250 * time.Millisecond)
-				w, h, err := term.GetSize(int(os.Stdout.Fd()))
-				if err == nil {
-					c.TTY.Resize(uint16(h), uint16(w))
+			for s := range sigs {
+				name := "SIGINT"
+				if s == syscall.SIGTERM {
+					name = "SIGTERM"
 				}
+				e.do("POST", ctr+"/kill?signal="+name, nil, nil)
 			}
 		}()
 	}
-	code := c.Wait()
-	if restore != nil {
-		restore()
+	if o.interactive {
+		go copyInput(conn)
 	}
-	if os.Getenv("BACON_DEBUG") != "" && c.M != nil {
-		uniq, saved := c.M.Mem.ImageStats()
-		fmt.Fprintf(os.Stderr, "bacon: image page cache: %d unique pages, %d copies avoided (%.1f MiB saved)\n",
-			uniq, saved, float64(saved)*4096/(1<<20))
-		hits, loads := c.M.Mem.SharedStats()
-		fmt.Fprintf(os.Stderr, "bacon: shared page cache: %d pages loaded, %d reused from it\n", loads, hits)
+	output := make(chan struct{})
+	go func() {
+		copyOutput(br, o.tty)
+		close(output)
+	}()
+	var w struct {
+		StatusCode int
+		Error      *struct{ Message string }
 	}
-	return code
+	err = json.NewDecoder(waitRes.Body).Decode(&w)
+	select { // the rest of the output is on its way
+	case <-output:
+	case <-time.After(2 * time.Second):
+	}
+	restore()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: lost bacon serve: %v\n", prog(), err)
+		return 125
+	}
+	if w.Error != nil && w.Error.Message != "" {
+		fmt.Fprintln(os.Stderr, "Error response from daemon:", w.Error.Message)
+	}
+	return w.StatusCode
+}
+
+func bool01(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+// failRun prints an error of docker run and returns its exit code, which
+// docker derives from the text as well.
+func failRun(err error) int {
+	fail(err)
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "executable file not found") || strings.Contains(msg, "no such file or directory"):
+		return 127
+	case strings.Contains(msg, "permission denied"):
+		return 126
+	}
+	return 125
+}
+
+// createRequest turns the flags into the request of docker create.
+func (o *runOptions) createRequest(ref string, cmd []string) (*api.CreateRequest, error) {
+	r := &api.CreateRequest{}
+	c, h := &r.ContainerConfig, &r.HostConfig
+	c.Image, c.Cmd = ref, cmd
+	c.Tty, c.OpenStdin, c.StdinOnce = o.tty, o.interactive, o.interactive
+	c.AttachStdin, c.AttachStdout, c.AttachStderr = o.interactive, !o.detach, !o.detach
+	c.WorkingDir, c.User, c.Hostname = o.workdir, o.user, o.hostname
+	c.StopSignal = o.stopSignal
+	if o.stopTimeout >= 0 {
+		c.StopTimeout = &o.stopTimeout
+	}
+	if o.entrypoint != "\x00" {
+		c.Entrypoint = []string{}
+		if o.entrypoint != "" {
+			c.Entrypoint = []string{o.entrypoint}
+		}
+	}
+	for _, f := range o.envFile {
+		vars, err := readEnvFile(f)
+		if err != nil {
+			return nil, err
+		}
+		c.Env = append(c.Env, vars...)
+	}
+	c.Env = append(c.Env, resolveEnv(o.env)...)
+	c.Labels = map[string]string{}
+	for _, l := range o.label {
+		k, v, _ := strings.Cut(l, "=")
+		c.Labels[k] = v
+	}
+	if o.memfs {
+		c.Labels["bacon.memfs"] = "true"
+	}
+	if o.strace {
+		c.Labels["bacon.strace"] = "true"
+	}
+	h.AutoRemove, h.NetworkMode, h.ExtraHosts = o.rm, o.network, o.addHost
+	h.Privileged, h.CapAdd, h.CapDrop, h.SecurityOpt = o.privileged, o.capAdd, o.capDrop, o.secOpt
+	if o.init {
+		h.Init = &o.init
+	}
+	if r, c, ok := terminalSize(); ok && o.tty {
+		h.ConsoleSize = [2]uint{r, c}
+	}
+	if o.memory != "" {
+		n, err := parseBytes(o.memory)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --memory %q: %w", o.memory, err)
+		}
+		h.Memory = n
+	}
+	if o.restart != "" {
+		name, n, _ := strings.Cut(o.restart, ":")
+		h.RestartPolicy.Name = name
+		if n != "" {
+			h.RestartPolicy.MaximumRetryCount, _ = strconv.Atoi(n)
+		}
+	}
+	switch o.gpus {
+	case "":
+	case "all":
+		h.DeviceRequests = []api.DeviceRequest{{Count: -1, Capabilities: [][]string{{"gpu"}}}}
+	default:
+		return nil, errors.New(`--gpus supports only "all"`)
+	}
+	for _, d := range o.device {
+		host, guest, _ := strings.Cut(d, ":")
+		guest, _, _ = strings.Cut(guest, ":")
+		h.Devices = append(h.Devices, api.Device{PathOnHost: host, PathInContainer: guest})
+	}
+	for _, t := range o.tmpfs {
+		if h.Tmpfs == nil {
+			h.Tmpfs = map[string]string{}
+		}
+		p, opts, _ := strings.Cut(t, ":")
+		h.Tmpfs[p] = opts
+	}
+	h.PortBindings = map[string][]api.PortBinding{}
+	for _, p := range o.publish {
+		ip, hp, cp, err := parsePublish(p)
+		if err != nil {
+			return nil, err
+		}
+		if c.ExposedPorts == nil {
+			c.ExposedPorts = map[string]struct{}{}
+		}
+		c.ExposedPorts[cp] = struct{}{}
+		h.PortBindings[cp] = append(h.PortBindings[cp], api.PortBinding{HostIP: ip, HostPort: hp})
+	}
+	for _, v := range o.volume {
+		b, err := bindFlag(v)
+		if err != nil {
+			return nil, err
+		}
+		h.Binds = append(h.Binds, b)
+	}
+	return r, nil
+}
+
+// parsePublish reads [IP:][HOSTPORT:]CONTAINERPORT[/tcp].
+func parsePublish(p string) (ip, hostPort, port string, err error) {
+	parts := strings.Split(p, ":")
+	if strings.HasPrefix(p, "[") { // [::1]:8080:80
+		if i := strings.LastIndex(p, "]:"); i > 0 {
+			ip, parts = p[1:i], strings.Split(p[i+2:], ":")
+		}
+	} else if len(parts) == 3 {
+		ip, parts = parts[0], parts[1:]
+	}
+	if len(parts) == 2 {
+		hostPort, parts = parts[0], parts[1:]
+	}
+	if len(parts) != 1 {
+		return "", "", "", fmt.Errorf("invalid --publish %q", p)
+	}
+	port, proto, _ := strings.Cut(parts[0], "/")
+	if proto != "" && proto != "tcp" {
+		return "", "", "", fmt.Errorf("--publish %q: bacon publishes only TCP ports", p)
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return "", "", "", fmt.Errorf("invalid --publish %q", p)
+	}
+	return ip, hostPort, port + "/tcp", nil
+}
+
+// bindFlag turns -v into an entry of Binds: a host path (absolute, or
+// relative like ./dir) is made absolute; anything else names a volume.
+func bindFlag(v string) (string, error) {
+	b, err := parseVolume(v)
+	if err != nil {
+		return "", err
+	}
+	host := b.Host
+	if filepath.IsAbs(host) || strings.HasPrefix(host, ".") || strings.ContainsAny(host, `/\`) {
+		if host, err = filepath.Abs(host); err != nil {
+			return "", err
+		}
+	}
+	s := host + ":" + b.Guest
+	if b.ReadOnly {
+		s += ":ro"
+	}
+	return s, nil
 }
 
 func parseVolume(v string) (container.Bind, error) {
@@ -256,4 +402,263 @@ func parseVolume(v string) (container.Bind, error) {
 	}
 	b.Host, b.Guest = v[:i], v[i+1:]
 	return b, nil
+}
+
+// resolveEnv completes KEY without a value from this environment, like
+// docker; a KEY that is not set here is left out.
+func resolveEnv(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		if strings.Contains(kv, "=") {
+			out = append(out, kv)
+		} else if v, ok := os.LookupEnv(kv); ok {
+			out = append(out, kv+"="+v)
+		}
+	}
+	return out
+}
+
+// readEnvFile reads KEY=VALUE lines; # starts a comment.
+func readEnvFile(name string) ([]string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var lines []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		l := strings.TrimSpace(sc.Text())
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		lines = append(lines, l)
+	}
+	return resolveEnv(lines), sc.Err()
+}
+
+// parseBytes reads sizes like docker: a number of bytes, or with b, k, m or
+// g (powers of 1024).
+func parseBytes(s string) (int64, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	mult := int64(1)
+	s = strings.TrimSuffix(s, "b")
+	if s != "" {
+		switch s[len(s)-1] {
+		case 'k':
+			mult = 1 << 10
+		case 'm':
+			mult = 1 << 20
+		case 'g':
+			mult = 1 << 30
+		case 't':
+			mult = 1 << 40
+		}
+		if mult > 1 {
+			s = s[:len(s)-1]
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || f < 0 {
+		return 0, errors.New("not a size")
+	}
+	return int64(f * float64(mult)), nil
+}
+
+// pull fetches an image through bacon serve: with the docker CLI if there
+// is one, which knows the credentials of registries, or else by itself.
+func (e *engine) pull(ref, platform string) error {
+	if cli := dockerCLI(); cli != "" {
+		args := []string{"pull"}
+		if platform != "" {
+			args = append(args, "--platform", platform)
+		}
+		cmd := exec.Command(cli, append(args, ref)...)
+		cmd.Env = append(os.Environ(), "DOCKER_HOST="+e.Host, "DOCKER_CONTEXT=")
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("pull %s: %w", ref, err)
+		}
+		return nil
+	}
+	q := url.Values{"fromImage": {ref}}
+	if platform != "" {
+		q.Set("platform", platform)
+	}
+	res, err := e.request("POST", "/images/create?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	return printProgress(res.Body, os.Stderr)
+}
+
+// printProgress shows a stream of JSON messages like those of a pull.
+func printProgress(r io.Reader, w io.Writer) error {
+	dec := json.NewDecoder(r)
+	for {
+		var m struct {
+			Status, ID     string
+			ProgressDetail struct{ Current, Total int64 }
+			Error          string
+			ErrorDetail    struct{ Message string }
+		}
+		if err := dec.Decode(&m); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if m.Error != "" {
+			return errors.New(m.Error)
+		}
+		prefix := ""
+		if m.ID != "" {
+			prefix = m.ID + ": "
+		}
+		if m.Status == "Downloading" && m.ProgressDetail.Total > 0 {
+			fmt.Fprintf(w, "\r%sDownloading %6.1f/%6.1f MB", prefix, float64(m.ProgressDetail.Current)/1e6, float64(m.ProgressDetail.Total)/1e6)
+			continue
+		}
+		fmt.Fprintf(w, "\r%s%-40s\n", prefix, m.Status)
+	}
+}
+
+// runInProcess runs the container in this process, as bacon did before
+// bacon serve took over (bacon run --in-process, for debugging).
+func runInProcess(o *runOptions, ref string, cmd []string) int {
+	store := openStore()
+	im, err := store.Lookup(ref)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Unable to find image '%s' locally\n", ref)
+		im, err = store.Pull(ref, func(id, status string, cur, total int64) {
+			if status == "Downloading" {
+				fmt.Fprintf(os.Stderr, "\r%s: Downloading %6.1f/%6.1f MB", id, float64(cur)/1e6, float64(total)/1e6)
+				return
+			}
+			fmt.Fprintf(os.Stderr, "\r%s: %-40s\n", id, status)
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bacon: pull:", err)
+			return 125
+		}
+	}
+	if !procname.Named() {
+		if code, ok := runNamed(store.Root, procname.ForImage(ref, im.Names)); ok {
+			return code
+		}
+	}
+	spec := container.Spec{
+		Image: im, ImageName: ref, Cmd: cmd, Env: resolveEnv(o.env), WorkingDir: o.workdir, User: o.user,
+		Hostname: o.hostname, TTY: o.tty, ExtraHosts: o.addHost, RAM: 2 << 30,
+		MemFS:  o.memfs,
+		Stdout: os.Stdout, Stderr: os.Stderr,
+	}
+	if o.memory != "" {
+		n, err := parseBytes(o.memory)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bacon: invalid --memory")
+			return 125
+		}
+		spec.RAM = uint64(n)
+	}
+	if o.entrypoint != "\x00" {
+		spec.EntrypointSet = true
+		if o.entrypoint != "" {
+			spec.Entrypoint = []string{o.entrypoint}
+		}
+	}
+	spec.Publish = map[uint16]string{}
+	for _, p := range o.publish {
+		ip, hp, cp, err := parsePublish(p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bacon:", err)
+			return 125
+		}
+		n, _ := strconv.Atoi(strings.TrimSuffix(cp, "/tcp"))
+		if ip == "" {
+			ip = "127.0.0.1"
+		}
+		if hp == "" {
+			hp = strconv.Itoa(n)
+		}
+		spec.Publish[uint16(n)] = ip + ":" + hp
+	}
+	for _, v := range o.volume {
+		b, err := parseVolume(v)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bacon:", err)
+			return 125
+		}
+		spec.Binds = append(spec.Binds, b)
+	}
+	if o.gpus != "" {
+		spec.AddGPU()
+	}
+	for _, d := range o.device {
+		if err := spec.AddDevice(d); err != nil {
+			fmt.Fprintln(os.Stderr, "bacon:", err)
+			return 125
+		}
+	}
+	if o.strace {
+		spec.Trace = os.Stderr
+	}
+	if o.interactive {
+		spec.Stdin = os.Stdin
+	}
+	restore := func() {}
+	if o.tty {
+		if o.interactive {
+			restore = rawTerminal()
+		}
+		rows, cols, ok := terminalSize()
+		if !ok {
+			rows, cols = 24, 80
+		}
+		spec.Cols, spec.Rows = uint16(cols), uint16(rows)
+		enableVTOutput()
+	}
+	c, err := container.Create(store, container.NewID(), spec)
+	if err != nil {
+		restore()
+		fmt.Fprintln(os.Stderr, "bacon:", err)
+		return 125
+	}
+	defer c.Close()
+	if o.rm {
+		defer c.Remove()
+	}
+	if err := c.Start(); err != nil {
+		c.Remove()
+		restore()
+		fmt.Fprintln(os.Stderr, "bacon:", err)
+		return 127
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt)
+	go func() {
+		for range sigs {
+			c.K.Signal(1, 2)
+		}
+	}()
+	if c.TTY != nil {
+		go func() {
+			for {
+				time.Sleep(250 * time.Millisecond)
+				if rows, cols, ok := terminalSize(); ok {
+					c.TTY.Resize(uint16(rows), uint16(cols))
+				}
+			}
+		}()
+	}
+	code := c.Wait()
+	restore()
+	if os.Getenv("BACON_DEBUG") != "" && c.M != nil {
+		uniq, saved := c.M.Mem.ImageStats()
+		fmt.Fprintf(os.Stderr, "bacon: image page cache: %d unique pages, %d copies avoided (%.1f MiB saved)\n",
+			uniq, saved, float64(saved)*4096/(1<<20))
+		hits, loads := c.M.Mem.SharedStats()
+		fmt.Fprintf(os.Stderr, "bacon: shared page cache: %d pages loaded, %d reused from it\n", loads, hits)
+	}
+	return code
 }

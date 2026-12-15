@@ -10,6 +10,12 @@ on:
       - packaging/**
       - tools/package/**
       - internal/dockercli/**
+      - internal/alias/**
+      - internal/apisock/**
+      - cmd/bacon-alias/**
+      - cmd/baconw/**
+      - cmd/bacon/service*.go
+      - gui/**
       - .github/workflows/release.yml
   workflow_dispatch:
 
@@ -65,7 +71,7 @@ jobs:
       - name: Install WiX
         run: |
           dotnet tool install --global wix --version 5.0.2
-          wix extension add --global WixToolset.UI.wixext/5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
       - run: packaging\windows\build.ps1 -Arch ${{ matrix.arch }} -Version ${{ needs.version.outputs.version }}
       - run: packaging\windows\test-install.ps1 dist\bacon-${{ needs.version.outputs.version }}-windows-${{ matrix.arch }}.msi
       - uses: actions/upload-artifact@v7
@@ -97,11 +103,14 @@ jobs:
         run: |
           sudo apt-get install -y ./dist/bacon_*.deb
           bacon version
-          bacon-docker --version
-          bacon-docker compose version
+          # bacon starts bacon serve and leaves compose to its docker CLI,
+          # which is not on PATH.
+          bacon compose version
+          ! command -v bacon-docker
           dpkg -L bacon | grep -v /licenses/
           # The name docker stays Docker's own.
           ! dpkg -L bacon | grep -E '^/usr/s?bin/docker$|/docker-cli/docker$'
+          bacon serve stop
           sudo apt-get remove -y bacon
           ! test -e /usr/bin/bacon
           ! test -e /usr/lib/bacon
@@ -110,8 +119,8 @@ jobs:
           docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -euxc '
             dnf install -y /dist/bacon-*.x86_64.rpm
             bacon version
-            bacon-docker --version
-            bacon-docker compose version
+            bacon compose version
+            bacon serve stop
             dnf remove -y bacon
             ! test -e /usr/bin/bacon'
       - uses: actions/upload-artifact@v7
@@ -142,13 +151,18 @@ jobs:
           sudo installer -pkg dist/bacon-*-macos-arm64.pkg -target /
           bacon version
           codesign -d --entitlements - /usr/local/bacon/bin/bacon | grep -q com.apple.security.hypervisor
-          bacon-docker --version
-          bacon-docker compose version
+          bacon compose version
+          ! command -v bacon-docker
           # The name docker stays Docker's own.
           ! pkgutil --files io.github.shibukawa.bacon.docker | grep -E '^usr/local/bin/docker$|/docker-cli/docker$'
+          # The tray app, in /Applications.
+          test -x /Applications/bacon.app/Contents/MacOS/bacon-desktop
+          test -f /Applications/bacon.app/Contents/Resources/bacon.icns
           sudo /usr/local/bacon/uninstall
+          ! pgrep -f "bacon serve"
           ! test -e /usr/local/bin/bacon
           ! test -e /usr/local/bacon
+          ! test -e /Applications/bacon.app
       - uses: actions/upload-artifact@v7
         with:
           name: macos
