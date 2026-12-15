@@ -339,9 +339,10 @@ func (c *Cache) get(k Key, load func([]byte), attempt int) (uint32, bool) {
 	c.mu.Unlock()
 
 	// Others (also our other threads) skip the page until it is valid.
-	p := c.Page(i)
-	clear(p)
-	load(p[:k.N])
+	c.fill(i, func(p []byte) {
+		clear(p)
+		load(p[:k.N])
+	})
 	atomic.StoreUint32(c.p32(e+eState), stValid)
 	c.Stats.Loads.Add(1)
 	c.mu.Lock()
