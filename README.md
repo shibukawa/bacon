@@ -26,7 +26,8 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 The [releases](https://github.com/shibukawa/bacon/releases) have installers. Each installs the
 `bacon` command, which takes the commands of docker, with the [docker CLI](#docker-command) that it
 runs for compose, build and the like. The name `docker` stays Docker's own: `bacon install docker`
-gives it to bacon.
+gives it to bacon. On Windows and macOS they also install the [app](#app) that keeps bacon in the
+tray: bacon in the Start menu, `/Applications/bacon.app`.
 
 | System | File | Where |
 |---|---|---|
@@ -42,7 +43,7 @@ hypervisor entitlement, which it needs.
 Without the dialogs: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2` installs for you,
 `ALLUSERS=1` (as administrator) for all users.
 Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `apt remove`) stops
-`bacon serve` with its containers and, on Windows and macOS, removes the name `docker` and
+`bacon serve` with its containers and the app and, on Windows and macOS, removes the name `docker` and
 `bacon service` of the user who removes it. It leaves `~/.bacon` with your images and containers,
 and what `bacon install events` and `bacon install names` registered: undo those first. [packaging](packaging/README.md) tells how the installers are built.
 
@@ -251,6 +252,15 @@ or run programs in them: that takes the docker CLI. Images that need a login als
 `docker pull`. Values of environment variables are hidden until you show them, but logs and
 command lines appear as they are. Containers never wait for the page: if it cannot keep up
 with the output, it says where some is missing. Measurements are kept in memory only.
+
+### App
+
+On Windows and macOS, the installers also have an app, bacon (a burger full of bacon), which
+stays in the tray (the menu bar of macOS) as Docker Desktop does. It starts `bacon serve`, which
+then stays while the app runs, and shows the [monitor](#monitor) in a window; closing the window
+leaves it in the tray. "Quit bacon" in its menu stops `bacon serve` with its
+containers. "Open at Login" starts it when you log in. Without the app, everything works as
+well: it is only a window on what `bacon ui` shows.
 
 #### Names for containers (Windows, experimental)
 

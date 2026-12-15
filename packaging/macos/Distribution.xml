@@ -17,10 +17,12 @@
     <!-- bacon-docker, the docker CLI that bacon runs, comes with bacon; the
          name docker is the user's choice (bacon install docker). -->
     <choice id="bacon" title="bacon"
-            description="bacon and the docker CLI it runs for compose and build, in /usr/local/bacon, found as /usr/local/bin/bacon.">
+            description="bacon and the docker CLI it runs for compose and build, in /usr/local/bacon, found as /usr/local/bin/bacon; and bacon.app in Applications, which keeps bacon in the menu bar.">
         <pkg-ref id="io.github.shibukawa.bacon"/>
         <pkg-ref id="io.github.shibukawa.bacon.docker"/>
+        <pkg-ref id="io.github.shibukawa.bacon.app"/>
     </choice>
     <pkg-ref id="io.github.shibukawa.bacon" version="@VERSION@">bacon.pkg</pkg-ref>
     <pkg-ref id="io.github.shibukawa.bacon.docker" version="@VERSION@">bacon-docker.pkg</pkg-ref>
+    <pkg-ref id="io.github.shibukawa.bacon.app" version="@VERSION@">bacon-app.pkg</pkg-ref>
 </installer-gui-script>

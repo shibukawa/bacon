@@ -5,6 +5,7 @@ set -e
 if [ "$(id -u)" != 0 ]; then
 	exec sudo "$0" "$@"
 fi
+pkill -x bacon-desktop 2>/dev/null || true # the app, which would stop bacon serve as well
 # What bacon set up for the user who runs this: bacon serve, which runs from
 # here, the service and the name docker.
 if [ -n "${SUDO_USER:-}" ] && [ -x /usr/local/bacon/bin/bacon ]; then
@@ -18,7 +19,8 @@ for l in /usr/local/bin/bacon /usr/local/bin/bacon-docker; do
 	../bacon/*) rm -f "$l" ;;
 	esac
 done
-rm -rf /usr/local/bacon
+rm -rf /usr/local/bacon /Applications/bacon.app
 pkgutil --forget io.github.shibukawa.bacon >/dev/null 2>&1 || true
 pkgutil --forget io.github.shibukawa.bacon.docker >/dev/null 2>&1 || true
+pkgutil --forget io.github.shibukawa.bacon.app >/dev/null 2>&1 || true
 echo "bacon is removed. ~/.bacon is left, with its images and containers."

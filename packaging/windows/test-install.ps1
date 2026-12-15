@@ -46,17 +46,28 @@ function Check([string]$name, [string[]]$properties, [string]$dir, [string]$scop
     $alias = "$env:LOCALAPPDATA\bacon\alias"
     & "$alias\docker.exe" version
     if ($LASTEXITCODE) { throw "${name}: docker (bacon) version failed" }
-    # A bacon serve that runs from the installation must not keep it from
-    # being removed.
+    # The tray app, and bacon in the Start menu (the user's or all users').
+    $desktop = Join-Path $dir 'bacon-desktop.exe'
+    if (-not (Test-Path $desktop)) { throw "${name}: no $desktop" }
+    $menu = if ($scope -eq 'user') { [Environment]::GetFolderPath('Programs') } else { [Environment]::GetFolderPath('CommonPrograms') }
+    $shortcut = Join-Path $menu 'bacon.lnk'
+    if (-not (Test-Path $shortcut)) { throw "${name}: no $shortcut" }
+    # A bacon serve and a tray app that run from the installation must not
+    # keep it from being removed. (The app may not get far without a desktop,
+    # which is fine: it is only to be there, if it is.)
     & $exe service start
     if ($LASTEXITCODE) { throw "${name}: bacon service start failed" }
+    Start-Process $desktop
+    Start-Sleep 3
 
     Msiexec @('/x', $Msi) "$name-uninstall.log"
     if (Test-Path $dir) { throw "${name}: $dir is left: $(Get-ChildItem -Recurse $dir | Select-Object -ExpandProperty FullName)" }
     if ((PathOf $scope) -split ';' | Where-Object { $_ -like "$dir*" }) { throw "${name}: Path still has $dir" }
     if (Test-Path "$alias\docker.exe") { throw "${name}: the name docker is left" }
     if ((PathOf 'user') -split ';' | Where-Object { $_.TrimEnd('\') -eq $alias }) { throw "${name}: the user's Path still has $alias" }
+    if (Test-Path $shortcut) { throw "${name}: $shortcut is left" }
     if (Get-Process bacon -ErrorAction SilentlyContinue) { throw "${name}: bacon serve still runs" }
+    if (Get-Process bacon-desktop -ErrorAction SilentlyContinue) { throw "${name}: the tray app still runs" }
 }
 
 Check 'user' @('MSIINSTALLPERUSER=1', 'ALLUSERS=2') "$env:LOCALAPPDATA\Programs\bacon\" 'user'

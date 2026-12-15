@@ -13,6 +13,7 @@ on:
       - internal/alias/**
       - internal/apisock/**
       - cmd/bacon-alias/**
+      - gui/**
       - .github/workflows/release.yml
   workflow_dispatch:
 
@@ -152,10 +153,14 @@ jobs:
           ! command -v bacon-docker
           # The name docker stays Docker's own.
           ! pkgutil --files io.github.shibukawa.bacon.docker | grep -E '^usr/local/bin/docker$|/docker-cli/docker$'
+          # The tray app, in /Applications.
+          test -x /Applications/bacon.app/Contents/MacOS/bacon-desktop
+          test -f /Applications/bacon.app/Contents/Resources/bacon.icns
           sudo /usr/local/bacon/uninstall
           ! pgrep -f "bacon serve"
           ! test -e /usr/local/bin/bacon
           ! test -e /usr/local/bacon
+          ! test -e /Applications/bacon.app
       - uses: actions/upload-artifact@v7
         with:
           name: macos

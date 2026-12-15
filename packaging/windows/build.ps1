@@ -36,10 +36,13 @@ try {
             -ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$Version" `
             -o "$stage\bacon.exe" ./cmd/bacon
         Run go build -ldflags '-s -w' -o "$stage\bacon-alias.exe" ./cmd/bacon-alias
+        # The tray app, a module of its own (gui); a GUI program, without a console.
+        Run go build -C gui -ldflags '-H windowsgui -s -w' -o "$stage\bacon-desktop.exe" .
     } finally {
         Remove-Item Env:GOARCH, Env:CGO_ENABLED
     }
     Copy-Item LICENSE, NOTICE $stage
+    Run go run -C gui ./mkicon -ico "$stage\bacon.ico"
     Run go run ./tools/package rtf -in LICENSE -out "$stage\license.rtf"
     Run go run ./tools/package contrib -goarch $goarch -out "$stage\docker-cli"
     Run go run ./tools/package wxs -dir "$stage\docker-cli" -ref DOCKERCLIFOLDER -group DockerCli -out "$stage\docker-cli.wxs"

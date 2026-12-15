@@ -9,7 +9,9 @@ bacon, not on `PATH`. The installers take the release and the SHA-256 that `baco
 docker-cli` takes (`internal/dockercli`), so both install the same files. Raising the release there
 raises it here. No installer takes the name `docker`: that stays Docker's own until `bacon install
 docker`. Removing bacon stops `bacon serve` of the user who removes it, which runs from the
-installed program, and removes that user's name `docker` and `bacon service`.
+installed program, and removes that user's name `docker` and `bacon service`. The installers for
+Windows and macOS also have the tray app, bacon-desktop, built from `gui` (a module of its own, for
+[Wails](https://wails.io)); its icon is drawn by `gui/icon` and written by `gui/mkicon`.
 
 Other files of bacon-contrib go in the same way when bacon uses them (virglrenderer, once bacon
 runs Vulkan on Windows): `tools/package` fetches and checks them, and the installers carry them.
@@ -35,10 +37,12 @@ private.
 (`%LOCALAPPDATA%\Programs\bacon`; no administrator) or for
 all users (Program Files), and puts the directory on the `Path` of the same: the user's or the
 machine's. `bacon-docker` goes into `docker-cli` below it, and `bacon-alias.exe` beside bacon: the
-small program that `bacon install docker` copies as `docker.exe`. The installation records its
-directory (`InstallDir` in `Software\bacon`); before an update or removal, custom actions run the
-installed `bacon.exe serve stop`, since Windows cannot replace a program that runs, and on removal
-`bacon.exe uninstall docker`.
+small program that `bacon install docker` copies as `docker.exe`. `bacon-desktop.exe` (built with
+`-H windowsgui`, so without a console) is in the Start menu of the same (user or all users) as
+bacon, with `bacon.ico`, which is also the icon in Apps. The installation records its
+directory (`InstallDir` in `Software\bacon`); before an update or removal, custom actions end
+`bacon-desktop.exe` (`taskkill`) and run the installed `bacon.exe serve stop`, since Windows cannot
+replace a program that runs, and on removal `bacon.exe uninstall docker`.
 
 The files of bacon-docker (about 550, most of them licenses) are listed by
 `go run ./tools/package wxs`, with identifiers made from their paths, so that an upgrade replaces
@@ -46,8 +50,11 @@ them. `test-install.ps1` installs for the user and for all users.
 
 ## macOS
 
-`productbuild` makes one package of two, `io.github.shibukawa.bacon` and
-`io.github.shibukawa.bacon.docker`, installed together. bacon goes to
+`productbuild` makes one package of three, `io.github.shibukawa.bacon`,
+`io.github.shibukawa.bacon.docker` and `io.github.shibukawa.bacon.app`, installed together. The
+last is `/Applications/bacon.app`, the tray app (`Contents/MacOS/bacon-desktop`, with `Info.plist`
+from `Info.plist` here and `bacon.icns` made by `gui/mkicon` and `iconutil`), signed ad hoc and not
+relocatable, so that the installer does not put it where another copy was found. bacon goes to
 `/usr/local/bacon` (`bin/bacon`, `docker-cli/`, `uninstall`) with the link `/usr/local/bin/bacon`.
 `/usr/local/bacon/bin` leaves room for `lib/` and `libexec/` beside it, where bacon looks for
 virglrenderer.
