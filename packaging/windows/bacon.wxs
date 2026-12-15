@@ -24,10 +24,11 @@
     <Property Id="ApplicationFolderName" Value="bacon" />
     <Property Id="WixAppFolder" Value="WixPerUserFolder" />
     <!-- Where Windows puts programs, not where WixUI_Advanced would (Apps for
-         the user, Program Files (x86) for all users); silent installations too. -->
+         the user, Program Files (x86) for all users); silent installations too.
+         ProgramFiles6432Folder is set only later, and both MSIs are 64-bit. -->
     <SetProperty Id="WixPerUserFolder" Value="[LocalAppDataFolder]Programs\[ApplicationFolderName]"
                  After="WixSetDefaultPerUserFolder" Sequence="both" />
-    <SetProperty Id="WixPerMachineFolder" Value="[ProgramFiles6432Folder][ApplicationFolderName]"
+    <SetProperty Id="WixPerMachineFolder" Value="[ProgramFiles64Folder][ApplicationFolderName]"
                  After="WixSetDefaultPerMachineFolder" Sequence="both" />
     <WixVariable Id="WixUILicenseRtf" Value="$(Stage)\license.rtf" />
     <ui:WixUI Id="WixUI_Advanced" />
