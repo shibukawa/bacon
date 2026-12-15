@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The installer of bacon for macOS. packaging/macos/build.sh fills in
+     @VERSION@ and builds it with productbuild. -->
+<installer-gui-script minSpecVersion="2">
+    <title>bacon</title>
+    <options customize="allow" require-scripts="false" hostArchitectures="arm64" rootVolumeOnly="true"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="13.0"/>
+        </allowed-os-versions>
+    </volume-check>
+    <welcome file="welcome.txt"/>
+    <license file="LICENSE.txt"/>
+    <choices-outline>
+        <line choice="bacon"/>
+        <line choice="docker"/>
+    </choices-outline>
+    <!-- bacon itself cannot be left out. -->
+    <choice id="bacon" title="bacon" enabled="false" selected="true"
+            description="The bacon command, in /usr/local/bacon, found as /usr/local/bin/bacon.">
+        <pkg-ref id="io.github.shibukawa.bacon"/>
+    </choice>
+    <choice id="docker" title="bacon-docker" start_selected="true"
+            description="Docker's command with compose and buildx, set up for bacon serve (built by bacon-contrib). It is called bacon-docker, so that Docker's own command can be installed too.">
+        <pkg-ref id="io.github.shibukawa.bacon.docker"/>
+    </choice>
+    <pkg-ref id="io.github.shibukawa.bacon" version="@VERSION@">bacon.pkg</pkg-ref>
+    <pkg-ref id="io.github.shibukawa.bacon.docker" version="@VERSION@">bacon-docker.pkg</pkg-ref>
+</installer-gui-script>

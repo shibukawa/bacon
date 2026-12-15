@@ -1,0 +1,10 @@
+bacon runs Linux containers (linux/arm64 images) on Hypervisor.framework, with the Docker Engine API.
+
+This installs:
+
+  bacon          /usr/local/bacon/bin/bacon, as /usr/local/bin/bacon
+  bacon-docker   Docker's command for bacon, as /usr/local/bin/bacon-docker (can be left out under Customize)
+
+Images and containers are kept in ~/.bacon. To remove bacon later, run:
+
+  sudo /usr/local/bacon/uninstall

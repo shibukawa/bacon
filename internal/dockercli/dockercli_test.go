@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -145,6 +146,10 @@ func TestInstall(t *testing.T) {
 	}
 	if read("licenses/more.txt") != "more" {
 		t.Error("a name with ./ was not unpacked")
+	}
+	// Installers of bacon put it where all users run it from.
+	if st, err := os.Stat(i.Dir); err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0o755 {
+		t.Errorf("the directory: %v, %v; want 0755", st.Mode(), err)
 	}
 
 	// A newer one takes the place of all that was there; a failed one of nothing.

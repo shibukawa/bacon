@@ -1,0 +1,23 @@
+# nfpm: the package bacon-docker, Docker's command for bacon serve, from
+# bacon-contrib. packaging/linux/build.sh makes it.
+name: bacon-docker
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: admin
+priority: optional
+maintainer: Yoshiki Shibukawa
+homepage: https://github.com/shibukawa/bacon-contrib/tree/main/docker
+license: Apache-2.0
+description: |-
+  The docker command for bacon, with compose and buildx.
+  Docker's CLI built by bacon-contrib: it connects to bacon serve at
+  tcp://127.0.0.1:2375 without DOCKER_HOST. It is called bacon-docker, so
+  that Docker's own command can be installed too.
+contents:
+  - src: packaging/linux/_stage/docker-cli/
+    dst: /usr/lib/bacon/docker-cli
+    type: tree
+  - src: /usr/lib/bacon/docker-cli/bacon-docker
+    dst: /usr/bin/bacon-docker
+    type: symlink

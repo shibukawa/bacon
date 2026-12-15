@@ -1,0 +1,232 @@
+// Command package prepares what the installers of bacon contain (see
+// packaging/README.md). It runs on the system that the installer is for.
+//
+//	go run ./tools/package contrib -goarch arm64 -out stage/docker-cli
+//	go run ./tools/package wxs -dir stage/docker-cli -ref DOCKERCLIFOLDER -group DockerCli -out docker-cli.wxs
+//	go run ./tools/package rtf -in LICENSE -out license.rtf
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/shibukawa/bacon/internal/dockercli"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	var err error
+	switch os.Args[1] {
+	case "contrib":
+		err = contrib(os.Args[2:])
+	case "wxs":
+		err = wxs(os.Args[2:])
+	case "rtf":
+		err = rtf(os.Args[2:])
+	default:
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "package:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, `usage:
+  package contrib [-goos OS] [-goarch ARCH] -out DIR
+                                              bacon-docker of bacon-contrib, checked, into DIR
+  package wxs -dir DIR -ref ID -group ID -out FILE
+                                              a WiX fragment with every file below DIR
+  package rtf -in FILE -out FILE              plain text as RTF, for the license page of the MSI`)
+	os.Exit(2)
+}
+
+// contrib puts bacon-docker for this system and the architecture into a
+// directory, as "bacon docker install" would: the same release, checked
+// against the same SHA-256.
+func contrib(args []string) error {
+	fl := flag.NewFlagSet("contrib", flag.ExitOnError)
+	goos := fl.String("goos", runtime.GOOS, "system of the installer")
+	goarch := fl.String("goarch", runtime.GOARCH, "architecture of the installer")
+	out := fl.String("out", "", "directory to fill")
+	fl.Parse(args)
+	if *out == "" {
+		usage()
+	}
+	// The program in the archive is checked for by the name it has on this
+	// system, so Windows and the others cannot stand in for each other.
+	if (*goos == "windows") != (runtime.GOOS == "windows") {
+		return fmt.Errorf("the package for %s is made on %s", *goos, *goos)
+	}
+	pkg, ok := dockercli.For(*goos, *goarch)
+	if !ok {
+		return fmt.Errorf("bacon-contrib has no docker command for %s/%s", *goos, *goarch)
+	}
+	dir, err := filepath.Abs(*out)
+	if err != nil {
+		return err
+	}
+	inst := &dockercli.Installer{Dir: dir, Package: &pkg}
+	fmt.Printf("%s%s -> %s\n", dockercli.URL, pkg.File, dir)
+	return inst.Install(context.Background())
+}
+
+// wxs writes a fragment that installs every file below dir into the
+// directory ref, as the component group.
+func wxs(args []string) error {
+	fl := flag.NewFlagSet("wxs", flag.ExitOnError)
+	dir := fl.String("dir", "", "directory with the files")
+	ref := fl.String("ref", "", "Id of the directory they go into")
+	group := fl.String("group", "", "Id of the component group")
+	out := fl.String("out", "", "file to write")
+	fl.Parse(args)
+	if *dir == "" || *ref == "" || *group == "" || *out == "" {
+		usage()
+	}
+	root, err := filepath.Abs(*dir)
+	if err != nil {
+		return err
+	}
+	var files []string
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			rel, _ := filepath.Rel(root, p)
+			files = append(files, filepath.ToSlash(rel))
+		} else if !d.IsDir() {
+			return fmt.Errorf("%s is not a file; MSI has only files and directories", p)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	sort.Strings(files)
+	if len(files) == 0 {
+		return fmt.Errorf("%s has no files", root)
+	}
+	return os.WriteFile(*out, []byte(fragment(root, *ref, *group, files)), 0o644)
+}
+
+// id makes a WiX identifier from a path: the same path always gets the
+// same one, so that upgrades replace the files of the version before.
+func id(prefix, path string) string {
+	h := sha256.Sum256([]byte(path))
+	return prefix + hex.EncodeToString(h[:12])
+}
+
+// fragment is the WiX source. Paths are below root and use slashes.
+func fragment(root, ref, group string, files []string) string {
+	// The directories, as a tree under ref.
+	type node struct {
+		name     string
+		children map[string]*node
+	}
+	top := &node{children: map[string]*node{}}
+	for _, f := range files {
+		n := top
+		parts := strings.Split(f, "/")
+		for _, d := range parts[:len(parts)-1] {
+			c := n.children[d]
+			if c == nil {
+				c = &node{name: d, children: map[string]*node{}}
+				n.children[d] = c
+			}
+			n = c
+		}
+	}
+	var b strings.Builder
+	b.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+	b.WriteString("<!-- Written by tools/package wxs; do not edit. -->\n")
+	b.WriteString("<Wix xmlns=\"http://wixtoolset.org/schemas/v4/wxs\">\n  <Fragment>\n")
+	fmt.Fprintf(&b, "    <DirectoryRef Id=\"%s\">\n", ref)
+	var dirs func(n *node, path, indent string)
+	dirs = func(n *node, path, indent string) {
+		names := make([]string, 0, len(n.children))
+		for k := range n.children {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, k := range names {
+			p := k
+			if path != "" {
+				p = path + "/" + k
+			}
+			fmt.Fprintf(&b, "%s<Directory Id=\"%s\" Name=\"%s\">\n", indent, id("d", p), xmlEscape(k))
+			dirs(n.children[k], p, indent+"  ")
+			fmt.Fprintf(&b, "%s</Directory>\n", indent)
+		}
+	}
+	dirs(top, "", "      ")
+	b.WriteString("    </DirectoryRef>\n")
+	fmt.Fprintf(&b, "    <ComponentGroup Id=\"%s\">\n", group)
+	for _, f := range files {
+		d := ref
+		if i := strings.LastIndex(f, "/"); i >= 0 {
+			d = id("d", f[:i])
+		}
+		src := filepath.Join(root, filepath.FromSlash(f))
+		fmt.Fprintf(&b, "      <Component Id=\"%s\" Directory=\"%s\"><File Id=\"%s\" Source=\"%s\" KeyPath=\"yes\" /></Component>\n",
+			id("c", f), d, id("f", f), xmlEscape(src))
+	}
+	b.WriteString("    </ComponentGroup>\n  </Fragment>\n</Wix>\n")
+	return b.String()
+}
+
+func xmlEscape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;").Replace(s)
+}
+
+// rtf writes plain text as RTF, which is what the license page of WiX shows.
+func rtf(args []string) error {
+	fl := flag.NewFlagSet("rtf", flag.ExitOnError)
+	in := fl.String("in", "", "text file")
+	out := fl.String("out", "", "RTF file to write")
+	fl.Parse(args)
+	if *in == "" || *out == "" {
+		usage()
+	}
+	text, err := os.ReadFile(*in)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(*out, []byte(toRTF(string(text))), 0o644)
+}
+
+func toRTF(text string) string {
+	var b strings.Builder
+	b.WriteString(`{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern Consolas;}}\f0\fs16 `)
+	for _, r := range strings.ReplaceAll(text, "\r\n", "\n") {
+		switch {
+		case r == '\\' || r == '{' || r == '}':
+			b.WriteRune('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString("\\par\n")
+		case r == '\t':
+			b.WriteString("\\tab ")
+		case r > 0x7f:
+			// \uN takes a signed 16-bit number; others need surrogates,
+			// which a license does not have.
+			fmt.Fprintf(&b, "\\u%d?", int16(r))
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteString("}\n")
+	return b.String()
+}

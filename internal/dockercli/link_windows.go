@@ -2,6 +2,7 @@ package dockercli
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,7 +176,12 @@ func (l *Link) Make() error {
 		return nil
 	}
 	os.Remove(p) // one of an earlier package
-	return os.Link(l.Command, p)
+	err := os.Link(l.Command, p)
+	if errors.Is(err, os.ErrPermission) {
+		// An installation for all users, in Program Files.
+		return fmt.Errorf("%w: only an administrator can add the name docker to %s, which is for all users", err, filepath.Dir(p))
+	}
+	return err
 }
 
 // Remove deletes the name docker.
