@@ -315,6 +315,9 @@ func (s *server) run(m message) {
 	var err error
 	if m.Start != nil && m.Start.Trace {
 		m.Start.Spec.Trace = os.Stderr
+		if m.Start.Spec.TraceOutput {
+			m.Start.Spec.Trace = stderr
+		}
 	}
 	if p.main {
 		sp := &m.Start.Spec

@@ -1,8 +1,8 @@
-// Package dockercli installs the docker command for bacon: Docker's CLI with
-// compose and buildx, built by https://github.com/shibukawa/bacon-contrib so
-// that it talks to bacon serve without settings. The package has the command as
-// bacon-docker; "docker" is a link to it, which is what the settings page
-// makes and removes, so that Docker's own command can be on the machine too.
+// Package dockercli installs the docker CLI for bacon: Docker's CLI with
+// compose and buildx, built by https://github.com/shibukawa/bacon-contrib.
+// The package has the command as bacon-docker, which bacon runs for the
+// commands of docker that it leaves to it; users run bacon (or docker, a name
+// for bacon, see package alias).
 package dockercli
 
 import (
@@ -43,8 +43,12 @@ var packages = map[string]Package{
 }
 
 // ForThisMachine returns the package for the platform that bacon runs on.
-func ForThisMachine() (Package, bool) {
-	p, ok := packages[runtime.GOOS+"/"+runtime.GOARCH]
+func ForThisMachine() (Package, bool) { return For(runtime.GOOS, runtime.GOARCH) }
+
+// For returns the package for a platform. The installers of bacon take it
+// from here, so that they have what "bacon docker install" would install.
+func For(goos, goarch string) (Package, bool) {
+	p, ok := packages[goos+"/"+goarch]
 	return p, ok
 }
 
@@ -126,6 +130,11 @@ func (i *Installer) Install(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(fresh)
+	// It becomes the directory of the command, which installers of bacon
+	// put where every user runs it from; MkdirTemp makes it 0700.
+	if err := os.Chmod(fresh, 0o755); err != nil {
+		return err
+	}
 	if strings.HasSuffix(pkg.File, ".zip") {
 		err = unzip(archive, fresh)
 	} else {

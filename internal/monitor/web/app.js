@@ -178,7 +178,7 @@ function lock() {
   connection.textContent = "";
   share.hidden = true;
   main.replaceChildren(h("div", { className: "empty" }, h("h1", {}, "This page is not connected"),
-    h("p", {}, "Run ", h("code", {}, "bacon ui"), " on the machine of bacon serve to open the monitor there, or ", h("code", {}, "bacon ui -remote"),
+    h("p", {}, "Run ", h("code", {}, "bacon ui"), " on the machine of bacon serve to open the monitor there, or ", h("code", {}, "bacon ui --remote"),
       " for the address for other machines. That works until bacon serve ends.")));
 }
 

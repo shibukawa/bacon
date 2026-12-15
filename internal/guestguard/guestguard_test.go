@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/shibukawa/bacon/internal/apisock"
 )
 
 // clientPID is the header in which a client of the test names its process.
@@ -45,7 +47,11 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	cl := http.Client{Timeout: 10 * time.Second}
-	req, _ := http.NewRequest("GET", "http://"+addr+"/", nil)
+	url := "http://" + addr + "/"
+	if strings.Contains(addr, "://") { // a socket or pipe
+		cl.Transport, url = apisock.Transport(addr), "http://docker/"
+	}
+	req, _ := http.NewRequest("GET", url, nil)
 	req.Header.Set(clientPID, strconv.Itoa(os.Getpid()))
 	r, err := cl.Do(req)
 	if err != nil {
@@ -159,5 +165,29 @@ func TestListener(t *testing.T) {
 				mu.Unlock()
 			}
 		})
+	}
+}
+
+// TestSocketListener checks the socket (named pipe on Windows) that bacon
+// serve listens on by default: its peer is known from the connection itself.
+func TestSocketListener(t *testing.T) {
+	host := apisock.Default(t.TempDir())
+	ln, err := apisock.Listen(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var log bytes.Buffer
+	go http.Serve(Listener(ln, &log), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "ok")
+	}))
+	if got := runClient(t, "marked", host); got != "refused" {
+		t.Errorf("container process: got %q, want refused", got)
+	}
+	if got := runClient(t, "plain", host); got != "ok" {
+		t.Errorf("ordinary process: got %q, want ok (%s)", got, log.String())
+	}
+	if !strings.Contains(log.String(), "runs containers") {
+		t.Errorf("rejection not logged: %q", log.String())
 	}
 }

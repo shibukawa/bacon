@@ -73,7 +73,7 @@ func New(d *api.Daemon) *Server {
 	handle := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
 		s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !s.authorized(r, viewing(r)) {
-				fail(w, 401, "the token is missing or of an earlier run of bacon serve; get the address with: bacon ui -remote")
+				fail(w, 401, "the token is missing or of an earlier run of bacon serve; get the address with: bacon ui --remote")
 				return
 			}
 			if err := f(w, r); err != nil {

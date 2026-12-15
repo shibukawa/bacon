@@ -21,6 +21,32 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 - Optional feature **Windows Hypervisor Platform**
 - Go 1.27+ (windows/arm64 or windows/amd64) to build
 
+## Install
+
+The [releases](https://github.com/shibukawa/bacon/releases) have installers. Each installs the
+`bacon` command, which takes the commands of docker, with the [docker CLI](#docker-command) that it
+runs for compose, build and the like. The name `docker` stays Docker's own: `bacon install docker`
+gives it to bacon. On Windows and macOS they also install the [app](#app) that keeps bacon in the
+tray: bacon in the Start menu, `/Applications/bacon.app`.
+
+| System | File | Where |
+|---|---|---|
+| Windows ARM64, x64 | `bacon-VERSION-windows-arm64.msi`, `-x64.msi` | for you (`%LOCALAPPDATA%\Programs\bacon`, no administrator) or for all users (Program Files), as you choose; on `Path` |
+| macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`, as `/usr/local/bin/bacon` |
+| Linux x64 | `bacon_VERSION_amd64.deb`, `bacon-VERSION-1.x86_64.rpm` | `/usr/bin/bacon`, `/usr/lib/bacon` |
+
+The installers are not signed yet. Windows SmartScreen warns about the MSI ("More info", then "Run
+anyway"); macOS refuses to open the package until you allow it in System Settings > Privacy &
+Security ("Open Anyway"). The `bacon` command of the macOS package is signed ad hoc with the
+hypervisor entitlement, which it needs.
+
+Without the dialogs: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2` installs for you,
+`ALLUSERS=1` (as administrator) for all users.
+Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `apt remove`) stops
+`bacon serve` with its containers and the app and, on Windows and macOS, removes the name `docker` and
+`bacon service` of the user who removes it. It leaves `~/.bacon` with your images and containers,
+and what `bacon install events` and `bacon install names` registered: undo those first. [packaging](packaging/README.md) tells how the installers are built.
+
 ## Build
 
 ```
@@ -97,21 +123,39 @@ SRSO).
 ## Usage
 
 ```
-bacon pull alpine
 bacon run --rm -it alpine sh
-bacon run --rm -p 8080:80 -v C:\data:/data nginx:alpine
+bacon run -d --name web -p 8080:80 -v C:\data:/data nginx:alpine
+bacon ps
+bacon logs -f web
+bacon exec -it web sh
 bacon build -t myapp .
-bacon images
-bacon serve -H tcp://127.0.0.1:2375      # Docker Engine API for the docker CLI
-bacon fork --name copy -p 0:5432 pg      # copy a running container of bacon serve
+bacon compose up
+bacon fork --name copy -p 0:5432 pg      # copy a running container
+bacon ui                                 # the monitor, in the browser
 ```
 
-Images are stored under `%USERPROFILE%\.bacon` (override with `BACON_HOME`).
-`bacon run --strace ...` traces guest system calls.
+bacon takes the commands of docker. Containers run in `bacon serve`, which bacon starts in the
+background when none runs (its output goes to `serve.log` in `BACON_HOME`) and which ends when no
+container has run and no client has been connected for a minute. `bacon serve` runs it in the
+foreground instead, `bacon serve stop` ends it with its containers, and `bacon service install`
+starts it at login and keeps it (a launch agent on macOS, a `systemd --user` unit on Linux, the Run
+key on Windows; `bacon service uninstall` takes that back). A `bacon serve` of another version is
+replaced when it has no running containers.
 
-The Engine API has no authentication: whoever can connect to it can mount any of your files into
-a container. Keep it on a loopback address. Connections from containers on the same machine are
-refused, but containers can reach other services on the host's loopback address through
+`run`, `exec`, `ps`, `logs`, `start`, `stop`, `restart`, `kill`, `rm`, `pull` and `images` bacon
+runs itself, with docker's flags. Other commands (`compose`, `build`, `network`, `volume`,
+`inspect`, `cp`, `login`, …) and flags that bacon does not know go to its
+[docker CLI](#docker-command), against the same `bacon serve`. `bacon --help` lists what bacon adds.
+
+Images are stored under `%USERPROFILE%\.bacon` (override with `BACON_HOME`).
+`bacon run --strace ...` traces guest system calls to the container's standard error.
+
+The Engine API listens on a socket that only you can use: `docker.sock` in `BACON_HOME`, or on
+Windows a named pipe `\\.\pipe\bacon-…` (`serve.json` in `BACON_HOME` says which), for example for
+`DOCKER_HOST=unix://$HOME/.bacon/docker.sock`. `bacon serve -H tcp://127.0.0.1:2375` listens on
+TCP instead, which has no authentication: whoever can connect to it can mount any of your files
+into a container. Keep that on a loopback address. Connections from containers on the same machine
+are refused, but containers can reach other services on the host's loopback address through
 `host.docker.internal`. Requests from web pages are refused too, as are those that use another host
 name than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
 
@@ -129,7 +173,7 @@ To also have a history in Windows' event log, register it once in a terminal ope
 administrator:
 
 ```
-bacon events install          # undo with: bacon events uninstall
+bacon install events          # undo with: bacon uninstall events
 ```
 
 Containers then report each program they start, how it ended, and refused connections to the
@@ -169,7 +213,6 @@ A network can have an IPv4 subnet (`ipam`, `docker network create --subnet`), on
 can have fixed addresses (`ipv4_address`, `docker run --ip`). On all other networks together a
 container has one address. IPv6 subnets and `internal` of networks are ignored, and
 `network_mode: service:...` is not supported.
-`bacon run` containers are not on a network with others.
 
 Containers stay until `docker rm`, also when `bacon serve` ends: the next one lists them as
 stopped, and `docker start` continues with their files. Containers that were running are killed
@@ -199,14 +242,24 @@ volumes and networks. No container with access to the Docker API is needed for i
 bacon ui
 ```
 
-It listens on `127.0.0.1:2370`; `bacon serve -ui HOST:PORT` changes that (only addresses of this
-machine are allowed) and `-ui off` turns it off. On this machine it needs no token, like the
+`bacon ui` starts `bacon serve` if it does not run, which then stays while the page is open. The
+page listens on `127.0.0.1:2370`; `bacon serve --ui HOST:PORT` changes that (only addresses of this
+machine are allowed) and `--ui off` turns it off. On this machine it needs no token, like the
 Docker API: containers cannot connect to it, and pages of other sites cannot use it. The page can start, stop, restart and remove containers, pull and remove images,
 and remove volumes and networks; it asks before it removes something. It cannot create containers
 or run programs in them: that takes the docker CLI. Images that need a login also come with
 `docker pull`. Values of environment variables are hidden until you show them, but logs and
 command lines appear as they are. Containers never wait for the page: if it cannot keep up
 with the output, it says where some is missing. Measurements are kept in memory only.
+
+### App
+
+On Windows and macOS, the installers also have an app, bacon (a burger full of bacon), which
+stays in the tray (the menu bar of macOS) as Docker Desktop does. It starts `bacon serve`, which
+then stays while the app runs, and shows the [monitor](#monitor) in a window; closing the window
+leaves it in the tray. "Quit bacon" in its menu stops `bacon serve` with its
+containers. "Open at Login" starts it when you log in. Without the app, everything works as
+well: it is only a window on what `bacon ui` shows.
 
 #### Names for containers (Windows, experimental)
 
@@ -220,7 +273,7 @@ Turn it on in the monitor under Settings. Windows then asks for an administrator
 to its name resolution (NRPT) that sends names ending in `.bacon.local` to `bacon serve`, which answers
 them on `127.0.0.2` (port 53 for the names, port 80 for HTTP), so that it does not get in the way of
 other programs on `127.0.0.1`. Turning it off removes the rule. In a terminal opened as
-administrator, `bacon names install` and `bacon names uninstall` do the same. The choice is kept in
+administrator, `bacon install names` and `bacon uninstall names` do the same. The choice is kept in
 `settings.json` in `BACON_HOME`.
 
 "HTTPS for the names" in the same place adds `https://NAME.bacon.local/` (port 443 on `127.0.0.2`).
@@ -239,37 +292,37 @@ been tried yet.
 
 #### docker command
 
-bacon has the Docker Engine API but no `docker` command of its own. The one for it is `bacon-docker`:
-Docker's CLI with `compose` and `buildx`, built for bacon by
-[bacon-contrib](https://github.com/shibukawa/bacon-contrib/tree/main/docker). It connects to
-`tcp://127.0.0.1:2375`, where `bacon serve` listens, without `DOCKER_HOST`, and says to start
-`bacon serve` if nothing answers there. The commands for swarm, the kubernetes driver of buildx and
-build policies are left out; `login` and all else are there.
-
-`bacon-docker` belongs to an installation of bacon. Until bacon has an installer, install it with:
+For the commands of docker that bacon leaves to others, it runs `bacon-docker`: Docker's CLI with
+`compose` and `buildx`, built for bacon by
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib/tree/main/docker), against the
+`bacon serve` it started. Nobody needs to run it directly, and it is not on `PATH`. The commands for
+swarm, the kubernetes driver of buildx and build policies are left out; `login` and all else are
+there. The [installers](#install) put it beside bacon (`docker-cli`). With a `bacon` that you built
+yourself, get it with:
 
 ```
-bacon docker install          # undo with: bacon docker uninstall
+bacon install docker-cli      # undo with: bacon uninstall docker-cli
 ```
 
-This downloads the package for this machine (about 35 MB) into `docker-cli` in `BACON_HOME`, installs
-it only if it has the SHA-256 that this version of bacon knows, and lets terminals find it:
+This downloads the package for this machine (about 35 MB) into `docker-cli` in `BACON_HOME`, and
+installs it only if it has the SHA-256 that this version of bacon knows (the installers take the
+same one).
 
-- Windows: that directory goes to the front of your `Path` (the one of the user, in the registry;
-  no administrator is needed). The rest of `Path` stays as it is.
-- Linux and macOS: a symbolic link `~/.local/bin/bacon-docker`. bacon does not change `PATH`.
+Whether bacon is also called `docker`, in place of Docker's own command if that is on the machine,
+is your choice: `bacon install docker` (or "docker as a name for bacon" in the settings of the
+monitor) makes that name, and `bacon uninstall docker` removes it. Started as `docker`, bacon has
+only the commands of docker. The name is a symbolic link `~/.local/bin/docker` on Linux and macOS
+(bacon does not change `PATH`), and on Windows a small `docker.exe` in `%LOCALAPPDATA%\bacon\alias`,
+which goes to the front of your `Path` (the one of the user, in the registry; no administrator is
+needed) and runs bacon as docker. The settings say if terminals would not find it, or would find
+another `docker` first.
 
-Whether it is also called `docker`, in place of Docker's own command if that is on the machine, is
-your choice: "docker as a name for bacon-docker" in the settings of the monitor makes and removes
-that name, and nothing else. It is `docker.exe` beside `bacon-docker.exe` on Windows and a symbolic
-link `~/.local/bin/docker` elsewhere. The settings say if terminals would not find it, or would
-find another `docker` first. Tried on Windows 11 (ARM64).
-
-To look at it from another machine, `bacon serve -ui-remote HOST:PORT` (for example
-`-ui-remote 100.64.1.2:2371` for an address of Tailscale, or `0.0.0.0:2371`) also serves the page
-there, with a token of its own; `bacon ui -remote` prints its addresses with that token. This page has
-the map, traces, logs, processes, graphs, health and files (with "Keep files"), but not the values
-of environment variables, and it cannot change containers, images, volumes, networks or settings. It is plain HTTP and must be opened
+To look at it from another machine, `bacon serve --ui-remote HOST:PORT` (for example
+`--ui-remote 100.64.1.2:2371` for an address of Tailscale, or `0.0.0.0:2371`) also serves the page
+there, with a token of its own; `bacon ui --remote` prints its addresses with that token. This page has
+the map, traces, logs, processes, graphs, health, and the HTTP requests and files that were kept,
+but not the values of environment variables, and it cannot change containers, images, volumes,
+networks or settings. It is plain HTTP and must be opened
 with an IP address, so use it on networks that you trust, such as a VPN.
 
 **Traces.** Programs that use [OpenTelemetry](https://opentelemetry.io/) appear under Traces: each
@@ -321,7 +374,6 @@ container, or when `bacon serve` ends. Connections with TLS and HTTP/2 are not r
 --health-cmd` and the compose file, including the start period and start interval. The state
 appears in `docker ps` and `docker inspect`, and `depends_on: condition: service_healthy` and
 `docker compose up --wait` work. A check that times out is killed with its process group.
-`bacon run` does not run health checks.
 
 The [monitor](#monitor) says why a check fails: the Health tab of a container has the command, its
 settings and the latest runs with duration, exit code and output, and tells a timeout from a command
@@ -337,14 +389,13 @@ the client. Others, like `/ping`, are shown as usual.
 
 ### Forking running containers
 
-`bacon fork` copies a running container of `bacon serve` into a new running container that
-continues from the same state: processes, memory, open files and the writable layer. For
-tests, start and seed a database once, then fork it for each test and run them in parallel:
+`bacon fork` copies a running container into a new running container that continues from the
+same state: processes, memory, open files and the writable layer. For tests, start and seed a
+database once, then fork it for each test and run them in parallel:
 
 ```
-set DOCKER_HOST=tcp://127.0.0.1:2375
-docker run -d --name pg -l bacon.memfs -e POSTGRES_PASSWORD=pw postgres:alpine
-docker exec pg psql -U postgres -f seed.sql
+bacon run -d --name pg --memfs -e POSTGRES_PASSWORD=pw postgres:alpine
+bacon exec pg psql -U postgres -f seed.sql
 bacon fork --name test1 -p 0:5432 pg      # prints the ID; stderr: 5432/tcp -> 127.0.0.1:56269
 bacon fork --name test2 -p 0:5432 --rm pg
 ```
@@ -374,13 +425,14 @@ once, as a message at the start says.
 
 ### Building images
 
-`bacon build` builds a Dockerfile, and with `bacon serve` so do `docker build` (BuildKit and the
-classic builder) and `docker compose build`:
+`bacon build` builds a Dockerfile in `bacon serve`, through buildx, and so do `bacon compose build`
+and the classic builder of other clients:
 
 ```
-set DOCKER_HOST=tcp://127.0.0.1:2375
-docker build -t myapp .
+bacon build -t myapp .
 ```
+
+`bacon build --strace` builds without buildx and traces the system calls of the RUN steps.
 
 The Dockerfile frontend is BuildKit's own, compiled in; the steps run in bacon containers.
 Multi-stage builds, the build cache, `RUN --mount` (bind, cache, tmpfs, secret), `COPY --link`,

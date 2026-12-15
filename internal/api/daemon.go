@@ -311,6 +311,17 @@ func (c *Ctr) spec() (container.Spec, error) {
 		m.OwnerOnly = m.Volume != ""
 		spec.Binds = append(spec.Binds, m.Bind)
 	}
+	for _, r := range host.DeviceRequests {
+		if r.wantsGPU() {
+			spec.AddGPU()
+			break
+		}
+	}
+	// The label "bacon.strace" (bacon run --strace) traces the system calls
+	// of the container to its standard error.
+	if v, ok := cfg.Labels["bacon.strace"]; ok && v != "0" && v != "false" {
+		spec.Trace, spec.TraceOutput = io.Discard, true // the shim writes to the container's output
+	}
 	for _, dev := range host.Devices {
 		if err := spec.AddDevice(dev.PathOnHost + ":" + dev.PathInContainer); err != nil {
 			return spec, badRequest(err.Error())

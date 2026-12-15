@@ -1,4 +1,10 @@
-package dockercli
+// Package alias gives bacon the name docker (bacon install docker), so that
+// terminals and tools that run docker run bacon, which then takes only the
+// commands of docker. It takes the place of Docker's own command, so it is
+// the user's choice, and bacon removes only names it made.
+//
+// Where the name is differs between the systems, see the files for each.
+package alias
 
 import (
 	"os"
@@ -6,29 +12,22 @@ import (
 	"strings"
 )
 
-// A Link is how terminals find the command. There are two parts, and they
-// are separate on purpose:
-//
-//   - Publish makes bacon-docker itself found. That belongs to installing it.
-//   - Make puts the name docker in front of it. That is the user's choice,
-//     as it takes the place of Docker's own command.
-//
-// Where the names are differs between the systems, see the files for each.
-type Link struct {
-	Command string // bacon-docker
+// A Name is the name docker for the program Target.
+type Name struct {
+	Target string // bacon
 
 	// For tests; the zero values are those of the user.
-	Dir string // unix: where the links go, instead of ~/.local/bin
+	Dir string // where the name goes
 	Key string // windows: the registry key with the user's Path, instead of Environment
 }
 
-// LinkStatus is what there is of the name docker.
-type LinkStatus struct {
-	Made   bool   // the link is there and leads to the command
-	Path   string // where the link is, or would be
-	OnPath bool   // a new terminal looks into the directory of the link
+// Status is what there is of the name docker.
+type Status struct {
+	Made   bool   // the name is there and leads to Target
+	Path   string // where the name is, or would be
+	OnPath bool   // a new terminal looks into the directory of the name
 	// First is the docker that a new terminal runs, if it is another one
-	// than the link.
+	// than the name.
 	First string
 }
 

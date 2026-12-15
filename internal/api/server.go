@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,14 +26,33 @@ import (
 const (
 	APIVersion    = "1.47"
 	MinAPIVersion = "1.24"
-	Version       = "0.1.0-bacon"
 )
+
+// Version is the version of bacon. Releases set it when they build:
+//
+//	go build -ldflags "-X github.com/shibukawa/bacon/internal/api.Version=1.2.3" ./cmd/bacon
+var Version = "0.0.0-dev"
+
+// Commit is the git commit that bacon was built from, if the build knew it.
+var Commit = sync.OnceValue(func() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" && len(s.Value) >= 12 {
+				return s.Value[:12]
+			}
+		}
+	}
+	return "unknown"
+})
 
 // Server is the HTTP front end.
 type Server struct {
 	D    *Daemon
 	Host string // name that clients may use for this machine, besides the usual ones
-	mux  *http.ServeMux
+	// Shutdown, if not nil, ends the program after POST /bacon/shutdown has
+	// stopped the containers.
+	Shutdown func()
+	mux      *http.ServeMux
 }
 
 func NewServer(d *Daemon) *Server {
@@ -81,6 +101,7 @@ func qbool(r *http.Request, k string) bool {
 func (s *Server) routes() {
 	m := s.mux
 	m.HandleFunc("GET /_ping", s.ping)
+	m.HandleFunc("POST /bacon/shutdown", s.shutdown)
 	m.HandleFunc("HEAD /_ping", s.ping)
 	m.HandleFunc("GET /version", s.version)
 	m.HandleFunc("GET /info", s.info)
@@ -151,7 +172,7 @@ func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 		"Version":       Version,
 		"ApiVersion":    APIVersion,
 		"MinAPIVersion": MinAPIVersion,
-		"GitCommit":     "bacon",
+		"GitCommit":     Commit(),
 		"GoVersion":     runtime.Version(),
 		"Os":            "linux",
 		"Arch":          image.Arch,

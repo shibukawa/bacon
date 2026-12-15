@@ -30,12 +30,12 @@ func TestServeUI(t *testing.T) {
 	}
 	defer d.Close()
 	for _, addr := range []string{"0.0.0.0:0", ":0", "192.168.1.2:0", "example.com:0", "127.0.0.1"} {
-		if err := serveUI(d, "", addr, "", nil); err == nil {
+		if _, err := serveUI(d, "", addr, "", nil, newActivity()); err == nil {
 			t.Errorf("%s was accepted", addr)
 		}
 	}
 	for range 2 { // the second one replaces the file
-		if err := serveUI(d, "", "127.0.0.1:0", "", nil); err != nil {
+		if _, err := serveUI(d, "", "127.0.0.1:0", "", nil, newActivity()); err != nil {
 			t.Fatal(err)
 		}
 		url, err := uiURL(root)
@@ -46,10 +46,10 @@ func TestServeUI(t *testing.T) {
 	if _, err := remoteURLs(root); err == nil || !strings.Contains(err.Error(), "-ui-remote") {
 		t.Errorf("without -ui-remote: %v", err)
 	}
-	if err := serveUI(d, "", "127.0.0.1:0", "nonsense", nil); err == nil {
+	if _, err := serveUI(d, "", "127.0.0.1:0", "nonsense", nil, newActivity()); err == nil {
 		t.Error("-ui-remote nonsense was accepted")
 	}
-	if err := serveUI(d, "", "127.0.0.1:0", "127.0.0.1:0", nil); err != nil {
+	if _, err := serveUI(d, "", "127.0.0.1:0", "127.0.0.1:0", nil, newActivity()); err != nil {
 		t.Fatal(err)
 	}
 	urls, err := remoteURLs(root)

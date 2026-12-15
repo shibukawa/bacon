@@ -1,4 +1,4 @@
-// The token comes in the fragment of an address from `bacon ui -remote` or
+// The token comes in the fragment of an address from `bacon ui --remote` or
 // from someone who shared the page; the page on this machine needs none. It is
 // kept for this address in this browser until it is refused, so that the
 // address without it is enough meanwhile. It is not in a cookie: cookies would

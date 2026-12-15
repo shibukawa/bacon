@@ -21,6 +21,12 @@ func Detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+// Background makes cmd start in a session of its own, so that it outlives
+// the terminal it was started from.
+func Background(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
+
 // TryLock takes an exclusive lock on f without waiting. It reports false if
 // another process holds one. The lock goes with f.
 func TryLock(f *os.File) (bool, error) {

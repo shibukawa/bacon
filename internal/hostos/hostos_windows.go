@@ -20,6 +20,12 @@ func Detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
 }
 
+// Background makes cmd start without a console window and out of reach of
+// Ctrl+C in the console it was started from, so that it outlives it.
+func Background(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
+}
+
 // TryLock takes an exclusive lock on f without waiting. It reports false if
 // another process holds one. The lock goes with f.
 func TryLock(f *os.File) (bool, error) {

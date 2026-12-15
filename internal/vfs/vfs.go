@@ -286,7 +286,11 @@ func hostInode(path string, fs *FS) *Inode {
 }
 
 // NewHostDir returns a directory node mirroring a host directory (bind mount).
+// A symbolic link to one is followed, as Docker does: what is mounted is the
+// directory, not a link whose target would be looked up in the container
+// (/tmp on macOS is one, to private/tmp).
 func NewHostDir(path string) (*Inode, error) {
+	path = Resolve(path)
 	fi, err := os.Stat(path)
 	if err != nil || !fi.IsDir() {
 		return nil, ENOENT
@@ -294,6 +298,15 @@ func NewHostDir(path string) (*Inode, error) {
 	n := hostInode(path, NewFS(""))
 	n.Parent = n
 	return n, nil
+}
+
+// Resolve follows the symbolic links in a host path, or returns it as it is
+// if that fails.
+func Resolve(path string) string {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		return p
+	}
+	return path
 }
 
 // ShareHost lets all users of the container write to the host directory n and

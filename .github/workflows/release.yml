@@ -1,0 +1,190 @@
+name: release
+
+# Builds the installers and installs them to check them. A tag vX.Y.Z also
+# makes a draft release with them, to be looked at and published by hand.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - packaging/**
+      - tools/package/**
+      - internal/dockercli/**
+      - internal/alias/**
+      - internal/apisock/**
+      - cmd/bacon-alias/**
+      - cmd/baconw/**
+      - cmd/bacon/service*.go
+      - gui/**
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          case "$REF" in
+          refs/tags/v*)
+            v=${REF#refs/tags/v}
+            # MSI takes three numbers only.
+            echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "tag v$v is not vX.Y.Z"; exit 1; }
+            ;;
+          *) v=0.0.0 ;;
+          esac
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-2025
+          - arch: arm64
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install WiX
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+      - run: packaging\windows\build.ps1 -Arch ${{ matrix.arch }} -Version ${{ needs.version.outputs.version }}
+      - run: packaging\windows\test-install.ps1 dist\bacon-${{ needs.version.outputs.version }}-windows-${{ matrix.arch }}.msi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-${{ matrix.arch }}
+          path: |
+            dist/*.msi
+            *.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: packaging/linux/build.sh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - run: ls -l dist
+      - name: Install the .deb package
+        run: |
+          sudo apt-get install -y ./dist/bacon_*.deb
+          bacon version
+          # bacon starts bacon serve and leaves compose to its docker CLI,
+          # which is not on PATH.
+          bacon compose version
+          ! command -v bacon-docker
+          dpkg -L bacon | grep -v /licenses/
+          # The name docker stays Docker's own.
+          ! dpkg -L bacon | grep -E '^/usr/s?bin/docker$|/docker-cli/docker$'
+          bacon serve stop
+          sudo apt-get remove -y bacon
+          ! test -e /usr/bin/bacon
+          ! test -e /usr/lib/bacon
+      - name: Install the .rpm package
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -euxc '
+            dnf install -y /dist/bacon-*.x86_64.rpm
+            bacon version
+            bacon compose version
+            bacon serve stop
+            dnf remove -y bacon
+            ! test -e /usr/bin/bacon'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/*
+          retention-days: 7
+
+  macos:
+    needs: version
+    # macOS minutes count ten times in a private repository: only for
+    # releases and by hand while it is private.
+    if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || !github.event.repository.private }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: packaging/macos/build.sh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - name: Install the package
+        run: |
+          sudo installer -pkg dist/bacon-*-macos-arm64.pkg -target /
+          bacon version
+          codesign -d --entitlements - /usr/local/bacon/bin/bacon | grep -q com.apple.security.hypervisor
+          bacon compose version
+          ! command -v bacon-docker
+          # The name docker stays Docker's own.
+          ! pkgutil --files io.github.shibukawa.bacon.docker | grep -E '^usr/local/bin/docker$|/docker-cli/docker$'
+          # The tray app, in /Applications.
+          test -x /Applications/bacon.app/Contents/MacOS/bacon-desktop
+          test -f /Applications/bacon.app/Contents/Resources/bacon.icns
+          sudo /usr/local/bacon/uninstall
+          ! pgrep -f "bacon serve"
+          ! test -e /usr/local/bin/bacon
+          ! test -e /usr/local/bacon
+          ! test -e /Applications/bacon.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*.pkg
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [version, windows, linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir dist
+          find artifacts -type f \( -name '*.msi' -o -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} dist/ \;
+          (cd dist && sha256sum * >SHA256SUMS && cat SHA256SUMS)
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "bacon ${TAG#v}" --generate-notes

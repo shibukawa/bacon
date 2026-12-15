@@ -2,6 +2,8 @@ package pcache
 
 import (
 	"fmt"
+	"os"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -29,26 +31,50 @@ func mapShared(name string, total uint64) (unsafe.Pointer, error) {
 	if fd < 0 {
 		return nil, fmt.Errorf("pcache: shm_open: %w", errno)
 	}
-	defer syscall.Close(fd)
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fd, &st); err != nil {
+		syscall.Close(fd)
 		return nil, fmt.Errorf("pcache: fstat: %w", err)
 	}
 	size := uint64(st.Size)
 	if size == 0 {
 		// The size of a shared memory object can only be set once.
 		if err := syscall.Ftruncate(fd, int64(total)); err != nil {
+			syscall.Close(fd)
 			return nil, fmt.Errorf("pcache: ftruncate: %w", err)
 		}
 		size = total
 	}
 	b, err := syscall.Mmap(fd, 0, int(size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
 	if err != nil {
+		syscall.Close(fd)
 		return nil, fmt.Errorf("pcache: mmap: %w", err)
 	}
 	base := unsafe.Pointer(&b[0])
 	mapped.Store(base, b)
+	fds.Store(base, fd)
 	return base, nil
+}
+
+var fds sync.Map // base -> the object's descriptor, for fill
+
+// fill writes data page i through a mapping of its own, which it removes
+// again. The footprint of a process (what Activity Monitor shows) counts a
+// page once for each address space that maps it written, and the guest's is
+// one: a page loaded through the view would count twice while the guest
+// uses it.
+func (c *Cache) fill(i uint32, write func([]byte)) {
+	if fd, ok := fds.Load(c.base); ok {
+		off := uintptr(c.data) - uintptr(c.base) + uintptr(i)*PageSize
+		ps := uintptr(os.Getpagesize())
+		at := off &^ (ps - 1)
+		if b, err := syscall.Mmap(fd.(int), int64(at), int(ps), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED); err == nil {
+			write(b[off-at:][:PageSize])
+			syscall.Munmap(b)
+			return
+		}
+	}
+	write(c.Page(i))
 }
 
 // recreateShared replaces the object mapped at old by a new, zeroed one.
@@ -56,6 +82,9 @@ func mapShared(name string, total uint64) (unsafe.Pointer, error) {
 func recreateShared(name string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {
 	if b, ok := mapped.LoadAndDelete(old); ok {
 		syscall.Munmap(b.([]byte))
+	}
+	if fd, ok := fds.LoadAndDelete(old); ok {
+		syscall.Close(fd.(int))
 	}
 	cname, err := syscall.BytePtrFromString("/" + name)
 	if err != nil {

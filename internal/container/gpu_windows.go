@@ -1,16 +1,14 @@
-package main
+package container
 
 import (
 	"os"
 	"path/filepath"
-
-	"github.com/shibukawa/bacon/internal/container"
 )
 
-// addGPU exposes /dev/dxg and mounts the Linux GPU libraries that come with
+// AddGPU exposes /dev/dxg and mounts the Linux GPU libraries that come with
 // the Windows drivers at the paths WSL2 uses, where they expect each other.
-func addGPU(spec *container.Spec) {
-	spec.GPU = true
+func (s *Spec) AddGPU() {
+	s.GPU = true
 	const lib = "/usr/lib/wsl/lib"
 	sys := filepath.Join(os.Getenv("SystemRoot"), "System32")
 	// Two Windows directories make up WSL2's library directory: drivers fill
@@ -20,10 +18,10 @@ func addGPU(spec *container.Spec) {
 		ents, _ := os.ReadDir(dir)
 		for _, e := range ents {
 			if !e.IsDir() {
-				spec.Binds = append(spec.Binds, container.Bind{Host: filepath.Join(dir, e.Name()), Guest: lib + "/" + e.Name(), ReadOnly: true})
+				s.Binds = append(s.Binds, Bind{Host: filepath.Join(dir, e.Name()), Guest: lib + "/" + e.Name(), ReadOnly: true})
 			}
 		}
 	}
-	spec.Binds = append(spec.Binds, container.Bind{Host: filepath.Join(sys, `DriverStore\FileRepository`), Guest: "/usr/lib/wsl/drivers", ReadOnly: true})
-	spec.Env = append([]string{"LD_LIBRARY_PATH=" + lib}, spec.Env...)
+	s.Binds = append(s.Binds, Bind{Host: filepath.Join(sys, `DriverStore\FileRepository`), Guest: "/usr/lib/wsl/drivers", ReadOnly: true})
+	s.Env = append([]string{"LD_LIBRARY_PATH=" + lib}, s.Env...)
 }
