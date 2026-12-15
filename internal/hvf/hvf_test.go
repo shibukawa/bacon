@@ -12,8 +12,10 @@ import (
 )
 
 func need(t *testing.T) {
-	if !Present() {
-		t.Skip("Hypervisor.framework unavailable (unsigned binary? use go test -exec tools/darwin/hvexec)")
+	if err := Unavailable(); err == ErrNotSigned {
+		t.Skip("Hypervisor.framework unavailable: use go test -exec tools/darwin/hvexec")
+	} else if err != nil {
+		t.Skip(err)
 	}
 }
 
