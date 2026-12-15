@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 13px -apple-system, sans-serif; line-height: 1.45; margin: 0 2px; }
+  p { margin: 0 0 10px; }
+  table { border-collapse: collapse; margin: 0 0 12px; }
+  th { text-align: left; font-weight: 600; padding: 3px 14px 3px 0; vertical-align: top; white-space: nowrap; }
+  td { padding: 3px 0; vertical-align: top; }
+  code { font: 12px ui-monospace, Menlo, monospace; }
+  pre { font: 12px ui-monospace, Menlo, monospace; margin: 4px 0 0 0; padding: 6px 8px;
+        background: rgba(128, 128, 128, 0.12); border-radius: 4px; }
+</style>
+</head>
+<body>
+<p>bacon runs Linux containers (linux/arm64 images) on Hypervisor.framework, with the Docker Engine API.</p>
+
+<p>This installs:</p>
+<table>
+  <tr><th>bacon</th><td><code>/usr/local/bin/bacon</code></td></tr>
+  <tr><th>bacon-docker</th><td>Docker's command for bacon, with compose and buildx<br><code>/usr/local/bin/bacon-docker</code></td></tr>
+</table>
+
+<p>Both are kept in <code>/usr/local/bacon</code>. The name <code>docker</code> stays Docker's own:
+to give it to bacon-docker as well, turn that on in the settings of the monitor (<code>bacon ui</code>).</p>
+
+<p>Images and containers are kept in <code>~/.bacon</code>. To remove bacon later, run:</p>
+<pre>sudo /usr/local/bacon/uninstall</pre>
+</body>
+</html>

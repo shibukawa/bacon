@@ -9,8 +9,8 @@
             <os-version min="13.0"/>
         </allowed-os-versions>
     </volume-check>
-    <welcome file="welcome.txt"/>
-    <license file="LICENSE.txt"/>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <license file="license.rtf"/>
     <choices-outline>
         <line choice="bacon"/>
     </choices-outline>

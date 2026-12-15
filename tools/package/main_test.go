@@ -59,7 +59,7 @@ func TestFragment(t *testing.T) {
 }
 
 func TestRTF(t *testing.T) {
-	got := toRTF("a {b} \\c\r\n\td é")
+	got := toRTF("a {b} \\c\r\n\td é", "Consolas")
 	want := `{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern Consolas;}}\f0\fs16 a \{b\} \\c\par` + "\n" + `\tab d \u233?}` + "\n"
 	if got != want {
 		t.Errorf("got %q\nwant %q", got, want)

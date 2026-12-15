@@ -49,7 +49,7 @@ func usage() {
                                               bacon-docker of bacon-contrib, checked, into DIR
   package wxs -dir DIR -ref ID -group ID -out FILE
                                               a WiX fragment with every file below DIR
-  package rtf -in FILE -out FILE              plain text as RTF, for the license page of the MSI`)
+  package rtf [-font NAME] -in FILE -out FILE plain text as RTF, for the license pages`)
 	os.Exit(2)
 }
 
@@ -191,11 +191,13 @@ func xmlEscape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;").Replace(s)
 }
 
-// rtf writes plain text as RTF, which is what the license page of WiX shows.
+// rtf writes plain text as RTF in a fixed-width font, so that a license
+// keeps its indentation on the license pages of the installers.
 func rtf(args []string) error {
 	fl := flag.NewFlagSet("rtf", flag.ExitOnError)
 	in := fl.String("in", "", "text file")
 	out := fl.String("out", "", "RTF file to write")
+	font := fl.String("font", "Consolas", "fixed-width font: Consolas on Windows, Menlo on macOS")
 	fl.Parse(args)
 	if *in == "" || *out == "" {
 		usage()
@@ -204,12 +206,12 @@ func rtf(args []string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(*out, []byte(toRTF(string(text))), 0o644)
+	return os.WriteFile(*out, []byte(toRTF(string(text), *font)), 0o644)
 }
 
-func toRTF(text string) string {
+func toRTF(text, font string) string {
 	var b strings.Builder
-	b.WriteString(`{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern Consolas;}}\f0\fs16 `)
+	fmt.Fprintf(&b, `{\rtf1\ansi\deff0{\fonttbl{\f0\fmodern %s;}}\f0\fs16 `, font)
 	for _, r := range strings.ReplaceAll(text, "\r\n", "\n") {
 		switch {
 		case r == '\\' || r == '{' || r == '}':

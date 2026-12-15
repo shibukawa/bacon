@@ -43,7 +43,8 @@ pkgbuild --root "$root" --identifier io.github.shibukawa.bacon.docker --version 
 # The installer with both.
 mkdir -p "$stage/resources"
 cp packaging/macos/resources/* "$stage/resources/"
-cp LICENSE "$stage/resources/LICENSE.txt"
+# In a fixed-width font, so that the license keeps its indentation.
+go run ./tools/package rtf -font Menlo -in LICENSE -out "$stage/resources/license.rtf"
 sed "s/@VERSION@/$VERSION/g" packaging/macos/Distribution.xml >"$stage/Distribution.xml"
 productbuild --distribution "$stage/Distribution.xml" --package-path "$stage" \
 	--resources "$stage/resources" "$OUT/bacon-$VERSION-macos-arm64.pkg"
