@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the packages bacon and bacon-docker, as .deb and .rpm, into $OUT.
+# Builds the package bacon, with bacon-docker, as .deb and .rpm, into $OUT.
 #
 #   VERSION=1.2.3 packaging/linux/build.sh
 #
@@ -22,8 +22,6 @@ CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -tags bdf_nowebpenc,bdf_nowoff2en
 	-o "$stage/bacon" ./cmd/bacon
 go run ./tools/package contrib -goos linux -goarch "$ARCH" -out "$stage/docker-cli"
 
-for p in bacon bacon-docker; do
-	for f in deb rpm; do
-		go run "$NFPM" package -f "packaging/linux/$p.yaml" -p "$f" -t "$OUT"
-	done
+for f in deb rpm; do
+	go run "$NFPM" package -f packaging/linux/bacon.yaml -p "$f" -t "$OUT"
 done

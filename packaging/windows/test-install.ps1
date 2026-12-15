@@ -22,7 +22,7 @@ function PathOf([string]$scope) {
     }
 }
 
-function Check([string]$name, [string[]]$properties, [string]$dir, [string]$scope, [bool]$docker) {
+function Check([string]$name, [string[]]$properties, [string]$dir, [string]$scope) {
     Write-Output "== $name"
     Msiexec (@('/i', $Msi) + $properties) "$name-install.log"
     $exe = Join-Path $dir 'bacon.exe'
@@ -34,25 +34,21 @@ function Check([string]$name, [string[]]$properties, [string]$dir, [string]$scop
     if ($path -notcontains $dir.TrimEnd('\') -and $path -notcontains "$dir") { throw "${name}: $dir is not on the $scope Path: $path" }
     $docker_dir = Join-Path $dir 'docker-cli'
     $docker_exe = Join-Path $docker_dir 'bacon-docker.exe'
-    if ($docker) {
-        & $docker_exe --version
-        if ($LASTEXITCODE) { throw "${name}: bacon-docker failed" }
-        & $docker_exe compose version
-        if ($LASTEXITCODE) { throw "${name}: the compose plugin is not found" }
-        if (-not ((PathOf $scope) -split ';' | Where-Object { $_.TrimEnd('\') -eq $docker_dir })) { throw "${name}: $docker_dir is not on Path" }
-        # What the settings of the monitor may add; uninstalling removes it.
-        New-Item -ItemType HardLink -Path (Join-Path $docker_dir 'docker.exe') -Target $docker_exe | Out-Null
-    } elseif (Test-Path $docker_exe) {
-        throw "${name}: bacon-docker was installed although it was left out"
-    }
+    & $docker_exe --version
+    if ($LASTEXITCODE) { throw "${name}: bacon-docker failed" }
+    & $docker_exe compose version
+    if ($LASTEXITCODE) { throw "${name}: the compose plugin is not found" }
+    if (-not ((PathOf $scope) -split ';' | Where-Object { $_.TrimEnd('\') -eq $docker_dir })) { throw "${name}: $docker_dir is not on Path" }
+    # The installer takes no name docker; the settings of the monitor may add
+    # it, and uninstalling removes it.
+    if (Test-Path (Join-Path $docker_dir 'docker.exe')) { throw "${name}: docker.exe was installed" }
+    New-Item -ItemType HardLink -Path (Join-Path $docker_dir 'docker.exe') -Target $docker_exe | Out-Null
 
     Msiexec @('/x', $Msi) "$name-uninstall.log"
     if (Test-Path $dir) { throw "${name}: $dir is left: $(Get-ChildItem -Recurse $dir | Select-Object -ExpandProperty FullName)" }
     if ((PathOf $scope) -split ';' | Where-Object { $_ -like "$dir*" }) { throw "${name}: Path still has $dir" }
 }
 
-# For the user: Windows puts per-user programs into %LOCALAPPDATA%\Programs.
-Check 'user' @('MSIINSTALLPERUSER=1', 'ALLUSERS=2') "$env:LOCALAPPDATA\Programs\bacon\" 'user' $true
-Check 'machine' @('ALLUSERS=1') "$env:ProgramFiles\bacon\" 'machine' $true
-Check 'without-docker' @('MSIINSTALLPERUSER=1', 'ALLUSERS=2', 'ADDLOCAL=Bacon') "$env:LOCALAPPDATA\Programs\bacon\" 'user' $false
+Check 'user' @('MSIINSTALLPERUSER=1', 'ALLUSERS=2') "$env:LOCALAPPDATA\Programs\bacon\" 'user'
+Check 'machine' @('ALLUSERS=1') "$env:ProgramFiles\bacon\" 'machine'
 Write-Output 'ok'

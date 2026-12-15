@@ -3,7 +3,7 @@
      @VERSION@ and builds it with productbuild. -->
 <installer-gui-script minSpecVersion="2">
     <title>bacon</title>
-    <options customize="allow" require-scripts="false" hostArchitectures="arm64" rootVolumeOnly="true"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64" rootVolumeOnly="true"/>
     <volume-check>
         <allowed-os-versions>
             <os-version min="13.0"/>
@@ -13,15 +13,12 @@
     <license file="LICENSE.txt"/>
     <choices-outline>
         <line choice="bacon"/>
-        <line choice="docker"/>
     </choices-outline>
-    <!-- bacon itself cannot be left out. -->
-    <choice id="bacon" title="bacon" enabled="false" selected="true"
-            description="The bacon command, in /usr/local/bacon, found as /usr/local/bin/bacon.">
+    <!-- bacon-docker comes with bacon; the name docker is left to the
+         settings of the monitor. -->
+    <choice id="bacon" title="bacon"
+            description="bacon and bacon-docker, in /usr/local/bacon, found as /usr/local/bin/bacon and /usr/local/bin/bacon-docker.">
         <pkg-ref id="io.github.shibukawa.bacon"/>
-    </choice>
-    <choice id="docker" title="bacon-docker" start_selected="true"
-            description="Docker's command with compose and buildx, set up for bacon serve (built by bacon-contrib). It is called bacon-docker, so that Docker's own command can be installed too.">
         <pkg-ref id="io.github.shibukawa.bacon.docker"/>
     </choice>
     <pkg-ref id="io.github.shibukawa.bacon" version="@VERSION@">bacon.pkg</pkg-ref>

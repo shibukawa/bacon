@@ -40,7 +40,7 @@ xattr -cr "$root"
 pkgbuild --root "$root" --identifier io.github.shibukawa.bacon.docker --version "$VERSION" \
 	--install-location / "$stage/bacon-docker.pkg"
 
-# The installer with both, bacon-docker as a choice.
+# The installer with both.
 mkdir -p "$stage/resources"
 cp packaging/macos/resources/* "$stage/resources/"
 cp LICENSE "$stage/resources/LICENSE.txt"

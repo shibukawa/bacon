@@ -6,8 +6,8 @@
 
   It installs for the user (no administrator, %LOCALAPPDATA%) or for all users
   (Program Files), as chosen in the installer or with MSIINSTALLPERUSER=1 /
-  ALLUSERS=1 on the command line. bacon is always installed; bacon-docker is a
-  feature that can be left out (ADDLOCAL=Bacon).
+  ALLUSERS=1 on the command line. bacon-docker comes with bacon; the name
+  docker is left to the settings of the monitor.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -38,7 +38,7 @@
 
     <Feature Id="Bacon" Title="bacon" AllowAbsent="no" Level="1" Display="expand"
              ConfigurableDirectory="APPLICATIONFOLDER"
-             Description="The bacon command, which runs Linux containers. Terminals find it on Path.">
+             Description="bacon, which runs Linux containers, and bacon-docker, Docker's command with compose and buildx set up for bacon serve (built by bacon-contrib). Terminals find both on Path. The name docker stays Docker's own; the settings of the monitor can give it to bacon-docker.">
       <Component Directory="APPLICATIONFOLDER">
         <File Source="$(Stage)\bacon.exe" KeyPath="yes" />
       </Component>
@@ -61,10 +61,8 @@
         <Environment Id="BaconPathMachine" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set"
                      Part="last" System="yes" Permanent="no" />
       </Component>
-    </Feature>
 
-    <Feature Id="Docker" Title="bacon-docker" Level="1"
-             Description="Docker's command with compose and buildx, set up for bacon serve (built by bacon-contrib). It is called bacon-docker, so that Docker's own command can be installed too; the settings of the monitor can also call it docker.">
+      <!-- bacon-docker, in docker-cli. -->
       <ComponentGroupRef Id="DockerCli" />
       <Component Id="DockerPathUser" Directory="DOCKERCLIFOLDER" Condition="NOT ALLUSERS=1"
                  Guid="73F16920-5FAF-4334-92FA-78C7D87AD868">

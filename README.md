@@ -24,22 +24,23 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 ## Install
 
 The [releases](https://github.com/shibukawa/bacon/releases) have installers. Each installs the
-`bacon` command and, unless you leave it out, [`bacon-docker`](#docker-command), the docker command
-for bacon:
+`bacon` command and [`bacon-docker`](#docker-command), the docker command for bacon. The name
+`docker` stays Docker's own: to give it to `bacon-docker`, turn that on in the settings of the
+monitor.
 
 | System | File | Where |
 |---|---|---|
-| Windows ARM64, x64 | `bacon-VERSION-windows-arm64.msi`, `-x64.msi` | for you (`%LOCALAPPDATA%`, no administrator) or for all users (Program Files), as you choose; on `Path` |
-| macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`, as `/usr/local/bin/bacon` |
-| Linux x64 | `bacon_VERSION_amd64.deb`, `bacon-VERSION-1.x86_64.rpm` | `/usr/bin/bacon`; `bacon-docker` is a package of its own, which `bacon` recommends |
+| Windows ARM64, x64 | `bacon-VERSION-windows-arm64.msi`, `-x64.msi` | for you (`%LOCALAPPDATA%\Programs\bacon`, no administrator) or for all users (Program Files), as you choose; on `Path` |
+| macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`, as `/usr/local/bin/bacon` and `bacon-docker` |
+| Linux x64 | `bacon_VERSION_amd64.deb`, `bacon-VERSION-1.x86_64.rpm` | `/usr/bin/bacon`, `/usr/bin/bacon-docker` |
 
 The installers are not signed yet. Windows SmartScreen warns about the MSI ("More info", then "Run
 anyway"); macOS refuses to open the package until you allow it in System Settings > Privacy &
 Security ("Open Anyway"). The `bacon` command of the macOS package is signed ad hoc with the
 hypervisor entitlement, which it needs.
 
-Without the installer: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2` installs for you,
-`ALLUSERS=1` (as administrator) for all users, and `ADDLOCAL=Bacon` without `bacon-docker`.
+Without the dialogs: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2` installs for you,
+`ALLUSERS=1` (as administrator) for all users.
 Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `apt remove`) leaves
 `~/.bacon` with your images and containers, and what `bacon events install` and `bacon names install`
 registered: undo those first. [packaging](packaging/README.md) tells how the installers are built.

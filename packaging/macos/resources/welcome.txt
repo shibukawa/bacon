@@ -3,7 +3,10 @@ bacon runs Linux containers (linux/arm64 images) on Hypervisor.framework, with t
 This installs:
 
   bacon          /usr/local/bacon/bin/bacon, as /usr/local/bin/bacon
-  bacon-docker   Docker's command for bacon, as /usr/local/bin/bacon-docker (can be left out under Customize)
+  bacon-docker   Docker's command for bacon, with compose and buildx, as /usr/local/bin/bacon-docker
+
+The name docker stays Docker's own. To call bacon-docker docker as well, turn that on in the
+settings of the monitor (bacon ui).
 
 Images and containers are kept in ~/.bacon. To remove bacon later, run:
 
