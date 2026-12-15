@@ -25,8 +25,9 @@ import (
 // random pieces and followed, as the kernel does it.
 type tapped struct {
 	*httptest.Server
-	s     *Store
-	found chan File
+	s        *Store
+	found    chan File
+	requests chan File // of Kind KindRequest
 }
 
 type tapListener struct {
@@ -86,9 +87,15 @@ func (c *tapConn) Close() error {
 }
 
 func serve(t *testing.T, h http.HandlerFunc) *tapped {
-	x := &tapped{s: &Store{}, found: make(chan File, 1000)}
-	x.s.Found = func(f File) { x.found <- f }
-	x.s.Keep(t.TempDir())
+	x := &tapped{s: &Store{}, found: make(chan File, 1000), requests: make(chan File, 1000)}
+	x.s.Found = func(f File) {
+		if f.Kind == KindRequest {
+			x.requests <- f
+		} else {
+			x.found <- f
+		}
+	}
+	x.s.Keep(t.TempDir(), true)
 	x.Server = httptest.NewUnstartedServer(h)
 	x.Listener = tapListener{x.Listener, x.s}
 	x.Start()
@@ -248,11 +255,15 @@ func TestManyFiles(t *testing.T) {
 }
 
 func TestNotHTTP(t *testing.T) {
-	s := &Store{Found: func(f File) { t.Errorf("%+v", f) }}
+	s := &Store{Found: func(f File) {
+		if f.Kind != KindRequest {
+			t.Errorf("%+v", f)
+		}
+	}}
 	if s.Follow(netip.Addr{}) != nil {
 		t.Error("followed, but nobody wants files")
 	}
-	s.Keep(t.TempDir())
+	s.Keep(t.TempDir(), true)
 	c := s.Follow(netip.Addr{})
 	c.Received([]byte("GET me a coffee\r\n\r\n"))
 	for i := 0; c.Received([]byte("x")); i++ {
@@ -279,7 +290,11 @@ func TestNotHTTP(t *testing.T) {
 	}
 	// A file that does not arrive completely is listed, without its content.
 	found := make(chan File, 1)
-	s.Found = func(f File) { found <- f }
+	s.Found = func(f File) {
+		if f.Kind != KindRequest {
+			found <- f
+		}
+	}
 	c = s.Follow(netip.Addr{})
 	c.Received([]byte("GET /x.pdf HTTP/1.1\r\n\r\n"))
 	c.Sent([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc"))
@@ -293,7 +308,7 @@ func TestStore(t *testing.T) {
 	dir := t.TempDir()
 	var last File
 	s := &Store{Found: func(f File) { last = f }}
-	s.Keep(dir)
+	s.Keep(dir, true)
 	s.add(&File{Name: "a", body: []byte("a")})
 	a := last.ID
 	s.add(&File{Name: "b", body: make([]byte, memoryBytes)}) // too much together
@@ -332,7 +347,11 @@ func TestStore(t *testing.T) {
 func TestFlood(t *testing.T) {
 	x := serve(t, func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) })
 	var found atomic.Int64
-	x.s.Found = func(File) { found.Add(1) }
+	x.s.Found = func(f File) {
+		if f.Kind != KindRequest {
+			found.Add(1)
+		}
+	}
 	var most atomic.Int64
 	body := strings.Repeat("1,2,3\n", 170000)
 	var wg sync.WaitGroup
@@ -375,5 +394,126 @@ func TestFlood(t *testing.T) {
 	x.s.writing.Unlock()
 	if n := x.s.held.Load(); n != 0 {
 		t.Errorf("%d bytes are held", n)
+	}
+}
+
+func TestRequests(t *testing.T) {
+	x := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		r.ParseMultipartForm(1 << 20)
+		w.Header().Set("X-Answer", "yes")
+		if r.URL.Path == "/report.pdf" {
+			w.Header().Set("Content-Type", "application/pdf")
+			io.WriteString(w, "%PDF-1.7")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"ok":true}`)
+	})
+	got := func() File {
+		t.Helper()
+		select {
+		case f := <-x.requests:
+			return f
+		case <-time.After(10 * time.Second):
+			t.Fatal("no request was found")
+			panic("")
+		}
+	}
+	// A call without a file: only the request.
+	q, _ := http.NewRequest("POST", x.URL+"/api/items/42?sort=new&page=2", strings.NewReader(`{"name":"x"}`))
+	q.Header.Set("Content-Type", "application/json")
+	q.Header.Set("Traceparent", "00-"+strings.Repeat("a", 32)+"-"+strings.Repeat("b", 16)+"-01")
+	if _, err := http.DefaultClient.Do(q); err != nil {
+		t.Fatal(err)
+	}
+	r := got()
+	if r.Method != "POST" || r.Path != "/api/items/42" || r.Query != "sort=new&page=2" || r.Status != 200 || r.Trace == "" ||
+		r.Body != `{"name":"x"}` || r.BodySize != 12 || r.AnswerBody != `{"ok":true}` || r.AnswerSize != 11 ||
+		r.Header["Content-Type"][0] != "application/json" || r.AnswerHeader["X-Answer"][0] != "yes" || r.Header["Host"] == nil || r.Ms < 0 { // 0 where the clock is coarse
+		t.Errorf("%+v", r)
+	}
+	// A form with a file and a field: the file names its request.
+	body, typ := form(map[string]string{"a.csv": "1,2"})
+	q, _ = http.NewRequest("POST", x.URL+"/upload", body)
+	q.Header.Set("Content-Type", typ)
+	if _, err := http.DefaultClient.Do(q); err != nil {
+		t.Fatal(err)
+	}
+	r = got()
+	f, _ := x.next(t)
+	if f.Exchange != r.ID || f.Header != nil || r.Body != "" && !strings.Contains(r.Body, "1,2") {
+		t.Errorf("file %+v of %+v", f, r)
+	}
+	// An answer that is not text has no preview, and the file names its request.
+	res, err := http.Get(x.URL + "/report.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	r = got()
+	if f, _ = x.next(t); f.Exchange != r.ID || f.Kind != "pdf" || r.AnswerSize != 8 {
+		t.Errorf("file %+v of %+v", f, r)
+	}
+}
+
+func TestPreview(t *testing.T) {
+	long := strings.Repeat("é", maxPreview) // 2 bytes each
+	for _, c := range []struct {
+		in, encoding, want string
+	}{
+		{"hello", "", "hello"},
+		{"a\x00b", "", ""},
+		{"\xff\xfe", "", ""},
+		{long, "", strings.Repeat("é", maxPreview/2) + "…"},
+		{"a" + long, "", "a" + strings.Repeat("é", maxPreview/2-1) + "…"},
+		{"", "", ""},
+	} {
+		p := &peek{r: strings.NewReader(c.in)}
+		io.Copy(io.Discard, p)
+		if got := p.text(c.encoding); got != c.want {
+			t.Errorf("%.20q: %.20q, want %.20q", c.in, got, c.want)
+		}
+		if p.size != int64(len(c.in)) {
+			t.Errorf("%.20q: size %d", c.in, p.size)
+		}
+	}
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	io.WriteString(w, "zipped")
+	w.Close()
+	p := &peek{r: bytes.NewReader(gz.Bytes())}
+	io.Copy(io.Discard, p)
+	if got := p.text("gzip"); got != "zipped" {
+		t.Errorf("gzip: %q", got)
+	}
+}
+
+func TestRequestsOnly(t *testing.T) {
+	x := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/pdf")
+		io.WriteString(w, "%PDF-1.7")
+	})
+	x.s.Keep(t.TempDir(), false)
+	body, typ := form(map[string]string{"a.csv": "1,2"})
+	if _, err := http.Post(x.URL+"/up", typ, body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := http.Get(x.URL + "/report.pdf"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		select {
+		case r := <-x.requests:
+			if r.Status != 200 {
+				t.Errorf("%+v", r)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no request was found")
+		}
+	}
+	select {
+	case f := <-x.found:
+		t.Errorf("a file without files: %+v", f)
+	case <-time.After(100 * time.Millisecond):
 	}
 }

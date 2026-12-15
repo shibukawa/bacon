@@ -20,10 +20,12 @@ type Conn struct {
 
 // exchange is a request and its response.
 type exchange struct {
-	req   *http.Request
-	at    time.Time
-	files []*File
-	done  chan struct{} // the request was read to its end
+	req    *http.Request
+	at     time.Time
+	files  []*File
+	fields []Field
+	body   *peek
+	done   chan struct{} // the request was read to its end
 }
 
 // maxWaiting is how many requests a client may send before the first answer.
@@ -77,7 +79,8 @@ func (c *Conn) readRequests() {
 			}
 			return
 		}
-		x := &exchange{req: req, at: c.in.last(), done: make(chan struct{})}
+		x := &exchange{req: req, at: c.in.last(), body: &peek{r: req.Body}, done: make(chan struct{})}
+		req.Body = x.body
 		select {
 		case c.requests <- x:
 		default:
@@ -85,7 +88,7 @@ func (c *Conn) readRequests() {
 			c.giveUp()
 			return
 		}
-		x.files = uploads(req, &c.s.held)
+		x.files, x.fields = uploads(req, &c.s.held, c.s.contents.Load())
 		_, err = io.Copy(io.Discard, req.Body)
 		close(x.done)
 		if err != nil || req.Method == "CONNECT" {
@@ -103,10 +106,16 @@ func (c *Conn) readResponses() {
 			res, err = http.ReadResponse(r, x.req)
 		}
 		var down *File
+		var answer http.Header
+		body := &peek{}
 		status := 0
 		if err == nil {
-			status = res.StatusCode
-			down = download(x.req, res, &c.s.held)
+			status, answer = res.StatusCode, res.Header
+			body.r = res.Body
+			res.Body = body
+			if c.s.contents.Load() {
+				down = download(x.req, res, &c.s.held)
+			}
 			_, err = io.Copy(io.Discard, res.Body)
 		}
 		if err != nil || status == http.StatusSwitchingProtocols {
@@ -114,20 +123,37 @@ func (c *Conn) readResponses() {
 			c.giveUp()
 		}
 		<-x.done
+		e := &File{Kind: KindRequest, Header: headers(x.req.Header), Fields: x.fields,
+			Body: x.body.text(x.req.Header.Get("Content-Encoding")), BodySize: x.body.size,
+			Ms: float64(time.Since(x.at).Microseconds()) / 1000}
+		if x.req.Host != "" {
+			e.Header["Host"] = []string{cut(x.req.Host, maxValue)}
+		}
+		if answer != nil {
+			e.AnswerHeader = headers(answer)
+			e.AnswerBody, e.AnswerSize = body.text(answer.Get("Content-Encoding")), body.size
+		}
+		id := c.keep(e, x, status)
 		for _, f := range x.files {
+			f.Exchange = id
 			c.keep(f, x, status)
 		}
 		if down != nil {
+			down.Exchange = id
 			c.keep(down, x, status)
 		}
 	}
 }
 
-func (c *Conn) keep(f *File, x *exchange, status int) {
+// keep passes on a file and returns its ID, 0 if files are not wanted now.
+func (c *Conn) keep(f *File, x *exchange, status int) uint64 {
 	f.At = x.at.UnixMilli()
 	f.Method, f.Status = x.req.Method, status
-	f.Path = short(x.req.URL.Path) // a query may have secrets
+	f.Path = short(x.req.URL.Path)
+	if f.Kind == KindRequest {
+		f.Query = cut(x.req.URL.RawQuery, maxValue)
+	}
 	f.From = c.from.String()
 	f.Trace = short(strings.TrimSpace(x.req.Header.Get("Traceparent")))
-	c.s.add(f)
+	return c.s.add(f)
 }

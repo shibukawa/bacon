@@ -97,11 +97,11 @@ func (c *Ctr) Watch() {
 	}
 }
 
-// KeepFiles makes the container keep files that go through its HTTP
-// connections, see shim.Shim.KeepFiles.
-func (c *Ctr) KeepFiles(dir string) {
+// KeepFiles makes the container keep the requests that go through its HTTP
+// connections, and with contents the files in them, see shim.Shim.KeepFiles.
+func (c *Ctr) KeepFiles(dir string, contents bool) {
 	if sh, err := c.running(); err == nil {
-		sh.KeepFiles(dir)
+		sh.KeepFiles(dir, contents)
 	}
 }
 

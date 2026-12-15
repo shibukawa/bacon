@@ -1,10 +1,11 @@
-import { h, setText, clock, count, span } from "./util.js";
+import { h, setText, clock, count, span, go } from "./util.js";
 import { get } from "./api.js";
 import { Loader, Waterfall, help } from "./traces.js";
 import { layout } from "./layout.js";
 import { warp, glimpse } from "./warp.js";
 import { Scene, rgb } from "./scene.js";
 import { HealthBox, healthQuery } from "./health.js";
+import { KeepBox } from "./files.js";
 
 // The colours have no meaning. They only let the eye follow a request.
 const COLORS = ["#ff5d5d", "#ff9f1c", "#ffd60a", "#8ac926", "#1fc98b", "#19c3e6", "#4d8dff", "#9b6bff", "#f45bd0", "#c98b5b"];
@@ -52,7 +53,7 @@ export class ServiceMap {
       h("button", { ariaLabel: "Zoom out", onclick: () => { this.scene.zoom(.8); this.kick(); } }, "−"),
       h("button", { onclick: () => { this.scene.fit(); this.kick(); } }, "Fit")));
     this.el = h("div", {}, h("div", { className: "bar" }, this.pause, h("label", {}, "Speed ", this.speed, " ", this.speedText),
-      h("label", {}, this.solo, " Only the selected one"), this.health.el, this.reset, this.note),
+      h("label", {}, this.solo, " Only the selected one"), this.health.el, new KeepBox().el, this.reset, this.note),
       h("div", { className: "map" }, this.stage, this.list), this.none, this.detail, this.falls.detail,
       h("details", {}, h("summary", {}, "Connections as a list"), this.roads));
     document.title = "Map – bacon monitor";
@@ -73,7 +74,7 @@ export class ServiceMap {
   update(v) {
     this.loader.update(v.Traces + v.Containers.map(c => c.ID + c.State + c.Ports.length).join());
     this.traces.update(v.Traces);
-    this.falls.update(v.Traces);
+    this.falls.update(v.Traces + ":" + v.Files); // what was kept of requests may come later
   }
 
   close() {
@@ -311,7 +312,7 @@ export class ServiceMap {
       if (drag?.node) { stored("bacon-map-places", this.moved); this.reset.hidden = false; this.arrange(); this.kick(); }
       else if (drag && drag.far < 5 && e.type === "pointerup") {
         if (drag.hit.play) this.select(drag.hit.play.id);
-        else { const n = this.scene.nodes.get(drag.hit.node); if (n?.IDs) location.hash = `#/c/${n.IDs[0].slice(0, 12)}/logs`; }
+        else { const n = this.scene.nodes.get(drag.hit.node); if (n?.IDs) go(`#/c/${n.IDs[0].slice(0, 12)}/logs`); }
       }
       drag = null;
     };
@@ -345,6 +346,9 @@ export class ServiceMap {
       if (this.solo.checked && this.selected && p.id !== this.selected) continue;
       for (const w of p.w.ways) if (w.from <= p.s && p.s < w.to && !w.h.Orphan) {
         packets.push({ play: p, road: [w.h.From, w.h.To], back: w.back, f: (p.s - w.from) / (w.to - w.from), error: w.back && p.m.Visits[w.i].Error });
+      }
+      for (const t of p.w.train) if (t.from <= p.s && p.s < t.to && !t.w.h.Orphan) {
+        packets.push({ play: p, road: [t.w.h.From, t.w.h.To], back: t.w.back, f: (p.s - t.from) / (t.to - t.from), data: true });
       }
       for (const s of p.w.spots) if (s.from <= p.s && p.s < s.to) {
         stays.push({ play: p, node: s.v.Node, waits: s.waits.some(([a, b]) => a <= p.s && p.s < b), error: s.v.Error, name: s.v.Name });

@@ -1,10 +1,10 @@
-import { h, setText, bytes, rate, percent } from "./util.js";
-import { get, lines, sleep, Locked, viewOnly } from "./api.js";
+import { h, setText, bytes, rate, percent, go } from "./util.js";
+import { get, lines, sleep, Locked, viewOnly, token } from "./api.js";
 import { newSpark, spark } from "./chart.js";
 import { tabs } from "./container.js";
 import { Traces, Trace } from "./traces.js";
 import { ServiceMap } from "./map.js";
-import { Files, FileView, keeping } from "./files.js";
+import { keeping, closeKept } from "./files.js";
 import { healthQuery } from "./health.js";
 import { ContainerActions, Images, Volumes, Networks } from "./manage.js";
 import { System } from "./system.js";
@@ -16,6 +16,7 @@ let rows = null; // containers; null until known
 let latest = null; // of the stream
 let cpus = 0;
 let page = null;
+let shown = null; // the address that page is for
 let readOnly = true; // until known: the page for other machines changes nothing
 const measured = new Map(); // points by container ID
 const points = id => measured.get(id) || [];
@@ -154,12 +155,14 @@ const lists = { images: Images, volumes: Volumes, networks: Networks, settings: 
 // #/images, #/volumes, #/networks or #/settings.
 function route() {
   if (!rows) return;
+  shown = location.hash;
+  closeKept();
   page?.close();
   const [, kind, id, tab] = location.hash.split("/");
   const c = id && rows.find(c => c.ID.startsWith(id));
-  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map", "files"].includes(kind) || Object.hasOwn(lists, kind) ? "#/" + kind : "#/") ? "page" : null;
+  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map"].includes(kind) || Object.hasOwn(lists, kind) ? "#/" + kind : "#/") ? "page" : null;
   const trace = /^[0-9a-f]{32}$/.test(id) ? id : null;
-  page = Object.hasOwn(lists, kind) ? new lists[kind]() : kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind === "files" ? (/^[0-9a-f]+-\d+$/.test(id) ? new FileView(id) : new Files()) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
+  page = Object.hasOwn(lists, kind) ? new lists[kind]() : kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
   main.replaceChildren(page.el);
   page.update(latest);
 }
@@ -173,9 +176,30 @@ function lock() {
   page?.close();
   page = rows = null;
   connection.textContent = "";
+  share.hidden = true;
   main.replaceChildren(h("div", { className: "empty" }, h("h1", {}, "This page is not connected"),
-    h("p", {}, "Run ", h("code", {}, "bacon ui"), " to open the monitor. Its address works until bacon serve ends.")));
+    h("p", {}, "Run ", h("code", {}, "bacon ui"), " on the machine of bacon serve to open the monitor there, or ", h("code", {}, "bacon ui --remote"),
+      " for the address for other machines. That works until bacon serve ends.")));
 }
+
+// share copies the address of this page with the token, for others to look at
+// it. Without a secure connection the browser has no navigator.clipboard.
+const share = h("button", { hidden: true, title: "Copy the address of this page with its token, for others to look at it", onclick: async () => {
+  const url = location.origin + "/#" + new URLSearchParams({ token: token(), to: location.hash || "#/" });
+  let copied = false;
+  try { await navigator.clipboard.writeText(url); copied = true; } catch { /* below */ }
+  if (!copied) {
+    const t = h("textarea", { value: url, readOnly: true });
+    document.body.append(t);
+    t.select();
+    try { copied = document.execCommand("copy"); } catch { /* below */ }
+    t.remove();
+  }
+  if (!copied) return prompt("The address of this page:", url);
+  setText(share, "Copied");
+  setTimeout(() => setText(share, "Copy link"), 2000);
+} }, "Copy link");
+connection.before(share);
 
 let streaming; // can be aborted to connect again
 for (const e of ["keepfiles", "healthchecks"]) addEventListener(e, () => streaming?.abort());
@@ -184,6 +208,7 @@ async function run() {
   viewOnly().then(only => {
     readOnly = only;
     document.getElementById("settings").hidden = only;
+    share.hidden = !only || !token();
     if (rows) route();
   });
   for (;;) {
@@ -191,7 +216,7 @@ async function run() {
     try {
       const last = Math.max(0, ...[...measured.values()].map(l => l.at(-1)?.t || 0));
       for (const [id, ps] of Object.entries(await get("metrics?since=" + last))) merge(id, ps);
-      await lines(`stream?files=${keeping() ? 1 : 0}&health=${healthQuery()}`, streaming.signal, v => {
+      await lines(`stream?http=${keeping("http") ? 1 : 0}&files=${keeping("files") ? 1 : 0}&health=${healthQuery()}`, streaming.signal, v => {
         if (v.Seen) return page?.seen?.(v.Seen);
         connection.textContent = "";
         const first = !rows;
@@ -212,8 +237,20 @@ async function run() {
   }
 }
 
-addEventListener("hashchange", () => {
-  // The address from `bacon ui` may be entered into a tab that is open.
-  if (location.hash.startsWith("#token=")) location.reload(); else route();
+// Links within the page go by go, see there. Those to open elsewhere, or
+// clicked with a key that asks for that, are left to the browser.
+document.addEventListener("click", e => {
+  const a = e.target.closest?.("a[href^='#']");
+  if (!a || a.target || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.defaultPrevented) return;
+  e.preventDefault();
+  go(a.getAttribute("href"));
 });
+// changed shows the page for the address unless it is shown: after go, back
+// and forward, or an address that was entered.
+const changed = () => {
+  // The address from `bacon ui` may be entered into a tab that is open.
+  if (location.hash.startsWith("#token=")) location.reload();
+  else if (location.hash !== shown) route();
+};
+for (const e of ["go", "popstate", "hashchange"]) addEventListener(e, changed);
 run();

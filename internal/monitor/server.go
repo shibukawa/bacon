@@ -21,6 +21,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/api"
 	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 //go:generate go run ./genbdf
@@ -44,6 +45,7 @@ type Server struct {
 	hub    *hub
 	traces *traces
 	sights sights
+	flows  flows
 	files  filestore
 	mux    *http.ServeMux
 
@@ -61,7 +63,9 @@ func New(d *api.Daemon) *Server {
 	v := make([]byte, 32)
 	rand.Read(v)
 	s := &Server{Token: hex.EncodeToString(b), ViewToken: hex.EncodeToString(v), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux(), relayed: make(chan relayed, 16), converting: make(chan struct{}, 1)}
-	d.OnSpans, d.OnSightings, d.OnCheck = s.receive, s.sights.receive, s.checked
+	d.OnSpans, d.OnCheck, d.OnBursts = s.receive, s.checked, s.flows.receive
+	d.OnSightings = func(c *api.Ctr, l []kernel.Sighting) { s.sights.receive(c, l); s.flows.saw(c, l) }
+	s.traces.flows = &s.flows
 	d.OnFile = func(c *api.Ctr, f httptap.File) { s.files.add(originOf(c), f) }
 	s.hub.keep = s.files.keep
 	web, _ := fs.Sub(webFiles, "web")
@@ -69,7 +73,7 @@ func New(d *api.Daemon) *Server {
 	handle := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
 		s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !s.authorized(r, viewing(r)) {
-				fail(w, 401, "the token is missing or of an earlier run of bacon serve; open the monitor with: bacon ui")
+				fail(w, 401, "the token is missing or of an earlier run of bacon serve; get the address with: bacon ui --remote")
 				return
 			}
 			if err := f(w, r); err != nil {
@@ -82,7 +86,8 @@ func New(d *api.Daemon) *Server {
 		})
 	}
 	// private is for what only the page on this machine may have: values of
-	// environment variables and the files that services send.
+	// environment variables. Files that services send are on both pages, as
+	// the token of the other one protects them as well.
 	private := func(f func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
 		return func(w http.ResponseWriter, r *http.Request) error {
 			if viewing(r) {
@@ -129,9 +134,10 @@ func New(d *api.Daemon) *Server {
 	data("traces/{id}", s.trace)
 	data("traces/{id}/moves", s.moves)
 	data("files", s.listFiles)
-	data("files/{id}", private(s.file))
-	data("files/{id}/{as}", private(s.file))
-	handle("DELETE /api/files", private(s.clearFiles))
+	data("files/{id}", s.file)
+	data("files/{id}/{as}", s.file)
+	data("requests/{id}", s.request)
+	handle("DELETE /api/files", s.clearFiles)
 	change("POST /api/containers/{id}/{action}", ctr(s.act))
 	change("DELETE /api/containers/{id}", ctr(s.removeContainer))
 	data("images", s.images)
@@ -165,11 +171,19 @@ func (s *Server) KeepFiles(temp string) error { return s.files.open(temp) }
 // Close deletes the files that were kept.
 func (s *Server) Close() { s.files.close() }
 
+// authorized reports whether r may have the data. The page for other machines
+// needs ViewToken. On this machine no token is needed, as for the Engine API:
+// ServeHTTP takes only names of this machine, guestguard refuses containers,
+// and other pages in a browser cannot read the answers. What those could send
+// anyway is refused by ownPage. Token is still taken.
 func (s *Server) authorized(r *http.Request, view bool) bool {
-	want := s.Token
 	if view {
-		want = s.ViewToken
+		return hasToken(r, s.ViewToken)
 	}
+	return ownPage(r) || hasToken(r, s.Token)
+}
+
+func hasToken(r *http.Request, want string) bool {
 	t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	return ok && subtle.ConstantTimeCompare([]byte(t), []byte(want)) == 1
 }
@@ -180,9 +194,9 @@ type viewKey struct{}
 func viewing(r *http.Request) bool { return r.Context().Value(viewKey{}) != nil }
 
 // Viewer returns a handler of the page for other machines. It takes
-// ViewToken, and leaves out what services may keep private: the values of
-// environment variables and the content of files. Logs, command lines and
-// traces are there as they are. As the page is reached by an address of this
+// ViewToken, and leaves out the values of environment variables, and it
+// changes no container, image, volume, network or setting. Logs, command
+// lines, traces and the files that services send are there as they are. As the page is reached by an address of this
 // machine, other names are refused, against DNS rebinding.
 func (s *Server) Viewer() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -344,11 +358,17 @@ func (l *lines) flush() error {
 }
 
 // stream sends the overview every second, and sightings at once; those of
-// health checks only with ?health=1. With ?files=1 files are kept meanwhile.
+// health checks only with ?health=1. With ?http=1 the HTTP requests of the
+// containers are kept meanwhile, and with ?files=1 also the files in them.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) error {
-	if r.URL.Query().Get("files") == "1" && !viewing(r) {
+	q := r.URL.Query()
+	if files := q.Get("files") == "1"; files || q.Get("http") == "1" {
 		s.files.wanted.Add(1)
 		defer s.files.wanted.Add(-1)
+		if files {
+			s.files.contents.Add(1)
+			defer s.files.contents.Add(-1)
+		}
 	}
 	s.hub.viewers.Add(1)
 	defer s.hub.viewers.Add(-1)

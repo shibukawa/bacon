@@ -582,8 +582,14 @@ func TestCollector(t *testing.T) {
 	}
 
 	// Files on their way to the container.
-	files := make(chan httptap.File, 10)
-	s.OnFile(func(f httptap.File) { files <- f })
+	files, requests := make(chan httptap.File, 10), make(chan httptap.File, 10)
+	s.OnFile(func(f httptap.File) {
+		if f.Kind == httptap.KindRequest {
+			requests <- f
+		} else {
+			files <- f
+		}
+	})
 	send := func() string {
 		body := strings.Repeat(fmt.Sprintln(time.Now().UnixNano()), 10000) // more than a message has
 		q, _ := http.NewRequest("PUT", "http://"+ports[80]+"/dir/x.csv?key=1", strings.NewReader(body))
@@ -596,15 +602,24 @@ func TestCollector(t *testing.T) {
 		return body
 	}
 	send() // nobody wants it
-	s.KeepFiles(t.TempDir())
+	s.KeepFiles(t.TempDir(), true)
 	if _, err := s.Stats(); err != nil {
 		t.Fatal(err)
 	}
 	body := send()
+	var r httptap.File
+	select {
+	case r = <-requests:
+		if r.Method != "PUT" || r.Path != "/dir/x.csv" || r.Query != "key=1" || r.Status != 200 || r.BodySize != int64(len(body)) {
+			t.Errorf("request %+v", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the request was not seen")
+	}
 	select {
 	case f := <-files:
 		b, err := s.File(f.ID)
-		if f.Name != "x.csv" || f.Path != "/dir/x.csv" || f.Status != 200 || !f.Upload || f.Kind != "csv" || f.Size != int64(len(body)) || string(b) != body || err != nil {
+		if f.Name != "x.csv" || f.Path != "/dir/x.csv" || f.Status != 200 || !f.Upload || f.Kind != "csv" || f.Size != int64(len(body)) || string(b) != body || err != nil || f.Exchange != r.ID {
 			t.Errorf("%+v, %d bytes, %v", f, len(b), err)
 		}
 		s.ForgetFiles()
@@ -614,8 +629,8 @@ func TestCollector(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("the file was not seen")
 	}
-	if len(files) > 0 {
-		t.Errorf("%+v", <-files)
+	if len(files) > 0 || len(requests) > 0 {
+		t.Errorf("more: %d files, %d requests", len(files), len(requests))
 	}
 	s.Kill()
 	<-p.Done()

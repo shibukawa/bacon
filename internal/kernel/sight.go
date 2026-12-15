@@ -13,6 +13,9 @@ type Sighting struct {
 	Trace, Parent string     // IDs of the trace and of the span that waits for the answer, in hex
 	At            int64      // Unix ns
 	From          netip.Addr // another container, or the gateway for all others
+	// Conn is Burst.Conn of the connection, if its data belongs to one request
+	// at a time; 0 for HTTP/2 or if it is not known.
+	Conn uint64 `json:",omitempty"`
 
 	// What the request asks for, only to tell health checks. The path has no
 	// query. Both are empty if one is not known or the path is long.

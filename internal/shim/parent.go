@@ -47,6 +47,7 @@ type Shim struct {
 	spans  func(otlp.Batch)
 
 	sightings func([]kernel.Sighting)
+	bursts    func([]kernel.Burst)
 	forwardTo string
 	onFile    func(httptap.File)
 }
@@ -210,6 +211,15 @@ func (s *Shim) handle(m message) {
 		s.mu.Unlock()
 		if f != nil {
 			f(m.Seen)
+		}
+		return
+	}
+	if m.Op == opFlow {
+		s.mu.Lock()
+		f := s.bursts
+		s.mu.Unlock()
+		if f != nil {
+			f(m.Flow)
 		}
 		return
 	}

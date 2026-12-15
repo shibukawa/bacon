@@ -37,12 +37,16 @@ type Kernel struct {
 	// OnSighting is called while the kernel is watched, see Watch. It must not
 	// block. Set it before the first process starts.
 	OnSighting func(Sighting)
+	// OnBurst is called while the kernel is watched with the data that went
+	// through TCP connections. The same rules apply.
+	OnBurst func(Burst)
 	// NewTap is asked when a request of HTTP starts on a connection that the
 	// container accepted. It returns who follows the connection, or nil. Set
 	// it before the first process starts.
 	NewTap func(from netip.Addr) Tap
 
-	watchUntil atomic.Int64 // ns after watchEpoch; 0: not watched
+	watchUntil atomic.Int64  // ns after watchEpoch; 0: not watched
+	flows      atomic.Uint64 // numbers of the connections in Burst
 	usageLog   usageLog
 
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts

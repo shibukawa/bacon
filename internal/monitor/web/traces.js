@@ -1,4 +1,5 @@
 import { h, setText, clock, count, span, bytes, percent } from "./util.js";
+import { KeepBox, openKept } from "./files.js";
 import { get } from "./api.js";
 import { HealthBox, healthQuery } from "./health.js";
 
@@ -65,7 +66,7 @@ export class Traces {
       this.service,
       h("label", {}, "At least ", h("input", { type: "number", className: "short", min: 0, step: "any", value: filter.min_ms, oninput: e => set("min_ms", e.target.value) }), " ms"),
       h("label", {}, h("input", { type: "checkbox", checked: filter.error, onchange: e => set("error", e.target.checked) }), " Only with errors"),
-      this.health.el, this.sum), this.table, this.none);
+      this.health.el, new KeepBox().el, this.sum), this.table, this.none);
     document.title = "Traces – bacon monitor";
     this.loader = new Loader(() => "traces?" + new URLSearchParams({ ...filter, error: filter.error ? 1 : 0, health: healthQuery() }), (v, err) => this.show(v, err));
   }
@@ -119,6 +120,20 @@ function ticks(max) {
 
 // Waterfall shows the spans of a trace, and details of the selected one in
 // detail. With onseek a moment can be chosen on the axis, see head.
+// kept shows what was kept of the request that a span handled, see KeepBox:
+// the request itself, and its files. They open over the page.
+const kept = k => {
+  if (!k) return [];
+  const open = (kind, id) => e => { e.stopPropagation(); openKept(kind, id); };
+  return [
+    h("button", { className: "kept", title: "The HTTP request and its answer", ariaLabel: "HTTP request", onclick: open("request", k.Request) }, "🌏"),
+    k.Files?.length && h("button", {
+      className: "kept", title: k.Files.map(f => f.Name || "(no name)").join(", "), ariaLabel: "Files",
+      onclick: k.Files.length === 1 ? open("file", k.Files[0].ID) : open("request", k.Request),
+    }, "📎" + (k.Files.length > 1 ? k.Files.length : "")),
+  ];
+};
+
 export class Waterfall {
   constructor({ onshow, onseek } = {}) {
     Object.assign(this, { onshow, onseek });
@@ -150,7 +165,10 @@ export class Waterfall {
       setText(this.note, this.trace ? "This trace is no longer kept by bacon serve." : this.early ? "The spans have not arrived yet. SDKs send them some seconds after the end of a request." : "Cannot show this trace: " + err.message);
       return;
     }
-    if (this.trace && this.trace.Spans === v.Spans) return; // spans do not change
+    // Spans do not change, but what was kept of their requests may come later.
+    const kept = JSON.stringify(v.Tree.map(s => s.Kept || 0));
+    if (this.trace && this.trace.Spans === v.Spans && this.kept === kept) return;
+    this.kept = kept;
     this.trace = v;
     this.note.hidden = !v.Missing;
     setText(this.note, `Spans marked with “?” belong to others that have not arrived (${v.Missing}). Those may still be under way, or their program does not send here.`);
@@ -187,7 +205,7 @@ export class Waterfall {
       else { value.style.right = "4px"; value.classList.add("inside"); }
       const label = h("span", { className: "span-name", title: `${s.Service}  ${s.Name}` },
         s.Orphan && h("span", { className: "muted", title: "The span it belongs to has not arrived" }, "? "),
-        s.Error && h("span", { className: "state bad" }, "✕"), h("strong", {}, s.Service), " " + s.Name);
+        s.Error && h("span", { className: "state bad" }, "✕"), h("strong", {}, s.Service), " " + s.Name, ...kept(s.Kept));
       label.style.paddingLeft = Math.min(s.Depth, 20) * 14 + "px";
       const row = h("div", { className: "span-row", role: "option", tabIndex: -1, onclick: () => this.select(i) }, label,
         h("span", { className: "track" }, bar(from, size, s.Error ? "err" : ""), value));
@@ -263,7 +281,7 @@ export class Trace {
     this.falls.open(id);
   }
 
-  update(v) { this.falls.update(v.Traces); }
+  update(v) { this.falls.update(v.Traces + ":" + v.Files); } // what was kept of requests may come later
   close() { this.falls.close(); }
 
   show(v) {
