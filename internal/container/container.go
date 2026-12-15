@@ -532,6 +532,7 @@ func (c *Container) unmountBinds() {
 }
 
 func (c *Container) bind(b Bind) error {
+	b.Host = vfs.Resolve(b.Host) // a link to a file, too, mounts the file
 	src, err := vfs.NewHostDir(b.Host)
 	if err != nil {
 		// Single-file binds: mount the parent directory's file node.
