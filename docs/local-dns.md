@@ -1,13 +1,15 @@
 # `.local` の名前解決、HTTPS 証明書、設定画面
 
-状態: 調査だけ。実装はまだない。調査日は 2026-12-14。
+状態: 調査日は 2026-12-14。そのあと Windows と macOS で実装した（`internal/localnames`、3.4）。Linux はまだない。
+
+この記録は調査したときの名前で書いてある。そのあと tct は bacon に、`.tct.local` は `.bacon.local` に名前を変えた。
 
 ## OS ごとの状況
 
 | OS | 方式 | 確かめたこと | 残っていること |
 |---|---|---|---|
 | Windows | NRPT `.tct.local → 127.0.0.2`、`127.0.0.2:53` で待ち受け。A の答えとルーターの待ち受けも `127.0.0.2` にする（2.3） | NRPT 方式そのもの（kiri で）。`127.0.0.2` の 53、80、443 番を管理者なしで開けること。kiri、Tailscale、ICS がいても開けること（2.5） | NRPT から `127.0.0.2` に届くか、サーバーが止まっているとき、グループポリシーのある機械（2.4） |
-| macOS | `/etc/resolver/tct.local`、`127.0.0.1:<53 以外>` で待ち受け | OS の resolver、curl、Go、Safari | Chrome、サーバーが止まっているとき、再起動のあと（3.3）。ポートが使われていたとき（5.3） |
+| macOS | `/etc/resolver/bacon.local`、`127.0.0.1:15353` で待ち受け。ルーターは `*:80` と `*:443`（3.4） | OS の resolver、curl、Go、Safari。実装したもので、設定画面からの有効化と無効化（3.4） | Chrome、サーバーが止まっているとき、再起動のあと（3.3） |
 | Linux（KVM） | systemd-resolved に `~tct.local` を登録、`127.0.0.1:<53 以外>` で待ち受け。登録の方法は systemd の版で変わる（4.3、4.4） | VM の中で、glibc、curl、Go、Chrome、Firefox。止まっているとき、再起動のあと、消したあと | 実機での確認、`pkexec` からの登録、80 番と 443 番をどうするか、systemd-resolved のない構成（4.7） |
 
 HTTPS 証明書（6）:
@@ -15,7 +17,7 @@ HTTPS 証明書（6）:
 | OS | 確かめたこと | 残っていること |
 |---|---|---|
 | Windows | 証明書の形（名前制約を付けた CA、名前ごとの発行、ワイルドカード）。CA のファイルを直接渡した curl.exe、Go、Node、Python で | 信頼ストアへの登録と削除、Chrome と Edge（6.5） |
-| macOS | まだ何も試していない | 全部 |
+| macOS | 実装したもので、ログインキーチェーンの信頼設定への登録と削除。macOS の curl、Go、Node（CA のファイルを渡して）（3.4） | Safari、Chrome、Firefox |
 | Linux | VM の中で、信頼ストアへの登録と削除（システムのストア、Chrome、Firefox）。証明書の形（名前制約、名前ごとの発行、ワイルドカード）を curl、Go、Python、Node、Chrome、Firefox で（6.6） | 実機と画面のあるブラウザ、`certutil` がないとき、ほかのディストリビューション（6.7） |
 
 ## 1. 要件
@@ -168,6 +170,18 @@ port 15353
 - Chrome（この機械に入っていないので試せなかった）
 - tct の DNS サーバーが止まっているときの挙動（待たされるのか、すぐ失敗するのか）
 - 再起動したあとも規則が残るか（ファイルなので残るはず）
+
+### 3.4 実装して分かったこと（2026-12-16）
+
+- **管理者でないプロセスは、1024 番より下のポートを `0.0.0.0` でしか開けない**。`127.0.0.1:80` と `127.0.0.1:443` は permission denied、`127.0.0.2` は `lo0` に付いていないので開けない。そのため、ルーターは `0.0.0.0:80` と `0.0.0.0:443` で待ち受け、ループバックから来た接続だけを受ける（LAN 側のアドレスに送った接続は切られることを確かめた）。答えるアドレスは `127.0.0.1`。
+- kiri も `*:80` と `*:443` を使うので、kiri と同時には動かせない。ポートが使われているときは、`lsof` で調べたプロセスの名前と PID をエラーに出す（Windows は `netstat -ano` と `QueryFullProcessImageName`）。`lsof` は自分のプロセスしか見えないので、管理者のプロセスは名前が出ない。
+- DNS サーバーのポートは 15353 に固定した（5.3）。`/etc/resolver/bacon.local` に書くので、変えると管理者の操作がまた要る。
+- **`bacon.local` そのものは引けない**。macOS は `.local` の下の 2 ラベルの名前を mDNS にしか問い合わせない（`/etc/resolver` があっても 5 秒待って失敗した）。`web.bacon.local` のような 3 ラベル以上は引ける。設定画面の説明では、名前の一覧（`http://bacon.local/`）を案内しない。
+- **管理者の操作**: `osascript` の `do shell script … with administrator privileges` で `bacon install names` を root で動かす（引数は AppleScript の `quoted form of` で渡す）。キャンセルは `-128` で分かる。ダイアログは**パスワードだけで、Touch ID は出ない**。Authorization Services（`AuthorizationCopyRights` と `AuthorizationExecuteWithPrivileges`）を直接呼んでも、.app に包んでも、osascript を責任元のプロセスから切り離しても（`responsibility_spawnattrs_setdisclaim`）、同じだった。authd が Touch ID の PAM サービス（`authorization_la`）を選ばせるのは entitlement を持つクライアントだけである。Apple のフォーラムにも、サードパーティには方法がないとある。Touch ID を使えるのは、利用者が `/etc/pam.d/sudo_local` で `pam_tid.so` を有効にしたときの `sudo` くらいで、今回は使わないことにした。
+- 登録したあと `dscacheutil -flushcache` と `killall -HUP mDNSResponder` で、名前が無かったという記憶を消す。`scutil --dns` に `domain: bacon.local`、`port: 15353` が載り、`dscacheutil`、curl、Go で引けた。
+- **HTTPS**: CA は `security add-trusted-cert -r trustRoot -p ssl -k <ログインキーチェーン>` で、利用者の信頼設定に SSL 用として入れる。管理者は要らないが、macOS がパスワードか Touch ID を求める。外すときは `security remove-trusted-cert` のあと `delete-certificate -Z <SHA-1>`。信頼しているかは、`security trust-settings-export` の結果に CA の SHA-1 があるかで見る（確認のダイアログは出ない）。macOS の curl、Go（`crypto/x509` は OS の検証を使う）は、そのままつながった。Node は `NODE_EXTRA_CA_CERTS` に CA のファイルを渡してつながった。
+- 無効にすると、`/etc/resolver/bacon.local`、CA のファイル、キーチェーンの証明書と信頼設定、待ち受けが残らないことを確かめた。
+- `bacon install names` は root で動くので、`BACON_HOME` を開かないようにした（利用者のホームに root のファイルを作らないため）。
 
 ## 4. 調査結果: Linux（Ubuntu 26.10 ほか）
 

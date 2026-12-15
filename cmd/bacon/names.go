@@ -12,14 +12,19 @@ import (
 	"github.com/shibukawa/bacon/internal/monitor"
 )
 
-// cmdNames adds or removes the rule of Windows for <container>.bacon.local.
-// The settings page of the monitor runs it as administrator.
+// cmdNames adds or removes the rule of the system for
+// <container>.bacon.local. The settings page of the monitor runs it as
+// administrator.
 func cmdNames(args []string) int {
 	if len(args) != 1 || args[0] != "install" && args[0] != "uninstall" {
 		usage()
 	}
+	if !localnames.Supported {
+		fmt.Fprintln(os.Stderr, "bacon: names for containers are only available on Windows and macOS so far")
+		return 1
+	}
 	if !localnames.Elevated() {
-		fmt.Fprintln(os.Stderr, "bacon: run this in a terminal opened as administrator")
+		fmt.Fprintln(os.Stderr, "bacon: this needs an administrator: "+localnames.AdminHint)
 		return 1
 	}
 	if err := localnames.Register(args[0] == "install"); err != nil {
@@ -27,7 +32,7 @@ func cmdNames(args []string) int {
 		return 1
 	}
 	if args[0] == "install" {
-		fmt.Printf("Windows now asks bacon serve for names that end in .%s. Turn the names on in the settings of the monitor: bacon ui\n", localnames.Domain)
+		fmt.Printf("%s now asks bacon serve for names that end in .%s. Turn the names on in the settings of the monitor: bacon ui\n", localnames.System, localnames.Domain)
 	}
 	return 0
 }
@@ -59,7 +64,7 @@ func (f namesFeature) Status() monitor.FeatureStatus {
 	return monitor.FeatureStatus{
 		Name: "names", Title: "Names for containers (." + localnames.Domain + ")", State: s.State, Detail: s.Detail, Admin: true,
 		About: "Running containers with a published port get an address like http://NAME." + localnames.Domain + "/ on this machine. " +
-			"Windows asks bacon for these names after a rule was added to its name resolution, which takes an administrator once.",
+			localnames.RuleNote,
 	}
 }
 
@@ -71,9 +76,9 @@ func (f httpsFeature) Status() monitor.FeatureStatus {
 	s := f.n.HTTPSStatus()
 	return monitor.FeatureStatus{
 		Name: "https", Title: "HTTPS for the names", State: s.State, Detail: s.Detail,
-		Note: "Windows asks whether to trust, or to stop trusting, the certificate authority of bacon.",
+		Note: localnames.TrustNote,
 		About: "The names also answer at https://NAME." + localnames.Domain + "/. bacon makes a certificate authority for this that can only sign names below ." +
-			localnames.Domain + ", and Windows trusts it for you alone. Turning this off ends the trust and deletes the authority.",
+			localnames.Domain + ", and " + localnames.System + " trusts it for you alone. Turning this off ends the trust and deletes the authority.",
 	}
 }
 
@@ -82,6 +87,9 @@ func (f httpsFeature) Set(ctx context.Context, on bool) error { return f.n.SetHT
 // namesFeatures returns the names for containers and their HTTPS for the
 // settings page, and starts what was on when the last bacon serve ended.
 func namesFeatures(d *api.Daemon) []monitor.Feature {
+	if !localnames.Supported {
+		return nil
+	}
 	root := d.Store.Root
 	n := &localnames.Names{
 		List:      func() []localnames.Service { return services(d) },

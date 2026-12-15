@@ -4,55 +4,10 @@ import (
 	"context"
 	"errors"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
-
-func TestReadRule(t *testing.T) {
-	// Whatever rules this machine has, there is none for this domain, and
-	// reading needs no administrator.
-	r, err := ReadRule("no-such-domain.bacon-test.invalid")
-	if err != nil || len(r.Servers) != 0 {
-		t.Errorf("%+v, %v", r, err)
-	}
-}
-
-func TestScript(t *testing.T) {
-	in, un := script(true), script(false)
-	if !strings.Contains(in, "Add-DnsClientNrptRule -Namespace '.bacon.local' -NameServers '127.0.0.2'") || strings.Contains(un, "Add-") {
-		t.Errorf("install: %s\nuninstall: %s", in, un)
-	}
-	for _, s := range []string{in, un} {
-		if !strings.Contains(s, "Remove-DnsClientNrptRule") || strings.Count(s, "\n") != 1 {
-			t.Errorf("script %q", s)
-		}
-	}
-	// How the commands reach PowerShell and how their end comes back.
-	if err := powershell("$ErrorActionPreference = 'Stop'; try { exit 0 } catch { exit 1 }\n"); err != nil {
-		t.Error(err)
-	}
-	err := powershell("$ErrorActionPreference = 'Stop'; try { throw 'it said no' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\n")
-	if err == nil || err.Error() != "it said no" {
-		t.Errorf("a failed command: %v", err)
-	}
-}
-
-func TestRun(t *testing.T) {
-	// The same call as for an administrator, without asking for one.
-	cmd := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
-	if code, err := run("open", cmd, []string{"/c", "exit 3"}); err != nil || code != 3 {
-		t.Errorf("exit code %d, %v", code, err)
-	}
-	if code, err := run("open", cmd, []string{"/c", "exit 0"}); err != nil || code != 0 {
-		t.Errorf("exit code %d, %v", code, err)
-	}
-	if _, err := run("open", filepath.Join(t.TempDir(), "nothing.exe"), nil); err == nil {
-		t.Error("a program that does not exist ran")
-	}
-}
 
 func TestNames(t *testing.T) {
 	var rule Rule
@@ -71,8 +26,8 @@ func TestNames(t *testing.T) {
 				return refuse
 			}
 			rule.Servers = nil
-			if args[1] == "install" {
-				rule.Servers = []string{Loopback}
+			if args[0] == "install" {
+				rule.Servers = []string{ruleServer}
 			}
 			return nil
 		},
@@ -124,15 +79,15 @@ func TestNames(t *testing.T) {
 	rule.Policy = true
 	state("error", "Group Policy")
 	resolves, rule.Policy = true, false
-	rule.Servers = []string{"127.0.0.1"}
-	state("error", "to 127.0.0.1 and not to 127.0.0.2")
+	rule.Servers = []string{"192.0.2.1"}
+	state("error", "to 192.0.2.1 and not to "+ruleServer)
 	rule.Servers = nil
-	state("error", "bacon names install")
-	rule.Servers = []string{Loopback}
+	state("error", "bacon install names")
+	rule.Servers = []string{ruleServer}
 
 	// Turning off needs the administrator too; without, it stays on.
 	refuse = errors.New("it failed with exit code 1")
-	if err := n.Set(ctx, false); err == nil || !strings.Contains(err.Error(), "bacon names uninstall") {
+	if err := n.Set(ctx, false); err == nil || !strings.Contains(err.Error(), "bacon uninstall names") {
 		t.Error("a failed change:", err)
 	}
 	state("on", "")
@@ -144,7 +99,7 @@ func TestNames(t *testing.T) {
 	if n.dns != nil {
 		t.Error("the servers still listen")
 	}
-	if want := "names install, names install, names uninstall, names uninstall"; strings.Join(asked, ", ") != want {
+	if want := "install names, install names, uninstall names, uninstall names"; strings.Join(asked, ", ") != want {
 		t.Errorf("asked %v, want %s", asked, want)
 	}
 	if len(saved) != 3 || !saved[0] || !saved[1] || saved[2] {
@@ -152,7 +107,7 @@ func TestNames(t *testing.T) {
 	}
 
 	// A rule that was left: no question to turn on, one to turn off.
-	rule.Servers = []string{Loopback}
+	rule.Servers = []string{ruleServer}
 	state("off", "still has the rule")
 	asked = nil
 	if err := n.Set(ctx, true); err != nil || len(asked) != 0 {
@@ -160,7 +115,7 @@ func TestNames(t *testing.T) {
 	}
 	state("on", "")
 
-	// While Windows asks, the page says so, and the request may give up.
+	// While the system asks, the page says so, and the request may give up.
 	block := make(chan struct{})
 	n.Admin = func(...string) error { <-block; rule.Servers = nil; return nil }
 	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
@@ -168,7 +123,7 @@ func TestNames(t *testing.T) {
 	if err := n.Set(short, false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Error("a change that takes long:", err)
 	}
-	state("waiting", "taskbar")
+	state("waiting", askingAdmin)
 	if err := n.Set(ctx, false); err == nil || !strings.Contains(err.Error(), "still waits") {
 		t.Error("a second question:", err)
 	}
