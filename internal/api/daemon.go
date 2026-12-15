@@ -70,6 +70,8 @@ type Daemon struct {
 	// policies no longer apply, and the containers do not count as stopped by
 	// a user.
 	closing atomic.Bool
+
+	reaper reaperAPI // for Ryuk containers of Testcontainers
 }
 
 func NewDaemon(store *image.Store) (*Daemon, error) {
@@ -116,11 +118,12 @@ type Ctr struct {
 	errMsg       string
 	exitCh       chan struct{} // closed on exit; see nextExit
 	removed      chan struct{}
-	restarts     int           // by the restart policy since the last start by a user
-	stopped      bool          // by a user since the last start by a user; see markStoppedLocked
-	restartDelay time.Duration // see nextRestartDelayLocked
-	restartTimer *time.Timer   // while restarting
-	health       *Health       // nil without a health check
+	restarts     int               // by the restart policy since the last start by a user
+	stopped      bool              // by a user since the last start by a user; see markStoppedLocked
+	restartDelay time.Duration     // see nextRestartDelayLocked
+	restartTimer *time.Timer       // while restarting
+	publish      map[string]string // host addresses of the published ports by portKey, while running
+	health       *Health           // nil without a health check
 	checks       checkLog
 
 	stdinW     *io.PipeWriter // while running
@@ -225,6 +228,16 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 		return nil, err
 	}
 	cfg.Healthcheck = mergeHealthcheck(cfg.Healthcheck, im.Config.Config.Healthcheck)
+	ryuk, err := d.asRyuk(&cfg, &host)
+	if err != nil {
+		return nil, err
+	}
+	created := false
+	defer func() {
+		if !created {
+			d.reaper.bind(ryuk, "") // forget the secret
+		}
+	}()
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
 	mounts, err := d.resolveMountsLocked(host)
@@ -253,6 +266,8 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	}
 	d.containers[c.ID] = c
 	d.mu.Unlock()
+	d.reaper.bind(ryuk, c.ID)
+	created = true
 	c.mu.Lock()
 	err = c.saveLocked()
 	c.mu.Unlock()
@@ -514,6 +529,13 @@ func (c *Ctr) startLocked(restore bool) error {
 	if err := c.d.claimPorts(c, spec.Publish, spec.PublishUDP); err != nil {
 		return err
 	}
+	c.publish = map[string]string{}
+	for p, a := range spec.Publish {
+		c.publish[portKey(int(p), "tcp")] = a
+	}
+	for p, a := range spec.PublishUDP {
+		c.publish[portKey(int(p), "udp")] = a
+	}
 	if err := c.d.attachNetworks(c); err != nil {
 		return err
 	}
@@ -617,28 +639,73 @@ func (c *Ctr) nextExitLocked() chan struct{} {
 
 // claimPorts reserves the published ports. A container opens them only when
 // its program listens, which is too late to report a conflict. UDP ports are
-// kept apart from TCP ports with the same number by a suffix.
+// kept apart from TCP ports with the same number by a suffix. A binding to
+// port 0 gets a free port now, in tcp or udp, as in Docker: clients such as
+// Testcontainers ask for it as soon as the container has started.
 func (d *Daemon) claimPorts(c *Ctr, tcp, udp map[uint16]string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var keys []string
 	for _, addr := range tcp {
-		keys = append(keys, addr)
-	}
-	for _, addr := range udp {
-		keys = append(keys, addr+"/udp")
-	}
-	for _, k := range keys {
-		if _, used := d.ports[k]; used {
-			return &apiError{500, fmt.Sprintf("Bind for %s failed: port is already allocated", k)}
+		if _, used := d.ports[addr]; used {
+			return &apiError{500, fmt.Sprintf("Bind for %s failed: port is already allocated", addr)}
 		}
 	}
-	for _, k := range keys {
-		if !strings.HasSuffix(k, ":0") && !strings.HasSuffix(k, ":0/udp") {
-			d.ports[k] = c.ID
+	for _, addr := range udp {
+		if _, used := d.ports[addr+"/udp"]; used {
+			return &apiError{500, fmt.Sprintf("Bind for %s failed: port is already allocated", addr+"/udp")}
+		}
+	}
+	for _, m := range []struct {
+		publish map[uint16]string
+		proto   string
+	}{{tcp, "tcp"}, {udp, "udp"}} {
+		for port, addr := range m.publish {
+			if host, ok := strings.CutSuffix(addr, ":0"); ok {
+				free, err := d.freePortLocked(host, m.proto)
+				if err != nil {
+					return &apiError{500, fmt.Sprintf("Bind for %s failed: %v", addr, err)}
+				}
+				addr = free
+				m.publish[port] = addr
+			}
+			if m.proto == "udp" {
+				d.ports[addr+"/udp"] = c.ID
+			} else {
+				d.ports[addr] = c.ID
+			}
 		}
 	}
 	return nil
+}
+
+// freePortLocked returns an address on host with a port of proto (tcp or
+// udp) that nothing uses and no container has claimed. The caller holds d.mu.
+func (d *Daemon) freePortLocked(host, proto string) (string, error) {
+	for range 100 {
+		var addr, key string
+		hp := net.JoinHostPort(strings.Trim(host, "[]"), "0")
+		if proto == "udp" {
+			pc, err := net.ListenPacket("udp", hp)
+			if err != nil {
+				return "", err
+			}
+			addr = pc.LocalAddr().String()
+			pc.Close()
+			key = addr + "/udp"
+		} else {
+			ln, err := net.Listen("tcp", hp)
+			if err != nil {
+				return "", err
+			}
+			addr = ln.Addr().String()
+			ln.Close()
+			key = addr
+		}
+		if _, used := d.ports[key]; !used {
+			return addr, nil
+		}
+	}
+	return "", errors.New("no free port")
 }
 
 func (d *Daemon) releasePorts(c *Ctr) {
@@ -766,6 +833,7 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 			fmt.Fprintf(os.Stderr, "bacon: files of a removed container are left: %v\n", err)
 		}
 	}
+	d.reaper.forget(c.ID)
 	d.mu.Lock()
 	delete(d.containers, c.ID)
 	d.releaseIPsLocked(c)

@@ -463,6 +463,35 @@ host (clients of published ports, connections out) are reset, standard input rea
 `docker exec` sessions are not carried over, and bind mounts are shared with the source.
 Containers using the GPU, sound or video codec devices cannot be forked.
 
+### Testcontainers
+
+[Testcontainers](https://testcontainers.com/) works with `bacon serve`. It does not look for bacon
+by itself: set `DOCKER_HOST` to the socket of `bacon serve` (see [Usage](#usage)), or put it in
+`~/.testcontainers.properties` as `docker.host=unix:///Users/me/.bacon/docker.sock`. Testcontainers
+does not start `bacon serve`; run `bacon serve`, or `bacon service install` to have it always.
+
+Ports published to host port 0, which Testcontainers asks for, get a free port when the container
+starts, as in Docker, so `MappedPort` and wait strategies work at once.
+
+Testcontainers starts **Ryuk**, a container that removes what the tests left behind when they end,
+also when they crash. Ryuk wants the Docker socket mounted, and bacon gives no container the Engine
+API. Instead, a container of the image `testcontainers/ryuk` (from any registry) that mounts
+`/var/run/docker.sock` gets `DOCKER_HOST` set to an API of its own, on the host's loopback address
+with a secret path that only this container knows. That API can only list and remove containers,
+networks, volumes and images with labels of Testcontainers (`org.testcontainers…`); it creates,
+starts and mounts nothing. A program in any container could still remove what Testcontainers
+created if it learned the secret, but nothing else. `TESTCONTAINERS_RYUK_DISABLED=true` turns Ryuk
+off as usual.
+
+[examples/testcontainers](examples/testcontainers) has tests for testcontainers-go (a module of its
+own). They were run on macOS with testcontainers-go 0.45 and testcontainers-node 12.2: wait for
+logs, ports, HTTP and commands, mapped ports, exec, copying files, networks with aliases, and Ryuk
+removing a container, a network and a volume that a program left.
+
+For a database that takes long to seed, start it once and give each test a copy with
+`bacon fork` ([above](#forking-running-containers)), through the API that bacon adds, instead of a
+new container.
+
 ### Terminals and file watching
 
 Containers have pseudo-terminals (`/dev/ptmx`, `/dev/pts`), so `tmux`, `script` and programs

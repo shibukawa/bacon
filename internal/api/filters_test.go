@@ -2,6 +2,7 @@ package api
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/shibukawa/bacon/internal/image"
@@ -55,6 +56,21 @@ func TestClaimPorts(t *testing.T) {
 	}
 	if err := d.claimPorts(a, nil, dns); err != nil {
 		t.Error(err)
+	}
+	// Port 0 gets a free port when the container starts, as in Docker.
+	zero := map[uint16]string{80: "127.0.0.1:0"}
+	if err := d.claimPorts(a, zero, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasSuffix(zero[80], ":0") || d.ports[zero[80]] != "a" {
+		t.Errorf("port 0 became %q: %v", zero[80], d.ports)
+	}
+	zeroUDP := map[uint16]string{5353: "127.0.0.1:0"}
+	if err := d.claimPorts(a, nil, zeroUDP); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasSuffix(zeroUDP[5353], ":0") || d.ports[zeroUDP[5353]+"/udp"] != "a" {
+		t.Errorf("UDP port 0 became %q: %v", zeroUDP[5353], d.ports)
 	}
 }
 
