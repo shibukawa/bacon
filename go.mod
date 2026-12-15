@@ -3,6 +3,7 @@ module github.com/shibukawa/bacon
 go 1.27.4
 
 require (
+	github.com/Microsoft/go-winio v0.6.4
 	github.com/ebitengine/purego v0.11.1
 	github.com/klauspost/compress v1.20.5
 	github.com/moby/buildkit v0.35.2
@@ -11,6 +12,7 @@ require (
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/shibukawa/bdf v0.2.3
 	github.com/shibukawa/hwmediacodec v0.6.0
+	github.com/spf13/pflag v1.1.0
 	github.com/tonistiigi/dchapes-mode v0.0.0-20250318174251-73d941a28323
 	github.com/tonistiigi/fsutil v0.0.0-20261209151937-4358837182c7
 	github.com/ulikunitz/xz v0.5.18
@@ -25,7 +27,6 @@ require (
 
 require (
 	cyphar.com/go-pathrs v0.2.5 // indirect
-	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/Microsoft/hcsshim v0.15.0 // indirect
 	github.com/agext/levenshtein v1.2.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

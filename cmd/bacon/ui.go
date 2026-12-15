@@ -4,15 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/shibukawa/bacon/internal/hostos"
@@ -41,28 +38,29 @@ func uiFile(root string) string { return filepath.Join(root, "ui.json") }
 // serveUI starts the monitor on addr, and if remote is not "" the page for
 // looking from other machines on remote. engine is the address of the Engine
 // API, which the settings page shows, and features are what it can turn on
-// and off.
-func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feature) error {
+// and off. Pages that are open count as use of bacon serve (act). The
+// returned function deletes what the monitor keeps.
+func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feature, act *activity) (func(), error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if ip, err := netip.ParseAddr(host); host != "localhost" && (err != nil || !ip.IsLoopback()) {
-		return fmt.Errorf("-ui %s: only addresses of this machine like %s are allowed", addr, defaultUI)
+		return nil, fmt.Errorf("-ui %s: only addresses of this machine like %s are allowed", addr, defaultUI)
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var view net.Listener
 	if remote != "" {
 		if _, _, err := net.SplitHostPort(remote); err != nil {
 			ln.Close()
-			return fmt.Errorf("-ui-remote %s: %w", remote, err)
+			return nil, fmt.Errorf("-ui-remote %s: %w", remote, err)
 		}
 		if view, err = net.Listen("tcp", remote); err != nil {
 			ln.Close()
-			return err
+			return nil, err
 		}
 	}
 	s := monitor.New(d)
@@ -78,7 +76,7 @@ func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feat
 		if view != nil {
 			view.Close()
 		}
-		return err
+		return nil, err
 	}
 	fmt.Fprintf(os.Stderr, "bacon: monitor on http://%s; open it with: bacon ui\n", ln.Addr())
 	if view != nil {
@@ -87,34 +85,42 @@ func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feat
 	if err := s.KeepFiles(os.TempDir()); err != nil {
 		fmt.Fprintln(os.Stderr, "bacon: the monitor cannot keep files:", err)
 	}
-	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
-	go s.Run(context.Background())
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-stop
-		s.Close()
-		os.Exit(130)
-	}()
-	go srv.Serve(guestguard.Listener(ln, os.Stderr))
+	ctx, cancel := context.WithCancel(context.Background())
+	go s.Run(ctx)
+	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
+	go act.serve(srv, guestguard.Listener(ln, os.Stderr))
 	if view != nil {
-		vs := &http.Server{Handler: s.Viewer(), ReadHeaderTimeout: 10 * time.Second}
-		go vs.Serve(guestguard.Listener(view, os.Stderr))
+		vs := &http.Server{Handler: s.Viewer(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
+		go act.serve(vs, guestguard.Listener(view, os.Stderr))
 	}
-	return nil
+	return func() {
+		cancel()
+		ln.Close()
+		if view != nil {
+			view.Close()
+		}
+		s.Close()
+	}, nil
 }
 
-// cmdUI opens the monitor of the running `bacon serve` in the browser.
+// cmdUI opens the monitor of bacon serve in the browser, after starting
+// bacon serve if it is not running.
 func cmdUI(args []string) int {
-	fs := flag.NewFlagSet("ui", flag.ExitOnError)
+	fs := newFlags("ui")
 	print := fs.Bool("print", false, "print the address instead of opening it; it contains the token")
-	remote := fs.Bool("remote", false, "print the addresses of the page for other machines (bacon serve -ui-remote)")
-	fs.Parse(args)
+	remote := fs.Bool("remote", false, "print the addresses of the page for other machines (bacon serve --ui-remote)")
+	parseFlags(fs, "ui", args, "[OPTIONS]")
 	if fs.NArg() != 0 {
-		usage()
+		fmt.Fprintln(os.Stderr, "bacon ui takes no arguments.")
+		return 2
+	}
+	root := image.DefaultRoot()
+	if _, err := startEngine(root); err != nil {
+		fmt.Fprintln(os.Stderr, "bacon: ui: cannot start bacon serve:", err)
+		return 1
 	}
 	if *remote {
-		urls, err := remoteURLs(image.DefaultRoot())
+		urls, err := remoteURLs(root)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "bacon: ui:", err)
 			return 1
@@ -124,7 +130,7 @@ func cmdUI(args []string) int {
 		}
 		return 0
 	}
-	url, err := uiURL(image.DefaultRoot())
+	url, err := uiURL(root)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bacon: ui:", err)
 		return 1
@@ -150,7 +156,7 @@ func uiURL(root string) (string, error) {
 	return "http://" + i.Addr + "/#token=" + i.Token, nil
 }
 
-var notRunning = errors.New("the monitor is not running; start it with: bacon serve")
+var notRunning = errors.New("the monitor is not running: bacon serve was started with -ui off, or could not take its address (see serve.log in BACON_HOME)")
 
 // runningUI reads ui.json, and checks that its monitor still runs: the file
 // outlives bacon serve.

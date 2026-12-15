@@ -1,41 +1,24 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
-	"flag"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
 	"strings"
-	"time"
 )
 
-// cmdFork asks a running `bacon serve` to fork one of its containers: the copy
-// continues from the container's current state (processes, memory, files)
-// and listens on its own ports.
+// cmdFork asks bacon serve to fork one of its containers: the copy continues
+// from the container's current state (processes, memory, files) and listens
+// on its own ports.
 func cmdFork(args []string) int {
-	fs := flag.NewFlagSet("fork", flag.ExitOnError)
-	host := fs.String("H", "", "daemon address (tcp://HOST:PORT; default $DOCKER_HOST or tcp://127.0.0.1:2375)")
+	fs := newFlags("fork")
 	name := fs.String("name", "", "name of the new container")
 	rm := fs.Bool("rm", false, "remove the new container when it exits")
-	var ports, labels multiFlag
-	fs.Var(&ports, "p", "publish [IP:]HOSTPORT:CONTAINERPORT in the copy (HOSTPORT 0 picks a free port)")
-	fs.Var(&labels, "l", "set a label K=V on the copy")
-	fs.Parse(args)
+	ports := fs.StringArrayP("publish", "p", nil, "publish [IP:]HOSTPORT:CONTAINERPORT in the copy (HOSTPORT 0 picks a free port)")
+	labels := fs.StringArrayP("label", "l", nil, "set a label K=V on the copy")
+	parseFlags(fs, "fork", args, "[OPTIONS] CONTAINER")
 	if fs.NArg() != 1 {
-		usage()
-	}
-	addr := *host
-	if addr == "" {
-		addr = os.Getenv("DOCKER_HOST")
-	}
-	if addr == "" {
-		addr = "tcp://127.0.0.1:2375"
-	}
-	if !strings.HasPrefix(addr, "tcp://") {
-		fmt.Fprintln(os.Stderr, "bacon: fork: only tcp:// daemon addresses are supported")
+		fmt.Fprintln(os.Stderr, "bacon fork requires exactly 1 argument.")
 		return 125
 	}
 	type binding struct {
@@ -51,7 +34,7 @@ func cmdFork(args []string) int {
 	}
 	req.HostConfig.AutoRemove = *rm
 	req.HostConfig.PortBindings = map[string][]binding{}
-	for _, p := range ports {
+	for _, p := range *ports {
 		parts := strings.Split(p, ":")
 		var b binding
 		var cp string
@@ -71,42 +54,28 @@ func cmdFork(args []string) int {
 		}
 		req.HostConfig.PortBindings[cp] = append(req.HostConfig.PortBindings[cp], b)
 	}
-	for _, l := range labels {
+	for _, l := range *labels {
 		if req.Labels == nil {
 			req.Labels = map[string]string{}
 		}
 		k, v, _ := strings.Cut(l, "=")
 		req.Labels[k] = v
 	}
-	body, _ := json.Marshal(req)
-	u := "http://" + strings.TrimPrefix(addr, "tcp://") + "/containers/" + url.PathEscape(fs.Arg(0)) + "/fork"
+	path := "/containers/" + url.PathEscape(fs.Arg(0)) + "/fork"
 	if *name != "" {
-		u += "?name=" + url.QueryEscape(*name)
+		path += "?name=" + url.QueryEscape(*name)
 	}
-	cl := http.Client{Timeout: 5 * time.Minute}
-	resp, err := cl.Post(u, "application/json", bytes.NewReader(body))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "bacon: fork:", err)
-		return 1
-	}
-	defer resp.Body.Close()
 	var out struct {
-		ID      string `json:"Id"`
-		Message string `json:"message"`
-		Ports   []struct {
+		ID    string `json:"Id"`
+		Ports []struct {
 			IP          string
 			PrivatePort int
 			PublicPort  int
 			Type        string
 		}
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		fmt.Fprintln(os.Stderr, "bacon: fork:", resp.Status)
-		return 1
-	}
-	if resp.StatusCode != http.StatusCreated {
-		fmt.Fprintln(os.Stderr, "bacon: fork:", out.Message)
-		return 1
+	if err := mustEngine().do("POST", path, req, &out); err != nil {
+		return fail(err)
 	}
 	fmt.Println(out.ID)
 	for _, p := range out.Ports {

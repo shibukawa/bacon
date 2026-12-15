@@ -1,8 +1,8 @@
-// Package dockercli installs the docker command for bacon: Docker's CLI with
-// compose and buildx, built by https://github.com/shibukawa/bacon-contrib so
-// that it talks to bacon serve without settings. The package has the command as
-// bacon-docker; "docker" is a link to it, which is what the settings page
-// makes and removes, so that Docker's own command can be on the machine too.
+// Package dockercli installs the docker CLI for bacon: Docker's CLI with
+// compose and buildx, built by https://github.com/shibukawa/bacon-contrib.
+// The package has the command as bacon-docker, which bacon runs for the
+// commands of docker that it leaves to it; users run bacon (or docker, a name
+// for bacon, see package alias).
 package dockercli
 
 import (
