@@ -429,7 +429,7 @@ func TestRequests(t *testing.T) {
 	r := got()
 	if r.Method != "POST" || r.Path != "/api/items/42" || r.Query != "sort=new&page=2" || r.Status != 200 || r.Trace == "" ||
 		r.Body != `{"name":"x"}` || r.BodySize != 12 || r.AnswerBody != `{"ok":true}` || r.AnswerSize != 11 ||
-		r.Header["Content-Type"][0] != "application/json" || r.AnswerHeader["X-Answer"][0] != "yes" || r.Header["Host"] == nil || r.Ms <= 0 {
+		r.Header["Content-Type"][0] != "application/json" || r.AnswerHeader["X-Answer"][0] != "yes" || r.Header["Host"] == nil || r.Ms < 0 { // 0 where the clock is coarse
 		t.Errorf("%+v", r)
 	}
 	// A form with a file and a field: the file names its request.
