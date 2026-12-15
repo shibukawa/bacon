@@ -61,6 +61,7 @@ type Spec struct {
 	RAM         uint64
 	GPU         bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
 	Publish     map[uint16]string   // container TCP port -> host listen address
+	PublishUDP  map[uint16]string   // container UDP port -> host address to receive on
 	MemFS       bool                // keep the writable layer in memory; discard on stop
 	Audio       kernel.AudioMode    // set by AddDevice
 	Video       bool                // set by AddDevice
@@ -258,6 +259,9 @@ func (c *Container) boot() error {
 	for port, addr := range spec.Publish {
 		k.NetConfig().Publish[port] = addr
 	}
+	for port, addr := range spec.PublishUDP {
+		k.NetConfig().PublishUDP[port] = addr
+	}
 	if err := c.mountBinds(); err != nil {
 		c.shutdownVM()
 		return err
@@ -449,7 +453,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 	c.M = m
 	outs := map[int]io.Writer{kernel.OutputStdout: spec.Stdout, kernel.OutputStderr: spec.Stderr}
 	o := kernel.RestoreOptions{
-		Machine: m, Layers: layers, Publish: spec.Publish, Outputs: outs, Trace: spec.Trace,
+		Machine: m, Layers: layers, Publish: spec.Publish, PublishUDP: spec.PublishUDP, Outputs: outs, Trace: spec.Trace,
 		Events: c.events(),
 	}
 	o.Network = spec.Network

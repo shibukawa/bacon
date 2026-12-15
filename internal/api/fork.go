@@ -109,23 +109,33 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 
 // publishedAddrs returns the host addresses a running container listens on
 // for its published ports, by container port.
-func (c *Ctr) publishedAddrs() map[uint16]string {
+func (c *Ctr) publishedAddrs() map[string]string {
 	c.mu.Lock()
 	sh, running := c.shim, c.state == "running"
 	c.mu.Unlock()
 	if !running || len(c.Host.PortBindings) == 0 {
 		return nil
 	}
-	m, _ := sh.Ports()
-	return m
+	tcp, udp, _ := sh.Ports()
+	out := map[string]string{}
+	for p, a := range tcp {
+		out[portKey(int(p), "tcp")] = a
+	}
+	for p, a := range udp {
+		out[portKey(int(p), "udp")] = a
+	}
+	return out
 }
+
+// portKey is a key of PortBindings: 80/tcp.
+func portKey(port int, proto string) string { return strconv.Itoa(port) + "/" + proto }
 
 // hostPort resolves a port binding to the host address in use: the one
 // listened on if the container listens on the port (a binding to port 0
 // gets one from the system), else the configured one.
-func hostPort(addrs map[uint16]string, port int, b PortBinding) (string, int) {
+func hostPort(addrs map[string]string, port int, proto string, b PortBinding) (string, int) {
 	ip, hp := b.HostIP, b.HostPort
-	if a, ok := addrs[uint16(port)]; ok {
+	if a, ok := addrs[portKey(port, proto)]; ok {
 		if h, p, err := net.SplitHostPort(a); err == nil {
 			ip, hp = h, p
 		}

@@ -36,6 +36,9 @@ type savedCtr struct {
 	StartedAt  time.Time
 	FinishedAt time.Time
 	Health     *Health `json:",omitempty"`
+	// Stopped and RestartCount are for the restart policy.
+	Stopped      bool `json:",omitempty"`
+	RestartCount int  `json:",omitempty"`
 }
 
 type savedEndpoint struct {
@@ -108,6 +111,10 @@ func (d *Daemon) loadCtr(id string) (*Ctr, error) {
 	}
 	c.state, c.exitCode, c.errMsg, c.startedAt, c.finishedAt = s.State, s.ExitCode, s.Error, s.StartedAt, s.FinishedAt
 	c.health = s.Health
+	c.stopped, c.restarts = s.Stopped, s.RestartCount
+	if c.state == "restarting" { // the restart is up to StartByPolicy
+		c.state = "exited"
+	}
 	if c.state == "running" {
 		c.state, c.exitCode, c.finishedAt = "exited", lostCode, time.Now()
 		c.errMsg = "bacon serve ended while the container was running"
@@ -132,6 +139,7 @@ func (c *Ctr) saveLocked() error {
 	s := savedCtr{
 		ID: c.ID, Created: c.Created, Config: c.Config, Host: c.Host, Image: c.Image, Mounts: c.mounts,
 		State: c.state, ExitCode: c.exitCode, Error: c.errMsg, StartedAt: c.startedAt, FinishedAt: c.finishedAt, Health: c.health,
+		Stopped: c.stopped, RestartCount: c.restarts,
 	}
 	c.d.mu.Lock()
 	s.Name = c.Name

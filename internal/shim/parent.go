@@ -427,10 +427,10 @@ func (f *CheckpointFile) Close() {
 }
 
 // Ports returns the host addresses that the container listens on for its
-// published ports, by container port.
-func (s *Shim) Ports() (map[uint16]string, error) {
+// published ports, by container port, for TCP and UDP.
+func (s *Shim) Ports() (tcp, udp map[uint16]string, err error) {
 	r, err := s.call(message{Op: opPorts}, nil)
-	return r.Ports, err
+	return r.Ports, r.UDPPorts, err
 }
 
 // SetPeers replaces the other containers that the running container can reach.

@@ -35,17 +35,25 @@ func TestClaimPorts(t *testing.T) {
 	d := &Daemon{ports: map[string]string{}}
 	a, b := &Ctr{ID: "a"}, &Ctr{ID: "b"}
 	web := map[uint16]string{80: "127.0.0.1:8080", 443: "127.0.0.1:0"}
-	if err := d.claimPorts(a, web); err != nil {
+	dns := map[uint16]string{53: "127.0.0.1:8080"}
+	if err := d.claimPorts(a, web, dns); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.claimPorts(b, map[uint16]string{80: "127.0.0.1:8081", 81: "127.0.0.1:8080"}); err == nil {
+	if err := d.claimPorts(b, map[uint16]string{80: "127.0.0.1:8081", 81: "127.0.0.1:8080"}, nil); err == nil {
 		t.Error("port used twice")
+	}
+	if err := d.claimPorts(b, nil, dns); err == nil {
+		t.Error("UDP port used twice")
 	}
 	d.releasePorts(a)
 	if len(d.ports) != 0 {
 		t.Error("left:", d.ports)
 	}
-	if err := d.claimPorts(b, web); err != nil {
+	// A TCP port and a UDP port with the same number are two ports.
+	if err := d.claimPorts(b, web, nil); err != nil {
+		t.Error(err)
+	}
+	if err := d.claimPorts(a, nil, dns); err != nil {
 		t.Error(err)
 	}
 }

@@ -46,7 +46,8 @@ type message struct {
 	Stats    *Stats                  `json:",omitempty"` // reply to opStats
 	NewID    string                  `json:",omitempty"` // with opCheckpoint
 	Handle   uint64                  `json:",omitempty"` // reply to opCheckpoint: of the open checkpoint file, in the child
-	Ports    map[uint16]string       `json:",omitempty"` // reply to opPorts
+	Ports    map[uint16]string       `json:",omitempty"` // reply to opPorts: TCP
+	UDPPorts map[uint16]string       `json:",omitempty"` // and UDP
 	Addr     string                  `json:",omitempty"` // reply to Start: where peers connect
 	Peers    []kernel.Peer           `json:",omitempty"` // with opPeers
 	Spans    *otlp.Batch             `json:",omitempty"` // with opSpans

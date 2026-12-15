@@ -77,14 +77,11 @@ type HostConfig struct {
 	Binds         []string                 `json:"Binds"`
 	NetworkMode   string                   `json:"NetworkMode"`
 	PortBindings  map[string][]PortBinding `json:"PortBindings"`
-	RestartPolicy struct {
-		Name              string `json:"Name"`
-		MaximumRetryCount int    `json:"MaximumRetryCount"`
-	} `json:"RestartPolicy"`
-	AutoRemove bool     `json:"AutoRemove"`
-	ExtraHosts []string `json:"ExtraHosts"`
-	Links      []string `json:"Links,omitempty"`
-	Devices    []Device `json:"Devices"`
+	RestartPolicy RestartPolicy            `json:"RestartPolicy"`
+	AutoRemove    bool                     `json:"AutoRemove"`
+	ExtraHosts    []string                 `json:"ExtraHosts"`
+	Links         []string                 `json:"Links,omitempty"`
+	Devices       []Device                 `json:"Devices"`
 	// DeviceRequests asks for GPUs (docker run --gpus).
 	DeviceRequests []DeviceRequest `json:"DeviceRequests,omitempty"`
 	Memory         int64           `json:"Memory"`

@@ -2,11 +2,13 @@
 package api
 
 import (
+	"cmp"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/netip"
 	"os"
 	"path"
@@ -64,6 +66,10 @@ type Daemon struct {
 	ForwardTo string
 
 	lock io.Closer // on the containers on disk; nil: containers end with the daemon
+	// closing is set when the daemon stops all containers to end: restart
+	// policies no longer apply, and the containers do not count as stopped by
+	// a user.
+	closing atomic.Bool
 }
 
 func NewDaemon(store *image.Store) (*Daemon, error) {
@@ -76,6 +82,7 @@ func NewDaemon(store *image.Store) (*Daemon, error) {
 
 // Close lets another daemon use the store. Containers are not stopped.
 func (d *Daemon) Close() error {
+	d.closing.Store(true)
 	if d.lock == nil {
 		return nil
 	}
@@ -97,21 +104,24 @@ type Ctr struct {
 	ip      netip.Addr  // from the first start until removal; guarded by d.mu
 	run     *netRun     // while peers can connect; guarded by d.mu
 
-	mu         sync.Mutex
-	ck         *shim.CheckpointFile // while Fork starts the copy
-	shim       *shim.Shim           // from the first start by this daemon until removal
-	proc       *shim.Process        // the main process, once started
-	state      string               // created, running, exited, removing
-	pid        int
-	exitCode   int
-	startedAt  time.Time
-	finishedAt time.Time
-	errMsg     string
-	exitCh     chan struct{} // closed on exit; see nextExit
-	removed    chan struct{}
-	restarts   int
-	health     *Health // nil without a health check
-	checks     checkLog
+	mu           sync.Mutex
+	ck           *shim.CheckpointFile // while Fork starts the copy
+	shim         *shim.Shim           // from the first start by this daemon until removal
+	proc         *shim.Process        // the main process, once started
+	state        string               // created, running, restarting, exited, removing
+	pid          int
+	exitCode     int
+	startedAt    time.Time
+	finishedAt   time.Time
+	errMsg       string
+	exitCh       chan struct{} // closed on exit; see nextExit
+	removed      chan struct{}
+	restarts     int           // by the restart policy since the last start by a user
+	stopped      bool          // by a user since the last start by a user; see markStoppedLocked
+	restartDelay time.Duration // see nextRestartDelayLocked
+	restartTimer *time.Timer   // while restarting
+	health       *Health       // nil without a health check
+	checks       checkLog
 
 	stdinW     *io.PipeWriter // while running
 	out        *logBuffer
@@ -211,6 +221,9 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	if err := validateHealthcheck(cfg.Healthcheck); err != nil {
 		return nil, badRequest(err.Error())
 	}
+	if err := validateRestartPolicy(host); err != nil {
+		return nil, err
+	}
 	cfg.Healthcheck = mergeHealthcheck(cfg.Healthcheck, im.Config.Config.Healthcheck)
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
@@ -265,7 +278,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 	spec := container.Spec{
 		Image: c.Image, Name: c.Name, ImageName: cfg.Image, Cmd: cfg.Cmd, Env: cfg.Env, WorkingDir: cfg.WorkingDir,
 		User: cfg.User, Hostname: cfg.Hostname, TTY: cfg.Tty, ExtraHosts: host.ExtraHosts,
-		RAM: 2 << 30, Trace: c.d.Trace, Publish: map[uint16]string{},
+		RAM: 2 << 30, Trace: c.d.Trace, Publish: map[uint16]string{}, PublishUDP: map[uint16]string{},
 		Rows: c.rows, Cols: c.cols,
 	}
 	caps, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop)
@@ -329,7 +342,12 @@ func (c *Ctr) spec() (container.Spec, error) {
 	}
 	for port, binds := range host.PortBindings {
 		p, proto, _ := strings.Cut(port, "/")
-		if proto != "" && proto != "tcp" {
+		publish := spec.Publish
+		switch proto {
+		case "", "tcp":
+		case "udp":
+			publish = spec.PublishUDP
+		default: // sctp
 			continue
 		}
 		n, err := strconv.Atoi(p)
@@ -345,7 +363,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 			if hp == "" {
 				hp = p
 			}
-			spec.Publish[uint16(n)] = ip + ":" + hp
+			publish[uint16(n)] = net.JoinHostPort(ip, hp)
 		}
 	}
 	return spec, nil
@@ -398,22 +416,38 @@ func (c *Ctr) Start() error {
 		c.mu.Unlock()
 		return conflict("container is being removed")
 	}
+	// Started by a user: the restart policy starts over, as in Docker.
+	c.cancelRestartLocked()
+	if c.state == "restarting" {
+		c.state = "exited"
+	}
+	c.stopped, c.restarts, c.restartDelay = false, 0, 0
 	err := c.startLocked(false)
 	if err == nil {
 		c.mu.Unlock()
 		c.event("start", nil)
 		return nil
 	}
-	err, c.exitCode = startError(err)
-	c.errMsg = err.Error()
-	c.updateLocked()
-	c.d.releasePorts(c)
-	c.out.endRun()
-	close(c.nextExitLocked()) // clients attach and wait before they start it
+	err = c.startFailedLocked(err)
 	c.mu.Unlock()
 	if c.Host.AutoRemove { // "docker run --rm" waits for this
 		c.d.Remove(c, true)
 	}
+	return err
+}
+
+// startFailedLocked records that the container could not start and returns
+// the error as Docker words it. The caller holds c.mu.
+func (c *Ctr) startFailedLocked(err error) error {
+	err, c.exitCode = startError(err)
+	c.errMsg = err.Error()
+	if c.state == "restarting" {
+		c.state = "exited"
+	}
+	c.updateLocked()
+	c.d.releasePorts(c)
+	c.out.endRun()
+	close(c.nextExitLocked()) // clients attach and wait before they start it
 	return err
 }
 
@@ -477,7 +511,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	if c.Config.Tty {
 		spec.Stderr = spec.Stdout
 	}
-	if err := c.d.claimPorts(c, spec.Publish); err != nil {
+	if err := c.d.claimPorts(c, spec.Publish, spec.PublishUDP); err != nil {
 		return err
 	}
 	if err := c.d.attachNetworks(c); err != nil {
@@ -549,6 +583,7 @@ func (c *Ctr) startLocked(restore bool) error {
 		if c.health != nil {
 			c.health.Status = healthUnhealthy // like docker
 		}
+		restart := c.scheduleRestartLocked(code)
 		c.updateLocked()
 		if stdinR != nil {
 			stdinW.Close()
@@ -561,7 +596,7 @@ func (c *Ctr) startLocked(restore bool) error {
 		close(exitCh) // before anyone can start it again
 		c.mu.Unlock()
 		c.event("die", map[string]string{"exitCode": strconv.Itoa(code)})
-		if c.Host.AutoRemove {
+		if c.Host.AutoRemove && !restart {
 			c.d.Remove(c, true)
 		}
 	}()
@@ -581,18 +616,26 @@ func (c *Ctr) nextExitLocked() chan struct{} {
 }
 
 // claimPorts reserves the published ports. A container opens them only when
-// its program listens, which is too late to report a conflict.
-func (d *Daemon) claimPorts(c *Ctr, publish map[uint16]string) error {
+// its program listens, which is too late to report a conflict. UDP ports are
+// kept apart from TCP ports with the same number by a suffix.
+func (d *Daemon) claimPorts(c *Ctr, tcp, udp map[uint16]string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for _, addr := range publish {
-		if _, used := d.ports[addr]; used {
-			return &apiError{500, fmt.Sprintf("Bind for %s failed: port is already allocated", addr)}
+	var keys []string
+	for _, addr := range tcp {
+		keys = append(keys, addr)
+	}
+	for _, addr := range udp {
+		keys = append(keys, addr+"/udp")
+	}
+	for _, k := range keys {
+		if _, used := d.ports[k]; used {
+			return &apiError{500, fmt.Sprintf("Bind for %s failed: port is already allocated", k)}
 		}
 	}
-	for _, addr := range publish {
-		if !strings.HasSuffix(addr, ":0") {
-			d.ports[addr] = c.ID
+	for _, k := range keys {
+		if !strings.HasSuffix(k, ":0") && !strings.HasSuffix(k, ":0/udp") {
+			d.ports[k] = c.ID
 		}
 	}
 	return nil
@@ -614,10 +657,19 @@ const killTimeout = 30 * time.Second
 // Stop sends the stop signal, then kills after timeout.
 func (c *Ctr) Stop(timeout time.Duration, sig int) {
 	c.mu.Lock()
+	if c.state == "restarting" {
+		c.cancelRestartLocked()
+		c.state = "exited"
+		c.markStoppedLocked()
+		c.updateLocked()
+		c.mu.Unlock()
+		return
+	}
 	if c.state != "running" {
 		c.mu.Unlock()
 		return
 	}
+	c.markStoppedLocked()
 	sh := c.shim
 	exitCh := c.exitCh
 	c.mu.Unlock()
@@ -649,6 +701,14 @@ func (c *Ctr) Stop(timeout time.Duration, sig int) {
 
 func (c *Ctr) Kill(sig int) error {
 	c.mu.Lock()
+	if c.state == "restarting" {
+		c.cancelRestartLocked()
+		c.state = "exited"
+		c.markStoppedLocked()
+		c.updateLocked()
+		c.mu.Unlock()
+		return nil
+	}
 	if c.state != "running" {
 		c.mu.Unlock()
 		return conflict(fmt.Sprintf("Container %s is not running", c.ID[:12]))
@@ -656,6 +716,12 @@ func (c *Ctr) Kill(sig int) error {
 	sh := c.shim
 	if sig == 9 {
 		c.out.release()
+	}
+	// As in Docker, the signals that end it keep the restart policy from
+	// starting it again; others leave that to how the program ends.
+	stop := kernel.SignalNumber(cmp.Or(c.Config.StopSignal, c.Image.Config.Config.StopSignal))
+	if sig == 9 || sig == cmp.Or(stop, 15) {
+		c.markStoppedLocked()
 	}
 	c.mu.Unlock()
 	if sig == 9 {
@@ -669,10 +735,11 @@ func (c *Ctr) Kill(sig int) error {
 // Remove deletes a container.
 func (d *Daemon) Remove(c *Ctr, force bool) error {
 	c.mu.Lock()
-	if c.state == "running" && !force {
+	if (c.state == "running" || c.state == "restarting") && !force {
 		c.mu.Unlock()
-		return conflict(fmt.Sprintf("You cannot remove a running container %s. Stop the container before attempting removal or force remove", c.ID[:12]))
+		return conflict(fmt.Sprintf("You cannot remove a %s container %s. Stop the container before attempting removal or force remove", c.state, c.ID[:12]))
 	}
+	c.cancelRestartLocked()
 	running := c.state == "running"
 	c.mu.Unlock()
 	if running {
@@ -741,6 +808,8 @@ func (c *Ctr) statusString() string {
 		return s
 	case "exited":
 		return fmt.Sprintf("Exited (%d) %s ago", c.exitCode, humanDuration(time.Since(c.finishedAt)))
+	case "restarting":
+		return fmt.Sprintf("Restarting (%d) %s ago", c.exitCode, humanDuration(time.Since(c.finishedAt)))
 	case "created":
 		return "Created"
 	}

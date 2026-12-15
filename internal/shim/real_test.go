@@ -518,7 +518,7 @@ func TestCollector(t *testing.T) {
 		t.Fatal("the span did not arrive")
 	}
 
-	ports, err := s.Ports()
+	ports, _, err := s.Ports()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -75,16 +76,19 @@ const (
 
 // NetConfig describes the container's network view.
 type NetConfig struct {
-	IP        netip.Addr        // main container address (e.g. 10.89.0.2)
-	Gateway   netip.Addr        // host.docker.internal
-	Publish   map[uint16]string // container TCP port -> host listen address
-	Isolated  bool              // no traffic leaves the container (--network=none)
-	mu        sync.Mutex
-	listeners map[uint16][]*socket // TCP listeners by port
-	bound     map[uint16]string    // published port -> host address listened on
-	udp       map[uint16]*socket   // bound UDP sockets
-	unixAbs   map[string]*socket   // abstract unix namespace
-	nextPort  uint16
+	IP      netip.Addr        // main container address (e.g. 10.89.0.2)
+	Gateway netip.Addr        // host.docker.internal
+	Publish map[uint16]string // container TCP port -> host listen address
+	// PublishUDP maps container UDP ports to host addresses to receive on.
+	PublishUDP map[uint16]string
+	Isolated   bool // no traffic leaves the container (--network=none)
+	mu         sync.Mutex
+	listeners  map[uint16][]*socket // TCP listeners by port
+	bound      map[uint16]string    // published port -> host address listened on
+	boundUDP   map[uint16]string    // the same for UDP
+	udp        map[uint16]*socket   // bound UDP sockets
+	unixAbs    map[string]*socket   // abstract unix namespace
+	nextPort   uint16
 
 	// See JoinNetwork.
 	joined bool
@@ -98,13 +102,15 @@ type NetConfig struct {
 
 func NewNetConfig() *NetConfig {
 	return &NetConfig{
-		IP:        netip.MustParseAddr("10.89.0.2"),
-		Gateway:   netip.MustParseAddr("10.89.255.254"),
-		Publish:   map[uint16]string{},
-		listeners: map[uint16][]*socket{},
-		udp:       map[uint16]*socket{},
-		unixAbs:   map[string]*socket{},
-		nextPort:  32768,
+		IP:         netip.MustParseAddr("10.89.0.2"),
+		Gateway:    netip.MustParseAddr("10.89.255.254"),
+		Publish:    map[uint16]string{},
+		PublishUDP: map[uint16]string{},
+		boundUDP:   map[uint16]string{},
+		listeners:  map[uint16][]*socket{},
+		udp:        map[uint16]*socket{},
+		unixAbs:    map[string]*socket{},
+		nextPort:   32768,
 	}
 }
 
@@ -276,6 +282,11 @@ type socket struct {
 	// datagram
 	dgrams []datagram
 	udp    *net.UDPConn
+	// pubPeers has the senders of datagrams to a published UDP port, by
+	// source port, while the container sees them come from the host's
+	// gateway address like the clients of published TCP ports. nil: the port
+	// is not published.
+	pubPeers map[uint16]netip.AddrPort
 
 	opts     map[[2]int][]byte
 	ino      atomic.Uint64 // its number; 0 until it has a descriptor
@@ -396,6 +407,9 @@ func (s *socket) Release() {
 	if s.family != AF_UNIX && !s.stream() {
 		if n.udp[s.local.ap.Port()] == s {
 			delete(n.udp, s.local.ap.Port())
+		}
+		if udp != nil && n.boundUDP[s.local.ap.Port()] == udp.LocalAddr().String() {
+			delete(n.boundUDP, s.local.ap.Port())
 		}
 	}
 	if s.family == AF_UNIX && len(s.local.path) > 0 && s.local.path[0] == 0 {
@@ -847,15 +861,12 @@ func (s *socket) publish(n *NetConfig) {
 }
 
 // PublishedAddrs returns the host addresses listening for published ports,
-// by container port. A port appears once the container listens on it.
-func (n *NetConfig) PublishedAddrs() map[uint16]string {
+// by container port, for TCP and UDP. A port appears once the container
+// listens on it (TCP) or binds a socket to it (UDP).
+func (n *NetConfig) PublishedAddrs() (tcp, udp map[uint16]string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	out := make(map[uint16]string, len(n.bound))
-	for p, a := range n.bound {
-		out[p] = a
-	}
-	return out
+	return maps.Clone(n.bound), maps.Clone(n.boundUDP)
 }
 
 // acceptLoop feeds host connections into a listening socket.
@@ -1189,11 +1200,17 @@ func (s *socket) openUDP() {
 	if s.udp != nil {
 		return
 	}
-	c, err := net.ListenUDP("udp", nil)
-	if err != nil {
-		return
+	c, pub := s.listenPublishedUDP()
+	if c == nil {
+		var err error
+		if c, err = net.ListenUDP("udp", nil); err != nil {
+			return
+		}
 	}
 	s.udp = c
+	if pub {
+		s.pubPeers = map[uint16]netip.AddrPort{}
+	}
 	if s.local.ap.Port() == 0 {
 		n := s.k.net()
 		n.mu.Lock()
@@ -1210,8 +1227,19 @@ func (s *socket) openUDP() {
 				return
 			}
 			s.k.traffic.rx(k)
-			d := datagram{data: append([]byte(nil), buf[:k]...), from: sockAddr{family: s.family, ap: from}}
+			var gw netip.Addr
+			if pub {
+				gw = s.k.net().Gateway
+			}
 			s.mu.Lock()
+			if pub {
+				if len(s.pubPeers) >= maxPubPeers {
+					clear(s.pubPeers)
+				}
+				s.pubPeers[from.Port()] = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+				from = netip.AddrPortFrom(gw, from.Port())
+			}
+			d := datagram{data: append([]byte(nil), buf[:k]...), from: sockAddr{family: s.family, ap: from}}
 			if len(s.dgrams) < 1024 {
 				s.dgrams = append(s.dgrams, d)
 			}
@@ -1219,6 +1247,54 @@ func (s *socket) openUDP() {
 			s.q.Notify()
 		}
 	}()
+}
+
+// maxPubPeers bounds socket.pubPeers. When it is full it starts over, and
+// answers to the clients that it forgot go nowhere, as with a NAT that
+// forgets.
+const maxPubPeers = 4096
+
+// listenPublishedUDP opens the host socket for a UDP socket whose port is
+// published, and records its address. It returns nil if the port is not
+// published or cannot be listened on.
+func (s *socket) listenPublishedUDP() (*net.UDPConn, bool) {
+	port := s.local.ap.Port()
+	if port == 0 {
+		return nil, false
+	}
+	n := s.k.net()
+	n.mu.Lock()
+	hostAddr, published := n.PublishUDP[port]
+	n.mu.Unlock()
+	if !published {
+		return nil, false
+	}
+	a, err := net.ResolveUDPAddr("udp", hostAddr)
+	if err != nil {
+		s.k.Unsupported("publish " + hostAddr + "/udp: " + err.Error())
+		return nil, false
+	}
+	c, err := net.ListenUDP("udp", a)
+	if err != nil {
+		s.k.Unsupported("publish " + hostAddr + "/udp: " + err.Error())
+		return nil, false
+	}
+	n.mu.Lock()
+	n.boundUDP[port] = c.LocalAddr().String()
+	n.mu.Unlock()
+	return c, true
+}
+
+// publishedPeer returns the client that sent a datagram to a published UDP
+// port from dst, which is where the container saw it come from.
+func (s *socket) publishedPeer(n *NetConfig, dst netip.AddrPort) (netip.AddrPort, bool) {
+	if !n.isHost(dst.Addr()) {
+		return netip.AddrPort{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	to, ok := s.pubPeers[dst.Port()]
+	return to, ok && s.udp != nil
 }
 
 // send transmits data on a socket.
@@ -1377,6 +1453,14 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 		return len(data), nil
 	}
 	n := t.P.k.net()
+	if to, ok := s.publishedPeer(n, dst.ap); ok { // an answer to a client of a published port
+		k, err := s.udp.WriteToUDPAddrPort(data, to)
+		if err != nil {
+			return 0, hostErrno(err)
+		}
+		s.k.traffic.tx(k)
+		return k, nil
+	}
 	if n.isDNS(dst.ap) {
 		t.ensureUDP(s) // gives it a port
 		n.queryDNS(s, append([]byte(nil), data...))

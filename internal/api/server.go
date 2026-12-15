@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -434,7 +435,7 @@ func (c *Ctr) ports() []map[string]any {
 		}
 		pn, _ := strconv.Atoi(p)
 		for _, b := range binds {
-			ip, hp := hostPort(addrs, pn, b)
+			ip, hp := hostPort(addrs, pn, proto, b)
 			out = append(out, map[string]any{"IP": ip, "PrivatePort": pn, "PublicPort": hp, "Type": proto})
 		}
 	}
@@ -453,7 +454,7 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		state := c.state
 		c.mu.Unlock()
-		if !all && state != "running" {
+		if !all && state != "running" && state != "restarting" {
 			continue
 		}
 		if !matchFilters(c, state, filters) {
@@ -536,7 +537,7 @@ func (s *Server) containersPrune(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		st := c.state
 		c.mu.Unlock()
-		if st != "running" {
+		if st != "running" && st != "restarting" {
 			s.D.Remove(c, false)
 			deleted = append(deleted, c.ID)
 		}
@@ -551,7 +552,8 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	c.mu.Lock()
 	state := map[string]any{
-		"Status": c.state, "Running": c.state == "running", "Paused": false, "Restarting": false,
+		// As in Docker, a container that waits to be restarted runs.
+		"Status": c.state, "Running": c.state == "running" || c.state == "restarting", "Paused": false, "Restarting": c.state == "restarting",
 		"OOMKilled": false, "Dead": false, "Pid": 0, "ExitCode": c.exitCode, "Error": c.errMsg,
 		"StartedAt": fmtTime(c.startedAt), "FinishedAt": fmtTime(c.finishedAt),
 	}
@@ -586,10 +588,11 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	portsOut := map[string]any{}
 	addrs := c.publishedAddrs()
 	for port, binds := range c.Host.PortBindings {
-		pn, _ := strconv.Atoi(strings.Split(port, "/")[0])
+		p, proto, _ := strings.Cut(port, "/")
+		pn, _ := strconv.Atoi(p)
 		out := make([]PortBinding, 0, len(binds))
 		for _, b := range binds {
-			ip, hp := hostPort(addrs, pn, b)
+			ip, hp := hostPort(addrs, pn, cmp.Or(proto, "tcp"), b)
 			out = append(out, PortBinding{HostIP: ip, HostPort: strconv.Itoa(hp)})
 		}
 		portsOut[port] = out
@@ -647,7 +650,7 @@ func (s *Server) containerStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.mu.Lock()
-	running := c.state == "running"
+	running := c.state == "running" || c.state == "restarting"
 	c.mu.Unlock()
 	if !running {
 		w.WriteHeader(304)
