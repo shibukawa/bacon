@@ -71,12 +71,23 @@ jobs:
           if-no-files-found: ignore
 
   linux:
-    # The x64 runners have KVM; the runner's user needs to be allowed to open it.
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The x64 runners have KVM; the runner's user needs to be allowed to
+          # open it.
+          - os: ubuntu-24.04
+            containers: true
+          # There is no backend for Linux on arm64 yet: the tests that run
+          # containers are skipped, the rest has to pass.
+          - os: ubuntu-24.04-arm
+            containers: false
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       BACON_HOME: ${{ github.workspace }}/.bacon-home
-      BACON_TEST_REQUIRE: '1'
+      BACON_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
       # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
       GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
     steps:
@@ -88,6 +99,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Allow the use of KVM
+        if: matrix.containers
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
@@ -100,6 +112,7 @@ jobs:
       - run: go vet ./...
 
       - name: Run a container
+        if: matrix.containers
         run: |
           for i in alpine redis:alpine python:3-alpine; do ./bacon pull $i; done
           ./bacon run --rm alpine uname -a
@@ -112,7 +125,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: test-log-linux
+          name: test-log-${{ matrix.os }}
           path: test.log
           retention-days: 7
           if-no-files-found: ignore
