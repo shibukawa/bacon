@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -44,8 +43,8 @@ func init() {
 }
 
 func NewMachine(cfg Config) (*Machine, error) {
-	if !hvf.Present() {
-		return nil, errors.New("Hypervisor.framework is not available: bacon must be signed with the com.apple.security.hypervisor entitlement (see tools/darwin)")
+	if err := hvf.Unavailable(); err != nil {
+		return nil, err
 	}
 	if cfg.RAM == 0 {
 		cfg.RAM = 1 << 30

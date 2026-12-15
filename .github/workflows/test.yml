@@ -149,8 +149,8 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Whether this runner could run containers.
-      - run: sw_vers; sysctl machdep.cpu.brand_string kern.hv_support || true
+      # Whether this runner is a virtual machine (kern.hv_vmm_present: 1).
+      - run: sw_vers; sysctl machdep.cpu.brand_string kern.hv_vmm_present || true
 
       - run: |
           go build -o bacon ./cmd/bacon

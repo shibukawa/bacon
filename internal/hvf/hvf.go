@@ -10,6 +10,7 @@
 package hvf
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"unsafe"
@@ -189,27 +190,41 @@ func createVM(ipaBits int) error {
 	return result("hv_vm_create", r)
 }
 
+// ErrNotSigned is why a program without the hypervisor entitlement cannot
+// create a VM.
+var ErrNotSigned = errors.New("Hypervisor.framework is not available: the program must be signed with the com.apple.security.hypervisor entitlement (see tools/darwin)")
+
+const hvDenied = 0xfae94007
+
 var (
 	vmMu    sync.Mutex
 	vmLive  bool
-	present = sync.OnceValue(func() bool {
+	present = sync.OnceValue(func() error {
 		// Creating a VM is the only reliable test: it fails without the
 		// entitlement or on a machine without virtualization.
 		vmMu.Lock()
 		defer vmMu.Unlock()
 		if vmLive {
-			return true
+			return nil
 		}
-		if createVM(0) != nil {
-			return false
+		err := createVM(0)
+		if err == nil {
+			vmDestroy.Call()
+			return nil
 		}
-		vmDestroy.Call()
-		return true
+		if e, ok := err.(*Error); ok && e.Code == hvDenied {
+			return ErrNotSigned
+		}
+		// Virtual Macs, such as CI runners, usually cannot nest VMs.
+		return fmt.Errorf("Hypervisor.framework cannot create a VM on this Mac (%w)", err)
 	})
 )
 
 // Present reports whether this process can create a VM.
-func Present() bool { return present() }
+func Present() bool { return present() == nil }
+
+// Unavailable says why this process cannot create a VM, or returns nil.
+func Unavailable() error { return present() }
 
 // VM is the process's virtual machine.
 type VM struct{ closed bool }
