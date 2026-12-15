@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 )
 
 // The cache is a memfd: memory without a name in the file system, which the

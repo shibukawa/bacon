@@ -16,7 +16,7 @@ import (
 // On a disk file system the kernel then writes them out all the same, some
 // seconds later: 37 MB per fork of a PostgreSQL container, for nothing.
 //
-// The directory is /dev/shm/tct-UID. /dev/shm is shared by all users, so it
+// The directory is /dev/shm/bacon-UID. /dev/shm is shared by all users, so it
 // is only used if it is tmpfs and the directory is this user's alone.
 var memCheckpointDir = sync.OnceValue(func() string {
 	var fs unix.Statfs_t
@@ -24,7 +24,7 @@ var memCheckpointDir = sync.OnceValue(func() string {
 		return ""
 	}
 	uid := os.Getuid()
-	dir := filepath.Join("/dev/shm", fmt.Sprintf("tct-%d", uid))
+	dir := filepath.Join("/dev/shm", fmt.Sprintf("bacon-%d", uid))
 	os.Mkdir(dir, 0o700)
 	var st unix.Stat_t
 	if unix.Lstat(dir, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR ||

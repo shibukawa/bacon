@@ -1,6 +1,6 @@
 package shim
 
-import "github.com/shibukawa/tct/internal/httptap"
+import "github.com/shibukawa/bacon/internal/httptap"
 
 // OnFile sets who is told about files that go through HTTP connections of the
 // container while KeepFiles is called. f must not block.

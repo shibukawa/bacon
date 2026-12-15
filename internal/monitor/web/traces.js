@@ -66,7 +66,7 @@ export class Traces {
       h("label", {}, "At least ", h("input", { type: "number", className: "short", min: 0, step: "any", value: filter.min_ms, oninput: e => set("min_ms", e.target.value) }), " ms"),
       h("label", {}, h("input", { type: "checkbox", checked: filter.error, onchange: e => set("error", e.target.checked) }), " Only with errors"),
       this.health.el, this.sum), this.table, this.none);
-    document.title = "Traces – tct monitor";
+    document.title = "Traces – bacon monitor";
     this.loader = new Loader(() => "traces?" + new URLSearchParams({ ...filter, error: filter.error ? 1 : 0, health: healthQuery() }), (v, err) => this.show(v, err));
   }
 
@@ -147,7 +147,7 @@ export class Waterfall {
   show(v, err) {
     if (err) {
       this.note.hidden = false;
-      setText(this.note, this.trace ? "This trace is no longer kept by tct serve." : this.early ? "The spans have not arrived yet. SDKs send them some seconds after the end of a request." : "Cannot show this trace: " + err.message);
+      setText(this.note, this.trace ? "This trace is no longer kept by bacon serve." : this.early ? "The spans have not arrived yet. SDKs send them some seconds after the end of a request." : "Cannot show this trace: " + err.message);
       return;
     }
     if (this.trace && this.trace.Spans === v.Spans) return; // spans do not change
@@ -259,7 +259,7 @@ export class Trace {
     this.falls.el.className = "card";
     this.el = h("div", {}, h("div", { className: "title" }, h("a", { href: "#/traces" }, "← Traces"), this.name, this.sum, h("a", { href: "#/map/" + id }, "Show on the map")),
       this.falls.el, this.falls.detail);
-    document.title = "Trace – tct monitor";
+    document.title = "Trace – bacon monitor";
     this.falls.open(id);
   }
 
@@ -267,7 +267,7 @@ export class Trace {
   close() { this.falls.close(); }
 
   show(v) {
-    document.title = v.Name + " – tct monitor";
+    document.title = v.Name + " – bacon monitor";
     setText(this.name, v.Name || "(no name)");
     setText(this.sum, `${span(v.Ms)} · ${count(v.Spans, "span")} · ${count(v.Services.length, "service")}${v.Errors ? ` · ${v.Errors} with errors` : ""} · ${new Date(v.Start).toLocaleString()} · ${v.ID}`);
   }

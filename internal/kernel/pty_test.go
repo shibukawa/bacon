@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // noThread belongs to a process without a controlling terminal.

@@ -1,6 +1,6 @@
 package mm
 
-import "github.com/shibukawa/tct/internal/pt"
+import "github.com/shibukawa/bacon/internal/pt"
 
 // Checkpoints (container fork): guest RAM is saved and loaded at the same
 // physical addresses (vm.PhysMem.Save, Load), so page tables and the pages

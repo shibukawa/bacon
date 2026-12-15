@@ -3,8 +3,8 @@
 package kernel
 
 import (
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/virgl"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/virgl"
 )
 
 // /dev/dxg (WSL2's GPU interface) is only provided on Windows. Other hosts

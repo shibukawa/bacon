@@ -5,7 +5,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/cfunc"
+	"github.com/shibukawa/bacon/internal/cfunc"
 )
 
 var (

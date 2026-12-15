@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // registryAuth decodes the X-Registry-Auth header the docker CLI sends

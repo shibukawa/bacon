@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 const maxSymlinks = 40

@@ -4,15 +4,15 @@ import { get, post, viewOnly } from "./api.js";
 const code = s => h("code", {}, s);
 const states = { on: ["good", "●", "On"], off: ["off", "○", "Off"], waiting: ["warn", "◐", "Waiting for your answer"], error: ["bad", "▲", "Problem"] };
 
-// System is the settings page: what this tct serve is, and what it has set
+// System is the settings page: what this bacon serve is, and what it has set
 // up on this machine.
 export class System {
   constructor() {
     this.el = h("div", { className: "settings" }, h("p", { className: "muted" }, "Loading…"));
     this.stop = new AbortController();
-    document.title = "Settings – tct monitor";
+    document.title = "Settings – bacon monitor";
     viewOnly().then(only => only
-      ? this.el.replaceChildren(h("p", { className: "empty" }, "The settings are only shown on the machine of tct serve."))
+      ? this.el.replaceChildren(h("p", { className: "empty" }, "The settings are only shown on the machine of bacon serve."))
       : this.load());
   }
 
@@ -34,13 +34,13 @@ export class System {
       ["Images, containers and volumes", code(a.Home)],
       a.Engine && ["Docker Engine API", h("span", {}, code(a.Engine), h("div", { className: "muted" }, "For docker commands: ", code(`docker -H ${a.Engine} ps`), " or the variable ", code("DOCKER_HOST")))],
       ["This page", code("http://" + a.Monitor)],
-      a.Remote && ["Page for other machines", h("span", {}, code("http://" + a.Remote), h("div", { className: "muted" }, "Get its address with ", code("tct ui -remote")))],
+      a.Remote && ["Page for other machines", h("span", {}, code("http://" + a.Remote), h("div", { className: "muted" }, "Get its address with ", code("bacon ui -remote")))],
     ].filter(Boolean);
-    this.el.replaceChildren(h("section", { className: "card" }, h("h3", {}, "This tct serve"),
+    this.el.replaceChildren(h("section", { className: "card" }, h("h3", {}, "This bacon serve"),
       h("dl", {}, pairs.flatMap(([k, d]) => [h("dt", {}, k), h("dd", {}, d)]))), ...v.Features.map(f => this.feature(f)));
   }
 
-  // feature shows something that tct sets up on this machine, with a button
+  // feature shows something that bacon sets up on this machine, with a button
   // that turns it on or off.
   feature(f) {
     const [cls, icon, word] = states[f.State] || states.error;

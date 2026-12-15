@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/build"
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/build"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 func cmdBuild(args []string) int {
@@ -30,7 +30,7 @@ func cmdBuild(args []string) int {
 	strace := fs.Bool("strace", false, "trace system calls of RUN steps")
 	fs.Parse(args)
 	fail := func(err error) int {
-		fmt.Fprintln(os.Stderr, "tct: build:", err)
+		fmt.Fprintln(os.Stderr, "bacon: build:", err)
 		return 1
 	}
 	if fs.NArg() != 1 {

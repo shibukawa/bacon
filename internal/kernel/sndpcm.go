@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/audio"
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
+	"github.com/shibukawa/bacon/internal/audio"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
 )
 
 // PCM states (SNDRV_PCM_STATE_*).

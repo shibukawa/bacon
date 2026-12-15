@@ -32,7 +32,7 @@ import (
 // Arch is the image architecture this build runs (GOARCH naming: arm64, amd64).
 const Arch = runtime.GOARCH
 
-// Store is the on-disk image store (TCT_HOME, default ~/.tct).
+// Store is the on-disk image store (BACON_HOME, default ~/.bacon).
 type Store struct {
 	Root string
 	mu   sync.Mutex
@@ -41,11 +41,11 @@ type Store struct {
 }
 
 func DefaultRoot() string {
-	if v := os.Getenv("TCT_HOME"); v != "" {
+	if v := os.Getenv("BACON_HOME"); v != "" {
 		return v
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".tct")
+	return filepath.Join(home, ".bacon")
 }
 
 func Open(root string) (*Store, error) {
@@ -463,7 +463,7 @@ func (c *client) authenticate(hdr string) error {
 	if user == "" && secret != "" {
 		q.Set("scope", strings.Join(scopes, " ")) // one form value, space separated
 		q.Set("grant_type", "refresh_token")
-		q.Set("client_id", "tct")
+		q.Set("client_id", "bacon")
 		q.Set("refresh_token", secret)
 		req, err = http.NewRequestWithContext(c.ctx, "POST", params["realm"], strings.NewReader(q.Encode()))
 		if err == nil {

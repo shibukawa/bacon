@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 // Health check states and defaults, as in Docker.
@@ -164,7 +164,7 @@ func (c *Ctr) startHealthLocked() {
 	argv := c.healthArgv()
 	if argv == nil {
 		if hc := c.Config.Healthcheck; hc != nil && len(hc.Test) > 0 && hc.Test[0] != "NONE" {
-			fmt.Fprintf(os.Stderr, "tct: unknown healthcheck type %q (expected CMD, CMD-SHELL or NONE)\n", hc.Test[0])
+			fmt.Fprintf(os.Stderr, "bacon: unknown healthcheck type %q (expected CMD, CMD-SHELL or NONE)\n", hc.Test[0])
 		}
 		return
 	}

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 type fakeFeature struct {

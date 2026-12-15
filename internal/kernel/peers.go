@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // Containers that share a network reach each other without published ports.

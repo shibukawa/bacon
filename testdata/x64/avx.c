@@ -1,6 +1,6 @@
-// AVX state checks for tct: run inside a container, e.g.
-//   tct run --rm -v <repo>\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/avx.c -o /tmp/a && /tmp/a"
-// With TCT_VCPUS=2 the threads also take turns on the virtual processors.
+// AVX state checks for bacon: run inside a container, e.g.
+//   bacon run --rm -v <repo>\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/avx.c -o /tmp/a && /tmp/a"
+// With BACON_VCPUS=2 the threads also take turns on the virtual processors.
 #define _GNU_SOURCE
 #include <cpuid.h>
 #include <immintrin.h>

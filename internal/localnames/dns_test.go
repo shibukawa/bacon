@@ -32,15 +32,15 @@ func TestAnswer(t *testing.T) {
 		rcode dnsmessage.RCode
 		want  string // address, or "" for no answer
 	}{
-		{"web.tct.local.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "127.0.0.2"},
-		{"tct.local.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "127.0.0.2"},
-		{"a.b.Tct.LOCAL.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "127.0.0.2"},
+		{"web.bacon.local.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "127.0.0.2"},
+		{"bacon.local.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "127.0.0.2"},
+		{"a.b.Bacon.LOCAL.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, "127.0.0.2"},
 		// Callers ask for both kinds of address: no error for the one that is not there.
-		{"web.tct.local.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, ""},
-		{"web.tct.local.", dnsmessage.TypeTXT, dnsmessage.RCodeSuccess, ""},
+		{"web.bacon.local.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, ""},
+		{"web.bacon.local.", dnsmessage.TypeTXT, dnsmessage.RCodeSuccess, ""},
 		{"_dns.resolver.arpa.", dnsmessage.TypeSVCB, dnsmessage.RCodeNameError, ""},
-		{"nottct.local.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
-		{"tct.local.example.com.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
+		{"notbacon.local.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
+		{"bacon.local.example.com.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
 		{"local.", dnsmessage.TypeA, dnsmessage.RCodeNameError, ""},
 	} {
 		var m dnsmessage.Message
@@ -56,7 +56,7 @@ func TestAnswer(t *testing.T) {
 			t.Errorf("%s %v: %+v", c.name, c.typ, m)
 		}
 	}
-	q := query(t, "web.tct.local.", dnsmessage.TypeA)
+	q := query(t, "web.bacon.local.", dnsmessage.TypeA)
 	reply := answer(q, Domain, ip)
 	for _, bad := range [][]byte{nil, {1, 2, 3}, q[:12], q[:len(q)-3], reply} {
 		if got := answer(bad, Domain, ip); got != nil {
@@ -88,7 +88,7 @@ func TestServeDNS(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if ips, err := r.LookupHost(ctx, "some.container.tct.local"); err != nil || len(ips) != 1 || ips[0] != "127.0.0.2" {
+	if ips, err := r.LookupHost(ctx, "some.container.bacon.local"); err != nil || len(ips) != 1 || ips[0] != "127.0.0.2" {
 		t.Error(ips, err)
 	}
 	if ips, err := r.LookupHost(ctx, "example.com"); err == nil {

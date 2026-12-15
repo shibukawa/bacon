@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // Snapshot records the state of a tree so that later changes can be written

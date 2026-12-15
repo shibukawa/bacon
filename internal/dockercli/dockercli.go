@@ -1,6 +1,6 @@
-// Package dockercli installs the docker command for tct: Docker's CLI with
+// Package dockercli installs the docker command for bacon: Docker's CLI with
 // compose and buildx, built by https://github.com/shibukawa/bacon-contrib so
-// that it talks to tct serve without settings. The package has the command as
+// that it talks to bacon serve without settings. The package has the command as
 // bacon-docker; "docker" is a link to it, which is what the settings page
 // makes and removes, so that Docker's own command can be on the machine too.
 package dockercli
@@ -23,7 +23,7 @@ import (
 	"strings"
 )
 
-// Release is the release of bacon-contrib that this tct installs.
+// Release is the release of bacon-contrib that this bacon installs.
 const Release = "docker-29.10.2-1"
 
 // URL is where the packages of the release are.
@@ -42,7 +42,7 @@ var packages = map[string]Package{
 	"darwin/arm64":  {Release + "-macos-arm64.tar.gz", "7c8dda53265d79bd3fd2a94296ab44bf28268f08f9d5f27a80d7d6387acadd8e"},
 }
 
-// ForThisMachine returns the package for the platform that tct runs on.
+// ForThisMachine returns the package for the platform that bacon runs on.
 func ForThisMachine() (Package, bool) {
 	p, ok := packages[runtime.GOOS+"/"+runtime.GOARCH]
 	return p, ok

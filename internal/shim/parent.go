@@ -10,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
-	"github.com/shibukawa/tct/internal/procname"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
+	"github.com/shibukawa/bacon/internal/procname"
 )
 
 // Command starts a process that calls Serve. Empty means this program with

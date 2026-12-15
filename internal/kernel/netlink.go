@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"sync"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 type iface struct {

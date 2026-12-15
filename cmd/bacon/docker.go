@@ -9,16 +9,16 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/dockercli"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/monitor"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/dockercli"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/monitor"
 )
 
-// tct has the Docker Engine API but no docker command. The one for it is
+// bacon has the Docker Engine API but no docker command. The one for it is
 // bacon-docker (Docker's CLI with compose and buildx, see package dockercli).
-// It is installed with tct: by its installer, or until there is one by
-// "tct docker install". What stays a choice is the name docker for it, which
+// It is installed with bacon: by its installer, or until there is one by
+// "bacon docker install". What stays a choice is the name docker for it, which
 // takes the place of Docker's own command: that is in the settings of the
 // monitor.
 
@@ -27,8 +27,8 @@ const defaultEngine = "tcp://127.0.0.1:2375"
 
 func dockerDir(root string) string { return filepath.Join(root, "docker-cli") }
 
-// findDocker returns the path of bacon-docker: the one that "tct docker
-// install" put into TCT_HOME, or one on PATH, which an installer put there.
+// findDocker returns the path of bacon-docker: the one that "bacon docker
+// install" put into BACON_HOME, or one on PATH, which an installer put there.
 func findDocker(root string) string {
 	inst := &dockercli.Installer{Dir: dockerDir(root)}
 	if inst.Installed() != "" {
@@ -57,7 +57,7 @@ func cmdDocker(args []string) int {
 	inst := &dockercli.Installer{Dir: dockerDir(root)}
 	link := &dockercli.Link{Command: inst.Command()}
 	fail := func(err error) int {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
 	if args[0] == "uninstall" {
@@ -84,7 +84,7 @@ func cmdDocker(args []string) int {
 	if st := link.Status(); !st.OnPath {
 		fmt.Printf("%s is not on PATH: add it in the settings of your shell.\n", filepath.Dir(st.Path))
 	}
-	fmt.Println("To have it as docker too, turn on \"docker as a name for bacon-docker\" in the settings of the monitor: tct ui")
+	fmt.Println("To have it as docker too, turn on \"docker as a name for bacon-docker\" in the settings of the monitor: bacon ui")
 	return 0
 }
 
@@ -92,7 +92,7 @@ func cmdDocker(args []string) int {
 // monitor. It installs nothing.
 type dockerFeature struct {
 	root   string
-	engine string // the address of the Engine API of this tct serve
+	engine string // the address of the Engine API of this bacon serve
 
 	// For tests: the directory and registry key of the links, see dockercli.Link.
 	dir, key string
@@ -103,12 +103,12 @@ func (f *dockerFeature) link() (*dockercli.Link, bool) {
 	return &dockercli.Link{Command: cmd, Dir: f.dir, Key: f.key}, cmd != ""
 }
 
-const howToInstall = "bacon-docker is not installed. Install it with: tct docker install"
+const howToInstall = "bacon-docker is not installed. Install it with: bacon docker install"
 
 func (f *dockerFeature) Status() monitor.FeatureStatus {
 	st := monitor.FeatureStatus{
 		Name: "docker", Title: "docker as a name for bacon-docker", State: "off",
-		About: "bacon-docker is the docker command for tct: Docker's CLI with compose and buildx, set up to talk to tct serve. " +
+		About: "bacon-docker is the docker command for bacon: Docker's CLI with compose and buildx, set up to talk to bacon serve. " +
 			"This also gives it the name docker, in place of Docker's own command if that is on this machine. Turning it off removes only the name.",
 	}
 	l, ok := f.link()
@@ -128,7 +128,7 @@ func (f *dockerFeature) Status() monitor.FeatureStatus {
 		st.State, st.Detail = "on", "docker is "+link.Path+". Terminals that are opened from now on find it."
 	}
 	if f.engine != "" && f.engine != defaultEngine {
-		st.Detail += " This tct serve does not listen on the usual address, so the command needs DOCKER_HOST=" + f.engine
+		st.Detail += " This bacon serve does not listen on the usual address, so the command needs DOCKER_HOST=" + f.engine
 	}
 	return st
 }
@@ -148,7 +148,7 @@ func (f *dockerFeature) Set(_ context.Context, on bool) error {
 }
 
 // hostFeatures returns what the settings page can turn on and off, and
-// starts what was on when the last tct serve ended. engine is the address of
+// starts what was on when the last bacon serve ended. engine is the address of
 // the Engine API.
 func hostFeatures(d *api.Daemon, engine string) []monitor.Feature {
 	fs := namesFeatures(d)

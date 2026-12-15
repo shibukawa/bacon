@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/whptest"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/whptest"
 )
 
 type syncBuf struct {

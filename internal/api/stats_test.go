@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 func TestStatsCPU(t *testing.T) {

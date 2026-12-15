@@ -1,7 +1,7 @@
 # Linux で KVM を使わずに動かす
 
 状態: 段階 0 から 3 までを x86-64 で実装した (`internal/vm/sysemu_linux*.go`)。設計は 2026-12-15、実装も同じ日。
-`/dev/kvm` を開けなければ自動でこちらになる。`TCT_BACKEND=ptrace` で強制、`TCT_BACKEND=kvm` で KVM だけにできる。
+`/dev/kvm` を開けなければ自動でこちらになる。`BACON_BACKEND=ptrace` で強制、`BACON_BACKEND=kvm` で KVM だけにできる。
 
 Linux には、プロセスが出したシステムコールと例外を、別のプロセスが横取りする仕組みがある (ptrace、seccomp)。
 これを使えば、`/dev/kvm` のない Linux でもコンテナを動かせる。gVisor がこの方式を持っている (ptrace と systrap)。
@@ -25,9 +25,9 @@ Linux の普通の Docker (runc) は、namespace と cgroup でプロセスを�
 
 だから、この方式で新しく動くようになるのは、「KVM がない」だけでなく「root もデーモンも持てない」場所である。
 
-| 場所 | KVM | Docker | tct (ptrace) |
+| 場所 | KVM | Docker | bacon (ptrace) |
 |---|---|---|---|
-| 入れ子の仮想化のないクラウドの VM (EC2 の普通のインスタンスなど) | ない | root があれば動く | 動く見込み。root なしで、Windows と macOS と同じ tct として |
+| 入れ子の仮想化のないクラウドの VM (EC2 の普通のインスタンスなど) | ない | root があれば動く | 動く見込み。root なしで、Windows と macOS と同じ bacon として |
 | WSL2 (arm64 の Windows、nested を切った x64) | ない | 動く (WSL2 の中で dockerd) | 動く見込み |
 | 共有サーバー、HPC (root なし、`kvm` グループなし) | 使えない | rootless Docker を管理者が許していれば | 動く見込み |
 | CI のコンテナジョブ (privileged でない) | ない | 中では使えない | ptrace が塞がれていなければ動く |
@@ -35,7 +35,7 @@ Linux の普通の Docker (runc) は、namespace と cgroup でプロセスを�
 | Cloud Run 第 1 世代、GKE Sandbox (gVisor の上) | ない | 使えない | 怪しい (gVisor の ptrace が `PTRACE_SYSEMU` などに対応しているか) |
 | Lambda | ない | 使えない | 難しい (ptrace が塞がれている見込み) |
 
-WSL2 では Docker はすでに使える。そこでの意味は、tct が Windows と macOS と同じ動き (フォーク、OpenTelemetry など) をすることである。
+WSL2 では Docker はすでに使える。そこでの意味は、bacon が Windows と macOS と同じ動き (フォーク、OpenTelemetry など) をすることである。
 
 ## Linux の仕組み
 
@@ -53,8 +53,8 @@ ptrace だけで作った。単純で、止まった相手の状態をすべて�
 
 | `internal/vm` のもの | KVM | KVM なし |
 |---|---|---|
-| ゲストの物理メモリ (`PhysMem`) | ホストのメモリをメモリスロットにする | memfd に置く (`PhysMem.ram`)。tct は今までどおり自分にも写す |
-| アドレス空間 (`mm.AddressSpace` のページテーブル) | CR3 に入れると CPU が使う | tct が持つ表のまま。**スタブ**のマッピングは、その表の写し (TLB にあたる) |
+| ゲストの物理メモリ (`PhysMem`) | ホストのメモリをメモリスロットにする | memfd に置く (`PhysMem.ram`)。bacon は今までどおり自分にも写す |
+| アドレス空間 (`mm.AddressSpace` のページテーブル) | CR3 に入れると CPU が使う | bacon が持つ表のまま。**スタブ**のマッピングは、その表の写し (TLB にあたる) |
 | 仮想プロセッサー (`VCPU`、`vpPool`) | KVM の vCPU | OS スレッドごとのスタブプロセス (下) |
 | `VCPU.Run` | `KVM_RUN` | レジスタを入れて `PTRACE_SYSEMU` で続け、`wait4` で止まるのを待つ |
 | `Trap` (システムコール) | LSTAR のスタブが `out` で出る | `PTRACE_SYSEMU` の停止 |
@@ -64,12 +64,12 @@ ptrace だけで作った。単純で、止まった相手の状態をすべて�
 | キャンセル | `immediate_exit` と `SIGURG` | スタブに `SIGUSR1` を送る |
 | ring 0 のスタブ (`internal/amd64/stub.go`) | 要る | 要らない |
 
-ゲストのメモリを tct が読み書きする道 (`CopyIn`、`CopyOut`) は変わらない。tct は物理メモリの全部を自分に写していて、自分のページテーブルをたどって読む。ptrace で相手のメモリを読む必要はない。
+ゲストのメモリを bacon が読み書きする道 (`CopyIn`、`CopyOut`) は変わらない。bacon は物理メモリの全部を自分に写していて、自分のページテーブルをたどって読む。ptrace で相手のメモリを読む必要はない。
 
 ## 構成
 
 ```
- tct (コンテナごとの子プロセス、Go)
+ bacon (コンテナごとの子プロセス、Go)
  ├ kernel、mm、vfs …            今までどおり
  └ vm (KVM なし)
      ├ PhysMem ─── memfd ──────────────┐ 同じページを写す
@@ -97,14 +97,14 @@ ptrace だけで作った。単純で、止まった相手の状態をすべて�
 ゲストのコードは、必ず `PTRACE_SYSEMU` で続ける。こうすると、どこにある `syscall` 命令も実行されずに止まる。`PTRACE_O_TRACESYSGOOD` で、この停止は信号の `SIGTRAP` と区別できる。
 
 1. スタブが止まる。親は `PTRACE_GETREGSET` (`NT_PRSTATUS`) で番号 (`orig_rax`) と引数を読み、`Trap{Kind: TrapSyscall}` を返す。RIP は命令の後、RCX と R11 は SYSCALL 命令が書いた値なので、KVM 版と同じ形の `Trap` になる。
-2. tct が処理する (今までどおり)。
+2. bacon が処理する (今までどおり)。
 3. `ReturnSyscall` は `rax`、`rip`、`rcx`、`r11` を入れる。次の `Run` が `PTRACE_SETREGSET` と `PTRACE_SYSEMU` で続ける。
 
 レジスタを書くときは、いつも `orig_rax` を -1 にする。システムコールの途中だとカーネルが思うと、戻る途中で信号が来たときに「再開」のために `rax` と `rip` を書き換えることがあるからである。
 
 ### 例外
 
-ゲストのコードが起こした例外は、スタブへの信号になる。ptrace で追跡していると、信号が届く前にスタブが止まり、親に知らされる。親は `PTRACE_GETSIGINFO` でアドレスと種類を読み、信号そのものは捨てる (ゲストに見せる信号は、今までどおり tct が自分で作る)。信号から x86 の例外番号とエラーコードを作り、KVM 版と同じ `decode` に渡す。
+ゲストのコードが起こした例外は、スタブへの信号になる。ptrace で追跡していると、信号が届く前にスタブが止まり、親に知らされる。親は `PTRACE_GETSIGINFO` でアドレスと種類を読み、信号そのものは捨てる (ゲストに見せる信号は、今までどおり bacon が自分で作る)。信号から x86 の例外番号とエラーコードを作り、KVM 版と同じ `decode` に渡す。
 
 | 信号 | `Trap` |
 |---|---|
@@ -113,11 +113,11 @@ ptrace だけで作った。単純で、止まった相手の状態をすべて�
 | `SIGILL` | `TrapIllegal` |
 | `SIGFPE` | `TrapFPE`。`si_code` はホストの値をそのまま使う |
 | `SIGTRAP` | `TrapBreakpoint`。`SI_KERNEL` なら `int3` (RIP を 1 戻す) |
-| `SIGBUS` | `BUS_ADRALN` なら `TrapAlignment`。それ以外は tct の誤りとしてエラー |
+| `SIGBUS` | `BUS_ADRALN` なら `TrapAlignment`。それ以外は bacon の誤りとしてエラー |
 
 `SIGSEGV` では、読み込みか書き込みかが siginfo からは分からない (エラーコードは、信号を受ける処理の中でしか見えない)。そこで、スタブに何を写してあるかから決める (`seFault`)。
 
-- そのページをまだ写していない: フォルトのページが RIP のページなら実行、そうでなければ読み込みとする。ページテーブルがそれを許せば、エントリの権限のとおりに写して続ける (tct には戻らない)。本当は書き込みだったなら、もう一度フォルトする。
+- そのページをまだ写していない: フォルトのページが RIP のページなら実行、そうでなければ読み込みとする。ページテーブルがそれを許せば、エントリの権限のとおりに写して続ける (bacon には戻らない)。本当は書き込みだったなら、もう一度フォルトする。
 - 実行権なしで写してあり、アドレスが RIP から 15 バイト以内: 実行とする (ページをまたぐ命令)。
 - 読み取り専用で写してある: 書き込みとする (コピーオンライトなど)。
 - 書き込める形で写してある: 起きないはず。`TrapSegv` にする。
@@ -126,7 +126,7 @@ ptrace だけで作った。単純で、止まった相手の状態をすべて�
 
 ### メモリ
 
-- `PhysMem` を memfd の上に置く (`seRAM`)。チャンクを使い始めるとき、tct 自身はその範囲を `MAP_SHARED` で同じアドレスに写すので、`internal/mm` から見たメモリは変わらない。チャンクを返すときは `fallocate` で穴をあける。
+- `PhysMem` を memfd の上に置く (`seRAM`)。チャンクを使い始めるとき、bacon 自身はその範囲を `MAP_SHARED` で同じアドレスに写すので、`internal/mm` から見たメモリは変わらない。チャンクを返すときは `fallocate` で穴をあける。
 - スタブへの写し方: ページテーブルのエントリ 1 つが、`mmap(仮想アドレス, 4096, 権限, MAP_SHARED|MAP_FIXED, memfd, 物理アドレス - RAMBase)` 1 回にあたる。前後 16 ページまでのうち、ページテーブルにあって同じ権限で物理アドレスが続いているものはまとめて写す。ファイルのページはページキャッシュからばらばらに来るので、まとまることは少ない。
 - フラッシュ: 設計では全部消すつもりだったが、それでは遅すぎた (下の「速さ」)。そこで `mm.AddressSpace` が、最近 64 回の無効化の範囲を覚えておく (`tlbLog`、`Invalidated`)。カーネルは `SetRoot` と一緒に `VCPU.TLB` にアドレス空間を渡し、スタブは前に追いついた世代からの範囲だけを `munmap` する。範囲が分からないとき (ログからあふれた、チェックポイントから戻した) と 16 範囲を超えるときは全部消す。KVM と WHP は `TLB` を使わない。
 - fork: 親のアドレス空間は全体を無効化する (書き込めるページを読み取り専用にするため)。子のアドレス空間は空の状態から始まる。
@@ -141,12 +141,12 @@ ptrace だけで作った。単純で、止まった相手の状態をすべて�
 
 ### キャンセル
 
-動いている VP を止めるには、その VP を今持っているスタブに `SIGUSR1` を送る。スタブは信号が届く前に止まり、VP のスレッドの `wait4` が返る。VP は信号を捨て、`ErrCanceled` を返す。止まっている間に届いた信号は次に続けたときに効くので、次の `Run` がすぐに `ErrCanceled` で戻る (KVM の `immediate_exit` と同じ)。tct のシステムコールの途中に届いたときは覚えておき、その `Run` を `ErrCanceled` で終える。
+動いている VP を止めるには、その VP を今持っているスタブに `SIGUSR1` を送る。スタブは信号が届く前に止まり、VP のスレッドの `wait4` が返る。VP は信号を捨て、`ErrCanceled` を返す。止まっている間に届いた信号は次に続けたときに効くので、次の `Run` がすぐに `ErrCanceled` で戻る (KVM の `immediate_exit` と同じ)。bacon のシステムコールの途中に届いたときは覚えておき、その `Run` を `ErrCanceled` で終える。
 
 ### ゲストから見える違い
 
-- **CPUID**: KVM 版は、ゲストに見せる CPUID を tct が決めている (AVX-512 と AMX を隠し、`NoAVX` なら AVX も隠す)。こちらでは CPUID はホストでそのまま実行され、隠せない。`Machine.HasAVX` はホストのとおりになり、`Config.NoAVX` は効かない。`TestX64CPUIDTellsTheTruth` はこのため飛ばす。CPU によっては `arch_prctl(ARCH_SET_CPUID)` で CPUID を例外にできるが、使っていない。
-- **AVX-512**: ホストにあればゲストも使う。しかし `Regs` は YMM までしか持たないので、tct が作る信号の枠にも、fork や clone で写すレジスタにも、ZMM の上半分、ZMM16〜31、マスクレジスタは入らない。同じスレッドの中ではスタブに残るので普段は困らないが、信号ハンドラがそれらを壊すと、戻った先では壊れたままになる。
+- **CPUID**: KVM 版は、ゲストに見せる CPUID を bacon が決めている (AVX-512 と AMX を隠し、`NoAVX` なら AVX も隠す)。こちらでは CPUID はホストでそのまま実行され、隠せない。`Machine.HasAVX` はホストのとおりになり、`Config.NoAVX` は効かない。`TestX64CPUIDTellsTheTruth` はこのため飛ばす。CPU によっては `arch_prctl(ARCH_SET_CPUID)` で CPUID を例外にできるが、使っていない。
+- **AVX-512**: ホストにあればゲストも使う。しかし `Regs` は YMM までしか持たないので、bacon が作る信号の枠にも、fork や clone で写すレジスタにも、ZMM の上半分、ZMM16〜31、マスクレジスタは入らない。同じスレッドの中ではスタブに残るので普段は困らないが、信号ハンドラがそれらを壊すと、戻った先では壊れたままになる。
 - **ページフォルトのエラーコード**: 写していないページへの書き込みは、読み込みとして報告される (上)。`mm` が直せない場合 (どこにも写っていないアドレス) はそのまま `SIGSEGV` になり、sigcontext の `err` に書き込みのビットが立たない。`stress.c` の「segv: trapno/err」はこのため失敗する。
 - **`int 0x80`**: `PTRACE_SYSEMU` では `syscall` と同じように止まり、区別していない。64 ビットのシステムコールとして処理される (KVM 版では #GP になる)。
 - **vsyscall**: 固定アドレス (`0xffffffffff600000`) の呼び出しは、ホストのカーネルがエミュレートしようとし、seccomp のフィルターでスタブが殺される。KVM 版ではページフォルトになる。
@@ -191,7 +191,7 @@ AMD Ryzen AI 9 365 (Zen 5)、Linux 7.3。この機械は VM から出るたび�
 - **fork**: 親のアドレス空間を全部無効化するので、fork のたびに親が全部写し直す。読み取り専用にしたページの範囲だけを記録すれば減る。
 - **スタブの中で受ける**: スタブに信号を受ける処理を置き、seccomp か Syscall User Dispatch で `SIGSYS` を受ける。レジスタは信号の枠 (ucontext) から共有メモリ経由で親に渡し、親とは futex で待ち合わせる。ptrace の停止より軽い。ページフォルトも同じ処理で受ければ、エラーコードから読み書きが分かる (上の違いもなくなる)。gVisor の systrap がこの形である。
 - **`mmap` をまとめる**: 写す指示を共有メモリに並べ、スタブの中の小さなループに実行させる。ファイルのページのようにばらばらなページを、1 回の往復で写せる。
-- **`SIGCHLD`**: スタブが止まるたびに tct に `SIGCHLD` が届き、Go の信号処理が走る。
+- **`SIGCHLD`**: スタブが止まるたびに bacon に `SIGCHLD` が届き、Go の信号処理が走る。
 
 ## 段階
 
@@ -199,8 +199,8 @@ AMD Ryzen AI 9 365 (Zen 5)、Linux 7.3。この機械は VM から出るたび�
 |---|---|---|
 | 0 | 試作。スタブを作り、`PTRACE_SYSEMU` でシステムコールを受け、memfd のページを写す | 済 (試作を飛ばして直接入れた) |
 | 1 | `internal/vm` の実装として入れる。スレッド 1 本、アドレス空間 1 つ | 済。`TestX64Syscalls`、`TestX64Cancel` |
-| 2 | fork、exec、スレッド、信号、キャンセル | 済。`tct run alpine sh` でパイプ、fork、信号 |
-| 3 | 残りのテスト | 済。`TCT_BACKEND=ptrace go test ./...` がすべて通る。`testdata/x64` は「segv: trapno/err」を除いて通る |
+| 2 | fork、exec、スレッド、信号、キャンセル | 済。`bacon run alpine sh` でパイプ、fork、信号 |
+| 3 | 残りのテスト | 済。`BACON_BACKEND=ptrace go test ./...` がすべて通る。`testdata/x64` は「segv: trapno/err」を除いて通る |
 | 4 | 測って、遅い所を「速くする」の方法で直す | フラッシュの範囲だけ済 |
 | 5 | arm64 | まだ |
 
@@ -218,9 +218,9 @@ AMD Ryzen AI 9 365 (Zen 5)、Linux 7.3。この機械は VM から出るたび�
 
 - **`vm.max_map_count`** に当たるまでの量 (上の「メモリ」)。
 - **`ptrace_scope` が 3 の機械**と、ptrace を塞いだコンテナの中では動かない。seccomp の方式だけで動かせるかは、段階 4 で考える。
-- **Cloud Run**: 第 2 世代 (`--execution-environment gen2`、Jobs は既定) は microVM の中の本物の Linux カーネルなので、動く見込みがある。ptrace が seccomp で塞がれていないか、`ptrace_scope` がいくつかを、`TCT_BACKEND=ptrace tct run alpine true` で確かめる。失敗すれば、スタブの起動、seccomp の設定、`PTRACE_SYSEMU` のどこで止まったかがエラーに出る。第 1 世代は gVisor の上なので、gVisor が `PTRACE_SYSEMU`、`PTRACE_GET_SYSCALL_INFO`、命令のアドレスを見る seccomp のフィルターに対応しているかによる。Fargate (`SYS_PTRACE` を足す) も同じように確かめる。
+- **Cloud Run**: 第 2 世代 (`--execution-environment gen2`、Jobs は既定) は microVM の中の本物の Linux カーネルなので、動く見込みがある。ptrace が seccomp で塞がれていないか、`ptrace_scope` がいくつかを、`BACON_BACKEND=ptrace bacon run alpine true` で確かめる。失敗すれば、スタブの起動、seccomp の設定、`PTRACE_SYSEMU` のどこで止まったかがエラーに出る。第 1 世代は gVisor の上なので、gVisor が `PTRACE_SYSEMU`、`PTRACE_GET_SYSCALL_INFO`、命令のアドレスを見る seccomp のフィルターに対応しているかによる。Fargate (`SYS_PTRACE` を足す) も同じように確かめる。
 - **`SIGSYS` の方式で、スタブの中の処理をゲストから守る方法**。処理のスタックとコードがゲストと同じアドレス空間にあるため、ゲストが壊せる。gVisor のやり方を調べる。
-- **ゲストの中の `ptrace`**: いまの tct はゲストに `ptrace` を出していない。出すことにした場合、ブレークポイントや 1 命令ずつの実行を、ホストの ptrace の上でどう作るか。
+- **ゲストの中の `ptrace`**: いまの bacon はゲストに `ptrace` を出していない。出すことにした場合、ブレークポイントや 1 命令ずつの実行を、ホストの ptrace の上でどう作るか。
 
 ## 参考
 

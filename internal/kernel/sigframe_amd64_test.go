@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // TestFPFrame checks that a signal frame keeps the floating point state.

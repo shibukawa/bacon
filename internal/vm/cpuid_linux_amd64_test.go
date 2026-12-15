@@ -3,7 +3,7 @@ package vm
 import (
 	"testing"
 
-	"github.com/shibukawa/tct/internal/kvm"
+	"github.com/shibukawa/bacon/internal/kvm"
 )
 
 // TestVectorCPUID checks a CPU that has everything, unlike most that run the

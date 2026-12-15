@@ -22,8 +22,8 @@ import (
 	fstypes "github.com/tonistiigi/fsutil/types"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // localOpt selects the files of a build context to transfer.

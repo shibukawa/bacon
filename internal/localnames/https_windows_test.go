@@ -82,7 +82,7 @@ func TestNamesHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	state("on", n.ca.File)
-	if got, err := get(n.ca, n.tls.Addr().String(), "tct.local"); err != nil || !strings.Contains(got, "No running container") {
+	if got, err := get(n.ca, n.tls.Addr().String(), "bacon.local"); err != nil || !strings.Contains(got, "No running container") {
 		t.Errorf("over HTTPS: %q, %v", got, err)
 	}
 	if err := n.SetHTTPS(ctx, true); err != nil || len(asked) != 2 { // on already: nobody is asked
@@ -138,7 +138,7 @@ func TestNamesHTTPS(t *testing.T) {
 		t.Error("saved:", saved)
 	}
 
-	// The next tct serve: on, but the files are gone.
+	// The next bacon serve: on, but the files are gone.
 	n.StartHTTPS()
 	state("error", "is gone")
 }

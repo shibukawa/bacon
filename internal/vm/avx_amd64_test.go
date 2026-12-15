@@ -6,9 +6,9 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/whptest"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/whptest"
 )
 
 // snippets runs pieces of user code on one vCPU.
@@ -113,7 +113,7 @@ func TestX64CPUIDTellsTheTruth(t *testing.T) {
 		leaf, sub uint32
 		reg, bit  int
 		needAVX   bool
-		code      []byte // nil: never offered, as tct does not save its registers
+		code      []byte // nil: never offered, as bacon does not save its registers
 	}{
 		{"AVX", 1, 0, ecx, 28, true, []byte{0xC5, 0xFC, 0x58, 0xC1}},                    // vaddps ymm
 		{"F16C", 1, 0, ecx, 29, true, []byte{0xC4, 0xE2, 0x7D, 0x13, 0xC1}},             // vcvtph2ps ymm

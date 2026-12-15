@@ -9,7 +9,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/arm64"
+	"github.com/shibukawa/bacon/internal/arm64"
 )
 
 // Guest RAM is reserved as a whole and backed by memory of the host in chunks:

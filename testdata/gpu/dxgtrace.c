@@ -1,5 +1,5 @@
 // LD_PRELOAD logger for /dev/dxg ioctls. Used under WSL2 to record what the
-// GPU libraries ask for, as a reference for tct's implementation.
+// GPU libraries ask for, as a reference for bacon's implementation.
 // DXGTRACE=<file> selects the output (default stderr).
 #define _GNU_SOURCE
 #include <dlfcn.h>

@@ -3,7 +3,7 @@ package vm
 import (
 	"errors"
 
-	"github.com/shibukawa/tct/internal/pcache"
+	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 // TrapKind classifies why a guest thread stopped.

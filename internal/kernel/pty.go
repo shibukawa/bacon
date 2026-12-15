@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"sync"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // Pseudo-terminals. Every terminal of the container, whether a guest made it

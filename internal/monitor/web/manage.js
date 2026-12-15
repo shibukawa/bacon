@@ -3,7 +3,7 @@ import { get, post, remove, lines, viewOnly } from "./api.js";
 
 // What changes something: containers are started, stopped and removed, images
 // pulled and removed, volumes and networks removed. The page for other
-// machines has none of the buttons, and tct serve would refuse them.
+// machines has none of the buttons, and bacon serve would refuse them.
 
 // ContainerActions are the buttons of one container.
 export class ContainerActions {
@@ -70,7 +70,7 @@ class List {
     this.el = h("div", {}, this.bar, this.msg, this.card, this.none);
     this.stop = new AbortController();
     this.ticks = 0;
-    document.title = title + " – tct monitor";
+    document.title = title + " – bacon monitor";
     viewOnly().then(only => { this.only = only; this.load(); });
   }
 
@@ -170,7 +170,7 @@ export class Images extends List {
           setText(line, `Pulling ${ref}: ${count(layers, "layer")} done`);
         }
       }, "POST");
-      if (!done && !problem) problem = "the connection to tct serve ended";
+      if (!done && !problem) problem = "the connection to bacon serve ended";
     } catch (e) { problem = e.message; }
     this.pulling = this.go.disabled = false;
     if (this.stop.signal.aborted) return;

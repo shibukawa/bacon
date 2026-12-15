@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // Operations of FilesRequest.

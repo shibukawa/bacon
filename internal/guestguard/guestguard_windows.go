@@ -17,7 +17,7 @@ import (
 const Supported = true
 
 func markerName(pid uint32) (*uint16, error) {
-	return windows.UTF16PtrFromString(fmt.Sprintf(`Global\tct-runs-containers-%d`, pid))
+	return windows.UTF16PtrFromString(fmt.Sprintf(`Global\bacon-runs-containers-%d`, pid))
 }
 
 // MarkProcess records that this process runs containers. It must succeed
@@ -62,7 +62,7 @@ func (p *process) ended() bool {
 }
 
 // runsContainers reports whether pid is marked. Only a definite "no such
-// event" counts as unmarked: an elevated tct's event yields access denied.
+// event" counts as unmarked: an elevated bacon's event yields access denied.
 func runsContainers(pid uint32) bool {
 	name, err := markerName(pid)
 	if err != nil {

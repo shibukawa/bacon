@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/guestguard"
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/guestguard"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 func TestServeUI(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/shibukawa/tct/internal/winevent"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 func cmdEvents(args []string) int {
@@ -22,15 +22,15 @@ func cmdEvents(args []string) int {
 		usage()
 	}
 	if errors.Is(err, winevent.ErrNotElevated) {
-		fmt.Fprintln(os.Stderr, "tct: run this in a terminal opened as administrator")
+		fmt.Fprintln(os.Stderr, "bacon: run this in a terminal opened as administrator")
 		return 1
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
 	if args[0] == "install" {
-		fmt.Printf("Containers now appear in Event Viewer under Applications and Services Logs > tct > Operational.\nIn PowerShell: Get-WinEvent -LogName %s\n", winevent.ChannelName)
+		fmt.Printf("Containers now appear in Event Viewer under Applications and Services Logs > bacon > Operational.\nIn PowerShell: Get-WinEvent -LogName %s\n", winevent.ChannelName)
 	}
 	return 0
 }

@@ -14,8 +14,8 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/pcache"
-	"github.com/shibukawa/tct/internal/pt"
+	"github.com/shibukawa/bacon/internal/pcache"
+	"github.com/shibukawa/bacon/internal/pt"
 )
 
 const (

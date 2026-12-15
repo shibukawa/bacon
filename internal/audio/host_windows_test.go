@@ -9,10 +9,10 @@ import (
 )
 
 // TestHostLoopback plays a faint tone on the default device and records it
-// back. It makes sound, so it only runs with TCT_TEST_AUDIO=1.
+// back. It makes sound, so it only runs with BACON_TEST_AUDIO=1.
 func TestHostLoopback(t *testing.T) {
-	if os.Getenv("TCT_TEST_AUDIO") == "" {
-		t.Skip("set TCT_TEST_AUDIO=1 to use the sound card")
+	if os.Getenv("BACON_TEST_AUDIO") == "" {
+		t.Skip("set BACON_TEST_AUDIO=1 to use the sound card")
 	}
 	const rate, freq, amp = 44100, 1000, 0.02
 	h := &Host{Logf: t.Logf}

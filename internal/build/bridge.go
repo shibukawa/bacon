@@ -22,8 +22,8 @@ import (
 	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 	fstypes "github.com/tonistiigi/fsutil/types"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/linux"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/linux"
 )
 
 // workerID names the only worker; docker's driver expects it to be "moby".
@@ -78,7 +78,7 @@ type bridge struct {
 
 func (b *bridge) BuildOpts() gwclient.BuildOpts {
 	return gwclient.BuildOpts{
-		Opts: maps.Clone(b.opts), SessionID: b.j.session, Product: "tct",
+		Opts: maps.Clone(b.opts), SessionID: b.j.session, Product: "bacon",
 		Workers: []gwclient.WorkerInfo{{ID: workerID, Platforms: []ocispecs.Platform{hostPlatform()}}},
 		LLBCaps: pb.Caps.CapSet(llbCaps()), Caps: gwpb.Caps.CapSet(gatewayCaps()),
 	}

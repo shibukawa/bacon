@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/shibukawa/tct/internal/hostos"
+	"github.com/shibukawa/bacon/internal/hostos"
 )
 
 // Supported reports whether Listener can tell containers from other
@@ -23,7 +23,7 @@ const Supported = true
 // so they are only removed on the way. Processes of other users cannot be
 // inspected at all, so their connections are refused (ownerPID finds no
 // owner); a per-user directory is enough.
-var markDir = filepath.Join(os.TempDir(), "tct-marks")
+var markDir = filepath.Join(os.TempDir(), "bacon-marks")
 
 func markName(pid uint32, start uint64) string {
 	return filepath.Join(markDir, fmt.Sprintf("%d-%d", pid, start))

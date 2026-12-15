@@ -12,7 +12,7 @@ import (
 
 	"github.com/ebitengine/purego"
 
-	"github.com/shibukawa/tct/internal/cfunc"
+	"github.com/shibukawa/bacon/internal/cfunc"
 )
 
 // HostWatchSupported reports whether WatchHost works on this OS.
@@ -141,7 +141,7 @@ func (a *fsAPI) watch(dir string, id uintptr) (stop func(), err error) {
 	if st == 0 {
 		return nil, errors.New("cannot create an FSEvents stream")
 	}
-	q := a.queueCreate("tct.hostwatch", serial)
+	q := a.queueCreate("bacon.hostwatch", serial)
 	a.setQueue(st, q)
 	if !a.start(st) {
 		a.invalidate(st)

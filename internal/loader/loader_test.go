@@ -9,9 +9,9 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/loader"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/bacon/internal/loader"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // TestLoadStatic builds a static Linux binary for the host architecture,

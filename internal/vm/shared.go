@@ -3,7 +3,7 @@ package vm
 import (
 	"sync"
 
-	"github.com/shibukawa/tct/internal/pcache"
+	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 // sharedChunk is the granularity at which the shared page cache's pages

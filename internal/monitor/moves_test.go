@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 // testPlaces is a shop: web calls api, which uses db, redis (as cache) and a

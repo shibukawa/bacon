@@ -1,5 +1,5 @@
-// x86-64 checks for tct: run inside a container, e.g.
-//   tct run --rm -v <repo>\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/stress.c -o /tmp/s && /tmp/s"
+// x86-64 checks for bacon: run inside a container, e.g.
+//   bacon run --rm -v <repo>\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/stress.c -o /tmp/s && /tmp/s"
 #define _GNU_SOURCE
 #include <cpuid.h>
 #include <errno.h>

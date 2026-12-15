@@ -19,13 +19,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/pcache"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/winevent"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/pcache"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 type Bind struct {
@@ -223,7 +223,7 @@ func (c *Container) boot() error {
 		}
 	}
 	vcpus := defaultVCPUs()
-	if n, err := strconv.Atoi(os.Getenv("TCT_VCPUS")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(os.Getenv("BACON_VCPUS")); err == nil && n > 0 {
 		vcpus = uint32(n) // for testing: few VPs force threads to share them
 	}
 	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store)})
@@ -239,7 +239,7 @@ func (c *Container) boot() error {
 	c.K = k
 	k.Trace = spec.Trace
 	k.Events = c.events()
-	k.TraceFaults = os.Getenv("TCT_TRACE_FAULTS") != ""
+	k.TraceFaults = os.Getenv("BACON_TRACE_FAULTS") != ""
 	if spec.Hostname != "" {
 		k.Hostname = spec.Hostname
 	} else {

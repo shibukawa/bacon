@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/bacon/internal/container"
 )
 
 // ForkRequest is the body of POST /containers/{id}/fork.
@@ -23,7 +23,7 @@ type ForkRequest struct {
 	} `json:"HostConfig"`
 }
 
-// Fork copies the running container src into a new running container (a tct
+// Fork copies the running container src into a new running container (a bacon
 // extension: POST /containers/{id}/fork). The copy continues from src's
 // current state (processes, memory, open files, writable layer) and gets its
 // own port bindings; everything else is taken over from src. src's shim

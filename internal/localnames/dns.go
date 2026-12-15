@@ -1,6 +1,6 @@
-// Package localnames gives the containers of tct serve names on this
-// machine: <container>.tct.local. A DNS server answers every name below
-// tct.local with one loopback address, where a router passes HTTP requests on
+// Package localnames gives the containers of bacon serve names on this
+// machine: <container>.bacon.local. A DNS server answers every name below
+// bacon.local with one loopback address, where a router passes HTTP requests on
 // to the published port of the container that the Host header names. The
 // system only asks the DNS server after a rule for the domain was registered
 // with it, which needs an administrator once (see nrpt_windows.go).
@@ -16,7 +16,7 @@ import (
 )
 
 // Domain is the domain of the names, without dots around it.
-const Domain = "tct.local"
+const Domain = "bacon.local"
 
 // ttl is short as the answer costs nothing, and long enough for a page with
 // many requests to ask once.

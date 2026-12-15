@@ -15,12 +15,12 @@ memcached operations. Every run completed.
 
 Load tests from Windows should reuse connections: on a machine with 42 days of
 uptime TIME_WAIT sockets never expired and the host ran out of ephemeral ports
-(also seen without tct; a reboot cleared it).
+(also seen without bacon; a reboot cleared it).
 
 Known limitation: with more threads *computing* than there are virtual
 processors (on Windows as many per container as the host has CPUs), threads
 take turns, and creating threads or changing mappings meanwhile is very slow
-(`threads.c` needs more than 150 s with `TCT_VCPUS=64`; 6 s with `TCT_VCPUS=8`).
+(`threads.c` needs more than 150 s with `BACON_VCPUS=64`; 6 s with `BACON_VCPUS=8`).
 Blocked threads are not affected.
 
 Not tested yet: Intel CPUs, and the docker CLI (the Engine API was only
@@ -37,9 +37,9 @@ exercised with curl: create, start, wait, logs, delete).
   it off affects the whole machine and may not be easy to undo.
 
 ```
-git clone https://github.com/shibukawa/tct
-cd tct
-go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin\tct.exe .\cmd\tct
+git clone https://github.com/shibukawa/bacon
+cd bacon
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin\bacon.exe .\cmd\bacon
 ```
 
 ## 1. Hypervisor-free tests
@@ -66,32 +66,32 @@ reason (`unexpected exit`, `invalid VP register value`, `triple fault`).
 ## 3. Containers
 
 ```
-bin\tct.exe run --rm alpine echo hello
-bin\tct.exe run --rm alpine sh -c "ls / | sort | head -3; uname -m; (sleep 0.2; echo sub) & wait"
-bin\tct.exe run --rm -it alpine sh
-bin\tct.exe run --rm node:alpine node -e "console.log(process.arch)"
-bin\tct.exe run --rm python:3-alpine python -c "import sqlite3; print(sqlite3.sqlite_version)"
+bin\bacon.exe run --rm alpine echo hello
+bin\bacon.exe run --rm alpine sh -c "ls / | sort | head -3; uname -m; (sleep 0.2; echo sub) & wait"
+bin\bacon.exe run --rm -it alpine sh
+bin\bacon.exe run --rm node:alpine node -e "console.log(process.arch)"
+bin\bacon.exe run --rm python:3-alpine python -c "import sqlite3; print(sqlite3.sqlite_version)"
 ```
 
 Stress and semantics checks (signals, TLB shootdown, FPU state, epoll):
 
 ```
-bin\tct.exe run --rm -v %CD%\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/stress.c -o /tmp/s && gcc /t/epoll.c -o /tmp/e && /tmp/s && /tmp/e"
+bin\bacon.exe run --rm -v %CD%\testdata\x64:/t alpine sh -c "apk add gcc musl-dev && gcc -O2 -pthread /t/stress.c -o /tmp/s && gcc /t/epoll.c -o /tmp/e && /tmp/s && /tmp/e"
 ```
 
 `avx.c` checks that the YMM registers survive signals, fork and (with
-`TCT_VCPUS=2`) sharing virtual processors; build it like `stress.c`.
+`BACON_VCPUS=2`) sharing virtual processors; build it like `stress.c`.
 `mmapcache.c` checks that mappings follow writes and truncation of a file.
-`threads.c` checks more threads than virtual processors. Set `TCT_VCPUS=2` to
+`threads.c` checks more threads than virtual processors. Set `BACON_VCPUS=2` to
 force sharing in any program.
 
-`--strace` prints every guest system call; set `TCT_TRACE_FAULTS=1` as well
+`--strace` prints every guest system call; set `BACON_TRACE_FAULTS=1` as well
 to log page faults.
 
 ## 4. Under load
 
 ```
-bin\tct.exe run --rm -p 18083:80 httpd:alpine
+bin\bacon.exe run --rm -p 18083:80 httpd:alpine
 curl http://127.0.0.1:18083/
 ```
 
@@ -109,7 +109,7 @@ running at the same time), each for a few minutes.
   in the exception exit context, falling back to reading guest memory.
 - **AVX**: the guest has AVX, AVX2 and FMA if the CPU has them and the hypervisor
   can save their state (CR4.OSXSAVE on, XCR0 = 7). AVX-512, AVX10 and AMX are
-  hidden from CPUID, as tct does not save their registers: programs that require
+  hidden from CPUID, as bacon does not save their registers: programs that require
   them (x86-64-v4) fail with SIGILL. Without AVX, CPUID hides everything that
   depends on it, because some programs (llama.cpp) look only at the feature bits
   and not at OSXSAVE. `TestX64CPUIDTellsTheTruth` executes what CPUID offers.

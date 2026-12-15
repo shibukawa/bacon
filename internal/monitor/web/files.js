@@ -5,7 +5,7 @@ import { json, markdown, hex } from "./text.js";
 
 // Files are kept while this is on in some page. It stays when the page is
 // loaded again in this tab, but a new one starts without.
-const key = "tct-files";
+const key = "bacon-files";
 export const keeping = () => sessionStorage.getItem(key) === "1";
 function keep(on) {
   sessionStorage.setItem(key, on ? "1" : "");
@@ -20,8 +20,8 @@ const documents = ["pdf", "word", "excel", "powerpoint", "csv", "parquet"];
 const why = {
   large: "The file has more than 100 MB, so its content was not kept.",
   broken: "The file did not arrive completely.",
-  busy: "Too much was sent at once, so tct could not keep the content.",
-  encoded: "The file was sent with a compression that tct does not know.",
+  busy: "Too much was sent at once, so bacon could not keep the content.",
+  encoded: "The file was sent with a compression that bacon does not know.",
 };
 const title = f => f.Name || "(no name)";
 const way = f => f.Upload ? `${f.From || "outside"} → ${f.To}` : `${f.To} → ${f.From || "outside"}`;
@@ -56,7 +56,7 @@ export class Files {
       h("select", { ariaLabel: "Kind", onchange: e => set("kind", e.target.value) }, h("option", { value: "" }, "All kinds"),
         Object.entries(names).map(([k, n]) => h("option", { value: k, selected: k === filter.kind }, n))),
       this.sum, this.clear), this.card, this.none);
-    document.title = "Files – tct monitor";
+    document.title = "Files – bacon monitor";
     viewOnly().then(only => {
       this.only = only;
       if (only) { this.keep.parentElement.hidden = true; this.clear.remove(); this.explain(); }
@@ -89,7 +89,7 @@ export class Files {
   explain() {
     if (this.total) return this.none.replaceChildren(h("p", {}, "No file matches."));
     if (this.only) return this.none.replaceChildren(h("h1", {}, "No files"),
-      h("p", {}, "This page is for looking from other machines. Files are kept only while the monitor on the machine of tct serve asks for them, and their contents are shown only there."));
+      h("p", {}, "This page is for looking from other machines. Files are kept only while the monitor on the machine of bacon serve asks for them, and their contents are shown only there."));
     this.none.replaceChildren(h("h1", {}, keeping() ? "No files yet" : "Files are not kept"),
       h("p", {}, keeping() ? "Files that go through HTTP between services, or from and to this machine, appear here from now on."
         : "Turn on “Keep files” to look at the uploads and downloads of services. They may have private data, so nothing is kept before."),
@@ -108,7 +108,7 @@ export class FileView {
     this.tools = h("div", { className: "bar" });
     this.box = h("div", { className: "file" });
     this.el = h("div", {}, h("div", { className: "title" }, h("a", { href: "#/files" }, "← Files"), this.name, this.info), this.tools, this.box);
-    document.title = "File – tct monitor";
+    document.title = "File – bacon monitor";
     this.load();
   }
 
@@ -129,7 +129,7 @@ export class FileView {
       if (!f) return this.say("This file does not exist any more. Files are deleted with the log from their time.");
       setText(this.name, title(f));
       setText(this.info, `${names[f.Kind] || f.Kind} · ${bytes(f.Size)} · ${way(f)} · ${f.Method} ${f.Path} · ${new Date(f.At).toLocaleString()}`);
-      document.title = title(f) + " – tct monitor";
+      document.title = title(f) + " – bacon monitor";
       this.tools.append(h("a", { href: `#/c/${f.Log.slice(0, 12)}/logs` }, "Logs of " + f.To), f.Trace ? h("a", { href: "#/traces/" + f.Trace }, "Trace") : "");
       if (f.Why) return this.say(why[f.Why]);
       this.tools.prepend(h("button", { onclick: () => this.save(f) }, "Save"));
@@ -159,7 +159,7 @@ export class FileView {
 
   text(f, b) {
     if (f.Kind === "other") {
-      this.box.replaceChildren(h("p", { className: "muted" }, "tct cannot show this kind of file. " + (b.byteLength > 4096 ? "Its first 4 KB:" : "Its content:")), h("pre", { className: "card source" }, hex(new Uint8Array(b, 0, Math.min(b.byteLength, 4096)))));
+      this.box.replaceChildren(h("p", { className: "muted" }, "bacon cannot show this kind of file. " + (b.byteLength > 4096 ? "Its first 4 KB:" : "Its content:")), h("pre", { className: "card source" }, hex(new Uint8Array(b, 0, Math.min(b.byteLength, 4096)))));
       return;
     }
     const s = new TextDecoder().decode(new Uint8Array(b, 0, Math.min(b.byteLength, TEXT)));

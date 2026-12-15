@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/dockercli"
+	"github.com/shibukawa/bacon/internal/dockercli"
 )
 
 // archive makes a package with a program in the form of this system.
@@ -58,7 +58,7 @@ func TestDockerFeature(t *testing.T) {
 	bin := filepath.Join(root, "bin")
 	os.MkdirAll(bin, 0o755)
 	t.Setenv("PATH", bin)
-	f := &dockerFeature{root: root, engine: defaultEngine, dir: bin, key: fmt.Sprintf(`Software\tct-test-feature-%d`, os.Getpid())}
+	f := &dockerFeature{root: root, engine: defaultEngine, dir: bin, key: fmt.Sprintf(`Software\bacon-test-feature-%d`, os.Getpid())}
 	state := func(want, detail string) {
 		t.Helper()
 		if s := f.Status(); s.Name != "docker" || s.State != want || !strings.Contains(s.Detail, detail) {
@@ -68,15 +68,15 @@ func TestDockerFeature(t *testing.T) {
 	ctx := context.Background()
 
 	// Without bacon-docker there is nothing to name, and nothing is fetched.
-	state("off", "tct docker install")
-	if err := f.Set(ctx, true); err == nil || !strings.Contains(err.Error(), "tct docker install") {
+	state("off", "bacon docker install")
+	if err := f.Set(ctx, true); err == nil || !strings.Contains(err.Error(), "bacon docker install") {
 		t.Error("turning on without bacon-docker:", err)
 	}
 	if err := f.Set(ctx, false); err != nil {
 		t.Error(err)
 	}
 
-	// What "tct docker install" does, from a server of the test.
+	// What "bacon docker install" does, from a server of the test.
 	name, data := archive(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(data) }))
 	defer srv.Close()
@@ -117,10 +117,10 @@ func TestDockerFeature(t *testing.T) {
 		t.Error("the name is still there")
 	}
 
-	// A bacon-docker that an installer put on PATH, outside of TCT_HOME.
+	// A bacon-docker that an installer put on PATH, outside of BACON_HOME.
 	link.Unpublish()
 	inst.Remove()
-	state("off", "tct docker install")
+	state("off", "bacon docker install")
 	prog := filepath.Join(bin, filepath.Base(inst.Command()))
 	os.WriteFile(prog, []byte("from an installer"), 0o755)
 	if got := findDocker(root); !same(got, prog) {

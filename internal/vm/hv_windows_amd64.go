@@ -12,8 +12,8 @@ import (
 	"fmt"
 	"unsafe"
 
-	"github.com/shibukawa/tct/internal/amd64"
-	"github.com/shibukawa/tct/internal/whp"
+	"github.com/shibukawa/bacon/internal/amd64"
+	"github.com/shibukawa/bacon/internal/whp"
 )
 
 // Segment selectors and attributes (Linux layout).

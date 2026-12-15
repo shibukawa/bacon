@@ -4,7 +4,7 @@
 // Windows lets a process map guest memory for only one partition at a time
 // (WHvMapGpaRange fails with ERROR_VID_PARTITION_ALREADY_EXISTS for the
 // second one), so one process cannot run several containers. The server
-// starts "tct shim" for each container and talks to it over the child's stdin
+// starts "bacon shim" for each container and talks to it over the child's stdin
 // and stdout. Closing its stdin ends the container, which also
 // happens when the server dies.
 //
@@ -23,10 +23,10 @@ import (
 	"io"
 	"sync"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 // message is sent in both directions. ID names a request or a container

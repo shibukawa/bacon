@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/hostos"
-	"github.com/shibukawa/tct/internal/httptap"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/hostos"
+	"github.com/shibukawa/bacon/internal/httptap"
 )
 
 // Files that services send and receive are kept while a page asks for that. A
@@ -52,7 +52,7 @@ type filestore struct {
 	version int64
 }
 
-const tempPrefix = "tct-monitor-"
+const tempPrefix = "bacon-monitor-"
 
 // open makes the directory, and deletes those of earlier servers.
 func (s *filestore) open(temp string) error {
@@ -314,7 +314,7 @@ const listedFiles = 500
 
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) error {
 	if s.files.dir == "" {
-		fail(w, 503, "there is no directory for files; see the output of tct serve")
+		fail(w, 503, "there is no directory for files; see the output of bacon serve")
 		return nil
 	}
 	q := strings.ToLower(r.URL.Query().Get("q"))

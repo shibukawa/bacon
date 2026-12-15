@@ -3,10 +3,10 @@ package vm_test
 import (
 	"testing"
 
-	"github.com/shibukawa/tct/internal/amd64"
-	"github.com/shibukawa/tct/internal/pcache"
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/whptest"
+	"github.com/shibukawa/bacon/internal/amd64"
+	"github.com/shibukawa/bacon/internal/pcache"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/whptest"
 )
 
 // TestSharedExec runs a program in a page of the shared page cache. The CPU

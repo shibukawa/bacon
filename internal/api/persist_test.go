@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 func TestContainersOutliveDaemon(t *testing.T) {

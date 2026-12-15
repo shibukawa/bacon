@@ -1,4 +1,4 @@
-# tct — Linux カーネルなしの Windows 用 Docker 互換ランタイム
+# bacon — Linux カーネルなしの Windows 用 Docker 互換ランタイム
 
 ## 方針
 
@@ -8,13 +8,13 @@ dockless (macOS / Hypervisor.framework) と同じ方式を Windows on ARM64 で�
 - VM の中に Linux カーネルは置かない。EL1 にはすべてのエントリが `hvc` になっている例外ベクタだけを置き、
   ゲストの Linux バイナリは EL0 でネイティブ実行する。
 - `svc #0`(システムコール)、ページフォルト、未定義命令はすべて EL1 ベクタ → `hvc` → VM exit でホストに戻る。
-  ホスト側 (tct プロセス) が Linux カーネルとして振る舞い、Win32/NT API で応答する。
+  ホスト側 (bacon プロセス) が Linux カーネルとして振る舞い、Win32/NT API で応答する。
 - gVisor の Sentry に相当する部分をホストプロセスで持つ。WSL1 (pico process + NT カーネル内 lxcore) と違い、
   カーネルドライバは不要で、すべてユーザーモードで動く。
 
 ### WSL1 との比較
 
-| | WSL1 | tct |
+| | WSL1 | bacon |
 |---|---|---|
 | syscall の捕捉 | NT カーネル内 pico provider (lxcore.sys) | WHP の VM exit (EL0 svc → EL1 hvc) |
 | 実装場所 | カーネルモード | ユーザーモード (Go) |
@@ -25,7 +25,7 @@ dockless (macOS / Hypervisor.framework) と同じ方式を Windows on ARM64 で�
 ## レイヤ構成 (Go)
 
 ```
-cmd/tct            CLI (tct run / pull / serve …)
+cmd/bacon          CLI (bacon run / pull / serve …)
 internal/whp       WinHvPlatform.dll バインディング (ARM64 / x64)
 internal/hvf       Hypervisor.framework バインディング (macOS)
 internal/cfunc     macOS のライブラリの呼び出し (cgo なし、purego)
@@ -36,7 +36,7 @@ internal/kernel    Linux syscall 実装 (プロセス、スレッド、シグナ
 internal/vfs       オーバーレイ (レイヤ + upper)、/proc, /dev, tmpfs
 internal/net       ソケット → Winsock 変換、epoll
 internal/image     OCI レジストリ pull、レイヤ展開・索引
-internal/build     イメージビルド (BuildKit の LLB を tct コンテナで実行)
+internal/build     イメージビルド (BuildKit の LLB を bacon コンテナで実行)
 internal/shim      API サーバのコンテナを 1 つずつ動かす子プロセスと、その通信
 internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
 ```
@@ -49,7 +49,7 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
 - **全体の CPU**: ゲストのスレッドがホストのどのプロセッサで動いたかは分からないので、`/proc/stat` の `cpuN` には合計を等分して出す。
 - **負荷平均**: 裏で動く処理を作らず、読まれるたびに前回からの CPU 使用量で更新する。長く読まれなかった後の最初の値は、その間の平均になる。
 - **メモリ**: RSS はページテーブルにあるページの数。イメージのファイルのページはコンテナ間で共有するが、RSS には Linux と同じく全部を数える。`VmHWM` は最大値を覚えている。
-- **時計**: `/proc/uptime`、プロセスの開始時刻、`btime` は CLOCK_MONOTONIC に合わせる。x86-64 では tct の起動時が 1000 秒なので、`uptime` は 16 分ほど長く見える。
+- **時計**: `/proc/uptime`、プロセスの開始時刻、`btime` は CLOCK_MONOTONIC に合わせる。x86-64 では bacon の起動時が 1000 秒なので、`uptime` は 16 分ほど長く見える。
 - **時計の細かさ**: Windows の Go の時計は 0.5〜1 ms 刻みなので、ゲストに見せる時刻には `QueryPerformanceCounter` と `GetSystemTimePreciseAsFileTime` (100 ns 刻み) を使う (`clock.go`)。Go のタイマーは粗い時計で動き、最大 1 刻み早く鳴る。ゲストからそれが見えるので、待ちとタイマーは鳴った後に細かい時計で確かめ、早ければ待ち直す。
 - **/proc/net**: プロセスが開いているソケットから作る。通信は Windows が行うので、`dev` のパケット数は読み書きの回数で、コンテナ内の通信は数えない。`ss` が先に試す NETLINK_SOCK_DIAG はなく、`/proc/net` に切り替わる。
 
@@ -57,36 +57,36 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
 
 1. **M0**: WHP パーティション作成、EL1 ベクタ + ステージ1 MMU、EL0 で `svc` → ホストに戻る。手書き ELF で `write`/`exit` が動く。
 2. **M1**: 静的リンクの Linux/arm64 バイナリ (Go の hello, busybox static) が動く。mmap/brk/clone(スレッド)/futex/シグナル。
-3. **M2**: OCI イメージ pull (alpine, debian)、オーバーレイ FS、動的リンク (ld-musl / ld-linux)、fork/execve/wait。`tct run alpine sh`。
+3. **M2**: OCI イメージ pull (alpine, debian)、オーバーレイ FS、動的リンク (ld-musl / ld-linux)、fork/execve/wait。`bacon run alpine sh`。
 4. **M3**: TTY、ネットワーク (socket→Winsock)、epoll、ポート公開。
 5. **M4**: Docker Engine API サーバ。docker CLI / compose が使える。
-6. **build**: `tct build`、`docker build` (BuildKit / 旧ビルダ)、`docker compose build`。
+6. **build**: `bacon build`、`docker build` (BuildKit / 旧ビルダ)、`docker compose build`。
 7. 以降: volume、amd64 イメージ (FEX 等の JIT) 、互換性テスト。
 
 ## ビルド
 
 - BuildKit からは Dockerfile フロントエンド、LLB の定義、セッション (ファイル転送・認証・シークレット)、gRPC API だけを使う。buildkitd、runc、マウントは使わず、LLB は `internal/build` が実行する。
 - 中間結果はレイヤ (diff ID) の列。COPY/ADD は `internal/vfs` の inode 木の上で行い、差分を tar レイヤとして保存する。
-- キャッシュキーは「操作 + 入力のキー」のハッシュ。コピー元のファイルは mtime を除いた内容でハッシュする。記録は `<TCT_HOME>/buildcache`。
-- RUN はステップごとに子プロセス (`tct build-step`) で実行する。WHP では 1 プロセスが同時にゲストメモリを割り当てられるパーティションは 1 つだけで、2 つ目の `WHvMapGpaRange` は 0xc0370008 で失敗する (Windows 11 26300 x64 で確認)。子の stdin を閉じると中断になるので、親が落ちても残らない。
+- キャッシュキーは「操作 + 入力のキー」のハッシュ。コピー元のファイルは mtime を除いた内容でハッシュする。記録は `<BACON_HOME>/buildcache`。
+- RUN はステップごとに子プロセス (`bacon build-step`) で実行する。WHP では 1 プロセスが同時にゲストメモリを割り当てられるパーティションは 1 つだけで、2 つ目の `WHvMapGpaRange` は 0xc0370008 で失敗する (Windows 11 26300 x64 で確認)。子の stdin を閉じると中断になるので、親が落ちても残らない。
 - キャッシュマウントはどの sharing 指定でも排他 (`locked` 相当)。ロックはファイルで行い、別プロセスのビルドとも競合しない。
 
 ## API サーバのコンテナ
 
-上記の WHP の制約のため、`tct serve` はコンテナごとに子プロセス (`tct shim`、`internal/shim`) を使い、複数のコンテナを同時に動かす。
+上記の WHP の制約のため、`bacon serve` はコンテナごとに子プロセス (`bacon shim`、`internal/shim`) を使い、複数のコンテナを同時に動かす。
 
 - **寿命**: 子は最初の start で起動し、コンテナの削除かサーバの終了まで残る。動作中の書き込みレイヤのディレクトリ木は子のメモリにだけあり、stop → start ではそれを使い続ける。停止中は VM を破棄し、メモリを OS に返す (残りはコミット 60 MB 弱)。最初の start が失敗したら子も終わらせる。
-- **名前**: 子は `<TCT_HOME>/bin/<ビルドごとのキー>/<イメージ名>@container.exe` という `tct.exe` へのハードリンクで起動し (`internal/procname`)、タスクマネージャなどでコンテナを見分けられるようにする。`tct run` も同じ名前で自分を起動し直し、`RUN` は `build@container.exe` になる。リンクを作れなければ `tct.exe` のまま動かす。`tct.exe` に FileDescription を付けると、タスクマネージャはファイル名の代わりにそれを表示するので付けない。
+- **名前**: 子は `<BACON_HOME>/bin/<ビルドごとのキー>/<イメージ名>@container.exe` という `bacon.exe` へのハードリンクで起動し (`internal/procname`)、タスクマネージャなどでコンテナを見分けられるようにする。`bacon run` も同じ名前で自分を起動し直し、`RUN` は `build@container.exe` になる。リンクを作れなければ `bacon.exe` のまま動かす。`bacon.exe` に FileDescription を付けると、タスクマネージャはファイル名の代わりにそれを表示するので付けない。
 - **API の保護**: API には認証がなく、ゲストは `host.docker.internal` でホストの 127.0.0.1 に届く。ゲストのためにホストへ接続するプロセスは先に名前付きイベントで自分に印を付け、API は接続元のプロセスを調べて印があれば切断する (`internal/guestguard`)。同じマシンからの接続で接続元が分からないものも切断する。ブラウザはこの検査を通るので、Web ページからの要求は `Origin`、`Sec-Fetch-Site`、`Host` ヘッダで見分けて 403 にする (`internal/api/browser.go`)。
-- **イベントログ**: ゲストの exec、exec したプロセスの終了、API への接続拒否を ETW で出す (`internal/winevent`)。`tct events install` (管理者) が provider `tct` を登録すると、イベントログが `tct/Operational` に記録する。登録がなければ書き込みは何もしない (1 回約 55 ns)。fork だけのプロセスはサブシェルなどで数が多いので出さない。引数はパスワードを含みうるので出さず、ゲストが決める文字列は改行などを置き換えて偽の行を防ぐ。読む側が使う定義 (WEVT_TEMPLATE と MESSAGETABLE) は普通は Windows SDK の mc.exe で作るが、SDK に依存せず中身の分からないバイナリをリポジトリに置かないよう、マニフェストと同じ表から DLL を生成する。テストは Windows の TDH に両方を読ませて確かめる。
+- **イベントログ**: ゲストの exec、exec したプロセスの終了、API への接続拒否を ETW で出す (`internal/winevent`)。`bacon events install` (管理者) が provider `bacon` を登録すると、イベントログが `bacon/Operational` に記録する。登録がなければ書き込みは何もしない (1 回約 55 ns)。fork だけのプロセスはサブシェルなどで数が多いので出さない。引数はパスワードを含みうるので出さず、ゲストが決める文字列は改行などを置き換えて偽の行を防ぐ。読む側が使う定義 (WEVT_TEMPLATE と MESSAGETABLE) は普通は Windows SDK の mc.exe で作るが、SDK に依存せず中身の分からないバイナリをリポジトリに置かないよう、マニフェストと同じ表から DLL を生成する。テストは Windows の TDH に両方を読ませて確かめる。
 - **通信**: 子の stdin / stdout に `message` を流す。1 つのメッセージは JSON の長さ、データの長さ、JSON、データの順で、入出力のデータは符号化せずそのまま送る。要求 (start, exec, top, stats) には同じ ID の応答を返し、signal, kill, resize は通知だけ。start / exec で始めたプロセスは要求の ID で表し、その入出力 (data, eof) と終了コード (exit) を同じ経路で送る。終了コードは必ず出力の後に届く。
 - **フロー制御**: 入力・出力ごとに未処理のデータを 1 MB に抑え、受け手が処理した分を ack で返す。読まないクライアントが 1 つあっても、ほかの exec や制御は止まらない。受け手がいなくなると close を送り、ゲストの write は EPIPE になる。stdout と stderr は 1 つのキューを通すので順序が保たれる。
 - **サーバの再起動**: コンテナは `--rm` を除いてサーバより長く残る。`containers/<id>` に、サーバが設定と状態を `container.json` に、子がディレクトリ木を `tree` に書く (`vfs.SaveRoot`)。ファイルの内容はイメージのレイヤと `upper` にあるので、木だけで足りる。木は各回の停止後 (応答の後なので stop は待たない) と、サーバがいなくなったときに書く。次のサーバは `container.json` を読み、start で新しい子が木を読む。動いていたコンテナは終了コード 255 の停止状態になる。ユーザー定義ネットワークは `networks.json` に残す。ログは残らない。MemFS のコンテナは設定だけが残る。
-  - `serve.lock` を持つサーバだけがこれらを扱う。同じ `TCT_HOME` の 2 つ目のサーバには見えず、そのコンテナはサーバとともに消える。
+  - `serve.lock` を持つサーバだけがこれらを扱う。同じ `BACON_HOME` の 2 つ目のサーバには見えず、そのコンテナはサーバとともに消える。
   - 子は `containers/<id>/lock` を持つ。次のサーバの子は、前のサーバの子が保存を終えるのをこれで待つ。
 - **終了**: stdin を閉じると子はプロセスを止め、木を保存して終了する。サーバが落ちても同じことが起きるので、子は残らない。削除のときは先に remove を送り、子は保存せずにファイルを消す。30 秒で終わらなければ、親が生きていれば親が、いなければ子自身が強制終了する。
 - **異常終了**: 子が落ちてもそのコンテナだけが終了コード 255 で終わり、stderr の末尾が `State.Error` に入る。次の start は最後に保存した木から始まる (なければイメージの状態から)。その後の作成、削除、属性の変更は失われる。
-- **フォーク**: 元の子がチェックポイントを書き、新しい子がそこから続ける (`tct fork`)。全スレッドを止める必要があるので、その間だけ出力のフロー制御を外す。外さないと、遅い受け手を待つスレッドが止まれず失敗する。
+- **フォーク**: 元の子がチェックポイントを書き、新しい子がそこから続ける (`bacon fork`)。全スレッドを止める必要があるので、その間だけ出力のフロー制御を外す。外さないと、遅い受け手を待つスレッドが止まれず失敗する。
 - **ポート**: ポートはゲストが listen したときに子が開く。それでは競合を報告できないので、サーバが start のときに予約を調べる。
 - ログ、attach、状態、イベントはサーバ側 (`internal/api`) が持つ。
 - **ログ**: 出力はコンテナごとに新しいほうから 32 MB を覚え、クライアントはそれぞれの位置から読む (`logBuffer`)。遅いクライアントのために出力を捨てず、コンテナの write を待たせる。
@@ -94,16 +94,16 @@ internal/api       Docker Engine API (named pipe //./pipe/docker_engine 互換)
   - `logs -f` は、まだ読まれていない出力を上書きするときだけ待つ。3 秒読み進まないクライアントは待たず、飛ばした旨を stderr に出す。Docker はログをディスクに書くので待たせない点が違う。
   - メインプロセスが終わるか kill すると待つのをやめる。止まったクライアントがいても `docker stop` と終了は妨げられない。
   - モニターのログ表示 (`logBuffer.watch`) はコンテナを決して待たせず、追いつけない分を飛ばす。
-- **コンテナの名前** (Windows だけ、`internal/localnames`): `tct serve` が `127.0.0.2:53` で `*.tct.local` に `127.0.0.2` を答え、`127.0.0.2:80` のルーターが Host ヘッダの名前のコンテナの公開ポートへ渡す。Windows がこの DNS に問い合わせるように、NRPT の規則 `.tct.local → 127.0.0.2` を登録する。登録と削除だけ管理者権限が要るので、モニターの設定画面が `tct names install|uninstall` を管理者として起動する (`ShellExecuteEx` の `runas`)。`127.0.0.1` の 53、80 番は他のアプリ (kiri) が使うので避ける。設定画面は規則があるかだけでなく、名前を実際に引いて効いているかを見る。HTTPS (`127.0.0.2:443`) は、tct が作る認証局 (`<TCT_HOME>/names`、鍵は本人だけが読める) で、TLS の SNI の名前ごとに証明書をその場で出す (`ca.go`)。認証局には名前制約を付け、`tct.local` の下の名前だけに署名できるようにする (IP アドレスは除外)。Windows では利用者のストア (`CurrentUser\Root`) に入れる。管理者権限は要らないが、Windows が利用者に確認する。無効にすると、ストアから外して認証局を消す。
-- **docker コマンド** (`internal/dockercli`): tct は Docker Engine API を持つが `docker` コマンドを持たない。そのためのコマンドが `bacon-docker` で、[bacon-contrib](https://github.com/shibukawa/bacon-contrib) が Docker の CLI、compose、buildx のソースから tct 向けに作る。役割を 2 つに分ける。
-  - **入れること**は tct の導入の一部である。インストーラができるまでは `tct docker install` が行う。配布物を取得し、tct のソースに書いた SHA-256 と一致したものだけを `<TCT_HOME>/docker-cli` に展開し、ターミナルから `bacon-docker` と打てるようにする (Windows は利用者の `Path` の先頭にそのフォルダーを足す。Linux と macOS は `~/.local/bin/bacon-docker` のシンボリックリンク)。`tct serve` は自分では取得しない。
-  - **`docker` という名前を付けること**は利用者の選択である (本家の `docker` に代わるため)。モニターの設定画面の項目は、この名前を作る・消すだけを行う (Windows は同じフォルダーのハードリンク、Linux と macOS は `~/.local/bin/docker`)。`bacon-docker` は、`TCT_HOME` の中か `PATH` の上 (インストーラが置いた場合) から探す。
+- **コンテナの名前** (Windows だけ、`internal/localnames`): `bacon serve` が `127.0.0.2:53` で `*.bacon.local` に `127.0.0.2` を答え、`127.0.0.2:80` のルーターが Host ヘッダの名前のコンテナの公開ポートへ渡す。Windows がこの DNS に問い合わせるように、NRPT の規則 `.bacon.local → 127.0.0.2` を登録する。登録と削除だけ管理者権限が要るので、モニターの設定画面が `bacon names install|uninstall` を管理者として起動する (`ShellExecuteEx` の `runas`)。`127.0.0.1` の 53、80 番は他のアプリ (kiri) が使うので避ける。設定画面は規則があるかだけでなく、名前を実際に引いて効いているかを見る。HTTPS (`127.0.0.2:443`) は、bacon が作る認証局 (`<BACON_HOME>/names`、鍵は本人だけが読める) で、TLS の SNI の名前ごとに証明書をその場で出す (`ca.go`)。認証局には名前制約を付け、`bacon.local` の下の名前だけに署名できるようにする (IP アドレスは除外)。Windows では利用者のストア (`CurrentUser\Root`) に入れる。管理者権限は要らないが、Windows が利用者に確認する。無効にすると、ストアから外して認証局を消す。
+- **docker コマンド** (`internal/dockercli`): bacon は Docker Engine API を持つが `docker` コマンドを持たない。そのためのコマンドが `bacon-docker` で、[bacon-contrib](https://github.com/shibukawa/bacon-contrib) が Docker の CLI、compose、buildx のソースから bacon 向けに作る。役割を 2 つに分ける。
+  - **入れること**は bacon の導入の一部である。インストーラができるまでは `bacon docker install` が行う。配布物を取得し、bacon のソースに書いた SHA-256 と一致したものだけを `<BACON_HOME>/docker-cli` に展開し、ターミナルから `bacon-docker` と打てるようにする (Windows は利用者の `Path` の先頭にそのフォルダーを足す。Linux と macOS は `~/.local/bin/bacon-docker` のシンボリックリンク)。`bacon serve` は自分では取得しない。
+  - **`docker` という名前を付けること**は利用者の選択である (本家の `docker` に代わるため)。モニターの設定画面の項目は、この名前を作る・消すだけを行う (Windows は同じフォルダーのハードリンク、Linux と macOS は `~/.local/bin/docker`)。`bacon-docker` は、`BACON_HOME` の中か `PATH` の上 (インストーラが置いた場合) から探す。
   - 上流の版を上げるときは、bacon-contrib でリリースを作り、`dockercli.Release` とハッシュを書き換える。
 - **モニター**: `internal/monitor` が画面とデータを別のポートで出す。起動ごとのトークンを `Authorization` ヘッダで求める。見るほかに、コンテナの start / stop / restart / 削除、イメージの pull と削除、ボリュームとネットワークの削除ができる (作成と exec はできない)。設計は [docs/monitor.md](docs/monitor.md)。
 - **トレース**: ゲストが自分のループバックの 4317 / 4318 に接続し、待ち受けるプロセスがなければ、カーネルが `Kernel.HostPorts` の返す関数に接続を渡す (`hostsvc.go`)。`internal/otlp` が shim の中で OTLP を受け、上限の中に切り詰めた span だけを `opSpans` で送る。溢れた分は捨て、ゲストは待たせない。ホストのポートは使わず、通信量にも数えない。
 - **地図**: `monitor/moves.go` が span の木を「場所から場所への移動」に直し、`map.go` がコンテナの名前、IP、公開ポートから相手を探す。並べ方 (`layout.js`)、時間の引き伸ばし (`warp.js`)、描画 (`scene.js`) は画面の側にある。
 - **目撃**: 画面を開いている間、カーネルは外から受けた HTTP の `traceparent` を読み (HTTP/1 は `sight.go` で 1 件約 0.3 µs、gRPC などの HTTP/2 は `sight2.go` で約 0.7 µs)、shim がすぐ `opSeen` で送る。頼む側は毎秒 `opWatch` を送り、途絶えれば 5 秒で止まる。溢れた分は捨てる。
-- **ファイル**: 画面で頼まれている間だけ、カーネルは外から受けた HTTP/1 の接続の写しを `Kernel.NewTap` の相手 (`internal/httptap`) に渡す。shim の中でファイルを取り出し、メモリに 30 秒置いてから一時フォルダに書く。超えた分は追うのをやめ、ゲストは待たせない。Office などは `tct convert` (サーバーが起こす子プロセス) が BDF に変換する。
+- **ファイル**: 画面で頼まれている間だけ、カーネルは外から受けた HTTP/1 の接続の写しを `Kernel.NewTap` の相手 (`internal/httptap`) に渡す。shim の中でファイルを取り出し、メモリに 30 秒置いてから一時フォルダに書く。超えた分は追うのをやめ、ゲストは待たせない。Office などは `bacon convert` (サーバーが起こす子プロセス) が BDF に変換する。
 - **span の CPU とファイル I/O**: 同じ `opWatch` の間、カーネルは 10 ms ごとに累計を残す (`usagelog.go`)。shim は span の開始と終了の差を添える。ホストのファイルを扱う時間は `cpuFile` として分けて測り、`/proc` では従来どおり system time に含める。
 - **ファイル I/O の計測**: `ioCount` (`internal/kernel/iocount.go`) が、read / write、ページフォルト、共有マッピングの書き戻しで読み書きしたバイト数をプロセスとコンテナごとに数え、`/proc/<pid>/io`、`docker stats` の BLOCK I/O、モニターに出す。メモリ上のファイルとページキャッシュに当たった分は含まない。共有マッピングの書き戻しはどのプロセスの分か分からないので、コンテナの合計にだけ入る。
 
@@ -127,7 +127,7 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 - **メモリ**: ゲスト RAM 全体を 1 つのメモリスロットにする。まだ割り当てていない部分はホストで PROT_NONE だが、ゲストのページテーブルがそこを指すことはない。返したメモリは mmap で PROT_NONE に戻し、KVM は MMU notifier でそれに従う。共有ページキャッシュは読み取り専用のスロット 1 つにする。
 - **共有ページキャッシュ** (`internal/pcache`): memfd に置き、プロセスが使っている間だけ残る (Windows のセクションと同じ)。名前がないので、使っているプロセスの一覧 (pid、開始時刻、fd) を一時ディレクトリに書き、他のプロセスは `/proc/PID/fd/FD` から同じメモリを開く。
 - **その他の OS 依存部分**: bind mount の監視は inotify (ディレクトリごとに watch)、API への接続元は `/proc/net/tcp{,6}` のソケットの inode を `/proc/*/fd` から探して調べる。プロセスの開始時刻は `/proc/PID/stat`。
-- **KVM なし**: `/dev/kvm` を開けなければ、ゲストのコードを ptrace で追跡するスタブプロセスの中で動かす (`internal/vm/sysemu_linux*.go`)。ゲストのスレッドごとに 1 つのスタブを `PTRACE_SYSEMU` で動かし、システムコールと例外は止まったスタブから読む。ゲスト RAM は memfd に置き、スタブにはページテーブルのとおりにフォルトのたびに写す (TLB の代わり)。フラッシュで消すのは `mm` が記録した変わった範囲だけにする (`mm.AddressSpace.Invalidated`)。`TCT_BACKEND=ptrace|kvm` で選べる。詳しくは [docs/linux-without-kvm.md](docs/linux-without-kvm.md)。
+- **KVM なし**: `/dev/kvm` を開けなければ、ゲストのコードを ptrace で追跡するスタブプロセスの中で動かす (`internal/vm/sysemu_linux*.go`)。ゲストのスレッドごとに 1 つのスタブを `PTRACE_SYSEMU` で動かし、システムコールと例外は止まったスタブから読む。ゲスト RAM は memfd に置き、スタブにはページテーブルのとおりにフォルトのたびに写す (TLB の代わり)。フラッシュで消すのは `mm` が記録した変わった範囲だけにする (`mm.AddressSpace.Invalidated`)。`BACON_BACKEND=ptrace|kvm` で選べる。詳しくは [docs/linux-without-kvm.md](docs/linux-without-kvm.md)。
 - **未対応**: arm64 の Linux (KVM ではゲストの hvc が PSCI として処理されホストに来ない。Linux 6.4 の SMCCC フィルタか未割り当てアドレスへの書き込みで exit させる必要がある)、音声出力 (捨てる)、GPU とビデオコーデック、イベントログ。
 
 ## 既知の論点

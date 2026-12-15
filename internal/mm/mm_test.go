@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vm"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 func newAS(t *testing.T) (*vm.PhysMem, *mm.AddressSpace) {

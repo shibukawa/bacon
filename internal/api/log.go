@@ -16,7 +16,7 @@ const (
 )
 
 // skipNotice tells a client of docker logs -f that it lost output.
-const skipNotice = "\ntct: some output was skipped because this client read too slowly\n"
+const skipNotice = "\nbacon: some output was skipped because this client read too slowly\n"
 
 type logEntry struct {
 	stream int // 1 stdout, 2 stderr

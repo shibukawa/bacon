@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 const (

@@ -1,5 +1,5 @@
 # Exercises inotify inside a container:
-#   tct run --rm -v %CD%\testdata\inotify:/t:ro python:3-slim python /t/inotify_test.py [DIR]
+#   bacon run --rm -v %CD%\testdata\inotify:/t:ro python:3-slim python /t/inotify_test.py [DIR]
 # DIR is an empty directory to work in, e.g. on a bind mount.
 import ctypes, errno, os, select, shutil, struct, sys, tempfile
 

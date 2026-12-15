@@ -1,4 +1,4 @@
-# tct
+# bacon
 
 A Docker-compatible container runtime for Windows that runs unmodified Linux programs
 **without a Linux kernel**, on ARM64 (linux/arm64 images) and x86-64 (linux/amd64 images).
@@ -24,69 +24,69 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 ## Build
 
 ```
-go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/tct.exe ./cmd/tct
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon.exe ./cmd/bacon
 ```
 
-The tags leave two encoders of [bdf](https://github.com/shibukawa/bdf) out of tct, which makes it
+The tags leave two encoders of [bdf](https://github.com/shibukawa/bdf) out of bacon, which makes it
 2 MB smaller: the documents that the monitor shows are converted for this machine only, so
-their fonts and pictures need not be compressed again (WOFF2, WebP). Without the tags tct
+their fonts and pictures need not be compressed again (WOFF2, WebP). Without the tags bacon
 builds and works as well.
 
 ### macOS (experimental)
 
-On Apple Silicon (macOS 13+), tct runs linux/arm64 images on Hypervisor.framework. It must be
+On Apple Silicon (macOS 13+), bacon runs linux/arm64 images on Hypervisor.framework. It must be
 signed with the hypervisor entitlement:
 
 ```
-go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/tct ./cmd/tct
-codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/tct
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
+codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/bacon
 go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
 ```
 
 Sound and the GPU need cgo, so a full build takes the Xcode command line tools. Everything else
 calls macOS without cgo: with `CGO_ENABLED=0` no C compiler is needed, and another OS can build
-tct for macOS (signing is still done on a Mac). In such a build containers hear silence, what they
+bacon for macOS (signing is still done on a Mac). In such a build containers hear silence, what they
 play is discarded, and `--gpus` has no Vulkan:
 
 ```
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/tct ./cmd/tct
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/bacon ./cmd/bacon
 ```
 
-`tct run`, `tct build`, `tct serve` (with the Docker CLI), `tct fork`, the shared page cache and
+`bacon run`, `bacon build`, `bacon serve` (with the Docker CLI), `bacon fork`, the shared page cache and
 bind mounts following host changes work, and container processes show up in `ps` and Activity
 Monitor as `IMAGE@container`. Sound plays and records through Core Audio; macOS asks once whether
-the terminal may use the microphone. `tct run --gpus all` gives Vulkan programs the GPU through
+the terminal may use the microphone. `bacon run --gpus all` gives Vulkan programs the GPU through
 Mesa's Venus driver, virglrenderer and MoltenVK (experimental; build virglrenderer with
 `tools/darwin/build-virglrenderer.sh`, see [docs/gpu.md](docs/gpu.md#macos-vulkan)). Not yet on
 macOS: recording what the host plays (it records silence), and writing events to the system log.
 
 ### Linux (experimental)
 
-On x86-64 Linux, tct runs linux/amd64 images on KVM, as an ordinary user: it only needs to open
+On x86-64 Linux, bacon runs linux/amd64 images on KVM, as an ordinary user: it only needs to open
 `/dev/kvm`. On most distributions that takes membership of the `kvm` group
 (`sudo usermod -aG kvm $USER`, then log in again).
 
 ```
-go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/tct ./cmd/tct
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
 ```
 
 KVM delivers guest exceptions to the guest instead of to the host process, so each container's
 address spaces share a ring-0 stub in their top 512 GB, out of reach of user mode: an IDT whose
 entries and the `syscall` entry report to the host with an `out` instruction (see
-[DESIGN.md](DESIGN.md)). `tct run`, `tct build`, `tct serve` with the Docker API, `tct fork`, the
+[DESIGN.md](DESIGN.md)). `bacon run`, `bacon build`, `bacon serve` with the Docker API, `bacon fork`, the
 shared page cache and bind mounts following host changes (inotify) work. Container processes show
 up in `ps` and `top` as `IMAGE@container`. The Engine API refuses connections from containers by
-finding the process behind each connection in `/proc`. Images are stored under `~/.tct`.
+finding the process behind each connection in `/proc`. Images are stored under `~/.bacon`.
 
-The shared page cache is a memfd. The kernel frees it when the last tct process that uses it ends.
+The shared page cache is a memfd. The kernel frees it when the last bacon process that uses it ends.
 
 Without KVM (no `/dev/kvm`, or no permission to open it: cloud VMs without nested
-virtualization, WSL2 on arm64 Windows, CI containers), tct runs guest code in small traced
+virtualization, WSL2 on arm64 Windows, CI containers), bacon runs guest code in small traced
 processes instead, one per guest thread: ptrace with `PTRACE_SYSEMU` stops them at every system
 call and fault, and their memory is guest RAM (a memfd) mapped as the guest's page tables say. It
 needs ptrace of its own children (`kernel.yama.ptrace_scope` below 3) and no privileges. System
 calls cost about a third more than with KVM on the machine above, and fork-heavy work is slower;
-the shared page cache is not used yet. `TCT_BACKEND=ptrace` or `TCT_BACKEND=kvm` forces one.
+the shared page cache is not used yet. `BACON_BACKEND=ptrace` or `BACON_BACKEND=kvm` forces one.
 See [docs/linux-without-kvm.md](docs/linux-without-kvm.md).
 
 Not yet on Linux: arm64 hosts, sound output (it is discarded), GPUs and video codecs, and an
@@ -97,17 +97,17 @@ SRSO).
 ## Usage
 
 ```
-tct pull alpine
-tct run --rm -it alpine sh
-tct run --rm -p 8080:80 -v C:\data:/data nginx:alpine
-tct build -t myapp .
-tct images
-tct serve -H tcp://127.0.0.1:2375      # Docker Engine API for the docker CLI
-tct fork --name copy -p 0:5432 pg      # copy a running container of tct serve
+bacon pull alpine
+bacon run --rm -it alpine sh
+bacon run --rm -p 8080:80 -v C:\data:/data nginx:alpine
+bacon build -t myapp .
+bacon images
+bacon serve -H tcp://127.0.0.1:2375      # Docker Engine API for the docker CLI
+bacon fork --name copy -p 0:5432 pg      # copy a running container of bacon serve
 ```
 
-Images are stored under `%USERPROFILE%\.tct` (override with `TCT_HOME`).
-`tct run --strace ...` traces guest system calls.
+Images are stored under `%USERPROFILE%\.bacon` (override with `BACON_HOME`).
+`bacon run --strace ...` traces guest system calls.
 
 The Engine API has no authentication: whoever can connect to it can mount any of your files into
 a container. Keep it on a loopback address. Connections from containers on the same machine are
@@ -119,7 +119,7 @@ Each container runs in a process named after its image, so Task Manager and othe
 show for example `nginx@container.exe`; the command line has the container's name and ID. Dev
 containers are marked, as in `devcontainer--base@container.exe`.
 `Get-Process *@container` lists them. Ending such a process stops the container like
-a crash: files created, deleted or renamed since it last stopped are lost. The names are hard links to `tct.exe` in `%USERPROFILE%\.tct\bin`.
+a crash: files created, deleted or renamed since it last stopped are lost. The names are hard links to `bacon.exe` in `%USERPROFILE%\.bacon\bin`.
 
 The Linux processes inside are not Windows processes; `docker top` lists them and `docker stats`
 shows the CPU, memory and network use. Inside the container `ps`, `top`, `free`, `netstat` and `ss`
@@ -129,27 +129,27 @@ To also have a history in Windows' event log, register it once in a terminal ope
 administrator:
 
 ```
-tct events install          # undo with: tct events uninstall
+bacon events install          # undo with: bacon events uninstall
 ```
 
 Containers then report each program they start, how it ended, and refused connections to the
-Engine API, in Event Viewer under Applications and Services Logs > tct > Operational or with
-`Get-WinEvent -LogName tct/Operational`. Arguments are left out because they may contain
+Engine API, in Event Viewer under Applications and Services Logs > bacon > Operational or with
+`Get-WinEvent -LogName bacon/Operational`. Arguments are left out because they may contain
 passwords. The log keeps the latest 64 MB. Processes of a container whose Windows process is
 ended by force get no exit event.
 
 Host hardware is available to containers that ask for it:
 
 ```
-tct run --device /dev/snd ...          # sound: PulseAudio and ALSA, see docs/audio.md
-tct run --device /dev/video10 ...      # H.264/HEVC codecs of any GPU, see docs/video.md
-tct run --gpus all ...                 # CUDA (Windows) or Vulkan (macOS), see docs/gpu.md
+bacon run --device /dev/snd ...          # sound: PulseAudio and ALSA, see docs/audio.md
+bacon run --device /dev/video10 ...      # H.264/HEVC codecs of any GPU, see docs/video.md
+bacon run --gpus all ...                 # CUDA (Windows) or Vulkan (macOS), see docs/gpu.md
 ```
 
 Containers share the memory of unmodified image file pages (executables, libraries) through
 a page cache in a shared memory section that every container's VM maps read-only. It holds
-up to 1 GiB by default (`TCT_PAGECACHE_MB`, 0 disables it) and lasts while some tct process
-has it open; `tct serve` keeps it open.
+up to 1 GiB by default (`BACON_PAGECACHE_MB`, 0 disables it) and lasts while some bacon process
+has it open; `bacon serve` keeps it open.
 
 The memory of a container's process grows with what the programs in it use. Memory that they
 free goes back to Windows after about 3 to 10 seconds, so that a program that needs it again soon
@@ -158,7 +158,7 @@ than the container uses stays with the process.
 
 ### Several containers
 
-`tct serve` runs each container in a process of its own, so any number can run together, for
+`bacon serve` runs each container in a process of its own, so any number can run together, for
 example with `docker compose up`. As in Docker, containers on the same network reach all TCP and
 UDP ports of each other, published or not, by container name, service name, alias or `links`
 name; a DNS server at `127.0.0.11` in each container resolves them. On the default network there
@@ -169,12 +169,12 @@ A network can have an IPv4 subnet (`ipam`, `docker network create --subnet`), on
 can have fixed addresses (`ipv4_address`, `docker run --ip`). On all other networks together a
 container has one address. IPv6 subnets and `internal` of networks are ignored, and
 `network_mode: service:...` is not supported.
-`tct run` containers are not on a network with others.
+`bacon run` containers are not on a network with others.
 
-Containers stay until `docker rm`, also when `tct serve` ends: the next one lists them as
+Containers stay until `docker rm`, also when `bacon serve` ends: the next one lists them as
 stopped, and `docker start` continues with their files. Containers that were running are killed
 when it ends. Their output (`docker logs`) is not kept, nor are containers with `--rm` and the
-files of those with an in-memory writable layer (`-l tct.memfs`, `--tmpfs /`). If Windows ends
+files of those with an in-memory writable layer (`-l bacon.memfs`, `--tmpfs /`). If Windows ends
 or the container's process crashes while the container runs, files it created since it was last
 stopped are lost.
 
@@ -191,17 +191,17 @@ not supported.
 
 ### Monitor
 
-`tct serve` has a built-in web page that shows the containers, their logs, process trees,
+`bacon serve` has a built-in web page that shows the containers, their logs, process trees,
 settings and graphs of CPU, memory, file I/O and network use over the last hour, and the images,
 volumes and networks. No container with access to the Docker API is needed for it. Open it with:
 
 ```
-tct ui
+bacon ui
 ```
 
-It listens on `127.0.0.1:2370`; `tct serve -ui HOST:PORT` changes that (only addresses of this
+It listens on `127.0.0.1:2370`; `bacon serve -ui HOST:PORT` changes that (only addresses of this
 machine are allowed) and `-ui off` turns it off. It needs the token that
-`tct ui` passes to the browser, which is new for each run of `tct serve`. Containers cannot
+`bacon ui` passes to the browser, which is new for each run of `bacon serve`. Containers cannot
 connect to it. The page can start, stop, restart and remove containers, pull and remove images,
 and remove volumes and networks; it asks before it removes something. It cannot create containers
 or run programs in them: that takes the docker CLI. Images that need a login also come with
@@ -211,26 +211,26 @@ with the output, it says where some is missing. Measurements are kept in memory 
 
 #### Names for containers (Windows, experimental)
 
-A running container with a published TCP port can be opened by name: `http://NAME.tct.local/`.
-Containers of docker compose also answer at `http://SERVICE.PROJECT.tct.local/` and, if nothing
-else is called so, at `http://SERVICE.tct.local/`. `http://tct.local/` lists the names. Requests go
+A running container with a published TCP port can be opened by name: `http://NAME.bacon.local/`.
+Containers of docker compose also answer at `http://SERVICE.PROJECT.bacon.local/` and, if nothing
+else is called so, at `http://SERVICE.bacon.local/`. `http://bacon.local/` lists the names. Requests go
 to the published port that web servers usually take (80, 8080, 3000, …), or the lowest; the label
-`tct.port=9000` on a container names the container port to use.
+`bacon.port=9000` on a container names the container port to use.
 
 Turn it on in the monitor under Settings. Windows then asks for an administrator once, to add a rule
-to its name resolution (NRPT) that sends names ending in `.tct.local` to `tct serve`, which answers
+to its name resolution (NRPT) that sends names ending in `.bacon.local` to `bacon serve`, which answers
 them on `127.0.0.2` (port 53 for the names, port 80 for HTTP), so that it does not get in the way of
 other programs on `127.0.0.1`. Turning it off removes the rule. In a terminal opened as
-administrator, `tct names install` and `tct names uninstall` do the same. The choice is kept in
-`settings.json` in `TCT_HOME`.
+administrator, `bacon names install` and `bacon names uninstall` do the same. The choice is kept in
+`settings.json` in `BACON_HOME`.
 
-"HTTPS for the names" in the same place adds `https://NAME.tct.local/` (port 443 on `127.0.0.2`).
-tct makes a certificate authority of its own, in `names` in `TCT_HOME`, and signs a certificate for
-each name when it is first asked for. The authority can only sign names below `.tct.local`, so its
+"HTTPS for the names" in the same place adds `https://NAME.bacon.local/` (port 443 on `127.0.0.2`).
+bacon makes a certificate authority of its own, in `names` in `BACON_HOME`, and signs a certificate for
+each name when it is first asked for. The authority can only sign names below `.bacon.local`, so its
 key, which any of your programs can read, is of no use against other sites. Windows asks whether to
 trust the authority, for your account only, and asks again when you turn HTTPS off, which also
 deletes the authority. Programs that do not use the certificates of Windows need the authority as
-a file, `names\tct-ca.crt`: Node.js takes it in `NODE_EXTRA_CA_CERTS`. `curl.exe` of Windows
+a file, `names\bacon-ca.crt`: Node.js takes it in `NODE_EXTRA_CA_CERTS`. `curl.exe` of Windows
 checks whether certificates were revoked, which these cannot say: it needs `--ssl-no-revoke`.
 
 Answering the names and passing HTTP and HTTPS requests on to containers was tried on Windows 11
@@ -240,25 +240,25 @@ been tried yet.
 
 #### docker command
 
-tct has the Docker Engine API but no `docker` command of its own. The one for it is `bacon-docker`:
-Docker's CLI with `compose` and `buildx`, built for tct by
+bacon has the Docker Engine API but no `docker` command of its own. The one for it is `bacon-docker`:
+Docker's CLI with `compose` and `buildx`, built for bacon by
 [bacon-contrib](https://github.com/shibukawa/bacon-contrib/tree/main/docker). It connects to
-`tcp://127.0.0.1:2375`, where `tct serve` listens, without `DOCKER_HOST`, and says to start
-`tct serve` if nothing answers there. The commands for swarm, the kubernetes driver of buildx and
+`tcp://127.0.0.1:2375`, where `bacon serve` listens, without `DOCKER_HOST`, and says to start
+`bacon serve` if nothing answers there. The commands for swarm, the kubernetes driver of buildx and
 build policies are left out; `login` and all else are there.
 
-`bacon-docker` belongs to an installation of tct. Until tct has an installer, install it with:
+`bacon-docker` belongs to an installation of bacon. Until bacon has an installer, install it with:
 
 ```
-tct docker install          # undo with: tct docker uninstall
+bacon docker install          # undo with: bacon docker uninstall
 ```
 
-This downloads the package for this machine (about 35 MB) into `docker-cli` in `TCT_HOME`, installs
-it only if it has the SHA-256 that this version of tct knows, and lets terminals find it:
+This downloads the package for this machine (about 35 MB) into `docker-cli` in `BACON_HOME`, installs
+it only if it has the SHA-256 that this version of bacon knows, and lets terminals find it:
 
 - Windows: that directory goes to the front of your `Path` (the one of the user, in the registry;
   no administrator is needed). The rest of `Path` stays as it is.
-- Linux and macOS: a symbolic link `~/.local/bin/bacon-docker`. tct does not change `PATH`.
+- Linux and macOS: a symbolic link `~/.local/bin/bacon-docker`. bacon does not change `PATH`.
 
 Whether it is also called `docker`, in place of Docker's own command if that is on the machine, is
 your choice: "docker as a name for bacon-docker" in the settings of the monitor makes and removes
@@ -266,29 +266,29 @@ that name, and nothing else. It is `docker.exe` beside `bacon-docker.exe` on Win
 link `~/.local/bin/docker` elsewhere. The settings say if terminals would not find it, or would
 find another `docker` first. Tried on Windows 11 (ARM64).
 
-To look at it from another machine, `tct serve -ui-remote HOST:PORT` (for example
+To look at it from another machine, `bacon serve -ui-remote HOST:PORT` (for example
 `-ui-remote 100.64.1.2:2371` for an address of Tailscale, or `0.0.0.0:2371`) also serves the page
-there, with a token of its own; `tct ui -remote` prints its addresses with that token. This page has
+there, with a token of its own; `bacon ui -remote` prints its addresses with that token. This page has
 the map, traces, logs, processes, graphs and health, but not the values of environment variables
 or the contents of files, and it cannot keep or delete files or change anything else. It is plain HTTP and must be opened
 with an IP address, so use it on networks that you trust, such as a VPN.
 
 **Traces.** Programs that use [OpenTelemetry](https://opentelemetry.io/) appear under Traces: each
-request with the services it went through and the time spent in each. No collector is needed. tct
+request with the services it went through and the time spent in each. No collector is needed. bacon
 receives what they send to the default address of the SDKs, `localhost:4318` (HTTP) or
 `localhost:4317` (gRPC) inside the container, unless a program of the container listens there. The
 connection is plain text, as with a local collector: the exporters of Go use TLS unless the program
 asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set. If
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set to another address, the traces go there and not to the page. If
-that is a collector in a container, let it also export to `http://otel.tct.internal:4318` (or `:4317`
-for gRPC). For a program whose SDK is installed but sends nothing, the label `tct.otel=1` sets the
+that is a collector in a container, let it also export to `http://otel.bacon.internal:4318` (or `:4317`
+for gRPC). For a program whose SDK is installed but sends nothing, the label `bacon.otel=1` sets the
 usual `OTEL_*` variables, except those that the image or you set.
 
 Spans of at least 10 ms that run while the page is open also show the CPU time and the file I/O of
 the **whole container** during the span, which tells computing from reading files and from waiting.
 Other requests at the same time have a part in it; their number is shown. To look at the traces
 with another tool as well, such as Jaeger on this machine, use
-`tct serve -otlp http://127.0.0.1:4318`.
+`bacon serve -otlp http://127.0.0.1:4318`.
 
 The spans of a request are joined by the trace ID that the programs pass on, so a service without
 OpenTelemetry is missing. Only traces are used, not metrics and logs. The latest 50,000 spans are
@@ -299,28 +299,28 @@ kept in memory.
 real speed unless you change it; up to 10 at a time. Click one to see its spans below, and drag
 along their axis to move it back and forth. A service that sends no traces, such as a database, is
 found by the address in the caller's span. A request appears at once when it goes from one container
-to another with HTTP or gRPC and a `traceparent` header, and waits there until its spans arrive. tct looks for
+to another with HTTP or gRPC and a `traceparent` header, and waits there until its spans arrive. bacon looks for
 that header, and the method and path next to it, only while the page is open. Buildings can be dragged; the label
-`tct.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
+`bacon.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
 
-**Files.** With "Keep files" on the Files page, tct keeps the files that containers receive and send
+**Files.** With "Keep files" on the Files page, bacon keeps the files that containers receive and send
 over HTTP/1 from then on, as long as the page is open: uploads (also of forms and to S3-compatible
 storage) and downloads, of up to 100 MB each. Word, Excel, PowerPoint, PDF, CSV and Parquet files
 are shown as they look, with [bdf](https://github.com/shibukawa/bdf); Markdown, JSON, HTML, CSS,
 text and images as well, and any file can be saved. HTML is shown as text and never runs. This is off
 by default, since such files may have private data. They stay on this machine, in memory and in a
 temporary directory, and are deleted with the log of the container from that time, with the
-container, or when `tct serve` ends. Connections with TLS and HTTP/2 are not read.
+container, or when `bacon serve` ends. Connections with TLS and HTTP/2 are not read.
 
 [examples/share](examples/share) is a small file sharing service to try this with.
 
 ### Health checks
 
-`tct serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run
+`bacon serve` runs health checks like Docker: from the image's `HEALTHCHECK`, `docker run
 --health-cmd` and the compose file, including the start period and start interval. The state
 appears in `docker ps` and `docker inspect`, and `depends_on: condition: service_healthy` and
 `docker compose up --wait` work. A check that times out is killed with its process group.
-`tct run` does not run health checks.
+`bacon run` does not run health checks.
 
 The [monitor](#monitor) says why a check fails: the Health tab of a container has the command, its
 settings and the latest runs with duration, exit code and output, and tells a timeout from a command
@@ -336,16 +336,16 @@ the client. Others, like `/ping`, are shown as usual.
 
 ### Forking running containers
 
-`tct fork` copies a running container of `tct serve` into a new running container that
+`bacon fork` copies a running container of `bacon serve` into a new running container that
 continues from the same state: processes, memory, open files and the writable layer. For
 tests, start and seed a database once, then fork it for each test and run them in parallel:
 
 ```
 set DOCKER_HOST=tcp://127.0.0.1:2375
-docker run -d --name pg -l tct.memfs -e POSTGRES_PASSWORD=pw postgres:alpine
+docker run -d --name pg -l bacon.memfs -e POSTGRES_PASSWORD=pw postgres:alpine
 docker exec pg psql -U postgres -f seed.sql
-tct fork --name test1 -p 0:5432 pg      # prints the ID; stderr: 5432/tcp -> 127.0.0.1:56269
-tct fork --name test2 -p 0:5432 --rm pg
+bacon fork --name test1 -p 0:5432 pg      # prints the ID; stderr: 5432/tcp -> 127.0.0.1:56269
+bacon fork --name test2 -p 0:5432 --rm pg
 ```
 
 `-p HOSTPORT:CONTAINERPORT` publishes the copy's ports (host port 0 picks a free one, which
@@ -373,7 +373,7 @@ once, as a message at the start says.
 
 ### Building images
 
-`tct build` builds a Dockerfile, and with `tct serve` so do `docker build` (BuildKit and the
+`bacon build` builds a Dockerfile, and with `bacon serve` so do `docker build` (BuildKit and the
 classic builder) and `docker compose build`:
 
 ```
@@ -381,11 +381,11 @@ set DOCKER_HOST=tcp://127.0.0.1:2375
 docker build -t myapp .
 ```
 
-The Dockerfile frontend is BuildKit's own, compiled in; the steps run in tct containers.
+The Dockerfile frontend is BuildKit's own, compiled in; the steps run in bacon containers.
 Multi-stage builds, the build cache, `RUN --mount` (bind, cache, tmpfs, secret), `COPY --link`,
 heredocs, `ADD` of URLs, archives and git repositories (needs `git`), and `-o type=local|tar`
 work. `docker builder prune` empties the cache. Each RUN step may use 4 GB of memory; set
-`TCT_BUILD_MEMORY` (in MB) to change that.
+`BACON_BUILD_MEMORY` (in MB) to change that.
 
 Not supported: other platforms than the host's, `--push`, `--ssh`, `--cache-from`/`--cache-to`
 with external caches, attestations, git submodules, custom frontends, and prune filters.
@@ -408,7 +408,7 @@ Git refuses to work in a directory of another user. In a bind mount, users other
 ## Layout
 
 ```
-cmd/tct              CLI (run, build, pull, images, serve, fork, rootfs)
+cmd/bacon            CLI (run, build, pull, images, serve, fork, rootfs)
 internal/whp         WinHvPlatform.dll bindings (common + arm64/amd64 definitions)
 internal/hvf         Hypervisor.framework bindings (macOS)
 internal/cfunc       calls to macOS libraries without cgo (purego)
@@ -429,7 +429,7 @@ internal/video       helpers for the V4L2 codec devices
 internal/vfs         container file system over image layer tars
 internal/image       OCI registry client and image store
 internal/container   container assembly (rootfs, mounts, /etc)
-internal/build       image builds: executes BuildKit LLB on tct containers
+internal/build       image builds: executes BuildKit LLB on bacon containers
 internal/guestguard  refuses Engine API connections made by containers
 internal/procname    names container processes after their image
 internal/winevent    reports processes of containers to the Windows event log

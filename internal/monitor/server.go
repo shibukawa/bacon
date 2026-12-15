@@ -19,8 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/httptap"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/httptap"
 )
 
 //go:generate go run ./genbdf
@@ -69,7 +69,7 @@ func New(d *api.Daemon) *Server {
 	handle := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
 		s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !s.authorized(r, viewing(r)) {
-				fail(w, 401, "the token is missing or of an earlier run of tct serve; open the monitor with: tct ui")
+				fail(w, 401, "the token is missing or of an earlier run of bacon serve; open the monitor with: bacon ui")
 				return
 			}
 			if err := f(w, r); err != nil {
@@ -86,7 +86,7 @@ func New(d *api.Daemon) *Server {
 	private := func(f func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
 		return func(w http.ResponseWriter, r *http.Request) error {
 			if viewing(r) {
-				fail(w, 403, "this page is only for looking; open the monitor on the machine of tct serve for this")
+				fail(w, 403, "this page is only for looking; open the monitor on the machine of bacon serve for this")
 				return nil
 			}
 			return f(w, r)

@@ -18,7 +18,7 @@ import (
 type Service struct {
 	Name             string // of the container
 	Project, Service string // of docker compose
-	Port             int    // the container port that its label tct.port asks for, or 0
+	Port             int    // the container port that its label bacon.port asks for, or 0
 	Ports            []Port // published TCP ports
 }
 
@@ -89,7 +89,7 @@ func Routes(list []Service) map[string]string {
 	return out
 }
 
-// Router passes HTTP requests for NAME.tct.local on to the container NAME.
+// Router passes HTTP requests for NAME.bacon.local on to the container NAME.
 type Router struct {
 	// List returns the running containers. It is asked at most once a second.
 	List func() []Service
@@ -124,7 +124,7 @@ func hostName(host string) (string, bool) {
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	name, ok := hostName(req.Host)
 	if !ok {
-		http.Error(w, "tct: this address is for names that end in ."+Domain, http.StatusMisdirectedRequest)
+		http.Error(w, "bacon: this address is for names that end in ."+Domain, http.StatusMisdirectedRequest)
 		return
 	}
 	routes := r.lookup()
@@ -147,7 +147,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		},
 		FlushInterval: -1, // streams, like events, are passed on at once
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			http.Error(w, fmt.Sprintf("tct: the container %s does not answer on %s: %v", name, addr, err), http.StatusBadGateway)
+			http.Error(w, fmt.Sprintf("bacon: the container %s does not answer on %s: %v", name, addr, err), http.StatusBadGateway)
 		},
 	}
 	proxy.ServeHTTP(w, req)
@@ -162,7 +162,7 @@ func index(missing string, routes map[string]string) string {
 	}
 	sort.Strings(names)
 	var b strings.Builder
-	b.WriteString(`<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>tct</title>` +
+	b.WriteString(`<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>bacon</title>` +
 		`<style>body{font:14px/1.5 system-ui,sans-serif;margin:32px}code{font-size:13px}</style>`)
 	if missing != "" {
 		fmt.Fprintf(&b, "<p>No running container answers at <code>%s.%s</code>.</p>", html.EscapeString(missing), Domain)

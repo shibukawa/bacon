@@ -3,7 +3,7 @@ package shim
 import (
 	"time"
 
-	"github.com/shibukawa/tct/internal/kernel"
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 // watchTime is how long a Watch lasts.

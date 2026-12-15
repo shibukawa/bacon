@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 func sp(trace, id, parent string, start, end int64) otlp.Span {

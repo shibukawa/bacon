@@ -8,12 +8,12 @@ import (
 	"os"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/hostos"
-	"github.com/shibukawa/tct/internal/pcache"
+	"github.com/shibukawa/bacon/internal/hostos"
+	"github.com/shibukawa/bacon/internal/pcache"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/guestguard"
-	"github.com/shibukawa/tct/internal/otlp"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/guestguard"
+	"github.com/shibukawa/bacon/internal/otlp"
 )
 
 func cmdServe(args []string) int {
@@ -27,14 +27,14 @@ func cmdServe(args []string) int {
 	if *forward != "" {
 		url, err := otlp.ForwardURL(*forward)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "tct: -otlp:", err)
+			fmt.Fprintln(os.Stderr, "bacon: -otlp:", err)
 			return 2
 		}
 		*forward = url
 	}
 	d, err := api.NewDaemon(openStore())
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
 	// Keep the shared page cache alive between container runs: its section
@@ -47,21 +47,21 @@ func cmdServe(args []string) int {
 	addr := strings.TrimPrefix(*host, "tcp://")
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
-	fmt.Fprintf(os.Stderr, "tct: Docker Engine API listening on tcp://%s\n", ln.Addr())
-	fmt.Fprintf(os.Stderr, "tct: use it with: %s DOCKER_HOST=tcp://%s\n", hostos.SetEnvCommand, ln.Addr())
+	fmt.Fprintf(os.Stderr, "bacon: Docker Engine API listening on tcp://%s\n", ln.Addr())
+	fmt.Fprintf(os.Stderr, "bacon: use it with: %s DOCKER_HOST=tcp://%s\n", hostos.SetEnvCommand, ln.Addr())
 	features := hostFeatures(d, "tcp://"+ln.Addr().String()) // also without the page that changes them
 	if *ui != "off" {
 		if err := serveUI(d, "tcp://"+ln.Addr().String(), *ui, *remote, features); err != nil { // not needed to run containers
-			fmt.Fprintln(os.Stderr, "tct: the monitor is not available:", err)
+			fmt.Fprintln(os.Stderr, "bacon: the monitor is not available:", err)
 		}
 	}
 	srv := api.NewServer(d)
 	srv.Host, _, _ = net.SplitHostPort(addr)
 	if err := http.Serve(guestguard.Listener(ln, os.Stderr), srv); err != nil {
-		fmt.Fprintln(os.Stderr, "tct:", err)
+		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
 	return 0

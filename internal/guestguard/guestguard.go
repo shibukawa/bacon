@@ -1,12 +1,12 @@
 // Package guestguard keeps containers away from the Docker Engine API.
 //
-// Guest sockets are host sockets of the tct process that runs the container,
+// Guest sockets are host sockets of the bacon process that runs the container,
 // and host.docker.internal maps to the host's loopback address, so a container
 // could otherwise reach the unauthenticated API and start a container with any
 // host directory mounted. A process marks itself (a named event on Windows, a
 // file on macOS) before a guest connects to the host, and the API listener drops connections owned by such a process.
 // Checking the peer rather than the destination also covers containers of
-// other tct processes and APIs bound to a non-loopback address.
+// other bacon processes and APIs bound to a non-loopback address.
 package guestguard
 
 import (
@@ -17,7 +17,7 @@ import (
 	"net/netip"
 	"sync"
 
-	"github.com/shibukawa/tct/internal/winevent"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 // Listener wraps ln so that Accept drops connections made by containers.
@@ -47,7 +47,7 @@ func (l *listener) Accept() (net.Conn, error) {
 		l.mu.Lock()
 		if !l.seen[pid] {
 			l.seen[pid] = true
-			fmt.Fprintf(l.log, "tct: refused API connection from %s: %v\n", c.RemoteAddr(), err)
+			fmt.Fprintf(l.log, "bacon: refused API connection from %s: %v\n", c.RemoteAddr(), err)
 			winevent.APIRefused(pid, c.RemoteAddr().String(), err.Error())
 		}
 		l.mu.Unlock()

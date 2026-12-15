@@ -1,4 +1,4 @@
-// Package api implements the Docker Engine API on top of tct containers.
+// Package api implements the Docker Engine API on top of bacon containers.
 package api
 
 import (
@@ -17,14 +17,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/shibukawa/tct/internal/build"
-	"github.com/shibukawa/tct/internal/container"
-	"github.com/shibukawa/tct/internal/httptap"
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/otlp"
-	"github.com/shibukawa/tct/internal/procname"
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/build"
+	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/otlp"
+	"github.com/shibukawa/bacon/internal/procname"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 // Daemon owns all containers.
@@ -283,10 +283,10 @@ func (c *Ctr) spec() (container.Spec, error) {
 		}
 	}
 	// A tmpfs on / (docker run --tmpfs / or --mount type=tmpfs,target=/)
-	// or the "tct.memfs" label (-l tct.memfs) keeps the writable layer in
+	// or the "bacon.memfs" label (-l bacon.memfs) keeps the writable layer in
 	// memory and discards it on stop. The label's presence enables it
 	// unless set to an explicit false value.
-	if v, ok := cfg.Labels["tct.memfs"]; ok && v != "0" && v != "false" {
+	if v, ok := cfg.Labels["bacon.memfs"]; ok && v != "0" && v != "false" {
 		spec.MemFS = true
 	}
 	if _, ok := host.Tmpfs["/"]; ok {
@@ -297,7 +297,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.MemFS = true
 		}
 	}
-	if v, ok := cfg.Labels["tct.otel"]; ok && v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo != "") {
+	if v, ok := cfg.Labels["bacon.otel"]; ok && v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo != "") {
 		spec.DefaultEnv = otelEnv(c.Service())
 	}
 	if cfg.Entrypoint != nil {
@@ -679,7 +679,7 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 		sh.Close()
 	} else if c.kept() {
 		if err := shim.Remove(d.Store.Root, c.ID); err != nil {
-			fmt.Fprintf(os.Stderr, "tct: files of a removed container are left: %v\n", err)
+			fmt.Fprintf(os.Stderr, "bacon: files of a removed container are left: %v\n", err)
 		}
 	}
 	d.mu.Lock()

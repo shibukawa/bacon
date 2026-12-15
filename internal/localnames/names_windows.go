@@ -26,7 +26,7 @@ type Status struct {
 type Names struct {
 	// List returns the running containers.
 	List func() []Service
-	// Save keeps the choice for the next tct serve. It may be nil.
+	// Save keeps the choice for the next bacon serve. It may be nil.
 	Save func(on bool) error
 	// Admin runs this program as administrator with the arguments "names
 	// install" or "names uninstall", which Windows asks the user about, and
@@ -143,7 +143,7 @@ func (n *Names) listenTLSLocked() error {
 	}
 	n.tls = ln
 	// Clients that do not trust the authority end the connection; that is
-	// theirs to report, not for the terminal of tct serve.
+	// theirs to report, not for the terminal of bacon serve.
 	quiet := log.New(io.Discard, "", 0)
 	go (&http.Server{Handler: &Router{List: n.List}, ReadHeaderTimeout: 10 * time.Second, ErrorLog: quiet}).Serve(ln)
 	return nil
@@ -165,7 +165,7 @@ func (n *Names) closeLocked() {
 	}
 }
 
-// Start is for the beginning of tct serve if the names were on when the last
+// Start is for the beginning of bacon serve if the names were on when the last
 // one ended. Problems show in Status.
 func (n *Names) Start() {
 	n.mu.Lock()
@@ -174,7 +174,7 @@ func (n *Names) Start() {
 	n.failed = n.listenLocked()
 }
 
-// StartHTTPS is for the beginning of tct serve, after Start, if HTTPS was on
+// StartHTTPS is for the beginning of bacon serve, after Start, if HTTPS was on
 // when the last one ended.
 func (n *Names) StartHTTPS() {
 	n.mu.Lock()
@@ -185,14 +185,14 @@ func (n *Names) StartHTTPS() {
 	}
 }
 
-// Close ends the servers. The rule stays, for the next tct serve.
+// Close ends the servers. The rule stays, for the next bacon serve.
 func (n *Names) Close() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.closeLocked()
 }
 
-const byHand = "in a terminal opened as administrator: tct names "
+const byHand = "in a terminal opened as administrator: bacon names "
 
 func (n *Names) Status() Status {
 	n.mu.Lock()
@@ -208,7 +208,7 @@ func (n *Names) Status() Status {
 	case !on:
 		return Status{"off", ""}
 	case failed != nil:
-		return Status{"error", "tct cannot listen for the names: " + failed.Error()}
+		return Status{"error", "bacon cannot listen for the names: " + failed.Error()}
 	case err != nil:
 		return Status{"error", "The rules of Windows cannot be read: " + err.Error()}
 	case len(rule.Servers) == 0:
@@ -263,7 +263,7 @@ func (n *Names) Set(ctx context.Context, on bool) error {
 	}
 	n.mu.Unlock()
 	if err != nil {
-		return errors.New("tct cannot listen for the names: " + err.Error())
+		return errors.New("bacon cannot listen for the names: " + err.Error())
 	}
 	rule, err := n.rule()
 	if err != nil {
@@ -313,23 +313,23 @@ func (n *Names) HTTPSStatus() Status {
 	if !on {
 		if left, _ := OpenCA(n.Dir, false); left != nil {
 			if ok, _ := n.store().Trusted(left.DER); ok {
-				return Status{"off", "Windows still trusts the certificate authority of tct. Turn this on and off to end that."}
+				return Status{"off", "Windows still trusts the certificate authority of bacon. Turn this on and off to end that."}
 			}
 		}
 		return Status{"off", ""}
 	}
 	switch {
 	case failed != nil:
-		return Status{"error", "tct cannot serve HTTPS: " + failed.Error()}
+		return Status{"error", "bacon cannot serve HTTPS: " + failed.Error()}
 	case ca == nil:
-		return Status{"error", "The certificate authority of tct is gone. Turn this on again."}
+		return Status{"error", "The certificate authority of bacon is gone. Turn this on again."}
 	case !names:
 		return Status{"error", "The names are off, and HTTPS is for the names. Turn them on."}
 	}
 	if ok, err := n.store().Trusted(ca.DER); err != nil {
 		return Status{"error", "The certificates that Windows trusts cannot be read: " + err.Error()}
 	} else if !ok {
-		return Status{"error", "Windows does not trust the certificate authority of tct. Turn this on again."}
+		return Status{"error", "Windows does not trust the certificate authority of bacon. Turn this on again."}
 	}
 	return Status{"on", "https://NAME." + Domain + "/ works in programs that use the certificates of Windows. Others, like Node.js, need the authority as a file: " + ca.File}
 }
@@ -409,7 +409,7 @@ func (n *Names) SetHTTPS(ctx context.Context, on bool) error {
 		}
 	}
 	if err != nil && on {
-		return errors.New("tct cannot serve HTTPS: " + err.Error())
+		return errors.New("bacon cannot serve HTTPS: " + err.Error())
 	}
 	return err
 }

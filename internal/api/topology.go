@@ -11,7 +11,7 @@ import (
 // monitor is drawn from.
 type Place struct {
 	ID, Name, Service, Project, Image string
-	Shape                             string // label tct.ui.shape
+	Shape                             string // label bacon.ui.shape
 	State, Hostname                   string
 	IP                                netip.Addr // the main one, see Has
 	Networks                          []Presence
@@ -40,7 +40,7 @@ func (d *Daemon) Places() []Place {
 	var out []Place
 	for _, c := range d.list() {
 		i := c.Info()
-		p := Place{ID: c.ID, Name: c.Name, Service: c.Service(), Project: i.Project, Image: i.Image, State: i.State, Shape: c.Config.Labels["tct.ui.shape"], Hostname: cmp.Or(c.Config.Hostname, c.ID[:12])}
+		p := Place{ID: c.ID, Name: c.Name, Service: c.Service(), Project: i.Project, Image: i.Image, State: i.State, Shape: c.Config.Labels["bacon.ui.shape"], Hostname: cmp.Or(c.Config.Hostname, c.ID[:12])}
 		// SERVICE:CONDITION:RESTART,…
 		for s := range strings.SplitSeq(c.Config.Labels["com.docker.compose.depends_on"], ",") {
 			if s, _, _ = strings.Cut(s, ":"); s != "" {

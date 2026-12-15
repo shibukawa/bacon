@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/tct/internal/api"
-	"github.com/shibukawa/tct/internal/image"
+	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // What the page changes: it starts, stops and removes containers, pulls and
@@ -186,7 +186,7 @@ func (s *Server) removeNetwork(w http.ResponseWriter, r *http.Request) error {
 	return reply(w, map[string]string{})
 }
 
-// About is what the settings page says about this tct serve.
+// About is what the settings page says about this bacon serve.
 type About struct {
 	Home    string // where images, containers and volumes are
 	Engine  string // address of the Engine API, like tcp://127.0.0.1:2375

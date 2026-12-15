@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/shibukawa/tct/internal/kernel"
-	"github.com/shibukawa/tct/internal/shim"
+	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 // The processes of containers connect directly to each other (see

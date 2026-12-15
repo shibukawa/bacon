@@ -10,7 +10,7 @@ import (
 )
 
 // On Linux and macOS both names are symbolic links in ~/.local/bin, which
-// most systems have on PATH for the programs of the user. tct does not change
+// most systems have on PATH for the programs of the user. bacon does not change
 // PATH: that is in files of the shell, which are the user's to edit.
 
 func (l *Link) dir() (string, error) {
@@ -47,7 +47,7 @@ func (l *Link) link(name string) error {
 	}
 	if _, err := os.Lstat(p); err == nil {
 		if !l.ours(p) {
-			return fmt.Errorf("%s is another program, which tct does not replace", p)
+			return fmt.Errorf("%s is another program, which bacon does not replace", p)
 		}
 		os.Remove(p) // ours, to a place that is gone
 	}

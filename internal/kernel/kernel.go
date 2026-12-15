@@ -15,11 +15,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/mm"
-	"github.com/shibukawa/tct/internal/vfs"
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/winevent"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 // Kernel is one container's kernel instance.
@@ -86,7 +86,7 @@ type Kernel struct {
 // NewKernel creates a kernel for a container whose root is root.
 func NewKernel(m *vm.Machine, root *vfs.Inode) (*Kernel, error) {
 	k := &Kernel{
-		M: m, Root: root, Hostname: "tct", Boot: time.Now(), bootID: randomUUID(),
+		M: m, Root: root, Hostname: "bacon", Boot: time.Now(), bootID: randomUUID(),
 		procs: map[int]*Process{}, threads: map[int]*Thread{},
 		nextID: 1, done: make(chan struct{}),
 	}
@@ -449,14 +449,14 @@ func (t *Thread) run() {
 	v, err := t.P.k.M.AcquireVCPU()
 	t.cpu.enter(cpuSys)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "tct: thread %d: %v\n", t.TID, err)
+		fmt.Fprintf(os.Stderr, "bacon: thread %d: %v\n", t.TID, err)
 		t.exitThread(128 + SIGKILL)
 		return
 	}
 	t.vcpu = v
 	t.attachFetch()
 	defer v.Release()
-	dbg := os.Getenv("TCT_DEBUG") != ""
+	dbg := os.Getenv("BACON_DEBUG") != ""
 	if dbg {
 		fmt.Fprintf(os.Stderr, "thread %d got vcpu %d pc=%#x sp=%#x\n", t.TID, v.Index, t.start.Pc(), t.start.Sp())
 	}
@@ -557,7 +557,7 @@ func (t *Thread) run() {
 }
 
 func (t *Thread) fatal(err error) {
-	fmt.Fprintf(os.Stderr, "tct: pid %d tid %d: %v\n", t.P.PID, t.TID, err)
+	fmt.Fprintf(os.Stderr, "bacon: pid %d tid %d: %v\n", t.P.PID, t.TID, err)
 	t.P.exitGroup(128+SIGKILL, true)
 	t.exitThread(0)
 }
@@ -925,7 +925,7 @@ func (t *Thread) blockOn(ch <-chan struct{}, child *Process, kind int) {
 // Unsupported records an unimplemented feature once.
 func (k *Kernel) Unsupported(what string) {
 	if _, loaded := k.unsupported.LoadOrStore(what, true); !loaded && k.Trace != nil {
-		fmt.Fprintf(k.Trace, "tct: unsupported: %s\n", what)
+		fmt.Fprintf(k.Trace, "bacon: unsupported: %s\n", what)
 	}
 }
 
@@ -1097,4 +1097,4 @@ type ProcInfo struct {
 	ReadBytes, WriteBytes uint64 // of files
 }
 
-var alwaysFlush = os.Getenv("TCT_ALWAYS_FLUSH") != ""
+var alwaysFlush = os.Getenv("BACON_ALWAYS_FLUSH") != ""

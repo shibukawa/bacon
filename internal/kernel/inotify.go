@@ -5,8 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	. "github.com/shibukawa/tct/internal/linux"
-	"github.com/shibukawa/tct/internal/vfs"
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // inotify. System calls report what they do to files here, and bind mounts

@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/shibukawa/tct/internal/vm"
-	"github.com/shibukawa/tct/internal/whptest"
+	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/whptest"
 )
 
 // TestSaveLoad saves one machine's RAM, closes it (one partition with

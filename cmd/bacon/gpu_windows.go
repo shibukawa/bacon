@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/shibukawa/tct/internal/container"
+	"github.com/shibukawa/bacon/internal/container"
 )
 
 // addGPU exposes /dev/dxg and mounts the Linux GPU libraries that come with

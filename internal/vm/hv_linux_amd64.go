@@ -25,7 +25,7 @@ package vm
 // SIGURG (which the Go runtime tolerates at any time), so that KVM_RUN
 // returns EINTR whether the thread is about to enter the guest or in it.
 //
-// Without /dev/kvm (or with TCT_BACKEND=ptrace), the machine runs guest code
+// Without /dev/kvm (or with BACON_BACKEND=ptrace), the machine runs guest code
 // in traced processes instead (sysemu_linux.go); se and stub are then set
 // and every method below hands over to the se* version.
 
@@ -40,8 +40,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/shibukawa/tct/internal/amd64"
-	"github.com/shibukawa/tct/internal/kvm"
+	"github.com/shibukawa/bacon/internal/amd64"
+	"github.com/shibukawa/bacon/internal/kvm"
 )
 
 // Layout of the stub in the guest's virtual address space.
@@ -113,9 +113,9 @@ const (
 )
 
 // NewMachine uses KVM if it can and runs without it otherwise. The
-// environment variable TCT_BACKEND (kvm or ptrace) makes the choice.
+// environment variable BACON_BACKEND (kvm or ptrace) makes the choice.
 func NewMachine(cfg Config) (*Machine, error) {
-	switch b := os.Getenv("TCT_BACKEND"); b {
+	switch b := os.Getenv("BACON_BACKEND"); b {
 	case "kvm":
 		return newKVMMachine(cfg)
 	case "ptrace":
@@ -130,7 +130,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		}
 		return newKVMMachine(cfg)
 	default:
-		return nil, fmt.Errorf("TCT_BACKEND=%s: not kvm or ptrace", b)
+		return nil, fmt.Errorf("BACON_BACKEND=%s: not kvm or ptrace", b)
 	}
 }
 

@@ -162,7 +162,7 @@ class Settings {
     const el = h("span");
     const button = (what, f) => h("button", { className: "small", ariaLabel: what + " " + name, onclick: f }, what);
     const hide = () => el.replaceChildren("•••••• ", button("Show", show));
-    viewOnly().then(only => { if (only) el.replaceChildren(h("span", { className: "muted", title: "Values are shown only on the machine of tct serve" }, "••••••")); });
+    viewOnly().then(only => { if (only) el.replaceChildren(h("span", { className: "muted", title: "Values are shown only on the machine of bacon serve" }, "••••••")); });
     const show = async () => {
       try {
         const { value } = await get(`containers/${id}/env?name=${encodeURIComponent(name)}`, this.stop.signal);

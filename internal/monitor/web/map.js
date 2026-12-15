@@ -25,12 +25,12 @@ export class ServiceMap {
     this.no = 0;
     this.version = -1;
     this.paused = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    this.moved = stored("tct-map-places") || {};
+    this.moved = stored("bacon-map-places") || {};
 
     this.canvas = h("canvas", { role: "img", ariaLabel: "Map of the services with requests moving between them. The list of connections and the traces have the same content as text." });
     this.scene = new Scene(this.canvas);
     this.pause = h("button", { onclick: () => this.setPaused(!this.paused) });
-    this.speed = h("input", { type: "range", min: 0, max: 3, step: .1, value: stored("tct-map-speed") ?? 2, ariaLabel: "Speed", oninput: () => this.setSpeed() });
+    this.speed = h("input", { type: "range", min: 0, max: 3, step: .1, value: stored("bacon-map-speed") ?? 2, ariaLabel: "Speed", oninput: () => this.setSpeed() });
     this.speedText = h("output");
     this.solo = h("input", { type: "checkbox", onchange: () => this.kick() });
     this.reset = h("button", { hidden: !Object.keys(this.moved).length, onclick: () => this.moveBack() }, "Reset places");
@@ -55,7 +55,7 @@ export class ServiceMap {
       h("label", {}, this.solo, " Only the selected one"), this.health.el, this.reset, this.note),
       h("div", { className: "map" }, this.stage, this.list), this.none, this.detail, this.falls.detail,
       h("details", {}, h("summary", {}, "Connections as a list"), this.roads));
-    document.title = "Map – tct monitor";
+    document.title = "Map – bacon monitor";
 
     this.setPaused(this.paused);
     this.setSpeed();
@@ -117,7 +117,7 @@ export class ServiceMap {
 
   moveBack() {
     this.moved = {};
-    stored("tct-map-places", this.moved);
+    stored("bacon-map-places", this.moved);
     this.reset.hidden = true;
     this.arrange();
     this.kick();
@@ -211,7 +211,7 @@ export class ServiceMap {
 
   setSpeed() {
     this.slow = 10 ** +this.speed.value;
-    stored("tct-map-speed", +this.speed.value);
+    stored("bacon-map-speed", +this.speed.value);
     const n = this.slow;
     setText(this.speedText, n < 1.05 ? "real time" : "1/" + (n < 10 ? n.toFixed(1) : Math.round(n)));
     for (const p of this.plays) {
@@ -242,7 +242,7 @@ export class ServiceMap {
     const id = this.selected;
     if (this.plays.some(p => p.id === id && p.early)) return;
     let m;
-    try { m = await get(`traces/${id}/moves`); } catch (e) { return this.say("This trace is no longer kept by tct serve."); }
+    try { m = await get(`traces/${id}/moves`); } catch (e) { return this.say("This trace is no longer kept by bacon serve."); }
     if (this.selected !== id || this.closed) return;
     this.plays = this.plays.filter(p => p.id !== id);
     setText(this.title, m.Name || "(no name)");
@@ -308,7 +308,7 @@ export class ServiceMap {
       this.kick();
     };
     c.onpointerup = c.onpointercancel = e => {
-      if (drag?.node) { stored("tct-map-places", this.moved); this.reset.hidden = false; this.arrange(); this.kick(); }
+      if (drag?.node) { stored("bacon-map-places", this.moved); this.reset.hidden = false; this.arrange(); this.kick(); }
       else if (drag && drag.far < 5 && e.type === "pointerup") {
         if (drag.hit.play) this.select(drag.hit.play.id);
         else { const n = this.scene.nodes.get(drag.hit.node); if (n?.IDs) location.hash = `#/c/${n.IDs[0].slice(0, 12)}/logs`; }

@@ -23,8 +23,8 @@ import (
 
 	"github.com/moby/buildkit/solver/pb"
 
-	"github.com/shibukawa/tct/internal/image"
-	"github.com/shibukawa/tct/internal/vfs"
+	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // source runs a source operation.

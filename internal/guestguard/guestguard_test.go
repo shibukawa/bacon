@@ -19,7 +19,7 @@ import (
 const clientPID = "Client-Pid"
 
 // TestMain doubles as the client process: "plain" stands for the docker CLI
-// and "marked" for a tct process running containers.
+// and "marked" for a bacon process running containers.
 func TestMain(m *testing.M) {
 	mode := os.Getenv("GUESTGUARD_CLIENT")
 	if mode == "" {

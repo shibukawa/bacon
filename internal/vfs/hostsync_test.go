@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	. "github.com/shibukawa/tct/internal/linux"
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 type recorder struct {
