@@ -37,8 +37,11 @@ const ownAfter = 256
 
 type ramChunk struct {
 	free  [chunkPages / 64]uint64 // a bit for each free page
+	zero  [chunkPages / 64]uint64 // a bit for each page not used since commit: still zero
 	used  int                     // allocated pages
 	owner *pageOwner              // of its pages, if any are in use
+	file  bool                    // its memory maps a file (commitFile)
+	kept  bool                    // a decommit failed: the memory may still hold what it had
 }
 
 // bitset is a set of small numbers with a fast way to find the first one.
@@ -198,6 +201,17 @@ func (m *PhysMem) commit(i int) error {
 			return err
 		}
 	}
+	c := &m.chunks.c[i]
+	c.file = false
+	// The system zeroes what it commits, but where a decommit failed the
+	// commit can find the old memory still there: its pages are cleared
+	// when they are allocated.
+	if !c.kept {
+		for p := range m.pagesIn(i) {
+			c.zero[p/64] |= 1 << (p % 64)
+		}
+	}
+	c.kept = false
 	m.chunks.holes.clear(i)
 	m.chunks.empty.set(i)
 	return nil
@@ -219,23 +233,31 @@ func (m *PhysMem) commitFile(i int, f *os.File, off int64) error {
 	}
 	if m.mapFn != nil {
 		if err := m.mapFn(start, size); err != nil {
-			hostDecommit(addr, size)
+			if hostDecommit(addr, size) != nil {
+				m.chunks.c[i].kept = true
+			}
 			return err
 		}
 	}
+	m.chunks.c[i].file = true
 	m.chunks.holes.clear(i)
 	m.chunks.empty.set(i)
 	filesMapped.Add(1)
 	return nil
 }
 
-// decommit takes the memory of a chunk.
+// decommit takes the memory of a chunk. If that fails, the memory stays and
+// the next commit finds it there, with what it held.
 func (m *PhysMem) decommit(addr unsafe.Pointer, off, size uint64) {
+	var err error
 	if m.ram != nil {
-		m.ram.decommit(addr, off, size)
-		return
+		err = m.ram.decommit(addr, off, size)
+	} else {
+		err = hostDecommit(addr, size)
 	}
-	hostDecommit(addr, size)
+	if err != nil {
+		m.chunks.c[off/commitChunk].kept = true
+	}
 }
 
 // filesMapped counts the chunks commitFile mapped (for tests).
@@ -249,16 +271,16 @@ func (m *PhysMem) release(i int) error {
 			return err
 		}
 	}
-	// If this fails, the memory stays and the next commit finds it there.
 	m.decommit(unsafe.Add(m.host, off), off, size)
 	m.chunks.empty.clear(i)
 	m.chunks.holes.set(i)
 	return nil
 }
 
-// takePage allocates a page and returns its frame number. The lowest chunk
-// comes first, so that the others can get empty. Called with m.mu held.
-func (m *PhysMem) takePage(o *pageOwner) (uint32, error) {
+// takePage allocates a page and returns its frame number, and whether the page
+// is still zero from the commit. The lowest chunk comes first, so that the
+// others can get empty. Called with m.mu held.
+func (m *PhysMem) takePage(o *pageOwner) (uint32, bool, error) {
 	t := &m.chunks
 	i := o.partly.first()
 	if i < 0 {
@@ -279,7 +301,7 @@ func (m *PhysMem) takePage(o *pageOwner) (uint32, error) {
 			if err == nil {
 				err = ErrNoMem
 			}
-			return 0, err
+			return 0, false, err
 		}
 	}
 	c := &t.c[i]
@@ -287,12 +309,14 @@ func (m *PhysMem) takePage(o *pageOwner) (uint32, error) {
 		if b != 0 {
 			p := w*64 + bits.TrailingZeros64(b)
 			c.free[w] &^= 1 << (p % 64)
+			zero := c.zero[w]&(1<<(p%64)) != 0
+			c.zero[w] &^= 1 << (p % 64)
 			c.used++
 			t.used++
 			if c.used == m.pagesIn(i) {
 				t.clearPartly(i)
 			}
-			return uint32(i*chunkPages + p), nil
+			return uint32(i*chunkPages + p), zero, nil
 		}
 	}
 	panic("vm: no free page in a chunk that has one")

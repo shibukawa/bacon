@@ -131,19 +131,26 @@ func hostCommit(addr unsafe.Pointer, size uint64) error {
 }
 
 // hostDecommit gives the memory of the chunk [addr, addr+size) back; it stays
-// reserved.
-func hostDecommit(addr unsafe.Pointer, size uint64) {
+// reserved. If it fails, the memory stays as it was.
+func hostDecommit(addr unsafe.Pointer, size uint64) error {
 	if !placeholders {
-		procVirtualFree.Call(uintptr(addr), uintptr(size), memDecommit)
-		return
+		if r, _, err := procVirtualFree.Call(uintptr(addr), uintptr(size), memDecommit); r == 0 {
+			return fmt.Errorf("VirtualFree(decommit %d): %w", size, err)
+		}
+		return nil
 	}
 	switch mi, ok := query(uintptr(addr)); {
 	case !ok || mi.State != memCommit:
 	case mi.Type == memMapped:
-		procUnmapViewOfFile2.Call(currentProcess, uintptr(addr), memPreservePlaceholder)
+		if r, _, err := procUnmapViewOfFile2.Call(currentProcess, uintptr(addr), memPreservePlaceholder); r == 0 {
+			return fmt.Errorf("UnmapViewOfFile2: %w", err)
+		}
 	default:
-		procVirtualFree.Call(uintptr(addr), uintptr(size), memRelease|memPreservePlaceholder)
+		if r, _, err := procVirtualFree.Call(uintptr(addr), uintptr(size), memRelease|memPreservePlaceholder); r == 0 {
+			return fmt.Errorf("VirtualFree(decommit %d): %w", size, err)
+		}
 	}
+	return nil
 }
 
 // hostRelease frees what hostReserve returned.
