@@ -55,8 +55,12 @@ function Check([string]$name, [string[]]$properties, [string]$dir, [string]$scop
     # A bacon serve and a tray app that run from the installation must not
     # keep it from being removed. (The app may not get far without a desktop,
     # which is fine: it is only to be there, if it is.)
-    & $exe service start
-    if ($LASTEXITCODE) { throw "${name}: bacon service start failed" }
+    # bacon service: at login without a console window, through baconw.exe.
+    & $exe service install
+    if ($LASTEXITCODE) { throw "${name}: bacon service install failed" }
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $login = (Get-ItemProperty $run -Name bacon -ErrorAction SilentlyContinue).bacon
+    if ($login -notlike "*baconw.exe*") { throw "${name}: bacon service starts $login, not baconw.exe" }
     Start-Process $desktop
     Start-Sleep 3
 
@@ -66,6 +70,7 @@ function Check([string]$name, [string[]]$properties, [string]$dir, [string]$scop
     if (Test-Path "$alias\docker.exe") { throw "${name}: the name docker is left" }
     if ((PathOf 'user') -split ';' | Where-Object { $_.TrimEnd('\') -eq $alias }) { throw "${name}: the user's Path still has $alias" }
     if (Test-Path $shortcut) { throw "${name}: $shortcut is left" }
+    if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).PSObject.Properties.Name -contains 'bacon') { throw "${name}: bacon service is left" }
     if (Get-Process bacon -ErrorAction SilentlyContinue) { throw "${name}: bacon serve still runs" }
     if (Get-Process bacon-desktop -ErrorAction SilentlyContinue) { throw "${name}: the tray app still runs" }
 }

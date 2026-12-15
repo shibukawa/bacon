@@ -1,6 +1,6 @@
 # Builds bacon-<Version>-windows-<Arch>.msi into -Out, on Windows with Go and
 # WiX 5 (dotnet tool install --global wix --version 5.0.2;
-# wix extension add --global WixToolset.UI.wixext/5.0.2).
+# wix extension add --global WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2).
 #
 #   packaging\windows\build.ps1 -Arch arm64 -Version 1.2.3
 #
@@ -36,6 +36,7 @@ try {
             -ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$Version" `
             -o "$stage\bacon.exe" ./cmd/bacon
         Run go build -ldflags '-s -w' -o "$stage\bacon-alias.exe" ./cmd/bacon-alias
+        Run go build -ldflags '-H windowsgui -s -w' -o "$stage\baconw.exe" ./cmd/baconw
         # The tray app, a module of its own (gui); a GUI program, without a console.
         Run go build -C gui -ldflags '-H windowsgui -s -w' -o "$stage\bacon-desktop.exe" .
     } finally {
@@ -48,7 +49,7 @@ try {
     Run go run ./tools/package wxs -dir "$stage\docker-cli" -ref DOCKERCLIFOLDER -group DockerCli -out "$stage\docker-cli.wxs"
 
     $msi = Join-Path (Resolve-Path $Out) "bacon-$Version-windows-$Arch.msi"
-    Run wix build -arch $Arch -ext WixToolset.UI.wixext `
+    Run wix build -arch $Arch -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
         -d "Version=$Version" -d "Stage=$stage" `
         -o $msi packaging\windows\bacon.wxs "$stage\docker-cli.wxs"
     Write-Output $msi

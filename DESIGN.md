@@ -27,6 +27,8 @@ dockless (macOS / Hypervisor.framework) と同じ方式を Windows on ARM64 で�
 ```
 cmd/bacon          CLI (docker のコマンド、serve、ui、install、service …)
 cmd/bacon-alias    Windows の docker.exe (bacon install docker)。bacon を docker として起動するだけ
+cmd/baconw         Windows で bacon.exe をコンソールの窓なしで起動する (bacon service のログイン時の起動)
+gui/               トレイのアプリ bacon-desktop (Wails の別モジュール)
 internal/whp       WinHvPlatform.dll バインディング (ARM64 / x64)
 internal/hvf       Hypervisor.framework バインディング (macOS)
 internal/cfunc     macOS のライブラリの呼び出し (cgo なし、purego)
@@ -55,7 +57,7 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 - **自前のコマンドと委譲** (`cmd/bacon/cli.go`): run、exec、ps、logs、start、stop、restart、kill、rm、pull、images は bacon が API を呼んで行う。フラグは docker と同じ規則 (`spf13/pflag`、`-dit`、`--name=x`、イメージ名から後ろはコンテナのコマンド) で読み、知らないフラグや他のコマンドは、`DOCKER_HOST` をこのサーバーにして bacon-docker に丸ごと渡す (Unix は exec、Windows は子プロセス)。こうすると互換性は本物の docker CLI と同じになり、自前の範囲は少しずつ広げられる。以前の `-name` 形式のフラグは、先頭のフラグに限って `--name` と読む。
 - **build**: `bacon build` は buildx に渡す。ビルドはサーバーの中で動き (RUN はもとから別プロセス)、ストアに書くのはサーバーだけになる。プルーンの排他 (`Engine.active`) はプロセスの中のロックなので、CLI のプロセスで別にビルドすると守られないためでもある。`--strace` と、bacon-docker がないときだけ CLI のプロセスでビルドする。
 - **docker という名前** (`internal/alias`): argv[0] が `docker` なら docker のコマンドだけを受け付け、bacon 独自のコマンドは docker CLI に渡す (つまり無い)。Unix は `~/.local/bin/docker` から bacon へのシンボリックリンク。Windows はシンボリックリンクに権限が要り、ハードリンクは Program Files のファイルに張れず更新でも古いままになるので、`%LOCALAPPDATA%\bacon\alias\docker.exe` (`bacon-alias.exe` の写し、約 3 MB) と、bacon の場所を書いた `bacon.target` を置き、そのフォルダーを利用者の `Path` の先頭に足す。`docker.exe` はコマンドラインの最初の語を `docker` にして bacon を起動する。
-- **`bacon service`**: ログイン時に `bacon serve` を起動する。macOS は LaunchAgent (`KeepAlive` は失敗したときだけ)、Linux は `systemd --user`、Windows は Run キーから `bacon service start`。Windows のサービスは別の利用者・別のセッションで動き、利用者のファイルや `BACON_HOME` と噛み合わないので使わない。
+- **`bacon service`**: ログイン時に `bacon serve` を起動する。macOS は LaunchAgent (`KeepAlive` は失敗したときだけ)、Linux は `systemd --user`、Windows は Run キーから `baconw.exe service start`。`baconw.exe` は GUI サブシステムの小さなプログラムで (pythonw と同じ考え)、横の `bacon.exe` をコンソールなしで起動する。bacon.exe はコンソールのプログラムなので、ログイン時に直接起動すると一瞬コンソール (既定の端末が Windows Terminal ならその窓) が開く。bacon.exe 自体を GUI サブシステムにすると、端末が終わりを待たず出力も出ないので分けている。baconw がなければ (go install など) bacon.exe を直接書く。Windows のサービスは別の利用者・別のセッションで動き、利用者のファイルや `BACON_HOME` と噛み合わないので使わない。
 - **トレイのアプリ** (`gui/`): Docker Desktop のように常駐する bacon-desktop。[Wails](https://wails.io) v3 製で、Wails の依存がコマンドに入らないよう別モジュール (`replace` で本体を参照) にしている。中身はほぼなく、`bacon service start` でサーバーを起動し、`/events` のストリームを開いたままにして (アプリがある間は使用中の接続になり、サーバーは終わらない)、`bacon ui --print` の URL をウィンドウで開く。ウィンドウを閉じてもトレイに残り、「Quit bacon」(動いているコンテナがあれば確認する) か OS の終了で `bacon serve stop` を呼び、コンテナごと止める。bacon は同じフォルダー、macOS では `/usr/local/bacon/bin`、`PATH` の順に探す。ログイン時の起動は Wails の Autostart で、Windows の Run キーの名前は `bacon service` の `bacon` と重ならないよう `bacon-desktop` にする。アイコンはベーコン (コンテナ) がたくさん挟まったバーガーを斜め上から見た絵で、`gui/icon` がコードで描き、`gui/mkicon` が `.icns` 用の iconset と `.ico` を書く。macOS は `/Applications/bacon.app` (`LSUIElement` で Dock に出ない)、Windows はスタートメニューの bacon。Linux はパッケージに入れていない。
 
 ## /proc の値

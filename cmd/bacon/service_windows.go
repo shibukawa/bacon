@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
 
 	"golang.org/x/sys/windows/registry"
 )
@@ -12,17 +13,31 @@ import (
 
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
+// runCommand is what the Run key starts: baconw.exe beside bacon, which runs
+// it without a console window, or else bacon itself, which gets one for a
+// moment (as when bacon was built with go install).
+func runCommand(bacon, home string) string {
+	if w := filepath.Join(filepath.Dir(bacon), "baconw.exe"); isFile(w) {
+		cmd := `"` + w + `"`
+		if home != "" {
+			cmd += ` "BACON_HOME=` + home + `"`
+		}
+		return cmd + ` service start`
+	}
+	cmd := `"` + bacon + `" service start`
+	if home != "" {
+		cmd = `cmd /c set "BACON_HOME=` + home + `" && ` + cmd
+	}
+	return cmd
+}
+
 func (s *service) install() error {
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	defer k.Close()
-	cmd := `"` + s.bacon + `" service start`
-	if v := s.env()["BACON_HOME"]; v != "" {
-		cmd = `cmd /c set "BACON_HOME=` + v + `" && ` + cmd
-	}
-	if err := k.SetStringValue("bacon", cmd); err != nil {
+	if err := k.SetStringValue("bacon", runCommand(s.bacon, s.env()["BACON_HOME"])); err != nil {
 		return err
 	}
 	_, err = launchEngine(s.root, 0)

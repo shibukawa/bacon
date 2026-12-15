@@ -8,7 +8,8 @@
   (Program Files), as chosen in the installer or with MSIINSTALLPERUSER=1 /
   ALLUSERS=1 on the command line. Terminals find bacon on Path. bacon-docker
   comes with it, in docker-cli, for bacon to run; the name docker is the
-  user's choice (bacon install docker, which uses bacon-alias.exe). The tray
+  user's choice (bacon install docker, which uses bacon-alias.exe). baconw.exe
+  runs bacon without a console window, for bacon service at login. The tray
   app, bacon-desktop.exe, is in the Start menu as bacon.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
@@ -29,7 +30,9 @@
          replace while it runs, so it is stopped first, with its containers.
          Its tray app goes first, as it would start bacon serve again, and its
          own file is in use while it runs.
-         Removing bacon also removes the name docker of this user. -->
+         Removing bacon also removes, for this user, the name docker, bacon
+         service and the tray app's start at login (whose Run value would be
+         left pointing at nothing). -->
     <Property Id="OLDBACONUSER">
       <RegistrySearch Root="HKCU" Key="Software\bacon" Name="InstallDir" Type="directory">
         <FileSearch Name="bacon.exe" />
@@ -40,17 +43,42 @@
         <FileSearch Name="bacon.exe" />
       </RegistrySearch>
     </Property>
-    <CustomAction Id="QuitDesktop" Directory="TARGETDIR" ExeCommand="&quot;[SystemFolder]taskkill.exe&quot; /F /IM bacon-desktop.exe" Execute="immediate" Return="ignore" />
-    <CustomAction Id="StopServeUser" Directory="TARGETDIR" ExeCommand="&quot;[OLDBACONUSER]&quot; serve stop" Execute="immediate" Return="ignore" />
-    <CustomAction Id="StopServeMachine" Directory="TARGETDIR" ExeCommand="&quot;[OLDBACONMACHINE]&quot; serve stop" Execute="immediate" Return="ignore" />
-    <CustomAction Id="UnaliasUser" Directory="TARGETDIR" ExeCommand="&quot;[OLDBACONUSER]&quot; uninstall docker" Execute="immediate" Return="ignore" />
-    <CustomAction Id="UnaliasMachine" Directory="TARGETDIR" ExeCommand="&quot;[OLDBACONMACHINE]&quot; uninstall docker" Execute="immediate" Return="ignore" />
+    <!-- The commands run with WixQuietExec (WiX's util extension), without a
+         console window, and what they write goes to the log of msiexec. Each
+         sets WixQuietExecCmdLine just before it runs. -->
+    <CustomAction Id="QuitDesktop" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="StopServeUser" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="StopServeMachine" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="UnaliasUser" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="UnaliasMachine" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="UnserviceUser" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="UnserviceMachine" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <CustomAction Id="ForgetDesktop" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <SetProperty Id="WixQuietExecCmdLine" Action="CmdQuitDesktop" Before="QuitDesktop" Sequence="execute"
+                 Value="&quot;[SystemFolder]taskkill.exe&quot; /F /IM bacon-desktop.exe" Condition="OLDBACONUSER OR OLDBACONMACHINE" />
+    <SetProperty Id="WixQuietExecCmdLine" Action="CmdStopServeUser" Before="StopServeUser" Sequence="execute"
+                 Value="&quot;[OLDBACONUSER]&quot; serve stop" Condition="OLDBACONUSER" />
+    <SetProperty Id="WixQuietExecCmdLine" Action="CmdStopServeMachine" Before="StopServeMachine" Sequence="execute"
+                 Value="&quot;[OLDBACONMACHINE]&quot; serve stop" Condition="OLDBACONMACHINE" />
+    <SetProperty Id="WixQuietExecCmdLine" Action="CmdUnaliasUser" Before="UnaliasUser" Sequence="execute"
+                 Value="&quot;[OLDBACONUSER]&quot; uninstall docker" Condition="OLDBACONUSER AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <SetProperty Id="WixQuietExecCmdLine" Action="CmdUnaliasMachine" Before="UnaliasMachine" Sequence="execute"
+                 Value="&quot;[OLDBACONMACHINE]&quot; uninstall docker" Condition="OLDBACONMACHINE AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <SetProperty Id="WixQuietExecCmdLine" Action="CmdUnserviceUser" Before="UnserviceUser" Sequence="execute"
+                 Value="&quot;[OLDBACONUSER]&quot; service uninstall" Condition="OLDBACONUSER AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <SetProperty Id="WixQuietExecCmdLine" Action="CmdUnserviceMachine" Before="UnserviceMachine" Sequence="execute"
+                 Value="&quot;[OLDBACONMACHINE]&quot; service uninstall" Condition="OLDBACONMACHINE AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <SetProperty Id="WixQuietExecCmdLine" Action="CmdForgetDesktop" Before="ForgetDesktop" Sequence="execute"
+                 Value="&quot;[SystemFolder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v bacon-desktop /f" Condition="(OLDBACONUSER OR OLDBACONMACHINE) AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     <InstallExecuteSequence>
       <Custom Action="QuitDesktop" Before="InstallValidate" Condition="OLDBACONUSER OR OLDBACONMACHINE" />
       <Custom Action="StopServeUser" After="QuitDesktop" Condition="OLDBACONUSER" />
       <Custom Action="StopServeMachine" After="StopServeUser" Condition="OLDBACONMACHINE" />
       <Custom Action="UnaliasUser" After="StopServeMachine" Condition="OLDBACONUSER AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="UnaliasMachine" After="UnaliasUser" Condition="OLDBACONMACHINE AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="UnserviceUser" After="UnaliasMachine" Condition="OLDBACONUSER AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="UnserviceMachine" After="UnserviceUser" Condition="OLDBACONMACHINE AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="ForgetDesktop" After="UnserviceMachine" Condition="(OLDBACONUSER OR OLDBACONMACHINE) AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 
     <!-- The dialogs: license, for whom, features and where. -->
@@ -81,6 +109,9 @@
       </Component>
       <Component Directory="APPLICATIONFOLDER">
         <File Source="$(Stage)\bacon-alias.exe" KeyPath="yes" />
+      </Component>
+      <Component Directory="APPLICATIONFOLDER">
+        <File Source="$(Stage)\baconw.exe" KeyPath="yes" />
       </Component>
       <Component Directory="APPLICATIONFOLDER">
         <File Source="$(Stage)\bacon-desktop.exe" KeyPath="yes" />

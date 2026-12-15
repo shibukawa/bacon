@@ -13,6 +13,8 @@ on:
       - internal/alias/**
       - internal/apisock/**
       - cmd/bacon-alias/**
+      - cmd/baconw/**
+      - cmd/bacon/service*.go
       - gui/**
       - .github/workflows/release.yml
   workflow_dispatch:
@@ -69,7 +71,7 @@ jobs:
       - name: Install WiX
         run: |
           dotnet tool install --global wix --version 5.0.2
-          wix extension add --global WixToolset.UI.wixext/5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
       - run: packaging\windows\build.ps1 -Arch ${{ matrix.arch }} -Version ${{ needs.version.outputs.version }}
       - run: packaging\windows\test-install.ps1 dist\bacon-${{ needs.version.outputs.version }}-windows-${{ matrix.arch }}.msi
       - uses: actions/upload-artifact@v7

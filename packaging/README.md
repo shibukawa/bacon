@@ -42,7 +42,11 @@ small program that `bacon install docker` copies as `docker.exe`. `bacon-desktop
 bacon, with `bacon.ico`, which is also the icon in Apps. The installation records its
 directory (`InstallDir` in `Software\bacon`); before an update or removal, custom actions end
 `bacon-desktop.exe` (`taskkill`) and run the installed `bacon.exe serve stop`, since Windows cannot
-replace a program that runs, and on removal `bacon.exe uninstall docker`.
+replace a program that runs, and on removal `bacon.exe uninstall docker`, `bacon.exe service
+uninstall` and the app's start at login. They run with `WixQuietExec` of WiX's util extension,
+without a console window, and their output goes to the log of msiexec. `baconw.exe` (built with
+`-H windowsgui`) runs `bacon.exe` beside it without a console window, as pythonw does python:
+`bacon service` puts it in the Run key.
 
 The files of bacon-docker (about 550, most of them licenses) are listed by
 `go run ./tools/package wxs`, with identifiers made from their paths, so that an upgrade replaces
