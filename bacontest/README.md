@@ -13,38 +13,57 @@ It needs bacon (`bacon serve`), not Docker: Docker cannot copy a running contain
 dependencies but the Go standard library (and go-winio on Windows).
 
 ```go
-var pg = &bacontest.Template{
-	Name:  "myapp-pg",
-	Image: "postgres:17-alpine",
-	Env:   map[string]string{"POSTGRES_PASSWORD": "pw"},
-	Ports: []string{"5432"},
-	Wait: bacontest.ForAll(
-		bacontest.ForLog("database system is ready to accept connections", 2),
-		bacontest.ForExec("pg_isready", "-h", "127.0.0.1", "-U", "postgres"),
-	),
-	Setup: func(ctx context.Context, c *bacontest.Container) error {
-		seed, err := os.ReadFile("testdata/seed.sql")
-		if err != nil {
-			return err
-		}
-		if err := c.CopyTo(ctx, "/tmp/seed.sql", seed, 0o644); err != nil {
-			return err
-		}
-		_, err = c.MustExec(ctx, "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-f", "/tmp/seed.sql")
-		return err
-	},
-	Inputs: []string{"testdata/seed.sql"},
-}
+var pg = bacontest.Postgres("myapp-pg", bacontest.PostgresOptions{
+	SQL: []string{"testdata/schema.sql", "testdata/seed.sql"},
+})
 
 func TestUsers(t *testing.T) {
 	t.Parallel()
 	db := pg.Fork(t) // removed when the test ends
-	conn, err := pgx.Connect(t.Context(), "postgres://postgres:pw@"+db.Addr("5432")+"/postgres")
+	conn, err := pgx.Connect(t.Context(), db.DSN())
 	// ...
 }
 ```
 
 [example_test.go](example_test.go) is this example as a test.
+
+## Presets
+
+| Preset | Image (default) | Seed | `DSN()` |
+|---|---|---|---|
+| `Postgres(name, PostgresOptions{...})` | `postgres:17-alpine` | `SQL` files, with psql | `postgres://USER:PASSWORD@127.0.0.1:PORT/DB?sslmode=disable` |
+| `MySQL(name, MySQLOptions{...})` | `mysql:8.4` (MariaDB works too) | `SQL` files, with mysql | `root:PASSWORD@tcp(127.0.0.1:PORT)/DB` (go-sql-driver/mysql) |
+| `Redis(name, RedisOptions{...})` | `redis:7-alpine` (Valkey works too) | `Commands` files, one redis-cli command per line | `redis://127.0.0.1:PORT/0` |
+
+They know when the server is ready (PostgreSQL and MySQL start twice when they initialize),
+load the seed files in order and stop at the first error, and leave out writing for durability:
+PostgreSQL runs with `fsync`, `synchronous_commit` and `full_page_writes` off, MySQL without
+flushing the log at commit, the doublewrite buffer and the binary log, and Redis without
+snapshots or the append-only file. The seed files are inputs of the key, so changing one makes a
+new template; `Setup` in the options runs after them (change `Version` with it). The options
+default to `postgres`/`postgres`, `root`/`mysql` with database `test`. A preset returns a
+`*Template` that can be changed before the first fork.
+
+For other servers, fill a `Template` yourself:
+
+```go
+var minio = &bacontest.Template{
+	Name:  "myapp-minio",
+	Image: "minio/minio",
+	Cmd:   []string{"server", "/data"},
+	Ports: []string{"9000"},
+	Wait:  bacontest.ForLog("API:", 1),
+	Setup: func(ctx context.Context, c *bacontest.Container) error { /* create buckets with Exec */ },
+}
+```
+
+## Storage in memory
+
+The writable layer of templates and copies is in memory (`bacon.memfs`), so everything the server
+writes, including the data directories that images declare as `VOLUME` (which bacon keeps in the
+writable layer), is in memory: no disk I/O, and copies are made faster. `OnDisk: true` puts it in
+files instead, for data larger than memory. With the presets turning off fsync as well, writes in
+tests cost what the server's own work costs.
 
 ## Templates
 
@@ -57,7 +76,6 @@ func TestUsers(t *testing.T) {
   the same name with another key is removed when the new one is ready.
 - Test processes that start at the same time (as `go test ./...` runs packages) make it once:
   the others wait for it.
-- Its writable layer is in memory unless `OnDisk` is set, which makes copies faster.
 - If bacon serve ended, the template is gone and is made again.
 - `bacontest.Prune(ctx)` removes the templates and leftover copies, as does
   `docker rm -f $(docker ps -aq --filter label=bacontest.template)`.
@@ -84,4 +102,4 @@ skipped without bacon can check `bacontest.Available()`.
 ## Tests
 
 `go test ./...` runs the tests against a fake of the Engine API. With `BACONTEST_E2E=1` they
-also run against bacon serve (redis and PostgreSQL images).
+also run against bacon serve (redis, PostgreSQL and MySQL images).

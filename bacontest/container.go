@@ -23,6 +23,16 @@ type Container struct {
 	// ports has the host ports by container port ("5432/tcp").
 	ports map[string]int
 	host  string
+	dsn   func(*Container) string
+}
+
+// DSN returns the address for clients of a copy of a preset template, such
+// as postgres://... for [Postgres]; it is empty for other templates.
+func (c *Container) DSN() string {
+	if c.dsn == nil {
+		return ""
+	}
+	return c.dsn(c)
 }
 
 // Host returns the address on which the published ports listen.

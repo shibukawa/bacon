@@ -75,6 +75,8 @@ type Template struct {
 	// Timeout limits making the template; 5 minutes if 0.
 	Timeout time.Duration
 
+	dsn func(*Container) string // of the presets
+
 	mu  sync.Mutex
 	id  string // of the template, once it is ready
 	err error  // why it could not be made; tried again by the next Fork
@@ -144,7 +146,7 @@ func (tp *Template) ForkContext(ctx context.Context, hint string) (*Container, e
 		}
 		return nil, fmt.Errorf("bacontest: forking %s: %w", tp.Name, err)
 	}
-	ctr := &Container{ID: res.Id, Name: name, c: c, host: "127.0.0.1", ports: map[string]int{}}
+	ctr := &Container{ID: res.Id, Name: name, c: c, host: "127.0.0.1", ports: map[string]int{}, dsn: tp.dsn}
 	for _, p := range res.Ports {
 		if p.PublicPort != 0 {
 			ctr.ports[strconv.Itoa(p.PrivatePort)+"/"+p.Type] = p.PublicPort
