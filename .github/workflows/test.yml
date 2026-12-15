@@ -135,6 +135,9 @@ jobs:
     # let processes create VMs: then the tests that run containers are
     # skipped, the rest has to pass. Sound and Vulkan are built (cgo), but
     # the sound card is not used without BACON_TEST_AUDIO.
+    # Off while the repository is private, where macOS minutes count ten
+    # times; it runs again once the repository is public.
+    if: ${{ !github.event.repository.private }}
     runs-on: macos-15
     timeout-minutes: 20
     env:
