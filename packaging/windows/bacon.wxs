@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The MSI of bacon, for x64 or arm64 (wix build -arch). packaging/windows/build.ps1
+  builds it, with docker-cli.wxs that tools/package writes for the files of
+  bacon-docker.
+
+  It installs for the user (no administrator, %LOCALAPPDATA%) or for all users
+  (Program Files), as chosen in the installer or with MSIINSTALLPERUSER=1 /
+  ALLUSERS=1 on the command line. bacon-docker comes with bacon; the name
+  docker is left to the settings of the monitor.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="bacon" Manufacturer="Yoshiki Shibukawa" Version="$(Version)"
+           UpgradeCode="31E01DF9-D98D-40B8-B477-AAA2A2AAB43C" Scope="perUserOrMachine"
+           Language="1033">
+    <SummaryInformation Description="bacon: Linux containers without a Linux kernel, with the Docker Engine API" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of bacon is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/shibukawa/bacon" />
+
+    <!-- The dialogs: license, for whom, features and where. -->
+    <Property Id="ApplicationFolderName" Value="bacon" />
+    <Property Id="WixAppFolder" Value="WixPerUserFolder" />
+    <!-- Where Windows puts programs, not where WixUI_Advanced would (Apps for
+         the user, Program Files (x86) for all users); silent installations too.
+         ProgramFiles6432Folder is set only later, and both MSIs are 64-bit. -->
+    <SetProperty Id="WixPerUserFolder" Value="[LocalAppDataFolder]Programs\[ApplicationFolderName]"
+                 After="WixSetDefaultPerUserFolder" Sequence="both" />
+    <SetProperty Id="WixPerMachineFolder" Value="[ProgramFiles64Folder][ApplicationFolderName]"
+                 After="WixSetDefaultPerMachineFolder" Sequence="both" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(Stage)\license.rtf" />
+    <ui:WixUI Id="WixUI_Advanced" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="APPLICATIONFOLDER" Name="bacon">
+        <Directory Id="DOCKERCLIFOLDER" Name="docker-cli" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Bacon" Title="bacon" AllowAbsent="no" Level="1" Display="expand"
+             ConfigurableDirectory="APPLICATIONFOLDER"
+             Description="bacon, which runs Linux containers, and bacon-docker, Docker's command with compose and buildx set up for bacon serve (built by bacon-contrib). Terminals find both on Path. The name docker stays Docker's own; the settings of the monitor can give it to bacon-docker.">
+      <Component Directory="APPLICATIONFOLDER">
+        <File Source="$(Stage)\bacon.exe" KeyPath="yes" />
+      </Component>
+      <Component Directory="APPLICATIONFOLDER">
+        <File Source="$(Stage)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Directory="APPLICATIONFOLDER">
+        <File Source="$(Stage)\NOTICE" KeyPath="yes" />
+      </Component>
+      <!-- Path: the user's or the machine's, as the installation is. -->
+      <Component Id="BaconPathUser" Directory="APPLICATIONFOLDER" Condition="NOT ALLUSERS=1"
+                 Guid="97BFEB2A-EFC1-40EE-93F6-8E71D0D0EA81">
+        <RegistryValue Root="HKCU" Key="Software\bacon" Name="Path" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="BaconPathUser" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set"
+                     Part="last" System="no" Permanent="no" />
+      </Component>
+      <Component Id="BaconPathMachine" Directory="APPLICATIONFOLDER" Condition="ALLUSERS=1"
+                 Guid="ABD86430-DA13-47EA-B665-7CEF76CF920E">
+        <RegistryValue Root="HKLM" Key="Software\bacon" Name="Path" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="BaconPathMachine" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set"
+                     Part="last" System="yes" Permanent="no" />
+      </Component>
+
+      <!-- bacon-docker, in docker-cli. -->
+      <ComponentGroupRef Id="DockerCli" />
+      <Component Id="DockerPathUser" Directory="DOCKERCLIFOLDER" Condition="NOT ALLUSERS=1"
+                 Guid="73F16920-5FAF-4334-92FA-78C7D87AD868">
+        <RegistryValue Root="HKCU" Key="Software\bacon" Name="DockerPath" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="DockerPathUser" Name="PATH" Value="[DOCKERCLIFOLDER]" Action="set"
+                     Part="last" System="no" Permanent="no" />
+      </Component>
+      <Component Id="DockerPathMachine" Directory="DOCKERCLIFOLDER" Condition="ALLUSERS=1"
+                 Guid="6E02E62D-86B4-469C-8E94-8D2F4721C7D6">
+        <RegistryValue Root="HKLM" Key="Software\bacon" Name="DockerPath" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="DockerPathMachine" Name="PATH" Value="[DOCKERCLIFOLDER]" Action="set"
+                     Part="last" System="yes" Permanent="no" />
+      </Component>
+      <!-- The name docker, which the settings of the monitor may have made. -->
+      <Component Id="DockerName" Directory="DOCKERCLIFOLDER" Guid="2E6CD375-AFD2-487C-AEAA-0B67C15E2B27">
+        <RegistryValue Root="HKMU" Key="Software\bacon" Name="DockerName" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFile Id="DockerName" Name="docker.exe" On="uninstall" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

@@ -43,8 +43,12 @@ var packages = map[string]Package{
 }
 
 // ForThisMachine returns the package for the platform that bacon runs on.
-func ForThisMachine() (Package, bool) {
-	p, ok := packages[runtime.GOOS+"/"+runtime.GOARCH]
+func ForThisMachine() (Package, bool) { return For(runtime.GOOS, runtime.GOARCH) }
+
+// For returns the package for a platform. The installers of bacon take it
+// from here, so that they have what "bacon docker install" would install.
+func For(goos, goarch string) (Package, bool) {
+	p, ok := packages[goos+"/"+goarch]
 	return p, ok
 }
 
@@ -126,6 +130,11 @@ func (i *Installer) Install(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(fresh)
+	// It becomes the directory of the command, which installers of bacon
+	// put where every user runs it from; MkdirTemp makes it 0700.
+	if err := os.Chmod(fresh, 0o755); err != nil {
+		return err
+	}
 	if strings.HasSuffix(pkg.File, ".zip") {
 		err = unzip(archive, fresh)
 	} else {

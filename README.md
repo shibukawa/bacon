@@ -21,6 +21,30 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 - Optional feature **Windows Hypervisor Platform**
 - Go 1.27+ (windows/arm64 or windows/amd64) to build
 
+## Install
+
+The [releases](https://github.com/shibukawa/bacon/releases) have installers. Each installs the
+`bacon` command and [`bacon-docker`](#docker-command), the docker command for bacon. The name
+`docker` stays Docker's own: to give it to `bacon-docker`, turn that on in the settings of the
+monitor.
+
+| System | File | Where |
+|---|---|---|
+| Windows ARM64, x64 | `bacon-VERSION-windows-arm64.msi`, `-x64.msi` | for you (`%LOCALAPPDATA%\Programs\bacon`, no administrator) or for all users (Program Files), as you choose; on `Path` |
+| macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`, as `/usr/local/bin/bacon` and `bacon-docker` |
+| Linux x64 | `bacon_VERSION_amd64.deb`, `bacon-VERSION-1.x86_64.rpm` | `/usr/bin/bacon`, `/usr/bin/bacon-docker` |
+
+The installers are not signed yet. Windows SmartScreen warns about the MSI ("More info", then "Run
+anyway"); macOS refuses to open the package until you allow it in System Settings > Privacy &
+Security ("Open Anyway"). The `bacon` command of the macOS package is signed ad hoc with the
+hypervisor entitlement, which it needs.
+
+Without the dialogs: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2` installs for you,
+`ALLUSERS=1` (as administrator) for all users.
+Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `apt remove`) leaves
+`~/.bacon` with your images and containers, and what `bacon events install` and `bacon names install`
+registered: undo those first. [packaging](packaging/README.md) tells how the installers are built.
+
 ## Build
 
 ```
@@ -247,14 +271,16 @@ Docker's CLI with `compose` and `buildx`, built for bacon by
 `bacon serve` if nothing answers there. The commands for swarm, the kubernetes driver of buildx and
 build policies are left out; `login` and all else are there.
 
-`bacon-docker` belongs to an installation of bacon. Until bacon has an installer, install it with:
+`bacon-docker` belongs to an installation of bacon, and the [installers](#install) install it. With
+a `bacon` that you built yourself, install it with:
 
 ```
 bacon docker install          # undo with: bacon docker uninstall
 ```
 
 This downloads the package for this machine (about 35 MB) into `docker-cli` in `BACON_HOME`, installs
-it only if it has the SHA-256 that this version of bacon knows, and lets terminals find it:
+it only if it has the SHA-256 that this version of bacon knows (the installers take the same one),
+and lets terminals find it:
 
 - Windows: that directory goes to the front of your `Path` (the one of the user, in the registry;
   no administrator is needed). The rest of `Path` stays as it is.
@@ -262,8 +288,9 @@ it only if it has the SHA-256 that this version of bacon knows, and lets termina
 
 Whether it is also called `docker`, in place of Docker's own command if that is on the machine, is
 your choice: "docker as a name for bacon-docker" in the settings of the monitor makes and removes
-that name, and nothing else. It is `docker.exe` beside `bacon-docker.exe` on Windows and a symbolic
-link `~/.local/bin/docker` elsewhere. The settings say if terminals would not find it, or would
+that name, and nothing else. It is `docker.exe` beside `bacon-docker.exe` on Windows (when bacon is
+installed for all users, only an administrator can add it there) and a symbolic link
+`~/.local/bin/docker` elsewhere. The settings say if terminals would not find it, or would
 find another `docker` first. Tried on Windows 11 (ARM64).
 
 To look at it from another machine, `bacon serve -ui-remote HOST:PORT` (for example

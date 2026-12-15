@@ -1,0 +1,35 @@
+# nfpm: the package bacon, with bacon and bacon-docker, Docker's command for
+# bacon serve from bacon-contrib. packaging/linux/build.sh makes it.
+name: bacon
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: admin
+priority: optional
+maintainer: Yoshiki Shibukawa
+homepage: https://github.com/shibukawa/bacon
+license: Apache-2.0
+description: |-
+  Docker-compatible container runtime without a Linux kernel per container.
+  bacon runs unmodified Linux programs on KVM, or in traced processes
+  where there is no KVM, and has the Docker Engine API (bacon serve).
+  bacon-docker is Docker's command with compose and buildx, set up for
+  bacon serve. The name docker stays Docker's own; the settings of the
+  monitor can give it to bacon-docker.
+contents:
+  - src: packaging/linux/_stage/bacon
+    dst: /usr/bin/bacon
+    file_info:
+      mode: 0755
+  - src: packaging/linux/_stage/docker-cli/
+    dst: /usr/lib/bacon/docker-cli
+    type: tree
+  - src: /usr/lib/bacon/docker-cli/bacon-docker
+    dst: /usr/bin/bacon-docker
+    type: symlink
+  - src: LICENSE
+    dst: /usr/share/doc/bacon/copyright
+  - src: NOTICE
+    dst: /usr/share/doc/bacon/NOTICE
+scripts:
+  postinstall: packaging/linux/postinstall.sh

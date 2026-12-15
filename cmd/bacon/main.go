@@ -6,7 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 
+	"github.com/shibukawa/bacon/internal/api"
 	"github.com/shibukawa/bacon/internal/build"
 	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/monitor"
@@ -30,6 +32,7 @@ func usage() {
   bacon names install|uninstall                   let Windows find <container>.bacon.local (as administrator)
   bacon docker install|uninstall                  the docker command for bacon, as bacon-docker
   bacon rootfs [-strace] HOSTDIR CMD [ARGS...]     run CMD with a host directory as /
+  bacon version
 `)
 	os.Exit(2)
 }
@@ -67,6 +70,8 @@ func main() {
 		os.Exit(cmdNames(os.Args[2:]))
 	case "docker":
 		os.Exit(cmdDocker(os.Args[2:]))
+	case "version", "--version", "-v":
+		fmt.Printf("bacon %s (%s, %s/%s)\n", api.Version, api.Commit(), runtime.GOOS, runtime.GOARCH)
 	default:
 		usage()
 	}
