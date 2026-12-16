@@ -19,10 +19,12 @@ export const token = () => localStorage.getItem(key) || "";
 
 export class Locked extends Error {}
 
-async function request(path, signal, method) {
+async function request(path, signal, method, body) {
+  const headers = { Authorization: "Bearer " + token() };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch("/api/" + path, {
-    method: method || "GET",
-    headers: { Authorization: "Bearer " + token() }, signal,
+    method: method || "GET", headers, signal,
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.ok) return res;
   if (res.status === 401) localStorage.removeItem(key); // of an earlier run of bacon serve
@@ -45,8 +47,9 @@ export const viewOnly = () => only ??= get("").then(v => !!v.ViewOnly, () => { o
 
 export const remove = path => request(path, undefined, "DELETE");
 
-// post asks for a change and returns the answer.
-export const post = async path => (await request(path, undefined, "POST")).json();
+// post asks for a change, with a JSON body if one is given, and returns the
+// answer.
+export const post = async (path, body) => (await request(path, undefined, "POST", body)).json();
 
 // lines calls f with each value of a stream of JSON lines until it ends.
 export async function lines(path, signal, f, method) {

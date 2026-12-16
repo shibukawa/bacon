@@ -2,6 +2,8 @@ package monitor
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -65,6 +67,37 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request, c *api.Ctr) error {
 		return err
 	}
 	return reply(w, c.Info())
+}
+
+// actProject starts, stops or restarts the containers of a docker compose
+// project, in the order of depends_on. It answers when that is done.
+func (s *Server) actProject(w http.ResponseWriter, r *http.Request) error {
+	d, p := s.hub.d, r.PathValue("name")
+	var err error
+	switch r.PathValue("action") {
+	case "start":
+		err = d.StartProject(p)
+	case "stop":
+		err = d.StopProject(p)
+	case "restart":
+		err = d.RestartProject(p)
+	default:
+		return &statusError{404, "projects can be told to start, stop or restart"}
+	}
+	if err != nil {
+		return err
+	}
+	return reply(w, map[string]string{})
+}
+
+// removeProject removes the containers and networks of a project, like
+// docker compose down, and with ?volumes=1 also its volumes.
+func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) error {
+	done, err := s.hub.d.RemoveProject(r.PathValue("name"), on(r, "volumes"))
+	if err != nil {
+		return err
+	}
+	return reply(w, done)
 }
 
 // removeContainer removes a container, a running one only with ?force=1.
@@ -216,15 +249,64 @@ type FeatureStatus struct {
 	Needs  string `json:",omitempty"` // the Name of a feature that has to be on before this one
 }
 
+// An Option is a setting of bacon serve with a value, which the settings page
+// shows and changes. Options are kept for the next bacon serve.
+type Option interface {
+	Status() OptionStatus
+	// Set changes the value; an error says why it was refused.
+	Set(value string) error
+}
+
+// OptionStatus is how the settings page shows an option.
+type OptionStatus struct {
+	Name    string // in addresses: a-z and "-"
+	Title   string
+	About   string
+	Kind    string // switch ("1" or "0"), text or number
+	Value   string
+	Hint    string `json:",omitempty"` // an example of a value, or the unit
+	Applies string // when a change takes effect
+	// Fixed says why the value cannot be changed here, such as a flag of
+	// bacon serve that sets it.
+	Fixed string `json:",omitempty"`
+}
+
 func (s *Server) settings(w http.ResponseWriter, r *http.Request) error {
 	fs := []FeatureStatus{}
 	for _, f := range s.Features {
 		fs = append(fs, f.Status())
 	}
+	opts := []OptionStatus{}
+	for _, o := range s.Options {
+		opts = append(opts, o.Status())
+	}
 	return reply(w, map[string]any{
 		"Version": api.Version, "OS": runtime.GOOS, "Arch": runtime.GOARCH, "ImageArch": image.Arch,
-		"About": s.About, "Features": fs,
+		"About": s.About, "Features": fs, "Options": opts,
 	})
+}
+
+// setOption sets the option {name} to the value of the body,
+// {"Value":"..."}.
+func (s *Server) setOption(w http.ResponseWriter, r *http.Request) error {
+	var body struct{ Value string }
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		return &statusError{400, "the body is {\"Value\": \"...\"}"}
+	}
+	for _, o := range s.Options {
+		st := o.Status()
+		if st.Name != r.PathValue("name") {
+			continue
+		}
+		if st.Fixed != "" {
+			return &statusError{409, st.Fixed}
+		}
+		if err := o.Set(strings.TrimSpace(body.Value)); err != nil {
+			return &statusError{400, err.Error()}
+		}
+		return reply(w, o.Status())
+	}
+	return &statusError{404, "no such setting"}
 }
 
 // setFeature turns the feature {name} on with ?on=1 and off with ?on=0.

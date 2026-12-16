@@ -13,6 +13,10 @@ import (
 type settings struct {
 	Names bool `json:",omitempty"` // <container>.bacon.local
 	HTTPS bool `json:",omitempty"` // https:// for these names
+
+	PublishAll  bool   `json:",omitempty"` // ports on all addresses, see api.Daemon.SetPublishAll
+	Traces      string `json:",omitempty"` // where to forward traces, as bacon serve -otlp
+	PageCacheMB *int   `json:",omitempty"` // size of the shared page cache; nil: the default
 }
 
 func settingsFile(root string) string { return filepath.Join(root, "settings.json") }

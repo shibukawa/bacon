@@ -42,6 +42,7 @@ type Server struct {
 	// server is used.
 	About    About
 	Features []Feature
+	Options  []Option
 
 	hub      *hub
 	traces   *traces
@@ -162,6 +163,9 @@ func New(d *api.Daemon) *Server {
 	change("DELETE /api/networks/{id}", s.removeNetwork)
 	data("settings", private(s.settings))
 	change("POST /api/settings/{name}", s.setFeature)
+	change("POST /api/options/{name}", s.setOption)
+	change("POST /api/projects/{name}/{action}", s.actProject)
+	change("DELETE /api/projects/{name}", s.removeProject)
 	data("", func(w http.ResponseWriter, r *http.Request) error {
 		fail(w, 404, "no such resource")
 		return nil

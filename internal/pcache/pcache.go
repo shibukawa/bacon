@@ -96,13 +96,22 @@ type Stats struct {
 var (
 	defaultOnce  sync.Once
 	defaultCache *Cache
+	defaultMB    = DefaultMB
 )
+
+// DefaultMB is the size of the cache in MB unless SetDefaultSize or
+// BACON_PAGECACHE_MB says otherwise.
+const DefaultMB = 1024
+
+// SetDefaultSize sets the size in MB of the cache that Default creates, if
+// BACON_PAGECACHE_MB does not; 0 disables it. It must come before Default.
+func SetDefaultSize(mb int) { defaultMB = mb }
 
 // Default returns the process's cache for the store at root, or nil if it
 // is disabled (BACON_PAGECACHE_MB=0) or unavailable. The first call decides.
 func Default(root string) *Cache {
 	defaultOnce.Do(func() {
-		mb := 1024
+		mb := defaultMB
 		if v := os.Getenv("BACON_PAGECACHE_MB"); v != "" {
 			if n, err := strconv.Atoi(v); err == nil {
 				mb = n
