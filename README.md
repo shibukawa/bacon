@@ -171,6 +171,10 @@ replaced when it has no running containers.
 runs itself, with docker's flags. Other commands (`compose`, `build`, `network`, `volume`,
 `inspect`, `cp`, `login`, …) and flags that bacon does not know go to its
 [docker CLI](#docker-command), against the same `bacon serve`. `bacon --help` lists what bacon adds.
+`init`, which comes only with Docker Desktop, bacon has as well: `bacon init` asks a few questions
+about the project in the current directory (Go, Python, Node, Rust, Java, PHP, ASP.NET or other,
+told from its files) and writes a `Dockerfile`, `compose.yaml`, `.dockerignore` and
+`README.Docker.md`, which it replaces only when you say yes.
 
 Images are stored under `%USERPROFILE%\.bacon` (override with `BACON_HOME`).
 `bacon run --strace ...` traces guest system calls to the container's standard error.
@@ -461,7 +465,7 @@ once, as a message at the start says.
 
 ### Building images
 
-`bacon build` builds a Dockerfile in `bacon serve`, through buildx, and so do `bacon compose build`
+`bacon init` writes a Dockerfile to start from. `bacon build` builds a Dockerfile in `bacon serve`, through buildx, and so do `bacon compose build`
 and the classic builder of other clients:
 
 ```
@@ -497,7 +501,8 @@ Git refuses to work in a directory of another user. In a bind mount, users other
 ## Layout
 
 ```
-cmd/bacon            CLI (run, build, pull, images, serve, fork, rootfs)
+cmd/bacon            CLI (run, build, pull, images, init, serve, fork, rootfs)
+internal/scaffold    the files of bacon init: Dockerfile and compose.yaml for each platform
 internal/whp         WinHvPlatform.dll bindings (common + arm64/amd64 definitions)
 internal/hvf         Hypervisor.framework bindings (macOS)
 internal/cfunc       calls to macOS libraries without cgo (purego)

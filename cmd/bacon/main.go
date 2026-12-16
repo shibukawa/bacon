@@ -32,6 +32,7 @@ Common Commands:
   images      List images
   logs        Fetch the logs of a container
   compose     Docker Compose
+  init        Create Docker-related starter files for your project
 
 Run 'docker COMMAND --help' for more information on a command.
 `)
@@ -54,6 +55,7 @@ Images:
   build       Build an image from a Dockerfile
   pull        Download an image from a registry
   images      List images
+  init        Make a Dockerfile and compose.yaml for the project here
 
 bacon:
   ui          Open the monitor in the browser
@@ -77,7 +79,7 @@ Run 'bacon COMMAND --help' for more information on a command.
 var commands = map[string]func([]string) int{
 	"run": cmdRun, "exec": cmdExec, "ps": cmdPs, "logs": cmdLogs,
 	"start": cmdStart, "stop": cmdStop, "restart": cmdRestart, "kill": cmdKill, "rm": cmdRm,
-	"build": cmdBuild, "pull": cmdPull, "images": cmdImages,
+	"build": cmdBuild, "pull": cmdPull, "images": cmdImages, "init": cmdInit,
 }
 
 // Commands of bacon alone, which docker does not have.

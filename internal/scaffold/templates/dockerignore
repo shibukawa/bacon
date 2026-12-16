@@ -1,0 +1,18 @@
+# Made by {{.Prog}} init. What is listed here does not go into the build context,
+# which keeps builds fast and secrets out of images. The syntax is at
+# https://docs.docker.com/build/concepts/context/#dockerignore-files
+
+**/.git
+**/.gitignore
+**/.vscode
+**/.idea
+**/.DS_Store
+**/.env
+**/.env.*
+**/*.log
+**/compose.yaml
+**/compose.*.yaml
+**/docker-compose*
+**/Dockerfile*
+**/.dockerignore
+README.Docker.md
