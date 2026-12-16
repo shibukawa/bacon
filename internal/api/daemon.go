@@ -125,6 +125,9 @@ type Ctr struct {
 	up      atomic.Bool // has active endpoints; set under d.mu
 	ip      netip.Addr  // from the first start until removal; guarded by d.mu
 	run     *netRun     // while peers can connect; guarded by d.mu
+	// allAddrs is whether the ports without an address listen on all
+	// addresses, as Daemon.PublishAll was at the last start.
+	allAddrs atomic.Bool
 
 	mu           sync.Mutex
 	ck           *shim.CheckpointFile // while Fork starts the copy
@@ -393,7 +396,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 			ip := b.HostIP
 			if ip == "" || ip == "0.0.0.0" || ip == "::" {
 				ip = "127.0.0.1"
-				if c.d.publishAll.Load() {
+				if c.allAddrs.Load() {
 					ip = "0.0.0.0"
 				}
 			}
@@ -535,6 +538,7 @@ func (c *Ctr) launchLocked() (fresh bool, err error) {
 // startLocked runs the container. With restore it continues from the
 // checkpoint that was written for it.
 func (c *Ctr) startLocked(restore bool) error {
+	c.allAddrs.Store(c.d.PublishAll())
 	spec, err := c.spec()
 	if err != nil {
 		return err

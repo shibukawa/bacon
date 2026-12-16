@@ -132,16 +132,23 @@ func portKey(port int, proto string) string { return strconv.Itoa(port) + "/" + 
 
 // hostPort resolves a port binding to the host address in use: the one
 // listened on if the container listens on the port, else the one claimed when
-// it started (a binding to port 0 gets one then), else the configured one.
-func hostPort(addrs map[string]string, port int, proto string, b PortBinding) (string, int) {
+// it started (a binding to port 0 gets one then), else the configured one. A
+// port on all addresses is 0.0.0.0, as Docker shows it.
+func (c *Ctr) hostPort(addrs map[string]string, port int, proto string, b PortBinding) (string, int) {
 	ip, hp := b.HostIP, b.HostPort
+	if ip == "" || ip == "0.0.0.0" || ip == "::" { // as spec makes it
+		ip = "127.0.0.1"
+		if c.allAddrs.Load() {
+			ip = "0.0.0.0"
+		}
+	}
 	if a, ok := addrs[portKey(port, proto)]; ok {
 		if h, p, err := net.SplitHostPort(a); err == nil {
 			ip, hp = h, p
 		}
 	}
-	if ip == "" || ip == "0.0.0.0" || ip == "::" {
-		ip = "127.0.0.1"
+	if ip == "::" {
+		ip = "0.0.0.0"
 	}
 	n, _ := strconv.Atoi(hp)
 	if hp == "" {

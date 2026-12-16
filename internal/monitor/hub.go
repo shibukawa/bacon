@@ -176,19 +176,19 @@ func (h *hub) get(id string) *series {
 // Row is a container in the overview.
 type Row struct {
 	api.Info
-	Ports []api.Port
+	Ports []PortView
 	Limit uint64 // memory in bytes; 0 until known
 	Last  *Point `json:",omitempty"` // while running
 }
 
 func (h *hub) row(c *api.Ctr) Row {
-	r := Row{Info: c.Info(), Ports: []api.Port{}}
+	r := Row{Info: c.Info(), Ports: []PortView{}}
 	s := h.get(c.ID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r.Limit = s.last.st.Limit
 	if r.State == "running" && s.last.run.Equal(r.Started) {
-		r.Ports = s.ports
+		r.Ports = portViews(s.ports, lanAddrs())
 		if n := len(s.points); n > 0 && s.points[n-1].T == s.last.at.UnixMilli() {
 			p := s.points[n-1]
 			r.Last = &p

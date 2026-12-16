@@ -435,7 +435,7 @@ func (c *Ctr) ports() []map[string]any {
 		}
 		pn, _ := strconv.Atoi(p)
 		for _, b := range binds {
-			ip, hp := hostPort(addrs, pn, proto, b)
+			ip, hp := c.hostPort(addrs, pn, proto, b)
 			out = append(out, map[string]any{"IP": ip, "PrivatePort": pn, "PublicPort": hp, "Type": proto})
 		}
 	}
@@ -592,7 +592,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 		pn, _ := strconv.Atoi(p)
 		out := make([]PortBinding, 0, len(binds))
 		for _, b := range binds {
-			ip, hp := hostPort(addrs, pn, cmp.Or(proto, "tcp"), b)
+			ip, hp := c.hostPort(addrs, pn, cmp.Or(proto, "tcp"), b)
 			out = append(out, PortBinding{HostIP: ip, HostPort: strconv.Itoa(hp)})
 		}
 		portsOut[port] = out

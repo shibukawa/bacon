@@ -301,7 +301,7 @@ the next one:
 
 | Setting | What it does | Takes effect |
 |---|---|---|
-| Ports on all addresses | Published ports without an address (`-p 8080:80`) listen on all addresses of the machine, as with Docker, so that a phone or another machine on the network reaches them. Off (the default): only `127.0.0.1` | For containers that start from then on |
+| Ports on all addresses | Published ports without an address (`-p 8080:80`) listen on all addresses of the machine, as with Docker, so that a phone or another machine on the network reaches them. `docker ps` shows them as `0.0.0.0`; the monitor shows the addresses that others use: of the local network and, if the machine is on [Tailscale](https://tailscale.com), its Tailscale address. Off (the default): only `127.0.0.1` | For containers that start from then on |
 | Send traces also to | Like `bacon serve -otlp`, which comes first if it is given | For containers that start from then on |
 | Shared page cache | Its size in MB, 0 for none; `BACON_PAGECACHE_MB` comes first | When `bacon serve` starts again |
 

@@ -35,6 +35,20 @@ function showStatus(el, c) {
 }
 
 function portLink(p) {
+  // A port on all addresses is shown as other machines reach it: on the
+  // local network, and over Tailscale if this machine is on it.
+  if (p.Reach?.length) {
+    const title = `Other machines reach it at ${p.Reach.map(r => r.Addr + (r.Via ? ` (${r.Via})` : "")).join(", ")}; this one also at localhost:${p.HostPort}`;
+    const one = (r, i) => {
+      const text = i ? r.Addr : `${r.Addr}→${p.Container}`, label = r.Via ? h("small", { className: "muted" }, " " + r.Via) : null;
+      return p.Proto === "tcp"
+        ? h("div", {}, h("a", { href: `http://${r.Addr}/`, target: "_blank", rel: "noopener noreferrer", title }, text), label)
+        : h("div", { title }, text + (i ? "" : "/" + p.Proto), label);
+    };
+    // The first of the local network, and the first of each other way.
+    const shown = p.Reach.filter((r, i) => p.Reach.findIndex(o => o.Via === r.Via) === i);
+    return h("span", {}, shown.map(one));
+  }
   const at = (p.Host.includes(":") ? `[${p.Host}]` : p.Host) + ":" + p.HostPort, text = `${p.HostPort}→${p.Container}`;
   return p.Proto === "tcp"
     ? h("a", { href: `http://${at}/`, target: "_blank", rel: "noopener noreferrer", title: "Open " + at }, text)

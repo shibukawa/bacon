@@ -101,3 +101,26 @@ func TestRemoveProject(t *testing.T) {
 		t.Errorf("with volumes: %+v, %v", done, err)
 	}
 }
+
+// Ports on all addresses are shown as Docker shows them: 0.0.0.0.
+func TestHostPortAllAddresses(t *testing.T) {
+	s := projectServer(t)
+	compose(t, s, "shop", "web", "", `,"HostConfig":{"PortBindings":{"80/tcp":[{"HostPort":"8099"}]}}`)
+	c, err := s.D.Lookup("shop-web-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := PortBinding{HostPort: "8099"}
+	if ip, port := c.hostPort(nil, 80, "tcp", b); ip != "127.0.0.1" || port != 8099 {
+		t.Errorf("by default: %s:%d", ip, port)
+	}
+	c.allAddrs.Store(true) // as at a start with Daemon.PublishAll
+	if ip, _ := c.hostPort(nil, 80, "tcp", b); ip != "0.0.0.0" {
+		t.Errorf("all addresses, not listening yet: %s", ip)
+	}
+	for listened, want := range map[string]string{"[::]:8099": "0.0.0.0", "0.0.0.0:8099": "0.0.0.0", "127.0.0.1:8099": "127.0.0.1"} {
+		if ip, _ := c.hostPort(map[string]string{"80/tcp": listened}, 80, "tcp", b); ip != want {
+			t.Errorf("listening on %s: %s, want %s", listened, ip, want)
+		}
+	}
+}

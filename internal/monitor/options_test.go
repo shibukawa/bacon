@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,5 +127,25 @@ func TestOptionsAndProjects(t *testing.T) {
 	}
 	if left := d.Containers(); len(left) != 1 || left[0].Name != "alone" {
 		t.Errorf("left: %d containers", len(left))
+	}
+}
+
+func TestPortViews(t *testing.T) {
+	addrs := []hostAddr{{netip.MustParseAddr("192.168.1.15"), ""}, {netip.MustParseAddr("100.87.112.28"), "Tailscale"}}
+	got := portViews([]api.Port{
+		{Host: "0.0.0.0", HostPort: 8099, Container: 80, Proto: "tcp"},
+		{Host: "127.0.0.1", HostPort: 8080, Container: 80, Proto: "tcp"},
+	}, addrs)
+	if !slices.Equal(got[0].Reach, []Reach{{"192.168.1.15:8099", ""}, {"100.87.112.28:8099", "Tailscale"}}) || got[1].Reach != nil {
+		t.Errorf("%+v", got)
+	}
+	if physical("en0") != 0 || physical("Wi-Fi") != 0 || physical("eth1") != 0 || physical("bridge100") != 1 {
+		t.Error("ranks of interfaces")
+	}
+	for _, a := range lanAddrs() {
+		if !a.ip.Is4() || a.ip.IsLoopback() || a.ip.IsLinkLocalUnicast() || (a.via == "Tailscale") != tailscale.Contains(a.ip) {
+			t.Errorf("address %+v", a)
+		}
+		t.Logf("%s %s", a.ip, a.via)
 	}
 }
