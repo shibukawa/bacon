@@ -151,7 +151,8 @@ jobs:
           ./bacon serve -H unix://$sock --ui off &
           for i in $(seq 50); do [ -S $sock ] && break; sleep 0.2; done
           cd bacontest
-          BACONTEST_E2E=1 BACON_HOST=unix://$sock go test -v -run E2E ./...
+          # Without MySQL: its image is large for each run.
+          BACONTEST_E2E=1 BACON_HOST=unix://$sock go test -v -run E2E -skip 'TestE2EPresets/mysql' ./...
 
       - uses: actions/upload-artifact@v7
         if: failure()
