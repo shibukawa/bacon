@@ -44,17 +44,27 @@ new template; `Setup` in the options runs after them (change `Version` with it).
 default to `postgres`/`postgres`, `root`/`mysql` with database `test`. A preset returns a
 `*Template` that can be changed before the first fork.
 
-For other servers, fill a `Template` yourself:
+For other servers, fill a `Template` yourself. For example S3-compatible storage with
+[RustFS](https://github.com/rustfs/rustfs), with a bucket and an object made in `Setup` by the
+image's curl (`--aws-sigv4` signs the requests):
 
 ```go
-var minio = &bacontest.Template{
-	Name:  "myapp-minio",
-	Image: "minio/minio",
-	Cmd:   []string{"server", "/data"},
+const s3sign = `curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" `
+
+var s3 = &bacontest.Template{
+	Name:  "myapp-s3",
+	Image: "rustfs/rustfs",
+	Env:   map[string]string{"RUSTFS_ACCESS_KEY": "test", "RUSTFS_SECRET_KEY": "testtest"},
 	Ports: []string{"9000"},
-	Wait:  bacontest.ForLog("API:", 1),
-	Setup: func(ctx context.Context, c *bacontest.Container) error { /* create buckets with Exec */ },
+	Wait:  bacontest.ForExec("curl", "-fs", "http://127.0.0.1:9000/health"),
+	Setup: func(ctx context.Context, c *bacontest.Container) error {
+		_, err := c.MustExec(ctx, "sh", "-c", s3sign+"-X PUT http://127.0.0.1:9000/fixtures && "+
+			"echo hello > /tmp/hello.txt && "+s3sign+"-T /tmp/hello.txt http://127.0.0.1:9000/fixtures/hello.txt")
+		return err
+	},
 }
+
+// In a test: endpoint "http://" + s3.Fork(t).Addr("9000"), keys test / testtest, path-style.
 ```
 
 ## Storage in memory
