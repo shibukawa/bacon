@@ -255,6 +255,10 @@ stopped are lost.
 
 `docker cp` works with running and stopped containers, and with ones that were never started.
 
+`docker login` checks the login at the registry through `bacon serve`, as Docker does, and the
+docker CLI keeps it; `docker pull` and `docker push` then send it along. `bacon serve` keeps no
+logins itself.
+
 `docker system df` (with `-v`) shows the space of images, containers, volumes and the build cache,
 and `docker system prune` (with `-a` and `--volumes`) and `docker network prune` and
 `docker volume prune` free it. As in Docker, `docker volume prune` removes only anonymous volumes,

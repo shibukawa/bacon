@@ -106,6 +106,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /version", s.version)
 	m.HandleFunc("GET /info", s.info)
 	m.HandleFunc("GET /events", s.eventsH)
+	m.HandleFunc("POST /auth", s.auth)
 
 	m.HandleFunc("GET /images/json", s.imagesList)
 	m.HandleFunc("POST /images/create", s.imagesCreate)

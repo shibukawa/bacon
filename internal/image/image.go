@@ -438,7 +438,10 @@ func (c *client) authenticate(hdr string) error {
 		}
 	}
 	scheme, rest, _ := strings.Cut(hdr, " ")
-	if strings.EqualFold(scheme, "Basic") && user != "" {
+	if strings.EqualFold(scheme, "Basic") {
+		if user == "" {
+			return fmt.Errorf("%w: no basic auth credentials (docker login %s)", ErrUnauthorized, c.ref.Registry)
+		}
 		c.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+secret))
 		return nil
 	}
@@ -454,14 +457,17 @@ func (c *client) authenticate(hdr string) error {
 	scopes := append([]string{}, c.scopes...)
 	if sc := params["scope"]; sc != "" {
 		scopes = append(scopes, strings.Fields(sc)...)
-	} else {
+	} else if c.ref.Repo != "" { // not for Login, which asks for none
 		scopes = append(scopes, "repository:"+c.ref.Repo+":pull")
 	}
 	q := url.Values{"service": {params["service"]}, "scope": scopes}
 	var req *http.Request
 	var err error
 	if user == "" && secret != "" {
-		q.Set("scope", strings.Join(scopes, " ")) // one form value, space separated
+		q.Del("scope")
+		if len(scopes) > 0 {
+			q.Set("scope", strings.Join(scopes, " ")) // one form value, space separated
+		}
 		q.Set("grant_type", "refresh_token")
 		q.Set("client_id", "bacon")
 		q.Set("refresh_token", secret)
@@ -488,7 +494,7 @@ func (c *client) authenticate(hdr string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("unauthorized: authentication required (%s)", resp.Status)
+		return fmt.Errorf("%w: authentication required (%s)", ErrUnauthorized, resp.Status)
 	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("token request: %s", resp.Status)
