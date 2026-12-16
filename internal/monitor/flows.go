@@ -54,7 +54,18 @@ type flows struct {
 	mu       sync.Mutex
 	by       map[string][]flowed // by key of the place, the oldest first
 	arrivals []arrival           // the oldest first
+	links    map[link]bool       // connections that carried data
 }
+
+// link is a TCP connection of a place with another address, in the direction
+// of the call: incoming if the other side connected.
+type link struct {
+	place    string
+	peer     netip.Addr
+	incoming bool
+}
+
+const maxLinks = 2000
 
 // receive is api.Daemon.OnBursts.
 func (f *flows) receive(c *api.Ctr, l []kernel.Burst) { f.add(originOf(c), l) }
@@ -69,6 +80,14 @@ func (f *flows) add(by origin, l []kernel.Burst) {
 	list := f.by[k]
 	for _, b := range l {
 		list = append(list, flowed{by.ID, b})
+		if ip := b.Peer.Addr().Unmap(); ip.IsValid() && !ip.IsLoopback() {
+			if f.links == nil {
+				f.links = map[link]bool{}
+			}
+			if l := (link{k, ip, b.Incoming}); f.links[l] || len(f.links) < maxLinks {
+				f.links[l] = true
+			}
+		}
 	}
 	if n := len(list) - maxBursts; n > 0 {
 		list = append([]flowed(nil), list[n:]...)
@@ -90,6 +109,55 @@ func (f *flows) arrive(by origin, l []kernel.Sighting) {
 	if n := len(f.arrivals) - maxArrivals; n > 0 {
 		f.arrivals = append([]arrival(nil), f.arrivals[n:]...)
 	}
+}
+
+// answer returns the end of the first answer that the container of by sent
+// on the connection conn after a request arrived at at (Unix ns), once it
+// went out completely.
+func (f *flows) answer(by origin, conn uint64, at int64) (int64, bool) {
+	if f == nil || conn == 0 {
+		return 0, false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var first *flowed
+	list := f.by[by.key()]
+	for i := len(list) - 1; i >= 0; i-- { // the newest first
+		b := &list[i]
+		if b.End < at {
+			break // older ones came before the request
+		}
+		if b.ctr == by.ID && b.Conn == conn && b.Out && b.Start >= at-int64(slack*msec) {
+			first = b
+		}
+	}
+	if first == nil {
+		return 0, false
+	}
+	return first.End, true
+}
+
+// roads returns the calls between places that their connections show, also
+// of programs that send no traces, such as to a database.
+func (f *flows) roads(a *atlas) []road {
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []road
+	for l := range f.links {
+		other := a.at(l.peer)
+		if other == "" || other == l.place {
+			continue
+		}
+		if l.incoming {
+			out = append(out, road{other, l.place})
+		} else {
+			out = append(out, road{l.place, other})
+		}
+	}
+	return out
 }
 
 // inside reports whether k is the place of containers, not something outside.

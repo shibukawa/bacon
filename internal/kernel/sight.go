@@ -8,9 +8,10 @@ import (
 )
 
 // Sighting is an HTTP request that arrived and belongs to a trace of
-// OpenTelemetry.
+// OpenTelemetry, or, if Trace is empty, one that has none: the monitor shows
+// those as requests of one hop.
 type Sighting struct {
-	Trace, Parent string     // IDs of the trace and of the span that waits for the answer, in hex
+	Trace, Parent string     // IDs of the trace and of the span that waits for the answer, in hex; empty without a trace
 	At            int64      // Unix ns
 	From          netip.Addr // another container, or the gateway for all others
 	// Conn is Burst.Conn of the connection, if its data belongs to one request
@@ -58,6 +59,9 @@ type sniffer struct {
 	ask     []byte        // the method and the path of this request
 	method  int           // length of the method in ask
 	h2      *http2Sniffer // has the rest of the connection if it is not nil
+	// all reports requests without a trace as well (with an empty Trace),
+	// at the end of their headers.
+	all bool
 }
 
 type sniffState uint8
@@ -82,16 +86,16 @@ const (
 )
 
 // lose is called instead of feed while nobody is interested.
-func (s *sniffer) lose() { *s = sniffer{state: snLost} }
+func (s *sniffer) lose() { *s = sniffer{state: snLost, all: s.all} }
 
 // feed reads what arrived and calls found for each request with a trace,
 // without the time and the sender.
 func (s *sniffer) feed(b []byte, found func(Sighting)) {
 	if s.state == snLost {
 		if startsFrame(b) {
-			*s = sniffer{h2: &http2Sniffer{}}
+			*s = sniffer{h2: &http2Sniffer{all: s.all}, all: s.all}
 		} else if startsRequest(b) {
-			*s = sniffer{}
+			*s = sniffer{all: s.all}
 		} else {
 			return
 		}
@@ -157,7 +161,7 @@ func (s *sniffer) readLine(line []byte, found func(Sighting)) {
 			return // allowed between requests
 		}
 		if string(line) == http2Preface {
-			s.h2 = &http2Sniffer{left: len(http2Rest)}
+			s.h2 = &http2Sniffer{left: len(http2Rest), all: s.all}
 			return
 		}
 		if !startsRequest(line) || !bytes.HasSuffix(line, []byte(" HTTP/1.1")) && !bytes.HasSuffix(line, []byte(" HTTP/1.0")) {
@@ -174,6 +178,14 @@ func (s *sniffer) readLine(line []byte, found func(Sighting)) {
 		if len(line) > 0 {
 			s.header(line, found)
 			return
+		}
+		if s.all && !s.found {
+			s.found = true
+			x := Sighting{}
+			if len(s.ask) > s.method {
+				x.Method, x.Path = string(s.ask[:s.method]), string(s.ask[s.method:])
+			}
+			found(x)
 		}
 		if s.chunked {
 			s.state = snChunkSize

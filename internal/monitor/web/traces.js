@@ -93,7 +93,7 @@ export class Traces {
     this.body.replaceChildren(...v.Traces.map(t => h("tr", {},
       h("td", { className: "time", title: new Date(t.Start).toLocaleString() }, clock(t.Start, true)),
       h("td", { className: "request" }, (t.Errors > 0 || t.Failed) && h("span", { className: "state bad", title: t.Errors ? count(t.Errors, "span") + " with errors" : "Failed" }, "✕"),
-        h("a", { href: "#/traces/" + t.ID }, t.Name || "(no name)"), " ", h("span", { className: "muted" }, t.Service, t.Health && " · health check")),
+        h("a", { href: "#/traces/" + t.ID }, t.Name || "(no name)"), " ", h("span", { className: "muted" }, t.Service, t.Health && " · health check", t.Untraced && " · without a trace")),
       h("td", { className: "services" }, t.Services.join(", ")),
       h("td", { className: "num" }, t.Spans),
       h("td", { className: "num" }, h("span", { className: "track" }, bar(0, max ? t.Ms / max : 0)), span(t.Ms)))));
@@ -170,8 +170,10 @@ export class Waterfall {
     if (this.trace && this.trace.Spans === v.Spans && this.kept === kept) return;
     this.kept = kept;
     this.trace = v;
-    this.note.hidden = !v.Missing;
-    setText(this.note, `Spans marked with “?” belong to others that have not arrived (${v.Missing}). Those may still be under way, or their program does not send here.`);
+    this.note.hidden = !v.Missing && !v.Untraced;
+    setText(this.note, v.Untraced
+      ? "The program sends no traces: bacon saw this request arrive, from whom, and when the answer went out. What the request caused further is not known; requests that it made appear on their own."
+      : `Spans marked with “?” belong to others that have not arrived (${v.Missing}). Those may still be under way, or their program does not send here.`);
     this.draw();
     this.onshow?.(v);
   }

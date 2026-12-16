@@ -159,10 +159,11 @@ func FuzzSniffer(f *testing.F) {
 	f.Add([]byte("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\ntraceparent: 00-"+aTrace+"-"+aSpan+"-01\r\n\r\n3\r\nabc\r\n0\r\n\r\n"), uint16(7))
 	f.Add([]byte("GET / HTTP/1.1\r\nContent-Length: 4611686018427387903\r\n\r\nx"), uint16(1))
 	f.Fuzz(func(t *testing.T, b []byte, size uint16) {
-		s := &sniffer{}
+		s := &sniffer{all: size%2 == 0}
 		for n := int(size) + 1; len(b) > 0; b = b[min(n, len(b)):] {
 			s.feed(b[:min(n, len(b))], func(x Sighting) {
-				if len(x.Trace) != 32 || len(x.Parent) != 16 || len(x.Method) > maxSightMethod || len(x.Path) > maxSightPath {
+				untraced := s.all && x.Trace == "" && x.Parent == ""
+				if !untraced && (len(x.Trace) != 32 || len(x.Parent) != 16) || len(x.Method) > maxSightMethod || len(x.Path) > maxSightPath {
 					t.Errorf("%+v", x)
 				}
 			})
@@ -176,5 +177,35 @@ func BenchmarkSniffer(b *testing.B) {
 	s := &sniffer{}
 	for b.Loop() {
 		s.feed(q, func(Sighting) {})
+	}
+}
+
+// With all, requests without a trace are reported too, once each, with what
+// they ask for.
+func TestSnifferAll(t *testing.T) {
+	traced := "GET /a HTTP/1.1\r\ntraceparent: 00-" + aTrace + "-" + aSpan + "-01\r\n\r\n"
+	unsampled := "GET /b HTTP/1.1\r\ntraceparent: 00-" + aTrace + "-" + aSpan + "-00\r\n\r\n"
+	plain := "POST /c?x=1 HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc"
+	chunked := "PUT /d HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nA-Trailer: 1\r\n\r\n"
+	long := "GET /" + strings.Repeat("l", maxSightPath) + " HTTP/1.1\r\n\r\n"
+	in := traced + unsampled + plain + chunked + long + plain
+	want := []string{asked(aTrace+"/"+aSpan, "GET", "/a"), asked("/", "GET", "/b"), asked("/", "POST", "/c"),
+		asked("/", "PUT", "/d"), asked("/", "", ""), asked("/", "POST", "/c")}
+	for _, size := range []int{1, 7, 100, len(in)} {
+		var pieces []string
+		for s := in; len(s) > 0; s = s[min(size, len(s)):] {
+			pieces = append(pieces, s[:min(size, len(s))])
+		}
+		if got := sniffAsks(&sniffer{all: true}, pieces...); !slices.Equal(got, want) {
+			t.Errorf("pieces of %d: %q, want %q", size, got, want)
+		}
+	}
+	if got := sniffAsks(&sniffer{}, in); !slices.Equal(got, want[:1]) {
+		t.Errorf("without all: %q", got)
+	}
+	// all is kept when the sniffer starts over.
+	s := &sniffer{all: true}
+	if got := sniffAsks(s, "\x00not HTTP\n", plain); !slices.Equal(got, []string{asked("/", "POST", "/c")}) {
+		t.Errorf("after another protocol: %q", got)
 	}
 }

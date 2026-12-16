@@ -391,6 +391,15 @@ to another with HTTP or gRPC and a `traceparent` header, and waits there until i
 that header, and the method and path next to it, only while the page is open. Buildings can be dragged; the label
 `bacon.ui.shape: db` (`app`, `db`, `cache`, `queue` or `gate`) chooses how one looks.
 
+Programs without OpenTelemetry are shown too, one hop at a time. While the page is open, bacon
+sees the HTTP requests (HTTP/1, and HTTP/2 and gRPC without the time of the answer) that arrive in
+containers: each becomes a grey cube from the container that sent it, or from outside, to the
+one that got it, and a trace of one span in the list, marked "without a trace", which ends when
+the answer went out. What a request caused further is not known, so `web` calling `api` while it
+handles a request from `client` shows as two requests that stand alone. TCP connections between
+containers that carried data, such as to a database, show as roads. At most 100 such requests a
+second become traces.
+
 **HTTP and files.** With "Keep HTTP" on the Map or Traces page, bacon keeps the HTTP/1 requests
 that containers receive from then on, as long as the page is open, with their answers: the query, the
 headers, form fields and the start of the bodies. A span that handled one has 🌏, which shows it over

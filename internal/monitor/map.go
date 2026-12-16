@@ -240,6 +240,9 @@ func (t *traces) draw(a *atlas, since int64, health bool) mapView {
 		}
 	}
 	slices.Reverse(v.Moves)
+	for _, r := range t.flows.roads(a) { // also of programs without traces
+		seen[r] = true
+	}
 
 	used := map[string]bool{}
 	for r := range seen {

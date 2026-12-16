@@ -288,3 +288,18 @@ func BenchmarkHTTP2Sniffer(b *testing.B) {
 		s.feed(in[i%100], func(Sighting) {})
 	}
 }
+
+func TestHTTP2SnifferAll(t *testing.T) {
+	c := newH2Client()
+	c.b.WriteString(http2.ClientPreface)
+	c.headers(nil, 1, true, hpack.HeaderField{Name: ":method", Value: "POST"}, hpack.HeaderField{Name: ":path", Value: "/shop.Catalog/Get"})
+	c.headers(nil, 3, true, hpack.HeaderField{Name: ":method", Value: "GET"}, hpack.HeaderField{Name: ":path", Value: "/x"},
+		hpack.HeaderField{Name: "traceparent", Value: traceparent(1)})
+	want := []string{asked("/", "POST", "/shop.Catalog/Get"), asked(fmt.Sprintf("%032x/%016x", 1, 1), "GET", "/x")}
+	if got := sniffAsks(&sniffer{all: true}, c.b.String()); !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := sniffAsks(&sniffer{}, c.b.String()); !slices.Equal(got, want[1:]) {
+		t.Errorf("without all: %q", got)
+	}
+}

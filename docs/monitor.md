@@ -123,7 +123,7 @@ shim が直接答える。PulseAudio の受け口 (`hostServe`) と同じ仕組�
 | アプリが collector のコンテナへ送る | collector の送り先に `http://otel.bacon.internal:4318` を足す。この名前は bacon が `/etc/hosts` に入れ (127.0.0.12)、上と同じ受け口につなぐ。collector 自身が 4318 で待ち受けていても、こちらが優先する。送り主は `container.id`、`host.name`、`service.name` の順に探し、見つからなければ島の外の建物にする |
 | Go の公式エクスポーターを既定のまま使う | 既定が TLS なので届かない。`WithInsecure()` か `OTEL_EXPORTER_OTLP_INSECURE=true` が要る (ローカルの collector でも同じ)。Python は既定で平文 |
 | SDK は入っているが送っていない | `OTEL_EXPORTER_OTLP_ENDPOINT` などの設定が要る。bacon が環境変数を足すのは、ラベル `bacon.otel=1` を付けたコンテナだけにする。イメージや利用者が決めた値は変えない。送信の間隔も 5 秒から 1 秒に縮める |
-| OpenTelemetry に対応していない | トレースは出ない。地図には `depends_on` の線だけが出る |
+| OpenTelemetry に対応していない | 画面を開いている間、カーネルが見た HTTP リクエストを 1 区間ずつのトレース (span 1 つ) にする。地図には灰色の箱で、送り元のコンテナ (分からなければ外) から受けたコンテナへ動く。終わりは同じ接続で答えが出終えた時刻 (HTTP/2 と gRPC は接続を共有するので分からず、長さ 0)。リクエストが引き起こした先は分からないので、区間どうしはつながらない。データが流れたコンテナ間の TCP 接続 (データベースなど) は道として出る。1 秒に 100 件まで |
 
 受けるのは trace だけにする。metrics と logs は受け取って捨てる (拒むと SDK が警告を出し続ける)。
 
