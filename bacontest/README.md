@@ -101,7 +101,8 @@ container. The copy is removed when the test ends; `ForkContext` makes one outsi
 for the caller to `Remove`.
 
 A copy continues from the template's state, so it needs no waiting. Connections to the
-template's programs from outside are not carried over.
+template's programs from outside are not carried over, and the output of a copy (`Logs`) starts at
+the fork.
 
 ## Finding bacon serve
 
@@ -112,4 +113,6 @@ skipped without bacon can check `bacontest.Available()`.
 ## Tests
 
 `go test ./...` runs the tests against a fake of the Engine API. With `BACONTEST_E2E=1` they
-also run against bacon serve (redis, PostgreSQL and MySQL images).
+also run against bacon serve: a small Go server ([testdata/e2eapp](testdata/e2eapp)) built into an
+image `FROM scratch`, and the Redis preset, the only image that they pull. `BACONTEST_PRESETS=1`
+adds the PostgreSQL, MySQL and S3 presets and the examples, which pull larger images.

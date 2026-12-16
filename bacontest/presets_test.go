@@ -82,8 +82,8 @@ func TestRedisSeedError(t *testing.T) {
 	}
 }
 
-func TestE2EPresets(t *testing.T) {
-	e2e(t)
+func TestPresetsReal(t *testing.T) {
+	presets(t)
 	ctx := context.Background()
 	t.Run("postgres", func(t *testing.T) {
 		t.Parallel()
@@ -122,13 +122,6 @@ func TestE2EPresets(t *testing.T) {
 			t.Errorf("health: %v %v", res, err)
 		} else {
 			res.Body.Close()
-		}
-	})
-	t.Run("redis", func(t *testing.T) {
-		t.Parallel()
-		c := Redis("e2e-redis-preset", RedisOptions{Commands: []string{"testdata/seed.redis"}}).Fork(t)
-		if got := get(t, strings.TrimSuffix(strings.TrimPrefix(c.DSN(), "redis://"), "/0"), "user:2"); got != "bob" {
-			t.Errorf("user:2 = %q", got)
 		}
 	})
 }

@@ -14,8 +14,8 @@ var pg = bacontest.Postgres("example-pg", bacontest.PostgresOptions{
 })
 
 func TestUsers(t *testing.T) {
-	if os.Getenv("BACONTEST_E2E") == "" {
-		t.Skip("set BACONTEST_E2E=1 to run against bacon serve")
+	if os.Getenv("BACONTEST_PRESETS") == "" {
+		t.Skip("set BACONTEST_E2E=1 BACONTEST_PRESETS=1 to run against bacon serve")
 	}
 	t.Parallel()
 	db := pg.Fork(t)
@@ -33,8 +33,8 @@ func TestUsers(t *testing.T) {
 }
 
 func TestUsersStillThere(t *testing.T) {
-	if os.Getenv("BACONTEST_E2E") == "" {
-		t.Skip("set BACONTEST_E2E=1 to run against bacon serve")
+	if os.Getenv("BACONTEST_PRESETS") == "" {
+		t.Skip("set BACONTEST_E2E=1 BACONTEST_PRESETS=1 to run against bacon serve")
 	}
 	t.Parallel()
 	db := pg.Fork(t) // a copy of the template, not of the other test's copy
@@ -53,8 +53,8 @@ var s3 = bacontest.S3("example-s3", bacontest.S3Options{
 })
 
 func TestObjects(t *testing.T) {
-	if os.Getenv("BACONTEST_E2E") == "" {
-		t.Skip("set BACONTEST_E2E=1 to run against bacon serve")
+	if os.Getenv("BACONTEST_PRESETS") == "" {
+		t.Skip("set BACONTEST_E2E=1 BACONTEST_PRESETS=1 to run against bacon serve")
 	}
 	c := s3.Fork(t)
 	// A client of the test uses the endpoint c.DSN(), the keys test /
