@@ -255,6 +255,12 @@ stopped are lost.
 
 `docker cp` works with running and stopped containers, and with ones that were never started.
 
+`docker system df` (with `-v`) shows the space of images, containers, volumes and the build cache,
+and `docker system prune` (with `-a` and `--volumes`) and `docker network prune` and
+`docker volume prune` free it. As in Docker, `docker volume prune` removes only anonymous volumes,
+which a container got for a mount without a name, unless `-a` is given; anonymous volumes made by
+bacon before it had this have no mark and need `-a`. Layers of less than an hour are kept.
+
 Secrets (`file`, `environment`) and configs (`content`) of a compose file work. A `file` secret is a
 bind mount, so it has mode 777 in the container, which programs that check permissions, such as
 `ssh` with a private key, refuse. For a secret that only one user may read, use `environment` and

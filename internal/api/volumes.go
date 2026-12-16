@@ -162,11 +162,12 @@ func (d *Daemon) resolveMountsLocked(host HostConfig) ([]mount, error) {
 		case "bind", "":
 		case "volume":
 			m.Volume = hm.Source
-			if m.Volume == "" {
-				m.Volume = container.NewID() // anonymous
-			}
 			if hm.VolumeOptions != nil {
 				l = hm.VolumeOptions.Labels
+			}
+			if m.Volume == "" {
+				m.Volume = container.NewID()
+				l = merged(l, map[string]string{anonymousLabel: ""})
 			}
 		default:
 			// tmpfs: the container's upper layer already behaves like it here.
@@ -235,12 +236,7 @@ func (s *Server) volumesList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	vols := []map[string]any{}
-	ents, _ := os.ReadDir(filepath.Join(s.D.Store.Root, "volumes"))
-	for _, e := range ents {
-		v, err := s.D.volume(e.Name())
-		if err != nil {
-			continue
-		}
+	for _, v := range s.D.volumes() {
 		ok, err := matchResource(filters, v.Labels, func(k, val string) (bool, bool) {
 			switch k {
 			case "name":
