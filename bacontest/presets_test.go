@@ -2,6 +2,7 @@ package bacontest
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -42,6 +43,24 @@ func TestPresetsFake(t *testing.T) {
 	}
 	if c := Redis("r", RedisOptions{}).Fork(t); c.DSN() != "redis://"+c.Addr("6379")+"/0" {
 		t.Errorf("DSN %s", c.DSN())
+	}
+	ran = nil
+	s3 := S3("s3", S3Options{Buckets: []string{"empty"}, Objects: map[string]string{"fixtures/dir/it's.csv": "testdata/users.csv"}})
+	if c := s3.Fork(t); c.DSN() != "http://"+c.Addr("9000") {
+		t.Errorf("DSN %s", c.DSN())
+	}
+	all := strings.Join(ran, "\n")
+	for _, want := range []string{
+		`--aws-sigv4 aws:amz:us-east-1:s3 --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" -X PUT 'http://127.0.0.1:9000/empty'`,
+		`-X PUT 'http://127.0.0.1:9000/fixtures'`,
+		`-T /tmp/bacontest-s3-0 'http://127.0.0.1:9000/fixtures/dir/it%27s.csv'`,
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no %s in\n%s", want, all)
+		}
+	}
+	if s3.Env["RUSTFS_SECRET_KEY"] != "testtest" || s3.Inputs[0] != "testdata/users.csv" {
+		t.Errorf("template %+v", s3)
 	}
 	plain := &Template{Name: "plain", Image: "img"}
 	if c := plain.Fork(t); c.DSN() != "" {
@@ -85,6 +104,26 @@ func TestE2EPresets(t *testing.T) {
 			t.Errorf("users: %q, %v", out, err)
 		}
 	})
+	t.Run("s3", func(t *testing.T) {
+		t.Parallel()
+		c := S3("e2e-s3", S3Options{Buckets: []string{"empty"}, Objects: map[string]string{"fixtures/data/users.csv": "testdata/users.csv"}}).Fork(t)
+		curl := `curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user test:testtest `
+		out, err := c.MustExec(ctx, "sh", "-c", curl+"http://127.0.0.1:9000/fixtures/data/users.csv")
+		if err != nil || out != "id,name\n1,alice\n2,bob\n" {
+			t.Errorf("object: %q, %v", out, err)
+		}
+		out, err = c.MustExec(ctx, "sh", "-c", curl+"http://127.0.0.1:9000/")
+		if err != nil || !strings.Contains(out, "<Name>empty</Name>") || !strings.Contains(out, "<Name>fixtures</Name>") {
+			t.Errorf("buckets: %q, %v", out, err)
+		}
+		// From this machine, at the DSN.
+		res, err := http.Get(c.DSN() + "/health")
+		if err != nil || res.StatusCode != 200 {
+			t.Errorf("health: %v %v", res, err)
+		} else {
+			res.Body.Close()
+		}
+	})
 	t.Run("redis", func(t *testing.T) {
 		t.Parallel()
 		c := Redis("e2e-redis-preset", RedisOptions{Commands: []string{"testdata/seed.redis"}}).Fork(t)
@@ -92,4 +131,10 @@ func TestE2EPresets(t *testing.T) {
 			t.Errorf("user:2 = %q", got)
 		}
 	})
+}
+
+func TestShQuote(t *testing.T) {
+	if got := shQuote("a'b c"); got != `'a'\''b c'` {
+		t.Errorf("shQuote: %s", got)
+	}
 }

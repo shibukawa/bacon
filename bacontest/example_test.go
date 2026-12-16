@@ -1,8 +1,6 @@
 package bacontest_test
 
 import (
-	"context"
-	"net/http"
 	"os"
 	"testing"
 
@@ -49,35 +47,22 @@ func TestUsersStillThere(t *testing.T) {
 	}
 }
 
-const s3sign = `curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" `
-
 // s3 is S3-compatible storage (RustFS) with a bucket and an object.
-var s3 = &bacontest.Template{
-	Name:  "example-s3",
-	Image: "rustfs/rustfs",
-	Env:   map[string]string{"RUSTFS_ACCESS_KEY": "test", "RUSTFS_SECRET_KEY": "testtest"},
-	Ports: []string{"9000"},
-	Wait:  bacontest.ForExec("curl", "-fs", "http://127.0.0.1:9000/health"),
-	Setup: func(ctx context.Context, c *bacontest.Container) error {
-		_, err := c.MustExec(ctx, "sh", "-c", s3sign+"-X PUT http://127.0.0.1:9000/fixtures && "+
-			"echo hello > /tmp/hello.txt && "+s3sign+"-T /tmp/hello.txt http://127.0.0.1:9000/fixtures/hello.txt")
-		return err
-	},
-}
+var s3 = bacontest.S3("example-s3", bacontest.S3Options{
+	Objects: map[string]string{"fixtures/users.csv": "testdata/users.csv"},
+})
 
 func TestObjects(t *testing.T) {
 	if os.Getenv("BACONTEST_E2E") == "" {
 		t.Skip("set BACONTEST_E2E=1 to run against bacon serve")
 	}
 	c := s3.Fork(t)
-	// A client of the test would use the endpoint "http://" + c.Addr("9000").
-	res, err := http.Get("http://" + c.Addr("9000") + "/health")
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	out, err := c.MustExec(t.Context(), "sh", "-c", s3sign+"http://127.0.0.1:9000/fixtures/hello.txt")
-	if err != nil || out != "hello\n" {
+	// A client of the test uses the endpoint c.DSN(), the keys test /
+	// testtest and path-style addressing. Here curl in the container reads
+	// the object instead.
+	out, err := c.MustExec(t.Context(), "sh", "-c",
+		`curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user test:testtest http://127.0.0.1:9000/fixtures/users.csv`)
+	if err != nil || out != "id,name\n1,alice\n2,bob\n" {
 		t.Errorf("object: %q, %v", out, err)
 	}
 }

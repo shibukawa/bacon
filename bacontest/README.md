@@ -34,6 +34,7 @@ func TestUsers(t *testing.T) {
 | `Postgres(name, PostgresOptions{...})` | `postgres:17-alpine` | `SQL` files, with psql | `postgres://USER:PASSWORD@127.0.0.1:PORT/DB?sslmode=disable` |
 | `MySQL(name, MySQLOptions{...})` | `mysql:8.4` (MariaDB works too) | `SQL` files, with mysql | `root:PASSWORD@tcp(127.0.0.1:PORT)/DB` (go-sql-driver/mysql) |
 | `Redis(name, RedisOptions{...})` | `redis:7-alpine` (Valkey works too) | `Commands` files, one redis-cli command per line | `redis://127.0.0.1:PORT/0` |
+| `S3(name, S3Options{...})` | `rustfs/rustfs` ([RustFS](https://github.com/rustfs/rustfs)) | `Buckets`, and `Objects`: local files by `BUCKET/KEY` | `http://127.0.0.1:PORT`, the endpoint (path-style) |
 
 They know when the server is ready (PostgreSQL and MySQL start twice when they initialize),
 load the seed files in order and stop at the first error, and leave out writing for durability:
@@ -41,31 +42,30 @@ PostgreSQL runs with `fsync`, `synchronous_commit` and `full_page_writes` off, M
 flushing the log at commit, the doublewrite buffer and the binary log, and Redis without
 snapshots or the append-only file. The seed files are inputs of the key, so changing one makes a
 new template; `Setup` in the options runs after them (change `Version` with it). The options
-default to `postgres`/`postgres`, `root`/`mysql` with database `test`. A preset returns a
-`*Template` that can be changed before the first fork.
+default to `postgres`/`postgres`, `root`/`mysql` with database `test`, and the S3 keys
+`test`/`testtest` with region `us-east-1`. A preset returns a `*Template` that can be changed
+before the first fork.
 
-For other servers, fill a `Template` yourself. For example S3-compatible storage with
-[RustFS](https://github.com/rustfs/rustfs), with a bucket and an object made in `Setup` by the
-image's curl (`--aws-sigv4` signs the requests):
+For S3 with the AWS SDK for Go:
 
 ```go
-const s3sign = `curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" `
+var store = bacontest.S3("myapp-s3", bacontest.S3Options{
+	Objects: map[string]string{"fixtures/users.csv": "testdata/users.csv"},
+})
 
-var s3 = &bacontest.Template{
-	Name:  "myapp-s3",
-	Image: "rustfs/rustfs",
-	Env:   map[string]string{"RUSTFS_ACCESS_KEY": "test", "RUSTFS_SECRET_KEY": "testtest"},
-	Ports: []string{"9000"},
-	Wait:  bacontest.ForExec("curl", "-fs", "http://127.0.0.1:9000/health"),
-	Setup: func(ctx context.Context, c *bacontest.Container) error {
-		_, err := c.MustExec(ctx, "sh", "-c", s3sign+"-X PUT http://127.0.0.1:9000/fixtures && "+
-			"echo hello > /tmp/hello.txt && "+s3sign+"-T /tmp/hello.txt http://127.0.0.1:9000/fixtures/hello.txt")
-		return err
-	},
+func TestImport(t *testing.T) {
+	c := store.Fork(t)
+	client := s3.New(s3.Options{
+		BaseEndpoint: aws.String(c.DSN()), UsePathStyle: true, Region: "us-east-1",
+		Credentials: credentials.NewStaticCredentialsProvider("test", "testtest", ""),
+	})
+	// ...
 }
-
-// In a test: endpoint "http://" + s3.Fork(t).Addr("9000"), keys test / testtest, path-style.
 ```
+
+For other servers, fill a `Template` yourself: `Image`, `Env`, `Cmd`, `Ports`, a `Wait` for
+when it is ready (`ForLog`, `ForExec`), and `Setup` with `Exec` and `CopyTo`. The presets in
+[presets.go](presets.go) are examples.
 
 ## Storage in memory
 

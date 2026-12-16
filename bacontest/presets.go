@@ -6,6 +6,9 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -140,6 +143,101 @@ func Redis(name string, o RedisOptions) *Template {
 		dsn:     func(c *Container) string { return "redis://" + c.Addr("6379") + "/0" },
 	}
 }
+
+// S3Options configures [S3]. The zero value works.
+type S3Options struct {
+	// Image is "rustfs/rustfs" if empty. Other images need the RUSTFS_*
+	// variables, /health and curl in the image, or a Template of their own.
+	Image     string
+	AccessKey string // "test" if empty
+	SecretKey string // "testtest" if empty; at least 8 characters
+	Region    string // for signing requests; "us-east-1" if empty
+	// Buckets are made in order.
+	Buckets []string
+	// Objects are put into the buckets: local files by "BUCKET/KEY", such
+	// as "fixtures/users.csv": "testdata/users.csv". The buckets of the
+	// keys are made too.
+	Objects map[string]string
+	Setup   func(ctx context.Context, c *Container) error
+	Version string
+}
+
+var s3Region = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+// S3 returns a template of S3-compatible storage ([RustFS]). [Container.DSN]
+// of a copy is its endpoint, http://127.0.0.1:PORT, for clients with the
+// keys of the options and path-style addressing (UsePathStyle in the AWS SDK
+// for Go).
+//
+// [RustFS]: https://github.com/rustfs/rustfs
+func S3(name string, o S3Options) *Template {
+	o.Image = or(o.Image, "rustfs/rustfs")
+	o.AccessKey = or(o.AccessKey, "test")
+	o.SecretKey = or(o.SecretKey, "testtest")
+	o.Region = or(o.Region, "us-east-1")
+	keys := make([]string, 0, len(o.Objects))
+	for k := range o.Objects {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	buckets := slices.Clone(o.Buckets)
+	var inputs []string
+	for _, k := range keys {
+		b, _, _ := strings.Cut(k, "/")
+		if !slices.Contains(buckets, b) {
+			buckets = append(buckets, b)
+		}
+		inputs = append(inputs, o.Objects[k])
+	}
+	setup := func(ctx context.Context, c *Container) error {
+		if !s3Region.MatchString(o.Region) {
+			return fmt.Errorf("region %q", o.Region)
+		}
+		// curl signs the requests; the keys come from the environment.
+		curl := `curl -fsS --aws-sigv4 aws:amz:` + o.Region + `:s3 --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" `
+		for _, b := range buckets {
+			if _, err := c.MustExec(ctx, "sh", "-c", curl+"-X PUT "+shQuote("http://127.0.0.1:9000/"+url.PathEscape(b))); err != nil {
+				return fmt.Errorf("bucket %s: %w", b, err)
+			}
+		}
+		for i, k := range keys {
+			data, err := os.ReadFile(o.Objects[k])
+			if err != nil {
+				return err
+			}
+			tmp := fmt.Sprintf("/tmp/bacontest-s3-%d", i)
+			if err := c.CopyTo(ctx, tmp, data, 0o644); err != nil {
+				return err
+			}
+			var escaped []string
+			for _, seg := range strings.Split(k, "/") {
+				escaped = append(escaped, url.PathEscape(seg))
+			}
+			u := "http://127.0.0.1:9000/" + strings.Join(escaped, "/")
+			if _, err := c.MustExec(ctx, "sh", "-c", curl+"-T "+tmp+" "+shQuote(u)); err != nil {
+				return fmt.Errorf("object %s: %w", k, err)
+			}
+		}
+		if o.Setup != nil {
+			return o.Setup(ctx, c)
+		}
+		return nil
+	}
+	return &Template{
+		Name:    name,
+		Image:   o.Image,
+		Env:     map[string]string{"RUSTFS_ACCESS_KEY": o.AccessKey, "RUSTFS_SECRET_KEY": o.SecretKey},
+		Ports:   []string{"9000"},
+		Wait:    ForExec("curl", "-fs", "http://127.0.0.1:9000/health"),
+		Setup:   setup,
+		Inputs:  inputs,
+		Version: o.Version + "\x00" + strings.Join(buckets, ",") + "\x00" + strings.Join(keys, ","),
+		dsn:     func(c *Container) string { return "http://" + c.Addr("9000") },
+	}
+}
+
+// shQuote quotes s for sh.
+func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // seedFiles returns a Setup that copies files into the container and runs
 // the shell command cmd (with %s for the copy) for each, then more.
