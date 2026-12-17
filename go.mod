@@ -4,8 +4,8 @@ go 1.27.4
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/ebitengine/purego v0.11.1
-	github.com/klauspost/compress v1.20.5
+	github.com/ebitengine/purego v0.11.3
+	github.com/klauspost/compress v1.21.0
 	github.com/moby/buildkit v0.35.2
 	github.com/moby/patternmatcher v0.6.1
 	github.com/opencontainers/go-digest v1.0.0
@@ -21,7 +21,7 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb
-	google.golang.org/grpc v1.85.1
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 
