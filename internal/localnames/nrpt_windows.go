@@ -20,23 +20,44 @@ import (
 // bacon takes the next loopback address. Any user can read the rules; adding
 // and removing one needs an administrator.
 
+// Supported says that bacon can register names with this system.
+const Supported = true
+
+// System is the name of the system for the user.
+const System = "Windows"
+
 // Loopback is the address of the DNS server and the router, and the answer
 // for all names.
 const Loopback = "127.0.0.2"
+
+const (
+	dnsListen  = Loopback + ":53"
+	webListen  = Loopback + ":80"
+	tlsListen  = Loopback + ":443"
+	ruleServer = Loopback // NRPT rules have no port
+
+	adminTerminal = "in a terminal opened as administrator: bacon "
+	askingAdmin   = "Windows asks for an administrator. Its question may wait in the taskbar."
+	askingTrust   = "Windows asks about the certificate. Its question may be behind other windows."
+
+	// RuleNote and TrustNote are for the settings page.
+	RuleNote  = "Windows asks bacon for these names after a rule was added to its name resolution, which takes an administrator once."
+	TrustNote = "Windows asks whether to trust, or to stop trusting, the certificate authority of bacon."
+	AdminHint = "run it in a terminal opened as administrator"
+
+	listNote = " http://" + Domain + "/ lists them."
+
+	// crlURL is where the certificates of the names say that their
+	// revocation is checked. Schannel, and so curl on Windows, rejects a
+	// certificate that does not say so (CRYPT_E_NO_REVOCATION_CHECK).
+	crlURL = "http://" + Domain + crlPath
+)
 
 const (
 	localRules  = `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig`
 	policyRules = `SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig`
 	comment     = "bacon: containers answer at <name>." + Domain
 )
-
-// Rule is what Windows has for a domain.
-type Rule struct {
-	Servers []string // the DNS servers of the rule; none without a rule
-	// Policy says that Group Policy has rules too. Windows then ignores the
-	// ones that programs add on the machine.
-	Policy bool
-}
 
 // ReadRule finds the rule for the names below domain.
 func ReadRule(domain string) (Rule, error) {
@@ -117,10 +138,6 @@ func powershell(commands string) error {
 	}
 	return nil
 }
-
-// ErrRefused is returned if the user did not let the program run as
-// administrator.
-var ErrRefused = errors.New("Windows did not get the approval of an administrator")
 
 type shellExecuteInfo struct {
 	size       uint32

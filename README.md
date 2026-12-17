@@ -261,7 +261,7 @@ leaves it in the tray. "Quit bacon" in its menu stops `bacon serve` with its
 containers. "Open at Login" starts it when you log in. Without the app, everything works as
 well: it is only a window on what `bacon ui` shows.
 
-#### Names for containers (Windows, experimental)
+#### Names for containers (Windows and macOS, experimental)
 
 A running container with a published TCP port can be opened by name: `http://NAME.bacon.local/`.
 Containers of docker compose also answer at `http://SERVICE.PROJECT.bacon.local/` and, if nothing
@@ -276,19 +276,30 @@ other programs on `127.0.0.1`. Turning it off removes the rule. In a terminal op
 administrator, `bacon install names` and `bacon uninstall names` do the same. The choice is kept in
 `settings.json` in `BACON_HOME`.
 
+On macOS, turning it on asks for an administrator's password once, to put the file
+`/etc/resolver/bacon.local` that sends these names to `bacon serve` on `127.0.0.1:15353`; turning it off
+removes the file (`sudo bacon install names` and `sudo bacon uninstall names` do the same). macOS lets
+programs that are not administrators listen on ports 80 and 443 only on all addresses, so bacon does that
+and turns away connections from other machines; other programs that use these ports, like kiri, cannot
+run at the same time. If a port is taken, the settings page names the program and its process ID.
+`http://bacon.local/` itself does not open on macOS, which asks only mDNS for such names; the names of
+containers do. Programs built with Go's own resolver (`netgo`) and `dig` do not read `/etc/resolver`.
+
 "HTTPS for the names" in the same place adds `https://NAME.bacon.local/` (port 443 on `127.0.0.2`).
 bacon makes a certificate authority of its own, in `names` in `BACON_HOME`, and signs a certificate for
 each name when it is first asked for. The authority can only sign names below `.bacon.local`, so its
 key, which any of your programs can read, is of no use against other sites. Windows asks whether to
 trust the authority, for your account only, and asks again when you turn HTTPS off, which also
-deletes the authority. Programs that do not use the certificates of Windows need the authority as
+deletes the authority. On macOS the authority goes into your login keychain, trusted for SSL by you
+alone, and macOS asks for your password or Touch ID both times. Programs that do not use the certificates of Windows need the authority as
 a file, `names\bacon-ca.crt`: Node.js takes it in `NODE_EXTRA_CA_CERTS`. `curl.exe` of Windows
-checks whether certificates were revoked, which these cannot say: it needs `--ssl-no-revoke`.
+checks whether certificates were revoked, so on Windows the certificates name a list of revoked
+ones, `http://bacon.local/ca.crl`, which bacon serves and keeps empty.
 
-Answering the names and passing HTTP and HTTPS requests on to containers was tried on Windows 11
-(ARM64), HTTPS with the authority given to curl and Node.js as a file. Adding the rule as
-administrator, letting Windows trust the authority, and so opening a name in a browser, have not
-been tried yet.
+On macOS 27 (Apple Silicon), turning both on and off from the settings page was tried, with
+`curl`, Go and Node.js (the authority as a file) over HTTP and HTTPS. On Windows 11
+(ARM64), the same was tried from the settings page, with `curl.exe`, Go, PowerShell, Chrome and
+Edge over HTTP and HTTPS, next to kiri.
 
 #### docker command
 

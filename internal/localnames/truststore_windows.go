@@ -62,10 +62,6 @@ func refused(err error) error {
 	return err
 }
 
-// ErrDeclined is returned if the user answered Windows' question about the
-// certificate with no.
-var ErrDeclined = errors.New("Windows did not change the trusted certificates: its question was answered with no, or this PC does not allow it")
-
 // Trust lets Windows trust the authority for the user. Windows asks the user
 // first and Trust waits for the answer.
 func Trust(der []byte) error {

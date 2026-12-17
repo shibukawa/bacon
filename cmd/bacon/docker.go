@@ -212,7 +212,6 @@ func install(args []string, on bool) int {
 		fmt.Fprintf(os.Stderr, "Usage:  bacon %s docker|docker-cli|events|names\n", verb)
 		return 2
 	}
-	root := openStore().Root
 	var err error
 	switch args[0] {
 	case "docker":
@@ -222,6 +221,9 @@ func install(args []string, on bool) int {
 			err = uninstallDocker()
 		}
 	case "docker-cli":
+		// Not for the others: "install names" runs as administrator, and
+		// must not make files of the administrator in the user's home.
+		root := openStore().Root
 		if on {
 			err = installDockerCLI(root)
 		} else {

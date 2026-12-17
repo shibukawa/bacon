@@ -213,6 +213,7 @@ type FeatureStatus struct {
 	Detail string `json:",omitempty"` // why it is in this state
 	Admin  bool   // turning it on or off needs an administrator
 	Note   string `json:",omitempty"` // what else the system asks the user when it changes
+	Needs  string `json:",omitempty"` // the Name of a feature that has to be on before this one
 }
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request) error {

@@ -9,7 +9,10 @@ import (
 )
 
 func TestTrustedReadsOnly(t *testing.T) {
-	// An authority that was just made is not one that Windows trusts.
+	if !Supported {
+		t.Skip("no trust store of this system")
+	}
+	// An authority that was just made is not one that the system trusts.
 	ca, err := newCA()
 	if err != nil {
 		t.Fatal(err)
@@ -23,7 +26,7 @@ func TestTrustedReadsOnly(t *testing.T) {
 }
 
 func TestNamesHTTPS(t *testing.T) {
-	rule := Rule{Servers: []string{Loopback}}
+	rule := Rule{Servers: []string{ruleServer}}
 	trusted := map[string]bool{}
 	var asked []string
 	var refuse error
@@ -101,7 +104,7 @@ func TestNamesHTTPS(t *testing.T) {
 	if n.tls != nil {
 		t.Error("HTTPS listens without the names")
 	}
-	rule.Servers = []string{Loopback}
+	rule.Servers = []string{ruleServer}
 	if err := n.Set(ctx, true); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +113,7 @@ func TestNamesHTTPS(t *testing.T) {
 		t.Fatal("HTTPS did not come back with the names")
 	}
 
-	// The user removes the authority in Windows' own settings.
+	// The user removes the authority in the system's own settings.
 	der := n.ca.DER
 	delete(trusted, string(der))
 	state("error", "does not trust")
