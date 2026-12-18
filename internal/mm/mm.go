@@ -943,6 +943,20 @@ func (as *AddressSpace) faultAround(va uint64) {
 			as.faultPage(q, false)
 		}
 	}
+	// The pages of a file around it too, as Linux does (fault_around_bytes):
+	// a fault costs the stub backend much more than a page in from the
+	// cache, and the blocks there can then be mapped at once.
+	const around = 16 * PageSize
+	v := as.find(va)
+	if v == nil || v.File == nil || v.Shared != nil || v.Prot&(PROT_READ|PROT_EXEC) == 0 {
+		return
+	}
+	lo, hi := max(va&^(around-1), v.Start), min(va&^(around-1)+around, v.End)
+	for q := lo; q < hi; q += PageSize {
+		if (q < blk || q >= blk+bsize) && !pt.Present(as.tables.Lookup(q)) {
+			as.faultPage(q, false)
+		}
+	}
 }
 
 func (as *AddressSpace) readPage(f Backing, b []byte, off int64) {

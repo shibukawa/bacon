@@ -55,8 +55,9 @@ const (
 	fbX     = 32 // x0..x30
 	fbSP    = fbX + 31*8
 	fbNZCV  = fbSP + 8
-	fbRet   = fbNZCV + 8 // the address in the slot to return to
-	fbWatch = fbRet + 8  // bacon watches the state: no need to ring
+	fbRet   = fbNZCV + 8  // the address in the slot to return to
+	fbWatch = fbRet + 8   // bacon watches the state: no need to ring
+	fbSleep = fbWatch + 4 // the thread sleeps on the state: wake it
 
 	fastIdle = 0
 	fastCall = 1
@@ -261,13 +262,7 @@ func fastCommon() []uint32 {
 	a.bcond(condEQ, "done")
 	a.emit(subsImm(20, 20, 1))
 	a.bcond(condNE, "wait")
-	// __ulock_wait(UL_COMPARE_AND_WAIT_SHARED, block, fastCall, 0)
-	a.emit(arm64.MOVZ(0, mach.ULockShared, 0))
-	a.emit(mov(1, 19))
-	a.emit(arm64.MOVZ(2, fastCall, 0))
-	a.emit(arm64.MOVZ(3, 0, 0))
-	a.emit(arm64.MOVZ(16, 515, 0))
-	a.emit(arm64.SVC(0x80))
+	sleep(&a, 19, fbSleep, fastCall)
 	a.emit(arm64.MOVZ(20, 1, 0))
 	a.b("wait")
 	a.label("done")
@@ -347,6 +342,33 @@ func readGuest64(p *ipVP, va uint64) (uint64, bool) {
 		b[i] = p.bus.mem.Bytes(pa|a&(a64.PageSize-1), 1)[0]
 	}
 	return binary.LittleEndian.Uint64(b[:]), true
+}
+
+// sleep sleeps on the state of the block at base while it is still
+// expect: __ulock_wait(UL_COMPARE_AND_WAIT_SHARED, block, expect, 0), with
+// the flag at flag set meanwhile, so that bacon wakes it (wakeIfAsleep).
+func sleep(a *asm, base, flag, expect int) {
+	a.emit(addImm(1, base, flag))
+	a.emit(arm64.MOVZ(0, 1, 0))
+	a.emit(stlrW(0, 1))
+	a.emit(dmbISH)
+	a.emit(arm64.MOVZ(0, mach.ULockShared, 0))
+	a.emit(mov(1, base))
+	a.emit(arm64.MOVZ(2, uint16(expect), 0))
+	a.emit(arm64.MOVZ(3, 0, 0))
+	a.emit(arm64.MOVZ(16, 515, 0))
+	a.emit(arm64.SVC(0x80))
+	a.emit(addImm(1, base, flag))
+	a.emit(stlrW(31, 1))
+}
+
+const dmbISH = 0xD5033BBF
+
+// wakeIfAsleep wakes the thread that sleeps on state (see sleep).
+func wakeIfAsleep(state, flag *atomic.Uint32) {
+	if flag.Load() != 0 {
+		mach.ULockWake(unsafe.Pointer(state))
+	}
 }
 
 // asm assembles fastCommon, with labels.
@@ -529,7 +551,7 @@ func (s *stubProc) finishCall(x0 uint64) error {
 	binary.LittleEndian.PutUint64(b[fbX:], x0)
 	st := fw.state(s.idx)
 	st.Store(fastDone)
-	mach.ULockWake(unsafe.Pointer(st))
+	wakeIfAsleep(st, (*atomic.Uint32)(unsafe.Pointer(&b[fbSleep])))
 	s.parked = nil
 	if s.suspended {
 		s.suspended = false

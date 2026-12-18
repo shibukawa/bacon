@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -92,6 +93,7 @@ type stubMachine struct {
 	tramp  mach.Port // memory entry of the trampoline page
 	shadow shadowCache
 	fast   fastWin // system calls without exceptions (stub_fast_darwin_arm64.go)
+	sig    sigMem  // faults without exceptions (stub_sig_darwin_arm64.go)
 
 	mu    sync.Mutex
 	procs []*stubProc // by VP index
@@ -157,6 +159,15 @@ func newStubMachine(cfg Config) (*Machine, error) {
 			return nil, err
 		}
 	}
+	if !stubSlowFaults {
+		if err := sm.sig.init(int(cfg.VCPU)); err != nil {
+			sm.fast.close()
+			sm.shadow.close()
+			mem.Close()
+			mach.Deallocate(ram)
+			return nil, err
+		}
+	}
 	m := &Machine{Mem: mem}
 	m.ip = &ipMachine{slots: make([]atomic.Pointer[ipVP], cfg.VCPU)}
 	m.st = sm
@@ -168,9 +179,7 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	return m, nil
 }
 
-// makeTramp writes the trampoline: it sets TPIDRRO_EL0, where the guest's
-// TPIDR_EL0 lives, to x0 (the machine-dependent call that libSystem uses
-// for its own thread pointer), then stops.
+// makeTramp writes the trampoline and the fault handler (sigCode).
 func (sm *stubMachine) makeTramp() error {
 	e, err := mach.NewMemoryEntry(blockSize)
 	if err != nil {
@@ -182,13 +191,12 @@ func (sm *stubMachine) makeTramp() error {
 		return err
 	}
 	le := binary.LittleEndian
-	for i, w := range []uint32{
-		0xD2B00010,                 // movz x16, #0x8000, lsl #16
-		0xD2800043,                 // mov x3, #2
-		0xD4001001,                 // svc #0x80
-		0xD4200000 | brkTLSDone<<5, // brk #brkTLSDone
-	} {
+	tramp, handler := sigCode()
+	for i, w := range tramp {
 		le.PutUint32(b[4*i:], w)
+	}
+	for i, w := range handler {
+		le.PutUint32(b[sigHandler-stubTramp+4*uint64(i):], w)
 	}
 	mach.UnmapLocal(b)
 	sm.tramp = e
@@ -206,6 +214,7 @@ func (sm *stubMachine) close() {
 	sm.mu.Unlock()
 	sm.shadow.close()
 	sm.fast.close()
+	sm.sig.close()
 	mach.Deallocate(sm.tramp)
 	mach.Deallocate(sm.ram)
 }
@@ -238,8 +247,9 @@ type stubProc struct {
 	suspended bool // the thread is suspended (after a cancel)
 	running   atomic.Bool
 
-	mapped    map[uint64]int32 // block -> protection it is mapped with
-	owner     *ipVP            // the last to run; mappings belong to its address space
+	mapped    map[uint64]int32  // block -> protection it is mapped with
+	ramOf     map[uint64]uint64 // block -> its RAM, if mapped from it as it is
+	owner     *ipVP             // the last to run; mappings belong to its address space
 	root      uint64
 	gen       uint64 // the owner's FlushGen the mappings are up to date with
 	shadowGen uint64
@@ -257,6 +267,11 @@ type stubProc struct {
 	winsMapped bool
 	parked     *park // the thread waits in a system call
 
+	// Faults without exceptions (stub_sig_darwin_arm64.go).
+	sigOn  bool  // the stub has it
+	inSig  bool  // the thread waits in its fault handler
+	sigFor *ipVP // for this guest thread
+
 	retryMap uint64 // where the last fault for the kernel was
 }
 
@@ -270,8 +285,11 @@ func (sm *stubMachine) start(idx uint32) (*stubProc, error) {
 		s.Kill()
 		return nil, err
 	}
-	p := &stubProc{sm: sm, idx: idx, stub: s, port: port, mapped: map[uint64]int32{}}
-	mask := uint32(mach.MaskBadAccess | mach.MaskBadInstruction | mach.MaskArithmetic | mach.MaskBreakpoint | mach.MaskSoftware)
+	p := &stubProc{sm: sm, idx: idx, stub: s, port: port, mapped: map[uint64]int32{}, ramOf: map[uint64]uint64{}}
+	mask := uint32(mach.MaskBadInstruction | mach.MaskArithmetic | mach.MaskBreakpoint | mach.MaskSoftware)
+	if !s.Faults || sm.sig.mem == nil {
+		mask |= mach.MaskBadAccess // else signals (startSig)
+	}
 	if err := mach.SetTaskExceptionPorts(s.Task, mask, port, mach.BehaviorStateIdentity|mach.CodesBit, mach.FlavorThread); err != nil {
 		p.kill()
 		return nil, err
@@ -293,6 +311,10 @@ func (sm *stubMachine) start(idx uint32) (*stubProc, error) {
 		le.PutUint32(b[fbHdr+4:], 24) // size
 		le.PutUint32(b[fbHdr+8:], stubBell)
 		le.PutUint32(b[fbHdr+20:], doorbellID)
+	}
+	if err := p.startSig(); err != nil {
+		p.kill()
+		return nil, err
 	}
 	return p, nil
 }
@@ -318,11 +340,27 @@ func (s *stubProc) prepare(v *VCPU, p *ipVP) {
 		s.unmapAll()
 		s.owner, s.root, s.shadowGen = p, p.bus.root, g
 	} else if p.needFlush {
-		s.flushRanges(v)
+		s.flushRanges(v, p)
 	}
 	p.needFlush = false
 	s.gen = v.FlushGen
 	s.mapWindows(v)
+}
+
+// unmapRange unmaps [lo, hi) but for the windows.
+func (s *stubProc) unmapRange(lo, hi uint64) {
+	for _, w := range s.wins {
+		if s.winsMapped && w != 0 && w < hi && w+winSize > lo {
+			if lo < w {
+				s.unmapRange(lo, w)
+			}
+			if w+winSize < hi {
+				s.unmapRange(w+winSize, hi)
+			}
+			return
+		}
+	}
+	mach.Unmap(s.stub.Task, lo, hi-lo)
 }
 
 func (s *stubProc) unmapAll() {
@@ -331,13 +369,14 @@ func (s *stubProc) unmapAll() {
 	}
 	mach.Unmap(s.stub.Task, stubLow, stubHigh-stubLow)
 	clear(s.mapped)
+	clear(s.ramOf)
 	s.winsMapped = false // mapped again by prepare
 }
 
 // stubFlushRanges is how many changed ranges a flush removes one by one.
 const stubFlushRanges = 16
 
-func (s *stubProc) flushRanges(v *VCPU) {
+func (s *stubProc) flushRanges(v *VCPU, p *ipVP) {
 	if len(s.mapped) == 0 {
 		return
 	}
@@ -349,23 +388,89 @@ func (s *stubProc) flushRanges(v *VCPU) {
 		s.unmapAll()
 		return
 	}
+	var blocks []uint64
 	for _, r := range ranges {
 		lo, hi := r[0]&^blockMask, (r[1]+blockMask)&^blockMask
+		lo, hi = max(lo, stubLow), min(hi, stubHigh)
+		if lo >= hi {
+			continue
+		}
 		if (hi-lo)/blockSize < uint64(len(s.mapped)) {
 			for b := lo; b < hi; b += blockSize {
 				if _, ok := s.mapped[b]; ok {
-					mach.Unmap(s.stub.Task, b, blockSize)
-					delete(s.mapped, b)
+					blocks = append(blocks, b)
 				}
+			}
+		} else {
+			for b := range s.mapped {
+				if b >= lo && b < hi {
+					blocks = append(blocks, b)
+				}
+			}
+		}
+	}
+	slices.Sort(blocks)
+	blocks = slices.Compact(blocks)
+	// A block still mapped from the same RAM keeps its mapping, with the
+	// protection its pages have now (after a fork, read-only): reading it
+	// again costs no fault. The others go, a run of blocks at a time.
+	var unmap, protect []uint64
+	for _, b := range blocks {
+		if prot, ok := s.remains(p, b); ok {
+			if prot != s.mapped[b] {
+				s.mapped[b] = prot
+				protect = append(protect, b)
 			}
 			continue
 		}
-		for b := range s.mapped {
-			if b >= lo && b < hi {
-				mach.Unmap(s.stub.Task, b, blockSize)
-				delete(s.mapped, b)
+		delete(s.mapped, b)
+		delete(s.ramOf, b)
+		unmap = append(unmap, b)
+	}
+	runs(unmap, func(lo, hi uint64) { s.unmapRange(lo, hi) })
+	runs(protect, func(lo, hi uint64) {
+		for lo < hi { // runs of one protection
+			prot, end := s.mapped[lo], lo+blockSize
+			for end < hi && s.mapped[end] == prot {
+				end += blockSize
 			}
+			mach.Protect(s.stub.Task, lo, end-lo, prot)
+			lo = end
 		}
+	})
+}
+
+// remains reports whether block b, mapped from RAM as it is, still has its
+// four pages there with one protection, and which.
+func (s *stubProc) remains(p *ipVP, b uint64) (int32, bool) {
+	pa0, ok := s.ramOf[b]
+	if !ok {
+		return 0, false
+	}
+	var perm a64.Perm
+	for i := uint64(0); i < blockSize/a64.PageSize; i++ {
+		d := walkDesc(p.bus.mem, p.bus.root, b+i*a64.PageSize)
+		pm, ok := descPerm(d)
+		if !ok || d&descOA != pa0+i*a64.PageSize || pm&a64.PermExec != 0 || i > 0 && pm != perm {
+			return 0, false
+		}
+		perm = pm
+	}
+	if perm&a64.PermWrite != 0 {
+		return mach.ProtRead | mach.ProtWrite, true
+	}
+	return mach.ProtRead, true
+}
+
+// runs calls f for each run of consecutive blocks in sorted bs.
+func runs(bs []uint64, f func(lo, hi uint64)) {
+	for i := 0; i < len(bs); {
+		j := i + 1
+		for j < len(bs) && bs[j] == bs[j-1]+blockSize {
+			j++
+		}
+		f(bs[i], bs[j-1]+blockSize)
+		i = j
 	}
 }
 
@@ -519,15 +624,60 @@ func (s *stubProc) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) b
 			return false
 		}
 		s.mapped[blk] = mach.ProtRead | mach.ProtExec
+		delete(s.ramOf, blk)
 		return true
 	}
 	// Writable and executable blocks are mapped without execute: their
 	// code is interpreted (a JIT's, which changes).
-	if _, err := mach.Map(s.stub.Task, blk, blockSize, mach.Fixed|mach.Overwrite, s.sm.ram, pa0-mem.Base,
+	whole := d[0] != 0 && d[1] != 0 && d[2] != 0 && d[3] != 0 && perm&a64.PermExec == 0
+	lo, hi := blk, blk+blockSize
+	if whole {
+		// The blocks around it that are just as whole, with the same
+		// protection, in the RAM that follows, at once: one mapping
+		// costs as much as many.
+		for lo > blk-stubRun*blockSize && s.sameRun(p, lo-blockSize, pa0-(blk-lo)-blockSize, perm) {
+			lo -= blockSize
+		}
+		for hi < blk+(stubRun+1)*blockSize && s.sameRun(p, hi, pa0+(hi-blk), perm) {
+			hi += blockSize
+		}
+	}
+	if _, err := mach.Map(s.stub.Task, lo, hi-lo, mach.Fixed|mach.Overwrite, s.sm.ram, pa0-(blk-lo)-mem.Base,
 		prot, mach.ProtRead|mach.ProtWrite); err != nil {
 		return false
 	}
-	s.mapped[blk] = prot
+	for b := lo; b < hi; b += blockSize {
+		s.mapped[b] = prot
+		if whole {
+			s.ramOf[b] = pa0 - blk + b // see flushRanges
+		} else {
+			delete(s.ramOf, b)
+		}
+	}
+	return true
+}
+
+// stubRun is how many blocks on each side mapBlock maps with the one it
+// must.
+const stubRun = 15
+
+// sameRun reports whether block b, not mapped yet, has its four pages at
+// pa on, all with perm, so that it can be mapped with its neighbor.
+func (s *stubProc) sameRun(p *ipVP, b, pa uint64, perm a64.Perm) bool {
+	mem := p.bus.mem
+	if b < stubLow || b+blockSize > stubHigh || inWindows(s.wins, b) || pa < mem.Base || pa+blockSize > mem.Base+mem.Size {
+		return false
+	}
+	if _, ok := s.mapped[b]; ok {
+		return false
+	}
+	for i := uint64(0); i < blockSize/a64.PageSize; i++ {
+		d := walkDesc(mem, p.bus.root, b+i*a64.PageSize)
+		pm, ok := descPerm(d)
+		if !ok || pm != perm || d&descOA != pa+i*a64.PageSize {
+			return false
+		}
+	}
 	return true
 }
 
@@ -582,6 +732,7 @@ func (s *stubProc) mapMixed(v *VCPU, p *ipVP, blk uint64, d *[blockSize / a64.Pa
 		return false
 	}
 	s.mapped[blk] = prot
+	delete(s.ramOf, blk)
 	return true
 }
 
@@ -616,6 +767,7 @@ func (s *stubProc) mapPrivate(p *ipVP, blk uint64, d *[blockSize / a64.PageSize]
 		return false
 	}
 	s.mapped[blk] = mach.ProtRead | mach.ProtWrite
+	delete(s.ramOf, blk)
 	return true
 }
 
@@ -632,6 +784,10 @@ func (s *stubProc) getV(c *a64.CPU) error {
 	if s.thread == 0 {
 		return nil
 	}
+	if s.inSig {
+		s.getSigV(c)
+		return nil
+	}
 	var n mach.NEONState
 	var err error
 	for try := 0; try < 1000; try++ {
@@ -645,6 +801,10 @@ func (s *stubProc) getV(c *a64.CPU) error {
 }
 
 func (s *stubProc) setV(c *a64.CPU) error {
+	if s.inSig {
+		s.setSigV(c)
+		return nil
+	}
 	n := mach.NEONState{V: c.V, FPCR: uint32(c.FPCR), FPSR: uint32(c.FPSR)}
 	return mach.SetNEONState(s.thread, &n)
 }
@@ -663,6 +823,9 @@ func fromThreadState(st *mach.ThreadState, c *a64.CPU) {
 
 // resume lets the stopped thread continue with st (its state as edited).
 func (s *stubProc) resume(st *mach.ThreadState) error {
+	if s.inSig {
+		return s.resumeSig(st)
+	}
 	if s.inExc {
 		s.replied, s.repliedTo = true, *s.exc.State
 		*s.exc.State = *st
@@ -706,7 +869,19 @@ const (
 	evExc    = iota // raised an exception (s.exc)
 	evCancel        // nothing: stopped for a cancel
 	evCall          // rang for a system call (stub_fast_darwin_arm64.go)
+	evFault         // rang for a fault (stub_sig_darwin_arm64.go)
 )
+
+// take takes what the thread rang for with message id.
+func (s *stubProc) take(id int32, c *a64.CPU, p *ipVP) (int, bool) {
+	switch {
+	case id == doorbellID && s.takeCall(c, p):
+		return evCall, true
+	case id == sigBellID && s.takeFault(c, p):
+		return evFault, true
+	}
+	return 0, false
+}
 
 // wait waits for the thread's next exception or system call, or for a
 // cancel.
@@ -720,8 +895,8 @@ func (s *stubProc) wait(c *a64.CPU, p *ipVP) (int, error) {
 			s.inExc = true
 			return evExc, nil
 		}
-		if id == doorbellID && s.takeCall(c, p) {
-			return evCall, nil
+		if ev, ok := s.take(id, c, p); ok {
+			return ev, nil
 		}
 		if id == stubCancelID && c.TakeCancel() {
 			// Stop the thread. If it raised an exception or rang just
@@ -751,17 +926,19 @@ func (s *stubProc) drain(c *a64.CPU, p *ipVP, timeoutMS int) (int, bool) {
 			c.Cancel() // still leave once the exception is done
 			return evExc, true
 		}
-		if id == doorbellID && s.takeCall(c, p) {
+		if ev, ok := s.take(id, c, p); ok {
 			c.Cancel()
-			return evCall, true
+			return ev, true
 		}
 	}
 }
 
 // settle lets a thread that a cancel stopped in a window (on its way into
-// or out of a system call) go on until it is out, or has rung.
+// or out of a system call) or outside guest code (in libSystem's signal
+// trampoline or the fault handler) go on until it is back in guest code,
+// or has rung.
 func (s *stubProc) settle(c *a64.CPU, p *ipVP, st *mach.ThreadState) (int, error) {
-	for inWindows(s.wins, st.PC) {
+	for inWindows(s.wins, st.PC) || outsideGuest(st.PC) {
 		if err := mach.ResumeThread(s.thread); err != nil {
 			return 0, err
 		}
@@ -802,10 +979,24 @@ func (s *stubProc) retire() {
 	s.thread = 0
 	s.inExc, s.suspended, s.tlsSet, s.replied = false, false, false, false
 	s.parked = nil
+	if s.inSig {
+		s.inSig = false
+		s.sm.sig.state(s.idx).Store(fastIdle)
+	}
 	if s.sm.fast.mem != nil && s.idx < fastMaxVP {
 		s.sm.fast.setThread(s.idx, 0)
 		s.sm.fast.state(s.idx).Store(fastIdle)
 	}
+}
+
+// restart makes a new thread for p, with all of its state.
+func (s *stubProc) restart(p *ipVP) error {
+	p.syncV()
+	if err := s.startThread(p.cpu.TPIDR); err != nil {
+		return err
+	}
+	p.vDirty = true // a new thread has none of them
+	return nil
 }
 
 // startThread makes the stub's thread, at the trampoline, which sets its
@@ -853,7 +1044,7 @@ func (s *stubProc) waitTramp(tls uint64) error {
 			continue // a cancel: the request stays in the CPU
 		}
 		s.inExc = true
-		if s.exc.Type == mach.ExcBreakpoint && s.exc.State.PC == stubTramp+12 {
+		if s.exc.Type == mach.ExcBreakpoint && s.exc.State.PC == sigTrampBrk {
 			s.tls, s.tlsSet = tls, true
 			return nil
 		}
@@ -901,12 +1092,13 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			s.retire()
 		}
 	}
+	if s.inSig && s.sigFor != p {
+		s.retire() // another guest thread's fault: its state is in its CPU
+	}
 	if s.thread == 0 {
-		p.syncV()
-		if err := s.startThread(c.TPIDR); err != nil {
+		if err := s.restart(p); err != nil {
 			return nil, err
 		}
-		p.vDirty = true // a new thread has none of them
 	}
 	for {
 		if !waiting {
@@ -914,7 +1106,14 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 				return canceled, nil
 			}
 			if !s.tlsSet || s.tls != c.TPIDR {
-				if err := s.setTLS(c.TPIDR); err != nil {
+				if s.inSig {
+					// The trampoline cannot run in the fault handler.
+					p.syncV()
+					s.retire()
+					if err := s.restart(p); err != nil {
+						return nil, err
+					}
+				} else if err := s.setTLS(c.TPIDR); err != nil {
 					return nil, fmt.Errorf("vm: stub TLS: %w", err)
 				}
 			}
@@ -970,7 +1169,9 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 		if ev == evCall {
 			return svc, nil
 		}
-		fromThreadState(s.exc.State, c)
+		if ev == evExc {
+			fromThreadState(s.exc.State, c)
+		}
 		x, err := s.handle(v, p)
 		if x != nil && (x.Kind == a64.ExcDataAbort || x.Kind == a64.ExcInstAbort) {
 			s.retryMap = x.Addr

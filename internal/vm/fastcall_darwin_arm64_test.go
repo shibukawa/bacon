@@ -114,3 +114,92 @@ func fastSyscalls(t *testing.T, top uint64) {
 	}
 	t.Fatal("no exit")
 }
+
+// Faults that bacon deals with alone, in a loop: loads from a block whose
+// pages differ in permission, which is not mapped and so interpreted one
+// load at a time.
+func TestStubFaultCost(t *testing.T) {
+	whptest.Need(t)
+	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if !vm.IsStub(m) {
+		t.Skip("for the stub backend")
+	}
+	as, err := mm.New(m.Mem, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := as.PIEBase()
+	data := base + 1<<20 // a block: one page writable, one not
+	const n = 20000
+	code := arm64.Words(
+		arm64.MOVZ(9, n, 0),
+		arm64.MOVZ(2, uint16(data), 0),
+		arm64.MOVK(2, uint16(data>>16), 16),
+		arm64.MOVK(2, uint16(data>>32), 32),
+		// loop:
+		0xF9400043, // ldr x3, [x2]
+		0xF1000529, // subs x9, x9, #1
+		0x54FFFFC1, // b.ne loop (-8)
+		arm64.MOVZ(8, 93, 0),
+		arm64.SVC(0),
+	)
+	if _, err := as.MapAnon(base, 16384, mm.PROT_READ|mm.PROT_EXEC, true, "text"); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Poke(base, code); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.MapAnon(data, 4096, mm.PROT_READ, true, "ro"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.MapAnon(data+4096, 4096, mm.PROT_READ|mm.PROT_WRITE, true, "rw"); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Poke(data+4096, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	stack := base + 2<<20
+	if _, err := as.MapAnon(stack, 64<<10, mm.PROT_READ|mm.PROT_WRITE, true, "stack"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := m.AcquireVCPU()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Release()
+	v.TLB = as
+	if err := v.SetRoot(as.TTBR0()); err != nil {
+		t.Fatal(err)
+	}
+	var r vm.Regs
+	if err := v.GetRegs(&r); err != nil {
+		t.Fatal(err)
+	}
+	r.PC, r.SP, r.PSTATE = base, stack+64<<10, 0
+	if err := v.SetRegs(&r); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for i := 0; i < 1<<20; i++ {
+		var tr vm.Trap
+		if err := v.Run(i == 0, &tr); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case tr.Kind == vm.TrapSyscall && tr.Nr == 93:
+			t.Logf("%v a fault", time.Since(start)/n)
+			return
+		case tr.Kind == vm.TrapPageFault:
+			if r := as.HandleFault(tr.Addr, tr.Write, tr.Exec); r != mm.FaultHandled {
+				t.Fatalf("fault at %#x: %v", tr.Addr, r)
+			}
+		default:
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+		}
+	}
+	t.Fatal("no exit")
+}
