@@ -22,6 +22,7 @@ type machState struct {
 	hv  *hvf.VM
 	ids []atomic.Uint64 // per VP index: the vCPU's ID + 1 while it is bound
 	ip  *ipMachine      // set for the interpreter (interp_arm64.go)
+	st  *stubMachine    // and for the stub backend (stub_darwin_arm64.go)
 }
 
 type vpState struct {
@@ -48,7 +49,18 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if UseInterpreter() {
 		return newInterpMachine(cfg)
 	}
+	if UseStub() {
+		return newStubMachine(cfg)
+	}
 	if err := hvf.Unavailable(); err != nil {
+		// A Mac that cannot create VMs (a virtual one: CI runners) runs
+		// guest code in the stub process instead, if there is one. A
+		// bacon without the entitlement is a mistake to report.
+		if err != hvf.ErrNotSigned && os.Getenv("BACON_BACKEND") == "" {
+			if _, perr := stubPath(); perr == nil {
+				return newStubMachine(cfg)
+			}
+		}
 		return nil, err
 	}
 	if cfg.RAM == 0 {
@@ -104,6 +116,9 @@ func (m *Machine) Close() {
 	if m.hv != nil {
 		m.hv.Close()
 	}
+	if m.st != nil {
+		m.st.close()
+	}
 	m.Mem.Close()
 }
 
@@ -112,6 +127,17 @@ func (m *Machine) Close() {
 func (m *Machine) bindVP(v *VCPU, idx uint32) error {
 	if m.ip != nil {
 		m.ipBind(v, idx)
+		if m.st != nil {
+			p, err := m.st.proc(idx)
+			if err != nil {
+				m.ipUnbind(v)
+				return err
+			}
+			v.ip.native = p
+			// The stub's thread may hold another guest thread's vector
+			// registers: the first run writes this one's.
+			v.ip.vDirty = true
+		}
 		return nil
 	}
 	runtime.LockOSThread()
@@ -150,6 +176,14 @@ func (m *Machine) unbindVP(v *VCPU) {
 func (m *Machine) cancelVP(i uint32) error {
 	if m.ip != nil {
 		m.ipCancel(i)
+		if m.st != nil {
+			m.st.mu.Lock()
+			p := m.st.procs[i]
+			m.st.mu.Unlock()
+			if p != nil {
+				p.cancel()
+			}
+		}
 		return nil
 	}
 	if id := m.ids[i].Load(); id != 0 {
@@ -188,7 +222,7 @@ func (v *VCPU) setRegs(names []reg, vals []uint64) error {
 
 func (v *VCPU) getQ(q *[32][2]uint64) error {
 	if v.ip != nil {
-		*q = v.ip.cpu.V
+		v.ip.getQ(q)
 		return nil
 	}
 	return v.c.GetQ(q)
@@ -196,7 +230,7 @@ func (v *VCPU) getQ(q *[32][2]uint64) error {
 
 func (v *VCPU) setQ(q *[32][2]uint64) error {
 	if v.ip != nil {
-		v.ip.cpu.V = *q
+		v.ip.setQ(q)
 		return nil
 	}
 	return v.c.SetQ(q)

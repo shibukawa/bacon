@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/shibukawa/bacon/internal/arm64"
@@ -39,9 +40,41 @@ type PhysMem struct {
 	windows winTable
 	shared  *sharedPages // pages of the cross-container cache; see shared.go
 
+	// blocks makes address spaces and the file cache take pages in blocks
+	// of blockPages, for backends that map guest memory a block at a time
+	// (the stub backend: the pages of a Mac are 16 KB).
+	blocks   bool
+	resv     []atomic.Uint64  // pages reserved and not used yet (Reserved)
+	orphans  map[uint64]uint8 // block -> reserved pages no address space owns (keepOrphans)
+	imgBlk   []atomic.Uint64  // blocks of the file cache, a bit each (FileBlock)
+	wholeBlk []uint64         // blocks given out whole (allocBlock), a bit each; m.mu
+	resvOnce sync.Once
+
+	// layout, if set, is where address spaces put their stack, mmap area
+	// and executables (mm.layouter): PIE base, mmap top, stack top.
+	layout *[3]uint64
+
 	// kernelEntry is the top-level page table entry that every address
 	// space shares, for a ring-0 stub (amd64.KernelHalf); 0 if none.
 	kernelEntry uint64
+}
+
+// MmapAlign implements mm.aligner: memory mapped in blocks wants mappings
+// to start at a block.
+func (m *PhysMem) MmapAlign() uint64 {
+	if m.blocks {
+		return blockPages * arm64.PageSize
+	}
+	return arm64.PageSize
+}
+
+// Layout implements mm.layouter: the guest code of some backends cannot use
+// the whole address space.
+func (m *PhysMem) Layout() (pieBase, mmapTop, stackTop uint64, ok bool) {
+	if m.layout == nil {
+		return 0, 0, 0, false
+	}
+	return m.layout[0], m.layout[1], m.layout[2], true
 }
 
 // KernelEntry implements amd64.KernelHalf.
@@ -185,10 +218,95 @@ func (m *PhysMem) FreePage(pa uint64) {
 		panic(fmt.Sprintf("vm: double free of PA %#x", pa))
 	}
 	m.ref[pfn]--
-	if m.ref[pfn] == 0 {
+	freed := m.ref[pfn] == 0
+	if freed && m.blocks && m.blockBusy(pfn) {
+		// A page of a block given out whole whose other pages are still
+		// in use: kept for the block (an orphan, see takeOrphan) rather
+		// than given to anything, a page table say, so that the block
+		// can still be mapped whole once its address space needs the
+		// page again (a munmap and a mmap over it).
+		m.ref[pfn] = 1
+		m.keepOrphans(pa&^(blockPages*arm64.PageSize-1), 1<<(pfn%blockPages))
+		m.mu.Unlock()
+		if m.imgBlk != nil {
+			m.setFileBlock(pa, false)
+		}
+		clear(m.Page(pa))
+		m.setReserved(pa, true)
+		return
+	}
+	if freed {
 		m.putPage(pfn)
 	}
+	var orphans []uint64
+	if freed && m.blocks {
+		if orphans = m.blockFreed(pfn); orphans == nil {
+			m.blockGone(pfn)
+		}
+	}
 	m.mu.Unlock()
+	if freed && m.imgBlk != nil {
+		// The block no longer holds just the one file's pages.
+		m.setFileBlock(pa, false)
+	}
+	if orphans == nil {
+		return
+	}
+	// The orphans go with the block's last page, all at once: freed one
+	// by one, each would keep the block busy for the next.
+	for _, o := range orphans {
+		m.setReserved(o, false)
+	}
+	m.mu.Lock()
+	for _, o := range orphans {
+		q := uint32((o - m.Base) >> arm64.PageShift)
+		if m.ref[q] != 1 {
+			panic(fmt.Sprintf("vm: orphan %#x with %d references", o, m.ref[q]))
+		}
+		m.ref[q] = 0
+		m.putPage(q)
+	}
+	m.blockGone(pfn)
+	m.mu.Unlock()
+	if m.imgBlk != nil {
+		m.setFileBlock(pa, false)
+	}
+}
+
+// keepOrphans keeps the unused pages of a block reservation (blockSpace)
+// whose address space ended while other processes still use its pages,
+// so that they can still map the block as a whole. blockFreed gives them
+// back with the last of those pages. Called with m.mu held.
+func (m *PhysMem) keepOrphans(pa uint64, unused uint8) {
+	if m.orphans == nil {
+		m.orphans = map[uint64]uint8{}
+	}
+	m.orphans[pa] |= unused
+}
+
+// blockFreed is called when page pfn was freed: if the others of its block
+// that are not orphans are free too, it returns the orphans, to be freed.
+// Called with m.mu held.
+func (m *PhysMem) blockFreed(pfn uint32) []uint64 {
+	first := pfn &^ (blockPages - 1)
+	pa := m.Base + uint64(first)<<arm64.PageShift
+	mask, ok := m.orphans[pa]
+	if !ok {
+		return nil
+	}
+	for k := uint32(0); k < blockPages; k++ {
+		if mask&(1<<k) == 0 && m.ref[first+k] != 0 {
+			return nil
+		}
+	}
+	delete(m.orphans, pa)
+	var out []uint64
+	for k := uint64(0); k < blockPages; k++ {
+		if mask&(1<<k) != 0 {
+			out = append(out, pa+k*arm64.PageSize)
+		}
+	}
+	return out
 }
 
 // Used returns the number of allocated pages.
@@ -260,6 +378,95 @@ func (m *PhysMem) ImageGet(id, off uint64, load func([]byte)) (uint64, error) {
 	} else {
 		f.pages[off] = pa
 		m.imgPages++
+	}
+	m.Ref(pa)
+	return pa, nil
+}
+
+// ImageGetAt is ImageGet with a load that is told which offset to load.
+// For memory mapped in blocks (PhysMem.blocks), it loads and caches the
+// pages of the file's whole block at once, in a block of RAM, so that a
+// mapping of the file can be mapped as whole blocks too.
+func (m *PhysMem) ImageGetAt(id, off uint64, load func(off uint64, b []byte)) (uint64, error) {
+	if !m.blocks {
+		return m.ImageGet(id, off, func(b []byte) { load(off, b) })
+	}
+	m.initBlocks()
+	const bsize = blockPages * arm64.PageSize
+	bo := off &^ (bsize - 1)
+	m.imgMu.Lock()
+	f := m.imgCache[id]
+	if f == nil {
+		f = &imageFile{pages: map[uint64]uint64{}}
+		m.imgCache[id] = f
+	}
+	if pa0, ok := f.pages[bo]; ok && (pa0-m.Base)%bsize == 0 {
+		whole := true
+		for k := uint64(1); k < blockPages; k++ {
+			if pa, ok := f.pages[bo+k*arm64.PageSize]; !ok || pa != pa0+k*arm64.PageSize {
+				whole = false
+				break
+			}
+		}
+		if whole {
+			pa := pa0 + (off - bo)
+			m.imgHits++
+			m.Ref(pa)
+			m.imgMu.Unlock()
+			return pa, nil
+		}
+	}
+	f.loading++
+	gen := f.gen
+	m.imgMu.Unlock()
+
+	pa0, err := m.allocBlock(func() *pageOwner { return m.chunks.file })
+	if err == nil {
+		m.setFileBlock(pa0, true)
+	}
+	for err == nil {
+		for k := uint64(0); k < blockPages; k++ {
+			load(bo+k*arm64.PageSize, m.Page(pa0+k*arm64.PageSize))
+		}
+		m.imgMu.Lock()
+		if f.gen == gen {
+			break
+		}
+		gen = f.gen
+		m.imgMu.Unlock()
+		for k := uint64(0); k < blockPages; k++ {
+			clear(m.Page(pa0 + k*arm64.PageSize))
+		}
+	}
+	if err != nil {
+		m.imgMu.Lock()
+	}
+	defer m.imgMu.Unlock()
+	f.loading--
+	if err != nil {
+		m.imgDropEmpty(id, f)
+		return 0, err
+	}
+	pa := pa0 + (off - bo)
+	if f.private {
+		// Not cached: only the caller's page is kept.
+		for k := uint64(0); k < blockPages; k++ {
+			if p := pa0 + k*arm64.PageSize; p != pa {
+				m.FreePage(p)
+			}
+		}
+		return pa, nil
+	}
+	// The block replaces whatever pages of it were cached; each new page's
+	// reference is the cache's.
+	for k := uint64(0); k < blockPages; k++ {
+		o := bo + k*arm64.PageSize
+		if old, ok := f.pages[o]; ok {
+			m.FreePage(old)
+		} else {
+			m.imgPages++
+		}
+		f.pages[o] = pa0 + k*arm64.PageSize
 	}
 	m.Ref(pa)
 	return pa, nil
@@ -361,4 +568,28 @@ func (m *PhysMem) ImageStats() (unique, saved int) {
 	m.imgMu.Lock()
 	defer m.imgMu.Unlock()
 	return m.imgPages, int(m.imgHits)
+}
+
+// FileBlock reports whether the block at pa holds pages of one file of the
+// file cache, all of them still in use. A backend may then map pages of it
+// that the guest does not map, read-only, with the others: what they show
+// is more of the same file.
+func (m *PhysMem) FileBlock(pa uint64) bool {
+	if m.imgBlk == nil || pa < m.Base || pa >= m.Base+m.Size {
+		return false
+	}
+	b := (pa - m.Base) / (blockPages * arm64.PageSize)
+	return m.imgBlk[b/64].Load()&(1<<(b%64)) != 0
+}
+
+func (m *PhysMem) setFileBlock(pa uint64, on bool) {
+	if m.imgBlk == nil {
+		return
+	}
+	b := (pa - m.Base) / (blockPages * arm64.PageSize)
+	if on {
+		m.imgBlk[b/64].Or(1 << (b % 64))
+	} else if m.imgBlk[b/64].Load()&(1<<(b%64)) != 0 {
+		m.imgBlk[b/64].And(^uint64(1 << (b % 64)))
+	}
 }

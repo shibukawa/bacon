@@ -17,8 +17,26 @@ type Layout struct {
 	StackOffset uint64 // from StackTop to the first byte used
 }
 
-// fixedLayout is used without ASLR (ADDR_NO_RANDOMIZE).
-var fixedLayout = Layout{PIEBase: pt.PIEBase, MmapTop: pt.MmapTop, StackTop: pt.StackTop}
+// defaultLayout is used without ASLR (ADDR_NO_RANDOMIZE), unless the
+// physical memory asks for another (layouter).
+var defaultLayout = Layout{PIEBase: pt.PIEBase, MmapTop: pt.MmapTop, StackTop: pt.StackTop}
+
+// layouter is implemented by a Phys whose guest code cannot use the whole
+// address space well (see vm.PhysMem.Layout): new address spaces put their
+// stack, mmap and executables where it says.
+type layouter interface {
+	Layout() (pieBase, mmapTop, stackTop uint64, ok bool)
+}
+
+// fixedLayout is the layout of new address spaces for phys.
+func fixedLayout(phys Phys) Layout {
+	if l, ok := phys.(layouter); ok {
+		if pie, mmap, stack, ok := l.Layout(); ok {
+			return Layout{PIEBase: pie, MmapTop: mmap, StackTop: stack}
+		}
+	}
+	return defaultLayout
+}
 
 // Ranges of the random offsets, as on x86_64 Linux. bacon uses them on arm64 too.
 const (
@@ -31,14 +49,14 @@ const (
 	trampolineOffset = 0x8000
 )
 
-func randomLayout() Layout {
+func randomLayout(fixed Layout) Layout {
 	var b [5 * 8]byte
 	rand.Read(b[:])
 	// Every limit and alignment is a power of two, so masking is unbiased.
 	rnd := func(i int, limit, align uint64) uint64 {
 		return binary.LittleEndian.Uint64(b[i*8:]) & (limit - 1) &^ (align - 1)
 	}
-	l := fixedLayout
+	l := fixed
 	l.PIEBase += rnd(0, mmapRandom, PageSize)
 	l.BrkOffset = rnd(1, brkRandom, PageSize)
 	l.StackTop -= rnd(2, stackRandom, PageSize)
@@ -51,7 +69,7 @@ func randomLayout() Layout {
 // Randomize gives the (still empty) address space a random layout.
 func (as *AddressSpace) Randomize() {
 	as.mu.Lock()
-	as.layout = randomLayout()
+	as.layout = randomLayout(fixedLayout(as.phys))
 	as.mu.Unlock()
 }
 

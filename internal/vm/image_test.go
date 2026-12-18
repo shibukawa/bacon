@@ -112,7 +112,9 @@ func TestSaveLoadFile(t *testing.T) {
 	}
 	mapped := vm.FilesMapped() - before
 	t.Logf("%d chunks mapped from the file", mapped)
-	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && mapped == 0 {
+	// The stub backend shares guest RAM with other processes, which a
+	// private mapping of the file would not be.
+	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && !vm.IsStub(dst) && mapped == 0 {
 		t.Error("no chunk was mapped")
 	}
 	for i, pa := range pas {

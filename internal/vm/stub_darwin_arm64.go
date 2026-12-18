@@ -1,0 +1,1104 @@
+package vm
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"hash/maphash"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"unsafe"
+
+	"github.com/shibukawa/bacon/internal/a64"
+	"github.com/shibukawa/bacon/internal/arm64"
+	"github.com/shibukawa/bacon/internal/mach"
+)
+
+// The stub backend runs guest code natively in processes of their own
+// (tools/darwin/bacon-stub.c), without Hypervisor.framework; see
+// docs/macos-without-hvf.md. It is the interpreter backend
+// (interp_arm64.go) with a native engine: registers live in the
+// interpreter's CPU, and run hands them to a thread of the stub instead
+// of interpreting.
+//
+// Guest RAM is a Mach memory entry, mapped into bacon and, as the guest's
+// page tables say, into the stub: a 16 KB block (the Mac's page) at a time,
+// when its four 4 KB pages are mapped alike to a 16 KB block of RAM.
+// Executable blocks are mapped from a copy whose svc and TPIDR_EL0
+// accesses are rewritten (shadowCache). An access that the stub cannot
+// make (a block of mixed pages, an address outside stubLow..stubHigh, an
+// instruction that macOS does not allow) is made by interpreting that one
+// instruction.
+
+const (
+	stubLow   = 0x10_0000_0000   // below: the stub's own memory and macOS's
+	stubHigh  = 0x7F00_0000_0000 // from here: the stub's trampoline
+	stubTramp = stubHigh
+	blockSize = 16384
+	blockMask = blockSize - 1
+
+	stubCancelID = 0xCA9 // our message to a stub's exception port
+	brkTLSDone   = 0x2FF // the trampoline's breakpoint
+	brkRewritten = 0xB5C // what svc and MSR TPIDR_EL0 became
+	insnSVC0     = 0xD4000001
+)
+
+// stubLayout keeps address spaces where the stub can map them.
+var stubLayout = [3]uint64{0x2AAA_AAAA_0000, 0x7EFF_F000_0000, 0x7EFF_FFFF_0000}
+
+// UseStub reports whether BACON_BACKEND asks for the stub backend.
+func UseStub() bool { return os.Getenv("BACON_BACKEND") == "stub" }
+
+// stubPath finds the stub: BACON_STUB, or bacon-stub next to bacon.
+func stubPath() (string, error) {
+	if p := os.Getenv("BACON_STUB"); p != "" {
+		return p, nil
+	}
+	return "", fmt.Errorf("vm: no stub process (bacon-stub next to bacon, or BACON_STUB)")
+}
+
+// The processes that bacon starts run links to it elsewhere (procname.Exe),
+// without the stub next to them: they find it in BACON_STUB, which bacon
+// sets when the stub is next to it.
+func init() {
+	if os.Getenv("BACON_STUB") != "" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	// Through the link in /usr/local/bin, say, to where bacon is.
+	if r, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = r
+	}
+	if p := filepath.Join(filepath.Dir(exe), "bacon-stub"); fileExists(p) {
+		os.Setenv("BACON_STUB", p)
+	}
+}
+
+func fileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// stubMachine is the stub backend's part of a Machine.
+type stubMachine struct {
+	path   string
+	ram    mach.Port // memory entry of guest RAM
+	tramp  mach.Port // memory entry of the trampoline page
+	shadow shadowCache
+
+	mu    sync.Mutex
+	procs []*stubProc // by VP index
+}
+
+// stubRAM backs guest RAM with the memory entry (PhysMem.ram).
+type stubRAM struct{ entry mach.Port }
+
+func (r stubRAM) commit(addr unsafe.Pointer, off, size uint64) error {
+	_, err := mach.Map(mach.TaskSelf(), uint64(uintptr(addr)), size, mach.Fixed|mach.Overwrite, r.entry, off,
+		mach.ProtRead|mach.ProtWrite, mach.ProtAll)
+	return err
+}
+
+func (r stubRAM) decommit(addr unsafe.Pointer, off, size uint64) error {
+	// The memory entry keeps the pages; the next commit must find zeros.
+	clear(unsafe.Slice((*byte)(addr), size))
+	return hostDecommit(addr, size)
+}
+
+func newStubMachine(cfg Config) (*Machine, error) {
+	path, err := stubPath()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.RAM == 0 {
+		cfg.RAM = 1 << 30
+	}
+	if cfg.VCPU == 0 {
+		cfg.VCPU = 32
+	}
+	cfg.RAM = (cfg.RAM + blockMask) &^ blockMask
+	ram, err := mach.NewMemoryEntry(cfg.RAM)
+	if err != nil {
+		return nil, err
+	}
+	mem, err := NewPhysMem(RAMBase, cfg.RAM)
+	if err != nil {
+		mach.Deallocate(ram)
+		return nil, err
+	}
+	mem.ram = stubRAM{ram}
+	mem.blocks = true
+	mem.initBlocks()
+	l := stubLayout
+	mem.layout = &l
+	sm := &stubMachine{path: path, ram: ram, procs: make([]*stubProc, cfg.VCPU)}
+	if err := sm.makeTramp(); err != nil {
+		mem.Close()
+		mach.Deallocate(ram)
+		return nil, err
+	}
+	if err := sm.shadow.init(); err != nil {
+		mem.Close()
+		mach.Deallocate(ram)
+		return nil, err
+	}
+	m := &Machine{Mem: mem}
+	m.ip = &ipMachine{slots: make([]atomic.Pointer[ipVP], cfg.VCPU)}
+	m.st = sm
+	m.vpPool.init(cfg.VCPU)
+	if err := m.buildKernel(cfg.VCPU); err != nil {
+		m.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// makeTramp writes the trampoline: it sets TPIDRRO_EL0, where the guest's
+// TPIDR_EL0 lives, to x0 (the machine-dependent call that libSystem uses
+// for its own thread pointer), then stops.
+func (sm *stubMachine) makeTramp() error {
+	e, err := mach.NewMemoryEntry(blockSize)
+	if err != nil {
+		return err
+	}
+	b, err := mach.MapLocal(e, 0, blockSize)
+	if err != nil {
+		mach.Deallocate(e)
+		return err
+	}
+	le := binary.LittleEndian
+	for i, w := range []uint32{
+		0xD2B00010,                 // movz x16, #0x8000, lsl #16
+		0xD2800043,                 // mov x3, #2
+		0xD4001001,                 // svc #0x80
+		0xD4200000 | brkTLSDone<<5, // brk #brkTLSDone
+	} {
+		le.PutUint32(b[4*i:], w)
+	}
+	mach.UnmapLocal(b)
+	sm.tramp = e
+	return nil
+}
+
+func (sm *stubMachine) close() {
+	sm.mu.Lock()
+	for i, p := range sm.procs {
+		if p != nil {
+			p.kill()
+			sm.procs[i] = nil
+		}
+	}
+	sm.mu.Unlock()
+	sm.shadow.close()
+	mach.Deallocate(sm.tramp)
+	mach.Deallocate(sm.ram)
+}
+
+// proc returns the stub of VP index idx, started on first use.
+func (sm *stubMachine) proc(idx uint32) (*stubProc, error) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if p := sm.procs[idx]; p != nil {
+		return p, nil
+	}
+	p, err := sm.start()
+	if err != nil {
+		return nil, err
+	}
+	sm.procs[idx] = p
+	return p, nil
+}
+
+// stubProc is one stub process, with (once it ran) one thread.
+type stubProc struct {
+	sm     *stubMachine
+	stub   *mach.Stub
+	port   mach.Port // its exceptions, and our cancels
+	thread mach.Port
+
+	exc       mach.Exception
+	inExc     bool // the thread waits for the reply to exc
+	suspended bool // the thread is suspended (after a cancel)
+	running   atomic.Bool
+
+	mapped    map[uint64]int32 // block -> protection it is mapped with
+	owner     *ipVP            // the last to run; mappings belong to its address space
+	root      uint64
+	gen       uint64 // the owner's FlushGen the mappings are up to date with
+	shadowGen uint64
+	tls       uint64
+	tlsSet    bool
+
+	// The state of the last exception the thread was let go from, before
+	// the reply replaced it: until the thread has run, its state still
+	// reads as this one (see run's cancel).
+	repliedTo mach.ThreadState
+	replied   bool
+}
+
+func (sm *stubMachine) start() (*stubProc, error) {
+	s, err := mach.StartStub(sm.path)
+	if err != nil {
+		return nil, fmt.Errorf("vm: start the stub: %w", err)
+	}
+	port, err := mach.NewReceivePort()
+	if err != nil {
+		s.Kill()
+		return nil, err
+	}
+	p := &stubProc{sm: sm, stub: s, port: port, mapped: map[uint64]int32{}}
+	mask := uint32(mach.MaskBadAccess | mach.MaskBadInstruction | mach.MaskArithmetic | mach.MaskBreakpoint | mach.MaskSoftware)
+	if err := mach.SetTaskExceptionPorts(s.Task, mask, port, mach.BehaviorStateIdentity|mach.CodesBit, mach.FlavorThread); err != nil {
+		p.kill()
+		return nil, err
+	}
+	if _, err := mach.Map(s.Task, stubTramp, blockSize, mach.Fixed|mach.Overwrite, sm.tramp, 0, mach.ProtRead|mach.ProtExec, mach.ProtRead|mach.ProtExec); err != nil {
+		p.kill()
+		return nil, err
+	}
+	return p, nil
+}
+
+func (s *stubProc) kill() {
+	s.stub.Kill()
+	if s.thread != 0 {
+		mach.Deallocate(s.thread)
+	}
+	mach.DestroyPort(s.port)
+}
+
+// cancel makes the thread leave guest code (see ipMachine's cancel).
+func (s *stubProc) cancel() {
+	if s.running.Load() {
+		mach.SendEmpty(s.port, stubCancelID)
+	}
+}
+
+// prepare brings the mappings up to date for p's address space.
+func (s *stubProc) prepare(v *VCPU, p *ipVP) {
+	if g := s.sm.shadow.generation(); s.owner != p || s.root != p.bus.root || s.shadowGen != g {
+		s.unmapAll()
+		s.owner, s.root, s.shadowGen = p, p.bus.root, g
+	} else if p.needFlush {
+		s.flushRanges(v)
+	}
+	p.needFlush = false
+	s.gen = v.FlushGen
+}
+
+func (s *stubProc) unmapAll() {
+	if len(s.mapped) == 0 {
+		return
+	}
+	mach.Unmap(s.stub.Task, stubLow, stubHigh-stubLow)
+	clear(s.mapped)
+}
+
+// stubFlushRanges is how many changed ranges a flush removes one by one.
+const stubFlushRanges = 16
+
+func (s *stubProc) flushRanges(v *VCPU) {
+	if len(s.mapped) == 0 {
+		return
+	}
+	var ranges [][2]uint64
+	ok := v.TLB != nil && v.TLB.Invalidated(s.gen, func(start, end uint64) {
+		ranges = append(ranges, [2]uint64{start, end})
+	})
+	if !ok || len(ranges) > stubFlushRanges {
+		s.unmapAll()
+		return
+	}
+	for _, r := range ranges {
+		lo, hi := r[0]&^blockMask, (r[1]+blockMask)&^blockMask
+		if (hi-lo)/blockSize < uint64(len(s.mapped)) {
+			for b := lo; b < hi; b += blockSize {
+				if _, ok := s.mapped[b]; ok {
+					mach.Unmap(s.stub.Task, b, blockSize)
+					delete(s.mapped, b)
+				}
+			}
+			continue
+		}
+		for b := range s.mapped {
+			if b >= lo && b < hi {
+				mach.Unmap(s.stub.Task, b, blockSize)
+				delete(s.mapped, b)
+			}
+		}
+	}
+}
+
+// walkDesc returns the last-level descriptor of va in the guest's tables,
+// or 0 if there is none.
+func walkDesc(mem *PhysMem, root, va uint64) uint64 {
+	table := root
+	if table == 0 || va>>48 != 0 {
+		return 0
+	}
+	for level := 0; level < 3; level++ {
+		idx := va >> (39 - 9*uint(level)) & 0x1FF
+		d := binary.LittleEndian.Uint64(mem.Bytes(table+idx*8, 8))
+		if d&descValid == 0 || d&descTable == 0 {
+			return 0
+		}
+		table = d & descOA
+	}
+	return binary.LittleEndian.Uint64(mem.Bytes(table+(va>>12&0x1FF)*8, 8))
+}
+
+// descPerm says what EL0 may do with a page by its descriptor (ok false:
+// nothing).
+func descPerm(d uint64) (a64.Perm, bool) {
+	if d&descValid == 0 || d&descTable == 0 || d&descAF == 0 || d&descAPEL0 == 0 {
+		return 0, false
+	}
+	perm := a64.PermRead
+	if d&descAPRO == 0 {
+		perm |= a64.PermWrite
+	}
+	if d&descUXN == 0 {
+		perm |= a64.PermExec
+	}
+	return perm, true
+}
+
+// walkPA translates va with the guest's tables: the physical address and
+// what EL0 may do.
+func walkPA(mem *PhysMem, root, va uint64) (uint64, a64.Perm, bool) {
+	d := walkDesc(mem, root, va)
+	perm, ok := descPerm(d)
+	if !ok {
+		return 0, 0, false
+	}
+	return d & descOA, perm, true
+}
+
+// covered is implemented by the address space (mm.AddressSpace.Covered).
+type covered interface{ Covered(va uint64) bool }
+
+// mapBlock maps the block holding va into the stub if its pages allow it,
+// and reports whether it did. The pages must be mapped alike, at their
+// places in one block of RAM; pages that the guest does not map at all may
+// be the unused ones of the block (PhysMem.Reserved), which are then
+// mapped with the others. A page that a mapping covers but that is not
+// there yet must be faulted in first (fault > 0: its address).
+func (s *stubProc) mapBlock(v *VCPU, p *ipVP, va uint64) (ok bool, fault uint64) {
+	ok = s.mapBlockCovered(v, p, va, &fault)
+	return ok, fault
+}
+
+func (s *stubProc) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) bool {
+	blk := va &^ blockMask
+	if blk < stubLow || blk+blockSize > stubHigh {
+		return false
+	}
+	mem := p.bus.mem
+	const n = blockSize / a64.PageSize
+	var d [n]uint64
+	var pms [n]a64.Perm
+	pa0 := ^uint64(0)
+	var perm a64.Perm
+	mixed := ""
+	for i := range d {
+		d[i] = walkDesc(mem, p.bus.root, blk+uint64(i)*a64.PageSize)
+		if d[i] == 0 {
+			continue
+		}
+		pm, ok := descPerm(d[i])
+		pa := d[i] & descOA
+		pms[i] = pm
+		switch {
+		case !ok: // PROT_NONE and the like must fault
+			return s.refuse(blk, "page %d not accessible", i)
+		case pa0 == ^uint64(0):
+			pa0, perm = pa-uint64(i)*a64.PageSize, pm
+		case mixed != "":
+		case pm != perm || pa != pa0+uint64(i)*a64.PageSize:
+			if stubTrace {
+				var pas [n]uint64
+				var refs [n]uint32
+				for k := range pas {
+					dk := walkDesc(mem, p.bus.root, blk+uint64(k)*a64.PageSize)
+					pas[k] = dk & descOA
+					if dk != 0 {
+						refs[k] = mem.RefCount(pas[k])
+					}
+				}
+				mixed = fmt.Sprintf("page %d at %#x with %d, not %#x with %d: pages %#x refs %v", i, pa, pm, pa0+uint64(i)*a64.PageSize, perm, pas, refs)
+			} else {
+				mixed = "pages of different RAM or permissions"
+			}
+		}
+	}
+	if mixed != "" {
+		return s.mapMixed(v, p, blk, &d, &pms, mixed, fault)
+	}
+	if pa0 == ^uint64(0) || pa0&blockMask != 0 || pa0 < mem.Base || pa0+blockSize > mem.Base+mem.Size {
+		return s.refuse(blk, "RAM at %#x", pa0)
+	}
+	cov, _ := v.TLB.(covered)
+	for i := range d {
+		if d[i] != 0 {
+			continue
+		}
+		q := blk + uint64(i)*a64.PageSize
+		if cov == nil {
+			return s.refuse(blk, "page %d not mapped (no way to tell why)", i)
+		}
+		if cov.Covered(q) {
+			*fault = q
+			return s.refuse(blk, "page %d not faulted in yet", i)
+		}
+		if !mem.Reserved(pa0+uint64(i)*a64.PageSize) && (perm&a64.PermWrite != 0 || !mem.FileBlock(pa0)) &&
+			!mem.ReserveFree(pa0+uint64(i)*a64.PageSize) {
+			if stubTrace {
+				var refs [n]uint32
+				for k := range refs {
+					refs[k] = mem.RefCount(pa0 + uint64(k)*a64.PageSize)
+				}
+				return s.refuse(blk, "page %d not mapped, and its RAM in use (pa0 %#x perm %d refs %v descs %#x)", i, pa0, perm, refs, d)
+			}
+			return s.refuse(blk, "page %d not mapped, and its RAM in use", i)
+		}
+	}
+	if perm&a64.PermExec != 0 && perm&a64.PermWrite == 0 && stubNoExec || perm&a64.PermExec == 0 && stubNoData {
+		return false
+	}
+	var prot int32 = mach.ProtRead
+	if perm&a64.PermWrite != 0 {
+		prot |= mach.ProtWrite
+	} else if perm&a64.PermExec != 0 {
+		// Executable and not writable: the rewritten copy.
+		off, ok := s.sm.shadow.get(mem, pa0)
+		if !ok {
+			return false
+		}
+		if _, err := mach.Map(s.stub.Task, blk, blockSize, mach.Fixed|mach.Overwrite, s.sm.shadow.entry, off,
+			mach.ProtRead|mach.ProtExec, mach.ProtRead|mach.ProtExec); err != nil {
+			return false
+		}
+		s.mapped[blk] = mach.ProtRead | mach.ProtExec
+		return true
+	}
+	// Writable and executable blocks are mapped without execute: their
+	// code is interpreted (a JIT's, which changes).
+	if _, err := mach.Map(s.stub.Task, blk, blockSize, mach.Fixed|mach.Overwrite, s.sm.ram, pa0-mem.Base,
+		prot, mach.ProtRead|mach.ProtWrite); err != nil {
+		return false
+	}
+	s.mapped[blk] = prot
+	return true
+}
+
+// mapMixed maps a block whose pages are not one block of RAM with one
+// permission, which the stub cannot map as it is. If none of them is
+// writable and some are code (the end of .text and the start of .rodata
+// or RELRO), it maps a copy: the code rewritten, the rest as it is, all
+// readable and executable. Writable pages must be the guest's own, so
+// such a block is refused (and its accesses interpreted), as is one with
+// MAP_SHARED pages. Read-only pages of different blocks of RAM are copied
+// alike, without execute. A store faults, and once the kernel has made
+// the page writable (a copy on write), the block is unmapped.
+func (s *stubProc) mapMixed(v *VCPU, p *ipVP, blk uint64, d *[blockSize / a64.PageSize]uint64, pms *[blockSize / a64.PageSize]a64.Perm, why string, fault *uint64) bool {
+	var pas [blockSize / a64.PageSize]uint64
+	var code uint8
+	if s.mapPrivate(p, blk, d, pms) {
+		return true
+	}
+	for i, di := range d {
+		if di == 0 {
+			if cov, _ := v.TLB.(covered); cov == nil || cov.Covered(blk+uint64(i)*a64.PageSize) {
+				if cov != nil {
+					*fault = blk + uint64(i)*a64.PageSize
+				}
+				return s.refuse(blk, "%s; page %d not faulted in yet", why, i)
+			}
+			continue // nothing there: zeros
+		}
+		if pms[i]&a64.PermWrite != 0 || di&arm64.SwShared != 0 {
+			// The guest's own, or another process's to change: a copy
+			// would not see the stores.
+			return s.refuse(blk, "%s", why)
+		}
+		if pms[i]&a64.PermExec != 0 {
+			code |= 1 << i
+		}
+		pas[i] = di & descOA
+	}
+	if code != 0 && stubNoExec || code == 0 && stubNoData {
+		return s.refuse(blk, "%s", why)
+	}
+	off, ok := s.sm.shadow.getMixed(p.bus.mem, pas, code)
+	if !ok {
+		return false
+	}
+	prot := int32(mach.ProtRead)
+	if code != 0 {
+		prot |= mach.ProtExec
+	}
+	if _, err := mach.Map(s.stub.Task, blk, blockSize, mach.Fixed|mach.Overwrite, s.sm.shadow.entry, off,
+		prot, mach.ProtRead|mach.ProtExec); err != nil {
+		return false
+	}
+	s.mapped[blk] = prot
+	return true
+}
+
+// mapPrivate maps a block of RAM whose pages differ only in permission,
+// some writable, as readable and writable: code there is interpreted.
+// The others must be the process's alone (one reference, not MAP_SHARED),
+// as a store to them does not fault.
+func (s *stubProc) mapPrivate(p *ipVP, blk uint64, d *[blockSize / a64.PageSize]uint64, pms *[blockSize / a64.PageSize]a64.Perm) bool {
+	mem := p.bus.mem
+	pa0, write := ^uint64(0), false
+	for i, di := range d {
+		if di == 0 || di&arm64.SwShared != 0 {
+			return false
+		}
+		pa := di & descOA
+		if i == 0 {
+			pa0 = pa
+		} else if pa != pa0+uint64(i)*a64.PageSize {
+			return false
+		}
+		if pms[i]&a64.PermWrite != 0 {
+			write = true
+		} else if mem.RefCount(pa) != 1 {
+			return false
+		}
+	}
+	if !write || pa0&blockMask != 0 || pa0 < mem.Base || pa0+blockSize > mem.Base+mem.Size || stubNoData {
+		return false
+	}
+	if _, err := mach.Map(s.stub.Task, blk, blockSize, mach.Fixed|mach.Overwrite, s.sm.ram, pa0-mem.Base,
+		mach.ProtRead|mach.ProtWrite, mach.ProtRead|mach.ProtWrite); err != nil {
+		return false
+	}
+	s.mapped[blk] = mach.ProtRead | mach.ProtWrite
+	return true
+}
+
+func (s *stubProc) refuse(blk uint64, format string, args ...any) bool {
+	if stubTrace {
+		fmt.Fprintf(os.Stderr, "stub: block %#x: "+format+"\n", append([]any{blk}, args...)...)
+	}
+	return false
+}
+
+// getV reads the vector registers, FPCR and FPSR of the stopped thread.
+// It retries while the thread is still on its way to stopping.
+func (s *stubProc) getV(c *a64.CPU) error {
+	if s.thread == 0 {
+		return nil
+	}
+	var n mach.NEONState
+	var err error
+	for try := 0; try < 1000; try++ {
+		if err = mach.GetNEONState(s.thread, &n); err == nil {
+			c.V, c.FPCR, c.FPSR = n.V, uint64(n.FPCR), uint64(n.FPSR)
+			return nil
+		}
+		runtime.Gosched()
+	}
+	return fmt.Errorf("vm: stub vector registers: %w", err)
+}
+
+func (s *stubProc) setV(c *a64.CPU) error {
+	n := mach.NEONState{V: c.V, FPCR: uint32(c.FPCR), FPSR: uint32(c.FPSR)}
+	return mach.SetNEONState(s.thread, &n)
+}
+
+func toThreadState(c *a64.CPU, st *mach.ThreadState) {
+	copy(st.X[:], c.X[:29])
+	st.FP, st.LR, st.SP, st.PC = c.X[29], c.X[30], c.SP, c.PC
+	st.CPSR, st.Pad = uint32(c.NZCV), 0
+}
+
+func fromThreadState(st *mach.ThreadState, c *a64.CPU) {
+	copy(c.X[:29], st.X[:])
+	c.X[29], c.X[30], c.SP, c.PC = st.FP, st.LR, st.SP, st.PC
+	c.NZCV = uint64(st.CPSR) & 0xF000_0000
+}
+
+// resume lets the stopped thread continue with st (its state as edited).
+func (s *stubProc) resume(st *mach.ThreadState) error {
+	if s.inExc {
+		s.replied, s.repliedTo = true, *s.exc.State
+		*s.exc.State = *st
+		s.inExc = false
+		if err := s.exc.Reply(); err != nil {
+			return err
+		}
+	} else if err := mach.SetThreadState(s.thread, st); err != nil {
+		return err
+	}
+	if s.suspended {
+		s.suspended = false
+		return mach.ResumeThread(s.thread)
+	}
+	return nil
+}
+
+// receive receives the next message: an exception of the current thread
+// (true), or a cancel (false, with id). Exceptions of threads that are gone
+// (ended at a cancel) are dropped.
+func (s *stubProc) receive(timeoutMS int) (exc bool, id int32, err error) {
+	for {
+		id, err := s.exc.Receive(s.port, timeoutMS)
+		if err != nil {
+			return false, 0, err
+		}
+		if !mach.IsException(id) {
+			return false, id, nil
+		}
+		mine := s.exc.Thread == s.thread
+		mach.Deallocate(s.exc.Thread)
+		mach.Deallocate(s.exc.Task)
+		if mine {
+			return true, id, nil
+		}
+	}
+}
+
+// wait waits for the thread's next exception, or for a cancel (true).
+func (s *stubProc) wait(c *a64.CPU) (bool, error) {
+	for {
+		exc, id, err := s.receive(-1)
+		if err != nil {
+			return false, err
+		}
+		if exc {
+			s.inExc = true
+			return false, nil
+		}
+		if id == stubCancelID && c.TakeCancel() {
+			// Stop the thread. If it raised an exception just then, that
+			// comes first.
+			if err := mach.SuspendThread(s.thread); err != nil {
+				return false, fmt.Errorf("suspend: %w", err)
+			}
+			s.suspended = true
+			for {
+				exc, _, err := s.receive(0)
+				if err != nil {
+					break
+				}
+				if exc {
+					s.inExc = true
+					c.Cancel() // still leave once the exception is done
+					return false, nil
+				}
+			}
+			return true, nil
+		}
+	}
+}
+
+// sameState compares thread states but for the bits of CPSR other than
+// NZCV and the flags, which the kernel may change.
+func sameState(a, b *mach.ThreadState) bool {
+	x, y := *a, *b
+	x.CPSR &= 0xF000_0000
+	y.CPSR &= 0xF000_0000
+	x.Pad, y.Pad = 0, 0
+	return x == y
+}
+
+// retire ends the thread after a cancel read its state. Whether it had
+// begun to raise an exception that has not come yet cannot be told; ended,
+// it raises none, and the next run makes a new thread.
+func (s *stubProc) retire() {
+	mach.TerminateThread(s.thread)
+	mach.Deallocate(s.thread)
+	s.thread = 0
+	s.inExc, s.suspended, s.tlsSet, s.replied = false, false, false, false
+}
+
+// startThread makes the stub's thread, at the trampoline, which sets its
+// TLS register and stops.
+func (s *stubProc) startThread(tls uint64) error {
+	st := mach.ThreadState{PC: stubTramp}
+	st.X[0] = tls
+	t, err := mach.CreateThread(s.stub.Task, &st)
+	if err != nil {
+		return err
+	}
+	s.thread = t
+	return s.waitTramp(tls)
+}
+
+// setTLS runs the trampoline on the stopped thread.
+func (s *stubProc) setTLS(tls uint64) error {
+	var st mach.ThreadState
+	if s.inExc {
+		st = *s.exc.State
+	} else if err := mach.GetThreadState(s.thread, &st); err != nil {
+		return err
+	}
+	st.PC, st.X[0] = stubTramp, tls
+	if err := s.resume(&st); err != nil {
+		return err
+	}
+	return s.waitTramp(tls)
+}
+
+func (s *stubProc) waitTramp(tls uint64) error {
+	for {
+		exc, _, err := s.receive(-1)
+		if err != nil {
+			return err
+		}
+		if !exc {
+			continue // a cancel: the request stays in the CPU
+		}
+		s.inExc = true
+		if s.exc.Type == mach.ExcBreakpoint && s.exc.State.PC == stubTramp+12 {
+			s.tls, s.tlsSet = tls, true
+			return nil
+		}
+		return fmt.Errorf("vm: stub trampoline: exception %d at %#x", s.exc.Type, s.exc.State.PC)
+	}
+}
+
+var errStubBroken = errors.New("vm: the stub's thread stopped unexpectedly")
+
+// run runs p's guest code natively until something for the kernel.
+func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
+	c := &p.cpu
+	canceled := &a64.Exception{Kind: a64.ExcCanceled}
+	s.running.Store(true)
+	defer s.running.Store(false)
+	s.prepare(v, p)
+	if s.thread == 0 {
+		p.syncV()
+		if err := s.startThread(c.TPIDR); err != nil {
+			return nil, err
+		}
+		p.vDirty = true // a new thread has none of them
+	}
+	for {
+		if c.TakeCancel() {
+			return canceled, nil
+		}
+		if !s.tlsSet || s.tls != c.TPIDR {
+			if err := s.setTLS(c.TPIDR); err != nil {
+				return nil, fmt.Errorf("vm: stub TLS: %w", err)
+			}
+		}
+		if p.vDirty {
+			p.syncV()
+			if err := s.setV(c); err != nil {
+				return nil, fmt.Errorf("vm: stub vector registers: %w", err)
+			}
+			p.vDirty = false
+		}
+		var st mach.ThreadState
+		toThreadState(c, &st)
+		if err := s.resume(&st); err != nil {
+			return nil, fmt.Errorf("vm: resume the stub: %w", err)
+		}
+		cancel, err := s.wait(c)
+		if err != nil {
+			return nil, fmt.Errorf("vm: wait for the stub: %w", err)
+		}
+		p.vStale = true
+		if cancel {
+			st := new(mach.ThreadState)
+			if err := mach.GetThreadState(s.thread, st); err != nil {
+				return nil, fmt.Errorf("vm: stub state after a cancel: %w", err)
+			}
+			if s.replied && sameState(st, &s.repliedTo) {
+				// The thread has not run since the reply: the state is
+				// still the one in the CPU, which the reply carried.
+				toThreadState(c, st)
+			}
+			fromThreadState(st, c)
+			if err := s.getV(c); err != nil {
+				return nil, err
+			}
+			p.vStale = false
+			s.retire()
+			return canceled, nil
+		}
+		fromThreadState(s.exc.State, c)
+		x, err := s.handle(v, p)
+		if err != nil || x != nil {
+			return x, err
+		}
+	}
+}
+
+// Diagnosis: interpret instead of mapping code (BACON_STUB_NOEXEC) or data
+// (BACON_STUB_NODATA).
+var (
+	stubNoExec = os.Getenv("BACON_STUB_NOEXEC") != ""
+	stubNoData = os.Getenv("BACON_STUB_NODATA") != ""
+)
+
+// stubTrace logs the exceptions of the stubs (BACON_STUB_TRACE=1).
+var stubTrace = os.Getenv("BACON_STUB_TRACE") != ""
+
+// handle deals with the thread's exception: it returns what to report, or
+// nil to go on.
+func (s *stubProc) handle(v *VCPU, p *ipVP) (*a64.Exception, error) {
+	c := &p.cpu
+	if stubTrace {
+		fmt.Fprintf(os.Stderr, "stub %d: exc %d pc %#x codes %#x %#x\n", s.stub.PID, s.exc.Type, c.PC, s.exc.Code[0], s.exc.Code[1])
+	}
+	switch s.exc.Type {
+	case mach.ExcBreakpoint:
+		orig, ok := guestInsn(p, c.PC)
+		if !ok {
+			return nil, fmt.Errorf("vm: stub stopped at %#x, which is not mapped", c.PC)
+		}
+		switch {
+		case orig == insnSVC0:
+			return &a64.Exception{Kind: a64.ExcSVC}, nil
+		case orig&^31 == 0xD51BD040: // msr tpidr_el0, xN
+			if rt := orig & 31; rt == 31 {
+				c.TPIDR = 0
+			} else {
+				c.TPIDR = c.X[rt]
+			}
+			c.PC += 4
+			return nil, nil
+		case orig&0xFFE0001F == 0xD4200000: // the guest's own brk
+			return &a64.Exception{Kind: a64.ExcBRK, Imm: uint16(orig >> 5)}, nil
+		}
+		return s.emulate(v, p, false) // a stale copy: interpret
+	case mach.ExcBadAccess:
+		// The exception carries the address but not the kind of access
+		// (thread_get_state of the exception state can fail while the
+		// thread is being stopped), so it is told from what is mapped, as
+		// the ptrace backend does: a fault at the PC is a fetch; a fault in
+		// a block mapped without write is a write; else a read, and if it
+		// was a write, it faults again once the block is mapped.
+		addr := s.exc.Code[1]
+		exec := addr == c.PC
+		write := false
+		if prot, ok := s.mapped[addr&^blockMask]; ok && !exec && prot&mach.ProtWrite == 0 {
+			write = true
+		}
+		need := a64.PermRead
+		switch {
+		case exec:
+			need = a64.PermExec
+		case write:
+			need = a64.PermWrite
+		}
+		if _, perm, ok := walkPA(p.bus.mem, p.bus.root, addr); !ok || perm&need != need {
+			// The guest's own fault: for mm.
+			if exec {
+				return &a64.Exception{Kind: a64.ExcInstAbort, Addr: addr, FSC: a64.FSCTranslation}, nil
+			}
+			fsc := uint32(a64.FSCTranslation)
+			if ok {
+				fsc = a64.FSCPermission
+			}
+			return &a64.Exception{Kind: a64.ExcDataAbort, Addr: addr, Write: write, FSC: fsc}, nil
+		}
+		ok, fault := s.mapBlock(v, p, addr)
+		if fault != 0 {
+			// Have mm fill in the block first; then it can be mapped.
+			return &a64.Exception{Kind: a64.ExcDataAbort, Addr: fault, FSC: a64.FSCTranslation}, nil
+		}
+		if ok {
+			if stubTrace {
+				fmt.Fprintf(os.Stderr, "stub %d: mapped %#x as %d\n", s.stub.PID, addr&^blockMask, s.mapped[addr&^blockMask])
+			}
+			if exec && s.mapped[addr&^blockMask]&mach.ProtExec == 0 {
+				return s.emulate(v, p, true) // code in a block mapped as data
+			}
+			return nil, nil
+		}
+		if stubTrace {
+			fmt.Fprintf(os.Stderr, "stub %d: emulate at %#x (block of %#x)\n", s.stub.PID, c.PC, addr)
+		}
+		return s.emulate(v, p, exec)
+	case mach.ExcBadInstruction, mach.ExcArithmetic:
+		return s.emulate(v, p, false)
+	}
+	return nil, fmt.Errorf("%w: exception %d at %#x (codes %#x %#x)", errStubBroken, s.exc.Type, c.PC, s.exc.Code[0], s.exc.Code[1])
+}
+
+// emulate interprets the instruction at PC that the stub could not
+// execute. After a fetch fault (exec), it goes on interpreting until the
+// code reaches a block that can be mapped, so that code which cannot be
+// (below stubLow, say) does not fault at every block.
+func (s *stubProc) emulate(v *VCPU, p *ipVP, exec bool) (*a64.Exception, error) {
+	c := &p.cpu
+	p.syncV()
+	p.vDirty = true
+	if x := c.Step(); x != nil || !exec {
+		return x, nil
+	}
+	if c.PC < stubLow || c.PC >= stubHigh {
+		// Code that can never be mapped: at the interpreter's full speed
+		// until it jumps to code that perhaps can.
+		x := c.RunOutside(stubLow, stubHigh)
+		if x.Kind != a64.ExcReached {
+			return x, nil
+		}
+	}
+	blk := c.PC &^ blockMask
+	for n := 1; ; n++ {
+		if b := c.PC &^ blockMask; b != blk {
+			blk = b
+			if c.PC < stubLow || c.PC >= stubHigh {
+				if x := c.RunOutside(stubLow, stubHigh); x.Kind != a64.ExcReached {
+					return x, nil
+				}
+				blk = c.PC &^ blockMask
+			}
+			// Mapped without execute (writable code, or code with data):
+			// still interpreted.
+			if prot, ok := s.mapped[blk]; ok {
+				if prot&mach.ProtExec != 0 {
+					return nil, nil
+				}
+			} else if ok, fault := s.mapBlock(v, p, c.PC); fault != 0 || ok && s.mapped[blk]&mach.ProtExec != 0 {
+				return nil, nil // mapped, or the next fault fills it in
+			}
+		}
+		if n%1024 == 0 && c.TakeCancel() {
+			return &a64.Exception{Kind: a64.ExcCanceled}, nil
+		}
+		if x := c.Step(); x != nil {
+			return x, nil
+		}
+	}
+}
+
+// guestInsn reads the guest's instruction at va (not the rewritten copy).
+func guestInsn(p *ipVP, va uint64) (uint32, bool) {
+	pa, perm, ok := walkPA(p.bus.mem, p.bus.root, va)
+	if !ok || perm&a64.PermExec == 0 {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint32(p.bus.mem.Bytes(pa|va&(a64.PageSize-1), 4)), true
+}
+
+// shadowCache keeps the rewritten copies of executable blocks, by the
+// physical address of the block, checked against the block's contents.
+type shadowCache struct {
+	mu    sync.Mutex
+	entry mach.Port
+	mem   []byte
+	next  uint64
+	gen   atomic.Uint64
+	slots map[shadowKey]shadowSlot
+	seed  maphash.Seed
+}
+
+// shadowKey is where the pages of a copy are, and which of them are code
+// (a bit each): one block of RAM all code, for most.
+type shadowKey struct {
+	pas  [blockSize / a64.PageSize]uint64
+	code uint8
+}
+
+type shadowSlot struct {
+	off  uint64
+	hash uint64
+}
+
+const shadowSize = 256 << 20
+
+func (sc *shadowCache) init() error {
+	e, err := mach.NewMemoryEntry(shadowSize)
+	if err != nil {
+		return err
+	}
+	b, err := mach.MapLocal(e, 0, shadowSize)
+	if err != nil {
+		mach.Deallocate(e)
+		return err
+	}
+	sc.entry, sc.mem, sc.slots, sc.seed = e, b, map[shadowKey]shadowSlot{}, maphash.MakeSeed()
+	return nil
+}
+
+func (sc *shadowCache) close() {
+	if sc.mem != nil {
+		mach.UnmapLocal(sc.mem)
+		mach.Deallocate(sc.entry)
+	}
+}
+
+// generation changes when slots are reused: stubs must drop their mappings.
+func (sc *shadowCache) generation() uint64 { return sc.gen.Load() }
+
+// get returns the offset of the rewritten copy of the block at pa.
+func (sc *shadowCache) get(mem *PhysMem, pa uint64) (uint64, bool) {
+	var k shadowKey
+	for i := range k.pas {
+		k.pas[i] = pa + uint64(i)*a64.PageSize
+	}
+	k.code = 1<<len(k.pas) - 1
+	return sc.lookup(mem, k)
+}
+
+// getMixed returns the offset of a copy of the pages at pas (0: zeros),
+// those in code rewritten.
+func (sc *shadowCache) getMixed(mem *PhysMem, pas [blockSize / a64.PageSize]uint64, code uint8) (uint64, bool) {
+	return sc.lookup(mem, shadowKey{pas, code})
+}
+
+func (sc *shadowCache) lookup(mem *PhysMem, k shadowKey) (uint64, bool) {
+	var h maphash.Hash
+	h.SetSeed(sc.seed)
+	for _, pa := range k.pas {
+		if pa != 0 {
+			h.Write(mem.Bytes(pa, a64.PageSize))
+		}
+	}
+	sum := h.Sum64()
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sl, ok := sc.slots[k]; ok && sl.hash == sum {
+		return sl.off, true
+	}
+	if sc.next+blockSize > shadowSize {
+		// Full: start over. Stubs notice the new generation and remap.
+		clear(sc.slots)
+		sc.next = 0
+		sc.gen.Add(1)
+	}
+	off := sc.next
+	sc.next += blockSize
+	for i, pa := range k.pas {
+		dst := sc.mem[off+uint64(i)*a64.PageSize : off+uint64(i+1)*a64.PageSize]
+		if pa == 0 {
+			clear(dst)
+			continue
+		}
+		copy(dst, mem.Bytes(pa, a64.PageSize))
+		if k.code&(1<<i) != 0 {
+			rewriteCode(dst)
+		}
+	}
+	sc.slots[k] = shadowSlot{off, sum}
+	return off, true
+}
+
+// rewriteCode turns svc #0 and MSR TPIDR_EL0 into breakpoints, and MRS
+// TPIDR_EL0 into MRS TPIDRRO_EL0 (where the stub keeps the guest's TLS).
+func rewriteCode(b []byte) {
+	le := binary.LittleEndian
+	for i := 0; i+4 <= len(b); i += 4 {
+		w := le.Uint32(b[i:])
+		switch {
+		case w == insnSVC0, w&^31 == 0xD51BD040:
+			le.PutUint32(b[i:], 0xD4200000|brkRewritten<<5)
+		case w&^31 == 0xD53BD040:
+			le.PutUint32(b[i:], 0xD53BD060|w&31)
+		}
+	}
+}
