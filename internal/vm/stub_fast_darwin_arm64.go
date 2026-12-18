@@ -328,4 +328,3 @@ func (s *stubProc) callSite(ret uint64) (uint64, bool) {
 	}
 	return 0, false
 }
-
