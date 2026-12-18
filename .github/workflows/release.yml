@@ -9,6 +9,7 @@ on:
     paths:
       - packaging/**
       - tools/package/**
+      - tools/darwin/bacon-stub.c
       - internal/dockercli/**
       - internal/alias/**
       - internal/apisock/**
@@ -148,6 +149,9 @@ jobs:
           sudo installer -pkg dist/bacon-*-macos-arm64.pkg -target /
           bacon version
           codesign -d --entitlements - /usr/local/bacon/bin/bacon | grep -q com.apple.security.hypervisor
+          # The runner cannot create VMs: guest code runs in the stub.
+          codesign -d --entitlements - /usr/local/bacon/bin/bacon-stub | grep -q allow-unsigned-executable-memory
+          test "$(bacon run --rm alpine echo ok)" = ok
           bacon compose version
           ! command -v bacon-docker
           # The name docker stays Docker's own.

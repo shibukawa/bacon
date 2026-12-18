@@ -53,6 +53,14 @@ func NewMachine(cfg Config) (*Machine, error) {
 		return newStubMachine(cfg)
 	}
 	if err := hvf.Unavailable(); err != nil {
+		// A Mac that cannot create VMs (a virtual one: CI runners) runs
+		// guest code in the stub process instead, if there is one. A
+		// bacon without the entitlement is a mistake to report.
+		if err != hvf.ErrNotSigned && os.Getenv("BACON_BACKEND") == "" {
+			if _, perr := stubPath(); perr == nil {
+				return newStubMachine(cfg)
+			}
+		}
 		return nil, err
 	}
 	if cfg.RAM == 0 {

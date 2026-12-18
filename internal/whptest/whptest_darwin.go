@@ -17,6 +17,9 @@ func missing() string {
 	case hvf.ErrNotSigned:
 		return "needs Hypervisor.framework: run the tests signed (go test -exec tools/darwin/hvexec)"
 	default:
+		if os.Getenv("BACON_STUB") != "" {
+			return "" // vm falls back to the stub
+		}
 		return err.Error()
 	}
 }

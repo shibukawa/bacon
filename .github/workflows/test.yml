@@ -131,10 +131,11 @@ jobs:
           if-no-files-found: ignore
 
   macos:
-    # Apple Silicon. The runners are virtual machines themselves and may not
-    # let processes create VMs: then the tests that run containers are
-    # skipped, the rest has to pass. Sound and Vulkan are built (cgo), but
-    # the sound card is not used without BACON_TEST_AUDIO.
+    # Apple Silicon. The runners are virtual machines themselves and do not
+    # let processes create VMs: then guest code runs in the stub process
+    # (BACON_STUB; internal/vm/stub_darwin_arm64.go), more slowly. Sound
+    # and Vulkan are built (cgo), but the sound card is not used without
+    # BACON_TEST_AUDIO.
     runs-on: macos-15
     timeout-minutes: 20
     env:
@@ -155,9 +156,13 @@ jobs:
       - run: |
           go build -o bacon ./cmd/bacon
           codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bacon
+          cc -O2 -Wl,-platform_version,macos,11.0,12.0 -o bacon-stub tools/darwin/bacon-stub.c
+          codesign -f -s - --entitlements tools/darwin/stub.entitlements bacon-stub
       - run: go vet ./...
 
       - name: Test
+        env:
+          BACON_STUB: ${{ github.workspace }}/bacon-stub
         run: |
           set -o pipefail
           go test -v -exec "$PWD/tools/darwin/hvexec" ./... 2>&1 | tee test.log | grep -E '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'

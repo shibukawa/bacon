@@ -23,6 +23,10 @@ CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags bdf_nowebpenc,bdf_nowoff2e
 	-ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$root/$prefix/bin/bacon" ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$prefix/bin/bacon"
+# The process guest code runs in on a Mac that cannot create VMs
+# (internal/vm/stub_darwin_arm64.go). Linked for macOS 12: see the source.
+cc -O2 -arch arm64 -Wl,-platform_version,macos,11.0,12.0 -o "$root/$prefix/bin/bacon-stub" tools/darwin/bacon-stub.c
+codesign -f -s - --entitlements tools/darwin/stub.entitlements "$root/$prefix/bin/bacon-stub"
 cp LICENSE NOTICE "$root/$prefix/"
 cp packaging/macos/uninstall.sh "$root/$prefix/uninstall"
 chmod 755 "$root/$prefix/uninstall"
