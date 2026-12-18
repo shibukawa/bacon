@@ -22,6 +22,7 @@ const (
 	setFPU            = 0x41A0AE8D
 	setCPUID2         = 0x4008AE90
 	setMSRs           = 0x4008AE89
+	getMSRs           = 0xC008AE88
 	getXsave          = 0x9000AEA4
 	setXsave          = 0x5000AEA5
 	setXCRs           = 0x4188AEA7
@@ -157,6 +158,27 @@ func (c *VCPU) SetMSRs(msrs map[uint32]uint64) error {
 		return fmt.Errorf("kvm: set MSRs: %w", err)
 	}
 	return nil
+}
+
+// GetMSRs reads model specific registers.
+func (c *VCPU) GetMSRs(idx ...uint32) ([]uint64, error) {
+	buf := make([]byte, 8+16*len(idx))
+	*(*uint32)(unsafe.Pointer(&buf[0])) = uint32(len(idx))
+	for i, x := range idx {
+		*(*uint32)(unsafe.Pointer(&buf[8+16*i])) = x
+	}
+	n, err := ioctl(c.fd, getMSRs, uintptr(unsafe.Pointer(&buf[0])))
+	if err == nil && int(n) != len(idx) {
+		err = fmt.Errorf("%d of %d read", n, len(idx))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("kvm: get MSRs: %w", err)
+	}
+	v := make([]uint64, len(idx))
+	for i := range idx {
+		v[i] = *(*uint64)(unsafe.Pointer(&buf[8+16*i+8]))
+	}
+	return v, nil
 }
 
 // Regs returns the general purpose registers in the run structure: valid

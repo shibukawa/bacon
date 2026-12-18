@@ -254,7 +254,11 @@ func (r *Regs) RewindSyscall(t *Trap) {
 
 // Load fills a new machine's RAM from a checkpoint (see PhysMem.Load).
 func (m *Machine) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
-	return m.Mem.Load(r, img)
+	moved, err := m.Mem.Load(r, img)
+	if err == nil {
+		err = m.afterLoad()
+	}
+	return moved, err
 }
 
 // Interpreted reports whether guest code is interpreted: there is no
