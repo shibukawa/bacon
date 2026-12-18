@@ -193,10 +193,14 @@ type seMachine struct {
 	mu    sync.Mutex
 	stubs map[int]*seStub // by the thread that traces them
 	vps   []atomic.Pointer[seStub]
+
+	st  *stMachine // systrap (systrap_linux.go); nil: ptrace
+	ctx []*seStub  // systrap: the VPs' registers
 }
 
 // newSE prepares guest RAM in a memfd.
-func newSE(cfg Config) (*seMachine, *PhysMem, error) {
+// With sys, guest code runs under systrap rather than ptrace.
+func newSE(cfg Config, sys bool) (*seMachine, *PhysMem, error) {
 	if _, err := seCode(); err != nil {
 		return nil, nil, err
 	}
@@ -215,10 +219,21 @@ func newSE(cfg Config) (*seMachine, *PhysMem, error) {
 		return nil, nil, err
 	}
 	mem.ram = seRAM{f}
-	return &seMachine{ram: f, stubs: map[int]*seStub{}, vps: make([]atomic.Pointer[seStub], cfg.VCPU)}, mem, nil
+	sm := &seMachine{ram: f, stubs: map[int]*seStub{}, vps: make([]atomic.Pointer[seStub], cfg.VCPU)}
+	if sys {
+		sm.ctx = make([]*seStub, cfg.VCPU)
+		if err := newST(sm); err != nil {
+			f.Close()
+			return nil, nil, err
+		}
+	}
+	return sm, mem, nil
 }
 
 func (sm *seMachine) close() {
+	if sm.st != nil {
+		sm.st.close()
+	}
 	sm.mu.Lock()
 	for _, s := range sm.stubs {
 		s.kill()
@@ -231,6 +246,11 @@ func (sm *seMachine) close() {
 // bind locks the calling goroutine to its thread and returns the thread's
 // stub for VP idx.
 func (sm *seMachine) bind(idx uint32) (*seStub, error) {
+	if sm.st != nil {
+		s := sm.stBind(idx)
+		s.base = sm.st.base
+		return s, nil
+	}
 	runtime.LockOSThread()
 	tid := unix.Gettid()
 	sm.mu.Lock()
@@ -258,7 +278,11 @@ func (sm *seMachine) bind(idx uint32) (*seStub, error) {
 	return s, nil
 }
 
-func (sm *seMachine) unbind(idx uint32) {
+func (sm *seMachine) unbind(v *VCPU, idx uint32) {
+	if sm.st != nil {
+		sm.stUnbind(v)
+		return
+	}
 	sm.vps[idx].Store(nil)
 	runtime.UnlockOSThread()
 }
@@ -266,6 +290,10 @@ func (sm *seMachine) unbind(idx uint32) {
 // cancel makes VP idx stop running guest code. If it is not running, its
 // next run stops at once, like a KVM_RUN with immediate_exit.
 func (sm *seMachine) cancel(idx uint32) {
+	if sm.st != nil {
+		sm.stCancel(idx)
+		return
+	}
 	if s := sm.vps[idx].Load(); s != nil {
 		unix.Kill(s.pid, seCancelSig)
 	}
@@ -285,6 +313,8 @@ type seStub struct {
 
 	canceled bool // a cancel came during a stop of bacon's own
 	dead     bool
+
+	sys *stVP // systrap: this is a VP's registers, not a process
 }
 
 // newStub starts a stub, traced by the calling thread.
@@ -565,6 +595,9 @@ const seMapAround = 16
 // handled here.
 func (v *VCPU) seRun(flush bool) (seStop, error) {
 	s := v.stub
+	if s.sys != nil {
+		return v.stRun(flush)
+	}
 	if s.canceled {
 		s.canceled = false
 		return seStop{}, ErrCanceled

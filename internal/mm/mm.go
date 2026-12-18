@@ -458,6 +458,26 @@ type AddressSpace struct {
 	TLBGen  atomic.Uint64
 	pending []uint64 // pages awaiting TLB shootdown
 	tlbLog  tlbLog
+
+	watcher atomic.Pointer[watcher] // see Watch
+}
+
+// watcher hears of invalidations as they happen (Watch).
+type watcher struct {
+	invalidate func(start, end uint64)
+	released   func()
+}
+
+// Watch makes invalidate run for every change that removes or restricts
+// mappings, after the page tables changed and before the pages can be
+// reused, and released run when the address space is released. A vCPU
+// backend whose TLB could be stale while it believes it is not running
+// (vm without a hypervisor, where the guest shares a process with the code
+// that reports it stopped) removes mappings there instead of at the next
+// Run. The functions must not call into the address space. Only the first
+// watcher is kept; Watch reports whether fn is it.
+func (as *AddressSpace) Watch(invalidate func(start, end uint64), released func()) bool {
+	return as.watcher.CompareAndSwap(nil, &watcher{invalidate, released})
 }
 
 // tlbLog remembers what the last invalidations were for, so that a vCPU
@@ -477,6 +497,9 @@ func (as *AddressSpace) invalidate(start, end uint64) {
 	as.TLBGen.Add(1)
 	l.n++
 	l.mu.Unlock()
+	if w := as.watcher.Load(); w != nil {
+		w.invalidate(start, end)
+	}
 }
 
 // Invalidated calls fn for the ranges whose mappings changed after TLB
@@ -1247,6 +1270,9 @@ func (as *AddressSpace) Release() {
 	as.unmapLocked(0, UserTop)
 	as.tables.Free()
 	as.mu.Unlock()
+	if w := as.watcher.Load(); w != nil {
+		w.released()
+	}
 	as.ReleasePending()
 	if p, ok := as.phys.(*spacePhys); ok {
 		p.end()
