@@ -68,7 +68,13 @@ type Partition struct {
 	nvp uint32
 }
 
+// GetCapability is the first call into WinHvPlatform.dll (Present calls it
+// before anything else), so it is the one that finds out whether the DLL can
+// be loaded: Call would panic where it cannot.
 func GetCapability(code uint32, out []byte) error {
+	if err := pGetCap.Find(); err != nil {
+		return fmt.Errorf("WHvGetCapability: %w", err)
+	}
 	var written uint32
 	r, _, _ := pGetCap.Call(uintptr(code), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)), uintptr(unsafe.Pointer(&written)))
 	return check("WHvGetCapability", r)
