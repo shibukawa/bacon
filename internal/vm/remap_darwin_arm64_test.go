@@ -224,6 +224,9 @@ func TestRemapWhileGuestRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
+	if m.Interpreted() {
+		t.Skip("RemapRAM is for Hypervisor.framework only") // the stub, on a Mac that cannot create VMs
+	}
 	as, err := mm.New(m.Mem, 1)
 	if err != nil {
 		t.Fatal(err)

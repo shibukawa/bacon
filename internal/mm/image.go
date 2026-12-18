@@ -62,6 +62,7 @@ func (as *AddressSpace) Export(file func(Backing) (int, error), shared func(*Sha
 func Import(phys Phys, img *ASImage, moved map[uint64]uint64, file func(int) Backing, shared func(int) *SharedObject) *AddressSpace {
 	as := &AddressSpace{
 		phys: phys, tables: pt.Attach(phys, img.Root, false), ASID: img.ASID, layout: img.Layout,
+		align:    mmapAlign(phys),
 		brkStart: img.BrkStart, brk: img.Brk, pending: append([]uint64(nil), img.Pending...),
 	}
 	as.TLBGen.Store(img.TLBGen)

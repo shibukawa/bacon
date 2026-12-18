@@ -162,6 +162,7 @@ func newInterpMachine(cfg Config) (*Machine, error) {
 	if os.Getenv("BACON_INTERP_BLOCKS") != "" {
 		// Diagnosis: memory as the stub backend lays it out.
 		mem.blocks = true
+		mem.initBlocks()
 		l := stubLayout
 		mem.layout = &l
 	}

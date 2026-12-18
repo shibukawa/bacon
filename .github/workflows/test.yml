@@ -160,6 +160,13 @@ jobs:
           codesign -f -s - --entitlements tools/darwin/stub.entitlements bacon-stub
       - run: go vet ./...
 
+      # bacon-stub is next to bacon: it runs the containers.
+      - name: Run a container
+        run: |
+          for i in alpine redis:alpine python:3-alpine; do ./bacon pull $i; done
+          ./bacon run --rm alpine uname -a
+          ./bacon serve stop
+
       - name: Test
         env:
           BACON_STUB: ${{ github.workspace }}/bacon-stub

@@ -518,11 +518,7 @@ func New(phys Phys, asid uint16) (*AddressSpace, error) {
 	if err != nil {
 		return nil, err
 	}
-	align := uint64(PageSize)
-	if a, ok := phys.(aligner); ok && a.MmapAlign() > align {
-		align = a.MmapAlign()
-	}
-	return &AddressSpace{phys: phys, tables: t, ASID: asid, layout: fixedLayout(phys), align: align}, nil
+	return &AddressSpace{phys: phys, tables: t, ASID: asid, layout: fixedLayout(phys), align: mmapAlign(phys)}, nil
 }
 
 // TTBR0 returns the TTBR0_EL1 value for this address space.
@@ -591,6 +587,14 @@ func (as *AddressSpace) free(start, end uint64) bool {
 		}
 	}
 	return true
+}
+
+// mmapAlign is the alignment of the addresses mmap picks on phys (aligner).
+func mmapAlign(phys Phys) uint64 {
+	if a, ok := phys.(aligner); ok && a.MmapAlign() > PageSize {
+		return a.MmapAlign()
+	}
+	return PageSize
 }
 
 // findGap searches top-down for a free range of length below top. For

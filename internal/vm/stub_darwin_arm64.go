@@ -57,15 +57,32 @@ func stubPath() (string, error) {
 	if p := os.Getenv("BACON_STUB"); p != "" {
 		return p, nil
 	}
+	return "", fmt.Errorf("vm: no stub process (bacon-stub next to bacon, or BACON_STUB)")
+}
+
+// The processes that bacon starts run links to it elsewhere (procname.Exe),
+// without the stub next to them: they find it in BACON_STUB, which bacon
+// sets when the stub is next to it.
+func init() {
+	if os.Getenv("BACON_STUB") != "" {
+		return
+	}
 	exe, err := os.Executable()
 	if err != nil {
-		return "", err
+		return
 	}
-	p := filepath.Join(filepath.Dir(exe), "bacon-stub")
-	if _, err := os.Stat(p); err != nil {
-		return "", fmt.Errorf("vm: no stub process (bacon-stub next to bacon, or BACON_STUB): %w", err)
+	// Through the link in /usr/local/bin, say, to where bacon is.
+	if r, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = r
 	}
-	return p, nil
+	if p := filepath.Join(filepath.Dir(exe), "bacon-stub"); fileExists(p) {
+		os.Setenv("BACON_STUB", p)
+	}
+}
+
+func fileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // stubMachine is the stub backend's part of a Machine.
@@ -117,6 +134,7 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	}
 	mem.ram = stubRAM{ram}
 	mem.blocks = true
+	mem.initBlocks()
 	l := stubLayout
 	mem.layout = &l
 	sm := &stubMachine{path: path, ram: ram, procs: make([]*stubProc, cfg.VCPU)}
