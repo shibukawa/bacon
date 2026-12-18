@@ -55,6 +55,9 @@ type PhysMem struct {
 	layout  *[3]uint64
 	hintMin uint64 // see HintMin
 
+	// windowAfter, if set, implements WindowAfter.
+	windowAfter func(end uint64) (addr, size uint64)
+
 	// kernelEntry is the top-level page table entry that every address
 	// space shares, for a ring-0 stub (amd64.KernelHalf); 0 if none.
 	kernelEntry uint64
@@ -82,6 +85,16 @@ func (m *PhysMem) Layout() (pieBase, mmapTop, stackTop uint64, ok bool) {
 // guest's memory cannot be used natively (the stub backend's stubLow), so
 // a hint there is as none. MAP_FIXED still goes anywhere.
 func (m *PhysMem) HintMin() uint64 { return m.hintMin }
+
+// WindowAfter implements mm.windower: the stub backend keeps a window of
+// its system call code after an executable at low addresses (see
+// stub_fast_windows_arm64.go).
+func (m *PhysMem) WindowAfter(end uint64) (addr, size uint64) {
+	if m.windowAfter == nil {
+		return 0, 0
+	}
+	return m.windowAfter(end)
+}
 
 // KernelEntry implements amd64.KernelHalf.
 func (m *PhysMem) KernelEntry() uint64 { return m.kernelEntry }

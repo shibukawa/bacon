@@ -36,6 +36,8 @@ import (
 const (
 	blockSize = 16384 // as on macOS: fewer views to map, and runs of RAM that follows
 	blockMask = blockSize - 1
+	mapAround = 64 << 10 // bytes around a fault mapped with it where faults are slow (around)
+	slowTrip  = 20 * time.Microsecond
 
 	// What svc #0 becomes where no slot is in reach: a brk that Windows
 	// reports as an illegal instruction (only brk #0xF000 is a breakpoint).
@@ -134,6 +136,12 @@ type stubMachine struct {
 
 	mu    sync.Mutex
 	procs []*stubProc // by VP index
+
+	// The quickest round trip to a stub (setTLS) of the first few, and
+	// how many were timed: where they are slow (a virtual machine, as CI
+	// runners are), faults map more around them (around).
+	trips   atomic.Int32
+	minTrip atomic.Int64
 }
 
 // stubRAM backs guest RAM with a section for each chunk (PhysMem.ram).
@@ -206,6 +214,9 @@ func newStubMachine(cfg Config) (*Machine, error) {
 		return nil, err
 	}
 	sm.initFast()
+	if sm.fast.mem != nil {
+		mem.windowAfter = lowWindow
+	}
 	binary.LittleEndian.PutUint32(sm.trampMem[0:], stubTrampCode)
 	binary.LittleEndian.PutUint32(sm.trampMem[4:], insnBrkF000)
 	m := &Machine{Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(40))}
@@ -496,6 +507,16 @@ func (s *stubProc) protect(lo, size uint64, prot int32) {
 	}
 }
 
+// around maps a fault's neighbors too where debug events are slow: there a
+// mapping costs much less than the fault it saves; here (6 µs a trip)
+// about as much.
+func (s *stubProc) around() uint64 {
+	if stubAround || s.sm.trips.Load() > 0 && time.Duration(s.sm.minTrip.Load()) > slowTrip {
+		return mapAround
+	}
+	return blockSize
+}
+
 func (s *stubProc) guestOf(b uint64) (uint64, bool)          { return b, false }
 func (s *stubProc) aliasRanges(r [][2]uint64) [][2]uint64    { return r }
 func (s *stubProc) insnAt(p *ipVP, pc uint64) (uint32, bool) { return guestInsn(p, pc) }
@@ -556,11 +577,13 @@ func (s *stubProc) setTLS(tls uint64) error {
 	if err := winstub.SetContext(s.stub.Thread, s.ctx, winstub.CtxControl|winstub.CtxInteger); err != nil {
 		return err
 	}
+	t0 := winstub.Ticks()
 	if err := s.stub.Go(); err != nil {
 		return err
 	}
 	for {
 		ev, _, err := s.stub.Await(-1)
+		s.sm.timeTrip(winstub.Since(t0))
 		if err != nil {
 			return err
 		}
@@ -569,6 +592,26 @@ func (s *stubProc) setTLS(tls uint64) error {
 			return nil
 		}
 		return fmt.Errorf("vm: stub trampoline: exception %#x at %#x", ev.Code, ev.Addr)
+	}
+}
+
+// stubAround maps around faults wherever (BACON_STUB_AROUND=1), for tests.
+var stubAround = os.Getenv("BACON_STUB_AROUND") != ""
+
+// timeTrip records a round trip to a stub, of the first few.
+func (sm *stubMachine) timeTrip(d time.Duration) {
+	n := sm.trips.Add(1)
+	if n > 16 {
+		return
+	}
+	for {
+		m := sm.minTrip.Load()
+		if m != 0 && m <= int64(d) || sm.minTrip.CompareAndSwap(m, int64(d)) {
+			break
+		}
+	}
+	if n == 16 && stubTrace {
+		fmt.Fprintf(os.Stderr, "stub: round trip %v at least (around a fault: %d bytes)\n", time.Duration(sm.minTrip.Load()), map[bool]int{true: mapAround, false: blockSize}[time.Duration(sm.minTrip.Load()) > slowTrip])
 	}
 }
 
@@ -694,6 +737,14 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 		if stubTrace {
 			fmt.Fprintf(os.Stderr, "stub %d: exc %#x pc %#x info %#x sp %#x lr %#x x0-7 %#x tls %#x\n", s.pid, ev.Code, c.PC, ev.Info, c.SP, c.X[30], c.X[:8], c.TPIDR)
 		}
+		if e.kind == excTrap && !inWindows(s.wins, c.PC) {
+			if done, err := s.tlsTrap(p); err != nil {
+				return nil, err
+			} else if done {
+				waiting = true // it runs
+				continue
+			}
+		}
 		var x *a64.Exception
 		if inWindows(s.wins, c.PC) {
 			x, err = s.handleInWindow(v, p, e)
@@ -707,6 +758,46 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			return x, err
 		}
 	}
+}
+
+// tlsTrap deals with an MSR TPIDR_EL0 that trapped, if a window reaches
+// it: the thread goes on at once in a slot that runs the MSR itself
+// (fastWin.tlsSlot), and bacon knows the value.
+func (s *stubProc) tlsTrap(p *ipVP) (bool, error) {
+	c := &p.cpu
+	orig, ok := guestInsn(p, c.PC)
+	if !ok || orig&^31 != 0xD51BD040 || !s.winsMapped {
+		return false, nil
+	}
+	w, ok := window(s.wins, c.PC)
+	if !ok {
+		return false, nil
+	}
+	off, ok := s.sm.fast.tlsSlot(int64(c.PC)-int64(w), orig)
+	if !ok {
+		return false, nil
+	}
+	tls := uint64(0)
+	if rt := orig & 31; rt != 31 {
+		tls = c.X[rt]
+	}
+	c.TPIDR, c.PC = tls, c.PC+4
+	flags := uint32(ctxRegs)
+	if p.vDirty {
+		p.syncV()
+		flags |= setVInto(c, s.ctx)
+		p.vDirty = false
+	}
+	toContext(c, s.ctx)
+	s.ctx.Pc = w + uint64(off)
+	if err := winstub.SetContext(s.stub.Thread, s.ctx, flags); err != nil {
+		return false, fmt.Errorf("vm: resume the stub: %w", err)
+	}
+	if err := s.stub.Go(); err != nil {
+		return false, fmt.Errorf("vm: resume the stub: %w", err)
+	}
+	s.tls, s.tlsSet = tls, true
+	return true, nil
 }
 
 // mapAlone deals with an access violation that mapping a block is all it

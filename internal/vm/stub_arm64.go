@@ -61,6 +61,9 @@ type stubOS interface {
 	sites(va uint64) *fastSites
 	// insnAt reads the guest's instruction at pc.
 	insnAt(p *ipVP, pc uint64) (uint32, bool)
+	// around is how many bytes around a fault mapBlock maps (mapAround):
+	// a block, or more where faults cost much.
+	around() uint64
 }
 
 // stubMaps is what a stub has mapped of its owner's address space.
@@ -281,7 +284,34 @@ type covered interface {
 // there yet must be faulted in first (fault > 0: its address).
 func (s *stubMaps) mapBlock(v *VCPU, p *ipVP, va uint64) (ok bool, fault uint64) {
 	ok = s.mapBlockCovered(v, p, va, &fault)
+	if ok && s.os.around() > blockSize {
+		s.mapAround(v, p, va&^blockMask)
+	}
 	return ok, fault
+}
+
+// mapAround maps the other blocks of the around() bytes (aligned) that
+// hold blk, if their pages are all filled in: the kernel fills in a file's
+// pages 64 KB at a time (as Linux does), and each block would fault in turn.
+// Unlike mapBlock's runs, their RAM need not follow, so each may be a
+// mapping of its own: worth it where a fault costs much more.
+func (s *stubMaps) mapAround(v *VCPU, p *ipVP, blk uint64) {
+	mem := p.bus.mem
+	n := s.os.around()
+	lo := blk &^ (n - 1)
+	for b := lo; b < lo+n; b += blockSize {
+		if _, ok := s.mapped[b]; ok || b == blk || !s.os.mappable(b) {
+			continue
+		}
+		filled := true
+		for i := uint64(0); i < blockSize/a64.PageSize && filled; i++ {
+			_, filled = descPerm(walkDesc(mem, p.bus.root, b+i*a64.PageSize))
+		}
+		if filled {
+			var fault uint64
+			s.mapBlockCovered(v, p, b, &fault)
+		}
+	}
 }
 
 func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) bool {

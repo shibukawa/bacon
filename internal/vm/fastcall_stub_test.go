@@ -18,12 +18,13 @@ import (
 // and the registers (vector ones too) and flags around them survive.
 func TestStubFastSyscalls(t *testing.T) {
 	for _, top := range []uint64{64 << 10, 32<<10 + 16} {
-		fastSyscalls(t, top)
+		fastSyscalls(t, 0, top)
 	}
 }
 
-// fastSyscalls runs them with the stack's top that far into its mapping.
-func fastSyscalls(t *testing.T, top uint64) {
+// fastSyscalls runs them with the stack's top that far into its mapping,
+// with the code at base (0: the PIE base).
+func fastSyscalls(t *testing.T, base, top uint64) {
 	whptest.Need(t)
 	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 2})
 	if err != nil {
@@ -37,7 +38,12 @@ func fastSyscalls(t *testing.T, top uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := as.PIEBase()
+	stack := as.PIEBase() + 1<<20
+	if base == 0 {
+		base = as.PIEBase()
+	} else {
+		as.SetBrk(base + 16384) // an executable there, as the loader sets it
+	}
 	const n = 50000
 	code := arm64.Words(
 		arm64.MOVZ(9, n, 0), // fits in 16 bits
@@ -69,7 +75,6 @@ func fastSyscalls(t *testing.T, top uint64) {
 	if err := as.Poke(base, code); err != nil {
 		t.Fatal(err)
 	}
-	stack := base + 1<<20
 	if _, err := as.MapAnon(stack, 64<<10, mm.PROT_READ|mm.PROT_WRITE, true, "stack"); err != nil {
 		t.Fatal(err)
 	}

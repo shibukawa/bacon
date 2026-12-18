@@ -860,6 +860,12 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 // SetBrk sets the initial break (loader): start plus the layout's offset.
 func (as *AddressSpace) SetBrk(start uint64) {
 	as.mu.Lock()
+	as.layout.Window = 0
+	if w, ok := as.basePhys().(windower); ok {
+		if addr, size := w.WindowAfter(start); size != 0 {
+			as.layout.Window, start = addr, addr+size
+		}
+	}
 	as.brkStart = pageUp(start) + as.layout.BrkOffset
 	if as.align > PageSize {
 		// Memory mapped in blocks: the heap's first page ends a block, so

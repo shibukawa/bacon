@@ -5,6 +5,7 @@ package vm
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -60,9 +61,10 @@ type fastWin struct {
 	entry sharedMem
 	mem   []byte // ours, writable
 
-	mu    sync.Mutex
-	slots map[int64]uint32 // site (from the window) -> slot
-	sites []int64          // slot -> site
+	mu       sync.Mutex
+	slots    map[int64]uint32 // site (from the window) -> slot
+	tlsSlots map[int64]uint32 // likewise, for MSR TPIDR_EL0 (tlsSlot)
+	sites    []int64          // slot -> site (below the window: < 0); noSite for one of tlsSlots
 }
 
 func (fw *fastWin) init(code []uint32) error {
@@ -70,7 +72,7 @@ func (fw *fastWin) init(code []uint32) error {
 	if err != nil {
 		return err
 	}
-	fw.entry, fw.mem, fw.slots = e, b, map[int64]uint32{}
+	fw.entry, fw.mem, fw.slots, fw.tlsSlots = e, b, map[int64]uint32{}, map[int64]uint32{}
 	for i, w := range code {
 		binary.LittleEndian.PutUint32(b[4*i:], w)
 	}
@@ -116,11 +118,42 @@ func (fw *fastWin) site(ret uint64) (int64, bool) {
 	i := (int64(ret) - 8 - winSlots) / 16
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
-	if i < 0 || i >= int64(len(fw.sites)) {
+	if i < 0 || i >= int64(len(fw.sites)) || fw.sites[i] == noSite {
 		return 0, false
 	}
 	return fw.sites[i], true
 }
+
+// tlsSlot returns the offset in the window of a slot that runs msr (MSR
+// TPIDR_EL0, xN) and branches back past the one at site (from the window),
+// made on first use. Where bacon must know the value (Windows), that MSR
+// traps; the thread then goes on in the slot, rather than in a trampoline
+// that costs another round trip.
+func (fw *fastWin) tlsSlot(site int64, msr uint32) (int64, bool) {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	if i, ok := fw.tlsSlots[site]; ok {
+		return winSlots + int64(i)*16, true
+	}
+	i := uint32(len(fw.sites))
+	off := winSlots + int64(i)*16
+	if off+16 > winSize {
+		return 0, false
+	}
+	le := binary.LittleEndian
+	b := fw.mem[off : off+16]
+	le.PutUint32(b[0:], msr)
+	le.PutUint32(b[4:], arm64.B(int32(site+4-(off+4))))
+	le.PutUint32(b[8:], brk(0))
+	le.PutUint32(b[12:], brk(0))
+	localICache(b)
+	fw.tlsSlots[site] = i
+	fw.sites = append(fw.sites, noSite)
+	return off, true
+}
+
+// noSite marks a slot of tlsSlots in sites.
+const noSite = math.MinInt64
 
 // blockState is the state word of a block.
 func blockState(b []byte) *atomic.Uint32 {

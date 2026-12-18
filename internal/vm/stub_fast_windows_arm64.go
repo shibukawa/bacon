@@ -229,17 +229,33 @@ func (s *stubProc) closeBlock() {
 // block is the stub's block.
 func (s *stubProc) block() []byte { return s.blk }
 
+// lowWindow is where the window of an executable at low addresses goes,
+// which no other window reaches: just after it, where the heap would begin
+// (mm.windower). Programs that are not PIE (static C, Go) are there.
+func lowWindow(end uint64) (addr, size uint64) {
+	w := (end + blockMask) &^ blockMask
+	if end < lowLo || w+winSize > lowHi {
+		return 0, 0
+	}
+	return w, winSize
+}
+
 // fastWindows returns where the windows of an address space go: above its
-// mmap area and below its PIE base, where the stub can map them (0: none).
+// mmap area, and below its PIE base or after an executable at low addresses
+// (lowWindow), where the stub can map them (0: none).
 func fastWindows(as any) [2]uint64 {
 	l, ok := as.(interface {
 		PIEBase() uint64
 		MmapTop() uint64
+		Window() uint64
 	})
 	if !ok {
 		return [2]uint64{}
 	}
 	wins := [2]uint64{(l.MmapTop() + blockMask) &^ blockMask, l.PIEBase()&^blockMask - winSize}
+	if w := l.Window(); w != 0 {
+		wins[1] = w
+	}
 	for i, w := range wins {
 		in := func(lo, hi uint64) bool { return w >= lo && w <= hi-winSize }
 		if !in(lowLo, lowHi) && !in(highLo, engineLo) {
