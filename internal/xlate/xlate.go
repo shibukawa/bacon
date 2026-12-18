@@ -54,7 +54,7 @@ const (
 )
 
 // Version changes with what Translate makes (for caches of translations).
-const Version = 2
+const Version = 3
 
 // Options say how to translate.
 type Options struct {
@@ -186,7 +186,7 @@ func (im *Image) one(i int, out []uint32) []uint32 {
 		return im.jump(out, pc, pc+uint64(sext(w, 26)<<2), false)
 	case w&0xFC000000 == 0x94000000: // BL
 		return im.jump(out, pc, pc+uint64(sext(w, 26)<<2), true)
-	case w&0xFF000010 == 0x54000000: // B.cond
+	case w&0xFF000000 == 0x54000000: // B.cond, BC.cond (bit 4: a hint)
 		cond := w & 15
 		target := pc + uint64(sext(w>>5, 19)<<2)
 		if cond >= 14 {

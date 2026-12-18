@@ -255,3 +255,28 @@ func TestTranslateFastSVC(t *testing.T) {
 		t.Errorf("return %#x: svc %#x %v", ret, svc, ok)
 	}
 }
+
+// BC.cond (a B.cond with a hint, bit 4) branches to the translation too.
+func TestTranslateBCCond(t *testing.T) {
+	text := make([]byte, 12)
+	binary.LittleEndian.PutUint32(text[0:], 0x54000040|1<<4|0) // bc.eq +8
+	binary.LittleEndian.PutUint32(text[4:], 0xF9400020)        // ldr x0, [x1]: longer translated
+	binary.LittleEndian.PutUint32(text[8:], 0xD4200040)        // brk #2
+	im, err := Translate(text, textVA, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := pages{}
+	code := make([]byte, 4*len(im.Code))
+	for i, w := range im.Code {
+		binary.LittleEndian.PutUint32(code[4*i:], w)
+	}
+	mem.put(CodeVA, code)
+	c := &a64.CPU{Bus: mem}
+	c.NZCV = 0x4000_0000 // Z: taken
+	c.PC, _ = im.ToNative(textVA)
+	x := c.Run()
+	if x.Kind != a64.ExcBRK || x.Imm != 2 {
+		t.Errorf("exception %d (#%d) at %#x, want brk #2", x.Kind, x.Imm, c.PC)
+	}
+}

@@ -13,8 +13,9 @@ import (
 )
 
 // goProgram builds a static Go program for linux/arm64 and returns its code
-// segment.
-func goProgram(t *testing.T) (text []byte, va uint64) {
+// segment, and where its .text section is in it (the rest is headers and
+// such, which change from build to build).
+func goProgram(t *testing.T) (text []byte, va uint64, code [2]uint64) {
 	t.Helper()
 	dir := t.TempDir()
 	src := `package main
@@ -47,22 +48,26 @@ func main() {
 		t.Fatal(err)
 	}
 	defer f.Close()
+	sec := f.Section(".text")
+	if sec == nil {
+		t.Fatal("no .text")
+	}
 	for _, ph := range f.Progs {
 		if ph.Type == elf.PT_LOAD && ph.Flags&elf.PF_X != 0 {
 			text = make([]byte, ph.Filesz&^3)
 			ph.ReadAt(text, 0)
-			return text, ph.Vaddr
+			return text, ph.Vaddr, [2]uint64{sec.Addr, sec.Addr + sec.Size}
 		}
 	}
 	t.Fatal("no code")
-	return nil, 0
+	return nil, 0, [2]uint64{}
 }
 
 // Each kind of instruction of a real Go program, alone, does the same
 // translated as it does as it is: with registers pointing into memory
 // below 4 GB (through the alias) or above.
 func TestTranslateEachInstruction(t *testing.T) {
-	text, va := goProgram(t)
+	text, va, inText := goProgram(t)
 	im, err := Translate(text, va, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +90,7 @@ func TestTranslateEachInstruction(t *testing.T) {
 
 	seen := map[uint32]bool{}
 	tested, differ := 0, 0
-	for i := 0; i+4 <= len(text); i += 4 {
+	for i := int(inText[0] - va); i+4 <= int(inText[1]-va); i += 4 {
 		w := binary.LittleEndian.Uint32(text[i:])
 		// One of each encoding but for its registers and immediates is
 		// enough; branches and memory accesses matter most.
@@ -103,7 +108,7 @@ func TestTranslateEachInstruction(t *testing.T) {
 			continue // to a register's value: no translation (see Dispatch)
 		}
 		if w>>5&31 == 18 || w&31 == 18 {
-			continue // x18 is the translation's (not code: Go leaves it)
+			continue // x18 is the translation's (Go leaves it alone)
 		}
 		if seen[key] {
 			continue
