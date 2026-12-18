@@ -41,6 +41,14 @@ func (p *vpPool) VPWanted() <-chan struct{} { return p.want }
 // Starving reports that running threads should yield their VPs.
 func (p *vpPool) Starving() bool { return p.starving.Load() > 0 }
 
+// ShouldYield reports that the thread of v should give its VP to one that
+// waits for it: more threads are runnable than there are VPs, and v has had
+// its VP for a time slice. A thread that yielded after every system call
+// would wait behind all the others each time.
+func (v *VCPU) ShouldYield() bool {
+	return v.m.Starving() && time.Since(v.bound) >= starveAfter
+}
+
 func (p *vpPool) put(idx uint32) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -99,6 +107,7 @@ func (m *Machine) acquire(v *VCPU) error {
 		return err
 	}
 	atomic.StoreUint32(&v.Index, idx)
+	v.bound = time.Now()
 	return nil
 }
 

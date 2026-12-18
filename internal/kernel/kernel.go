@@ -489,7 +489,7 @@ func (t *Thread) run() {
 			t.exitThread(0)
 			return
 		}
-		if t.P.k.M.Starving() {
+		if v.ShouldYield() {
 			// More runnable threads than VPs: let another one run.
 			if err := v.Park(); err != nil {
 				t.fatal(err)

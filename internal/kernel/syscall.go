@@ -225,7 +225,13 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 
 	// --- memory ---
 	case SYS_BRK:
-		return p.MM.Brk(a0)
+		up := func(x uint64) uint64 { return (x + mm.PageSize - 1) &^ (mm.PageSize - 1) }
+		old := up(p.MM.Brk(0))
+		nb := p.MM.Brk(a0)
+		if end := up(nb); end > old {
+			p.MM.Prefault(old, min(end-old, mm.PrefaultMax))
+		}
+		return nb
 	case SYS_MMAP:
 		return t.sysMmap(a0, a1, i(a2), i(a3), i(a4), a5)
 	case SYS_MUNMAP:
@@ -574,6 +580,9 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 	a, err := p.MM.Mmap(addr, length, prot, flags, backing, off, shared, name)
 	if err != nil {
 		return errno(err)
+	}
+	if backing == nil && shared == nil {
+		p.MM.Prefault(a, length)
 	}
 	return a
 }

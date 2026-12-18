@@ -361,3 +361,36 @@ func TestReadHook(t *testing.T) {
 		t.Errorf("anonymous memory counted as file I/O: %d", read)
 	}
 }
+
+// TestFaultNear: a guest's fault on sequentially written anonymous memory
+// fills in the pages after it, and one on read-only file pages maps those
+// around it; bacon's own accesses fill in nothing more.
+func TestFaultNear(t *testing.T) {
+	_, as := newAS(t)
+	anon, err := as.Mmap(0, 32*4096, mm.PROT_READ|mm.PROT_WRITE, mm.MAP_PRIVATE|mm.MAP_ANONYMOUS, nil, 0, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fault := func(va uint64, write bool) {
+		t.Helper()
+		if r := as.HandleFault(va, write, false); r != mm.FaultHandled {
+			t.Fatalf("fault at %#x: %v", va, r)
+		}
+	}
+	fault(anon+10*4096, true)
+	if u := as.Usage(); u.RSS != 1 {
+		t.Fatalf("a lone write: rss %d, want 1", u.RSS)
+	}
+	fault(anon+11*4096, true) // after a present page: 7 more
+	if u := as.Usage(); u.RSS != 9 {
+		t.Fatalf("a run: rss %d, want 9", u.RSS)
+	}
+	fault(anon+9*4096, true) // before a present page: growing down
+	if u := as.Usage(); u.RSS != 10+7 {
+		t.Fatalf("growing down: rss %d, want 17", u.RSS)
+	}
+	fault(anon+31*4096, false) // a read: nothing more
+	if u := as.Usage(); u.RSS != 18 {
+		t.Fatalf("a read: rss %d, want 18", u.RSS)
+	}
+}

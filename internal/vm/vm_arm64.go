@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/shibukawa/bacon/internal/arm64"
 )
@@ -157,6 +158,7 @@ func (m *Machine) buildKernel(nvp uint32) error {
 // VCPU is one virtual processor bound to a guest thread.
 type VCPU struct {
 	vpState
+	bound   time.Time // when it took its VP (ShouldYield)
 	m       *Machine
 	Index   uint32
 	root    uint64

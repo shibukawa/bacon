@@ -41,3 +41,16 @@ var (
 	MakeReadOnly = a.MakeReadOnly
 	RootValue    = a.RootValue
 )
+
+// Restricts reports whether entry nw allows less than old does, so that
+// TLBs that may hold old must be flushed. An entry that allows more needs
+// no flush: a fault through the stale entry finds the new one
+// (StaleFaultFlushes).
+func Restricts(old, nw uint64) bool {
+	return a.Readable(old) && !a.Readable(nw) || a.Writable(old) && !a.Writable(nw) ||
+		a.Executable(old) && !a.Executable(nw) || a.OA(old) != a.OA(nw)
+}
+
+// StaleFaultFlushes says that a page fault removes the TLB entries of its
+// address (x86): one that a stale entry caused goes away by itself.
+const StaleFaultFlushes = true

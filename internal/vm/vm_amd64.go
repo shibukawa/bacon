@@ -29,6 +29,7 @@ package vm
 import (
 	"fmt"
 	"io"
+	"time"
 )
 
 const (
@@ -49,6 +50,7 @@ type Machine struct {
 // VCPU is one virtual processor bound to a guest thread.
 type VCPU struct {
 	vpState
+	bound time.Time // when it took its VP (ShouldYield)
 	m     *Machine
 	Index uint32
 	root  uint64
