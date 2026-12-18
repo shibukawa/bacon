@@ -329,7 +329,34 @@ type pipe struct {
 	writers int
 	q       WaitQueue
 	id      uint64
+
+	// The last write and the run of quick writes before it (coalesce).
+	lastWrite    time.Time
+	lastWriter   *Thread
+	writerBlocks uint64 // the writer's Thread.blocks then
+	streak       int
+	stopped      bool // the writer did something else since (Thread.stream)
+	// A reader that waits for more than there is (coalesce): woken when
+	// the buffer has want bytes, or the last writer is gone.
+	want     int
+	wantDone chan struct{}
 }
+
+// Coalescing reads. Each read costs the reader an exit from the guest, and
+// a program that writes a line at a time (busybox awk) would have the
+// reader take a line or two per read. While the writer streams, writing
+// again and again quickly, a reader that asks for more than there is waits
+// for more. The writer itself ends the wait as soon as it does anything but
+// write to the pipe: another system call (such as reading the answer to
+// what it wrote), blocking, writing to another pipe, exiting
+// (Thread.stopStream). Only a writer that computes without system calls
+// keeps the reader waiting, for streamMax at most: timers are too coarse
+// (about a millisecond) for anything shorter.
+const (
+	streamGap    = 20 * time.Microsecond // between writes of a streak
+	streamWrites = 3                     // writes that make one
+	streamMax    = time.Millisecond      // the longest a read waits
+)
 
 var pipeIDs struct {
 	sync.Mutex
@@ -383,8 +410,17 @@ func (e *pipeEnd) Read(t *Thread, f *File, b []byte) (int, error) {
 	ch := make(chan struct{}, 1)
 	p.q.Subscribe(ch)
 	defer p.q.Unsubscribe(ch)
+	coalesced := false
 	for {
 		p.mu.Lock()
+		if len(p.buf) > 0 && len(p.buf) < len(b) && !coalesced && !f.NonBlock() && p.streaming() {
+			coalesced = true
+			p.mu.Unlock()
+			p.q.Unsubscribe(ch)
+			p.coalesce(t, min(len(b), pipeBuf))
+			p.q.Subscribe(ch)
+			continue
+		}
 		if len(p.buf) > 0 {
 			n := copy(b, p.buf)
 			p.buf = p.buf[n:]
@@ -434,7 +470,9 @@ func (e *pipeEnd) Write(t *Thread, f *File, b []byte) (int, error) {
 			n := min(space, len(b)-written)
 			p.buf = append(p.buf, b[written:written+n]...)
 			written += n
+			p.wrote(t)
 			p.mu.Unlock()
+			t.stream(p)
 			p.q.Notify()
 			continue
 		}
@@ -480,11 +518,98 @@ func (e *pipeEnd) Release() {
 	p.mu.Lock()
 	if e.write {
 		p.writers--
+		p.wake()
 	} else {
 		p.readers--
 	}
 	p.mu.Unlock()
 	p.q.Notify()
+}
+
+// wrote notes a write of t's, with p.mu held.
+func (p *pipe) wrote(t *Thread) {
+	now := time.Now()
+	blocks := t.blocks.Load()
+	if p.lastWriter == t && p.writerBlocks == blocks && !p.stopped && now.Sub(p.lastWrite) < streamGap {
+		p.streak++
+	} else {
+		p.streak = 1
+	}
+	p.lastWrite, p.lastWriter, p.writerBlocks, p.stopped = now, t, blocks, false
+	if p.want > 0 && len(p.buf) >= p.want {
+		p.wake()
+	}
+}
+
+// streaming reports whether the last writer is in a streak of writes and
+// still running, with p.mu held.
+func (p *pipe) streaming() bool {
+	w := p.lastWriter
+	return p.writers > 0 && p.want == 0 && p.streak >= streamWrites && !p.stopped && w != nil &&
+		w.blocks.Load() == p.writerBlocks && !w.exited.Load() && time.Since(p.lastWrite) < streamGap
+}
+
+// stream notes that t last wrote to p: when it does something else, it ends
+// a coalescing read of p (stopStream).
+func (t *Thread) stream(p *pipe) {
+	if t.streamPipe != p {
+		t.stopStream()
+		t.streamPipe = p
+	}
+}
+
+// stopStream ends the streak of t's writes to its pipe, and a read that
+// waits for more of them.
+func (t *Thread) stopStream() {
+	p := t.streamPipe
+	if p == nil {
+		return
+	}
+	t.streamPipe = nil
+	p.mu.Lock()
+	if p.lastWriter == t {
+		p.stopped = true
+		p.wake()
+	}
+	p.mu.Unlock()
+}
+
+// wake ends a coalescing read's wait, with p.mu held.
+func (p *pipe) wake() {
+	if p.wantDone != nil {
+		select {
+		case p.wantDone <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// coalesce waits until the pipe has want bytes, or the writer stops
+// streaming, or streamMax has passed, or a signal comes: the read returns
+// what there is then.
+func (p *pipe) coalesce(t *Thread, want int) {
+	end := time.Now().Add(streamMax)
+	done := make(chan struct{}, 1)
+	p.mu.Lock()
+	p.want, p.wantDone = want, done
+	for len(p.buf) < want && p.writers > 0 && !p.stopped {
+		w := p.lastWriter
+		if w == nil || w.blocks.Load() != p.writerBlocks || w.exited.Load() {
+			break
+		}
+		wait := time.Until(end)
+		if wait <= 0 {
+			break
+		}
+		p.mu.Unlock()
+		err := t.Block(done, wait)
+		p.mu.Lock()
+		if err == EINTR {
+			break
+		}
+	}
+	p.want, p.wantDone = 0, nil
+	p.mu.Unlock()
 }
 
 func newPipeFiles() (*File, *File) {
