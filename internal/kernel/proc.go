@@ -185,6 +185,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		}
 		return fail(ENOEXEC)
 	}
+	if img.Interp == "" {
+		p.k.translateLow(as, inodeReader{p.k, ino})
+	}
 	top, err := as.SetupStack()
 	if err != nil {
 		return fail(ENOMEM)

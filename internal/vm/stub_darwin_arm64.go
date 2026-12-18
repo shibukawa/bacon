@@ -16,6 +16,7 @@ import (
 	"github.com/shibukawa/bacon/internal/a64"
 	"github.com/shibukawa/bacon/internal/arm64"
 	"github.com/shibukawa/bacon/internal/mach"
+	"github.com/shibukawa/bacon/internal/xlate"
 )
 
 // The stub backend runs guest code natively in processes of their own
@@ -35,7 +36,7 @@ import (
 // instruction.
 
 const (
-	stubLow   = 0x10_0000_0000   // below: the stub's own memory and macOS's
+	stubLow   = 0x70_0000_0000   // below: the stub's own memory and macOS's (on macOS 27, a reservation from 64 to 448 GB that cannot be mapped over)
 	stubHigh  = 0x7F00_0000_0000 // from here: the stub's trampoline
 	stubTramp = stubHigh
 	blockSize = 16384
@@ -94,8 +95,9 @@ type stubMachine struct {
 	shadow shadowCache
 	fast   fastWin // system calls without exceptions (stub_fast_darwin_arm64.go)
 
-	mu    sync.Mutex
-	procs []*stubProc // by VP index
+	mu     sync.Mutex
+	procs  []*stubProc             // by VP index
+	xlates map[[32]byte]*stubXlate // by the program's code (stub_xlate_darwin_arm64.go)
 }
 
 // stubRAM backs guest RAM with the memory entry (PhysMem.ram).
@@ -139,6 +141,7 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	mem.initBlocks()
 	l := stubLayout
 	mem.layout = &l
+	mem.hintMin = stubLow
 	sm := &stubMachine{path: path, ram: ram, procs: make([]*stubProc, cfg.VCPU)}
 	if err := sm.makeTramp(); err != nil {
 		mem.Close()
@@ -260,6 +263,11 @@ type stubProc struct {
 	parked     *park // the thread waits in a system call
 
 	retryMap uint64 // where the last fault for the kernel was
+
+	// A program at low addresses (stub_xlate_darwin_arm64.go).
+	xl       *stubXlate
+	xlMapped bool
+	npc      uint64 // the thread's PC as it stopped (translated)
 }
 
 func (sm *stubMachine) start(idx uint32) (*stubProc, error) {
@@ -325,6 +333,7 @@ func (s *stubProc) prepare(v *VCPU, p *ipVP) {
 	p.needFlush = false
 	s.gen = v.FlushGen
 	s.mapWindows(v)
+	s.mapXlate(v)
 }
 
 // unmapRange unmaps [lo, hi) but for the windows.
@@ -350,7 +359,8 @@ func (s *stubProc) unmapAll() {
 	mach.Unmap(s.stub.Task, stubLow, stubHigh-stubLow)
 	clear(s.mapped)
 	clear(s.ramOf)
-	s.winsMapped = false // mapped again by prepare
+	s.winsMapped = false
+	s.xlMapped = false // mapped again by prepare
 }
 
 // stubFlushRanges is how many changed ranges a flush removes one by one.
@@ -369,6 +379,14 @@ func (s *stubProc) flushRanges(v *VCPU, p *ipVP) {
 		return
 	}
 	var blocks []uint64
+	if s.xl != nil {
+		// Memory below 4 GB is mapped at its alias.
+		for _, r := range ranges {
+			if r[0] < 1<<32 {
+				ranges = append(ranges, [2]uint64{r[0] + xlate.AliasBase, min(r[1], 1<<32) + xlate.AliasBase})
+			}
+		}
+	}
 	for _, r := range ranges {
 		lo, hi := r[0]&^blockMask, (r[1]+blockMask)&^blockMask
 		lo, hi = max(lo, stubLow), min(hi, stubHigh)
@@ -427,10 +445,17 @@ func (s *stubProc) remains(p *ipVP, b uint64) (int32, bool) {
 	if !ok {
 		return 0, false
 	}
+	g, alias := b, b >= xlate.AliasBase && b < aliasEnd
+	if alias {
+		g -= xlate.AliasBase
+	}
 	var perm a64.Perm
 	for i := uint64(0); i < blockSize/a64.PageSize; i++ {
-		d := walkDesc(p.bus.mem, p.bus.root, b+i*a64.PageSize)
+		d := walkDesc(p.bus.mem, p.bus.root, g+i*a64.PageSize)
 		pm, ok := descPerm(d)
+		if alias {
+			pm &^= a64.PermExec
+		}
 		if !ok || d&descOA != pa0+i*a64.PageSize || pm&a64.PermExec != 0 || i > 0 && pm != perm {
 			return 0, false
 		}
@@ -500,7 +525,9 @@ func walkPA(mem *PhysMem, root, va uint64) (uint64, a64.Perm, bool) {
 }
 
 // covered is implemented by the address space (mm.AddressSpace.Covered).
-type covered interface{ Covered(va uint64) bool }
+type covered interface {
+	Covered(va uint64) (covered, accessible bool)
+}
 
 // mapBlock maps the block holding va into the stub if its pages allow it,
 // and reports whether it did. The pages must be mapped alike, at their
@@ -515,7 +542,7 @@ func (s *stubProc) mapBlock(v *VCPU, p *ipVP, va uint64) (ok bool, fault uint64)
 
 func (s *stubProc) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) bool {
 	blk := va &^ blockMask
-	if blk < stubLow || blk+blockSize > stubHigh || inWindows(s.wins, blk) {
+	if blk < stubLow || blk+blockSize > stubHigh || inWindows(s.wins, blk) || s.xl != nil && inXlate(blk) {
 		return false
 	}
 	mem := p.bus.mem
@@ -571,7 +598,11 @@ func (s *stubProc) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) b
 		if cov == nil {
 			return s.refuse(blk, "page %d not mapped (no way to tell why)", i)
 		}
-		if cov.Covered(q) {
+		// A page that may not be accessed (memory reserved for later, a
+		// guard page) is as one that nothing covers: the block is mapped
+		// with an unused page there, so that the others can be used
+		// natively. Touching it does not fault, though it should.
+		if c, a := cov.Covered(q); c && a {
 			*fault = q
 			return s.refuse(blk, "page %d not faulted in yet", i)
 		}
@@ -678,10 +709,12 @@ func (s *stubProc) mapMixed(v *VCPU, p *ipVP, blk uint64, d *[blockSize / a64.Pa
 	}
 	for i, di := range d {
 		if di == 0 {
-			if cov, _ := v.TLB.(covered); cov == nil || cov.Covered(blk+uint64(i)*a64.PageSize) {
-				if cov != nil {
-					*fault = blk + uint64(i)*a64.PageSize
-				}
+			cov, _ := v.TLB.(covered)
+			if cov == nil {
+				return s.refuse(blk, "%s; page %d not mapped", why, i)
+			}
+			if c, a := cov.Covered(blk + uint64(i)*a64.PageSize); c && a {
+				*fault = blk + uint64(i)*a64.PageSize
 				return s.refuse(blk, "%s; page %d not faulted in yet", why, i)
 			}
 			continue // nothing there: zeros
@@ -902,7 +935,7 @@ func (s *stubProc) drain(c *a64.CPU, p *ipVP, timeoutMS int) (int, bool) {
 // settle lets a thread that a cancel stopped in a window (on its way into
 // or out of a system call) go on until it is out, or has rung.
 func (s *stubProc) settle(c *a64.CPU, p *ipVP, st *mach.ThreadState) (int, error) {
-	for inWindows(s.wins, st.PC) {
+	for inWindows(s.wins, st.PC) || s.midXlate(st.PC) {
 		if err := mach.ResumeThread(s.thread); err != nil {
 			return 0, err
 		}
@@ -1025,7 +1058,11 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	if s.retryMap != 0 {
 		// The kernel has dealt with the fault there (a page filled in, a
 		// copy on write): map the block now rather than at the next fault.
-		s.mapBlock(v, p, s.retryMap)
+		if s.xl != nil && s.retryMap < 1<<32 {
+			s.mapAlias(v, p, s.retryMap+xlate.AliasBase)
+		} else {
+			s.mapBlock(v, p, s.retryMap)
+		}
 		s.retryMap = 0
 	}
 	waiting := false // the thread runs: wait for it
@@ -1076,6 +1113,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			}
 			var st mach.ThreadState
 			toThreadState(c, &st)
+			s.toNative(&st)
 			if err := s.resume(&st); err != nil {
 				return nil, fmt.Errorf("vm: resume the stub: %w", err)
 			}
@@ -1108,6 +1146,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 					toThreadState(c, st)
 				}
 				fromThreadState(st, c)
+				s.toGuest(c)
 				if err := s.getV(c); err != nil {
 					return nil, err
 				}
@@ -1121,6 +1160,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 		}
 		if ev == evExc {
 			fromThreadState(s.exc.State, c)
+			s.toGuest(c)
 		}
 		x, err := s.handle(v, p)
 		if x != nil && (x.Kind == a64.ExcDataAbort || x.Kind == a64.ExcInstAbort) {
@@ -1152,9 +1192,14 @@ func (s *stubProc) handle(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	if inWindows(s.wins, c.PC) {
 		return s.handleInWindow(v, p)
 	}
+	if s.xl != nil {
+		if x, done, err := s.handleXlate(v, p); done {
+			return x, err
+		}
+	}
 	switch s.exc.Type {
 	case mach.ExcBreakpoint:
-		orig, ok := guestInsn(p, c.PC)
+		orig, ok := s.insnAt(p, c.PC)
 		if !ok {
 			return nil, fmt.Errorf("vm: stub stopped at %#x, which is not mapped", c.PC)
 		}

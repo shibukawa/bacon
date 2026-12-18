@@ -1,0 +1,402 @@
+// Package xlate translates the code of AArch64 programs that are fixed at
+// low addresses (Go's static executables at 0x10000, say) into code that
+// the stub backend can run natively on a Mac, where nothing can be mapped
+// below 4 GB (internal/vm/stub_darwin_arm64.go).
+//
+// The program keeps its addresses: registers, the stack and memory hold
+// the same values as when it runs as it is, return addresses and all, so
+// that Go's runtime, which reads its own PCs, sees nothing new. Only the
+// code moves, to CodeVA, and only memory accesses change:
+//
+//   - A load or store whose base register points below 4 GB goes to the
+//     alias of that memory, AliasBase above it, which the stub maps. The
+//     base is computed into x18, which Go never uses, without branches or
+//     flags (adjust); the stack and the heap, above 4 GB, are used as they
+//     are.
+//   - A direct branch goes to the translation of its target. A call puts
+//     the program's return address in x30 itself.
+//   - An indirect branch (BR, BLR, RET) looks the translation of its
+//     target up in a table, TableBase + 2*target. A target that has none
+//     (the vDSO) faults there; the stub then branches to it as it is.
+//   - PC-relative addresses (ADR, ADRP, literal loads) become constants.
+//   - svc #0 and writes of TPIDR_EL0 become breakpoints, reads of
+//     TPIDR_EL0 read TPIDRRO_EL0, as for code that runs as it is.
+//
+// Each instruction becomes a short sequence; an exception in one comes
+// from an instruction that changes nothing the program sees before it
+// (so it maps back to the original instruction), and a thread stopped
+// elsewhere in one is let go on to the next (Image.ToGuest).
+package xlate
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"sort"
+)
+
+// Where things are in the stub.
+const (
+	AliasBit  = 46
+	AliasBase = 1 << AliasBit    // + address, for addresses below 4 GB
+	TableBase = 0x3000_0000_0000 // + 2*address: the translation (8 bytes)
+	CodeVA    = 0x3800_0000_0000 // the translated code
+	BrkSVC    = 0xB5C            // what svc #0 and MSR TPIDR_EL0 become
+	lowLimit  = 1 << 32          // addresses below are aliased
+	maxText   = 1 << 30          // text that can be translated
+)
+
+// Image is the translation of the code of a program.
+type Image struct {
+	TextVA uint64   // the program's code...
+	Text   []byte   // ... and its bytes
+	Code   []uint32 // at CodeVA
+	Starts []uint32 // per instruction of Text: where its translation starts in Code
+}
+
+// Translate translates text, which is at textVA.
+func Translate(text []byte, textVA uint64) (*Image, error) {
+	if len(text)%4 != 0 || textVA%4 != 0 || textVA+uint64(len(text)) > lowLimit || len(text) > maxText {
+		return nil, errors.New("xlate: text not translatable")
+	}
+	im := &Image{TextVA: textVA, Text: text, Starts: make([]uint32, len(text)/4+1)}
+	n := len(text) / 4
+	var size uint32
+	for i := 0; i < n; i++ {
+		im.Starts[i] = size
+		size += uint32(len(im.one(i, nil)))
+	}
+	im.Starts[n] = size
+	im.Code = make([]uint32, 0, size)
+	for i := 0; i < n; i++ {
+		im.Code = im.one(i, im.Code)
+	}
+	if uint32(len(im.Code)) != size {
+		return nil, fmt.Errorf("xlate: %d words, %d planned", len(im.Code), size)
+	}
+	return im, nil
+}
+
+// Table returns the table of translations, for TableBase + 2*TextVA on.
+func (im *Image) Table() []byte {
+	b := make([]byte, 8*(len(im.Starts)-1))
+	for i := range len(im.Starts) - 1 {
+		binary.LittleEndian.PutUint64(b[8*i:], CodeVA+4*uint64(im.Starts[i]))
+	}
+	return b
+}
+
+// InText reports whether pc is in the program's code.
+func (im *Image) InText(pc uint64) bool {
+	return pc >= im.TextVA && pc < im.TextVA+uint64(len(im.Text)) && pc%4 == 0
+}
+
+// ToNative returns the translation of the instruction at pc.
+func (im *Image) ToNative(pc uint64) (uint64, bool) {
+	if !im.InText(pc) {
+		return 0, false
+	}
+	return CodeVA + 4*uint64(im.Starts[(pc-im.TextVA)/4]), true
+}
+
+// InCode reports whether npc is in the translated code.
+func (im *Image) InCode(npc uint64) bool {
+	return npc >= CodeVA && npc < CodeVA+4*uint64(len(im.Code))
+}
+
+// ToGuest returns the instruction whose translation npc is in, and whether
+// npc is where that translation starts.
+func (im *Image) ToGuest(npc uint64) (pc uint64, start, ok bool) {
+	if !im.InCode(npc) || npc%4 != 0 {
+		return 0, false, false
+	}
+	w := uint32((npc - CodeVA) / 4)
+	i := sort.Search(len(im.Starts), func(i int) bool { return im.Starts[i] > w }) - 1
+	if i < 0 || i >= len(im.Starts)-1 {
+		return 0, false, false
+	}
+	return im.TextVA + 4*uint64(i), im.Starts[i] == w, true
+}
+
+// Dispatch reports whether npc is the load from the table of an indirect
+// branch, and which register holds the target and whether it is a call.
+func (im *Image) Dispatch(npc uint64) (rn int, call bool, ok bool) {
+	pc, _, ok := im.ToGuest(npc)
+	if !ok {
+		return 0, false, false
+	}
+	w := binary.LittleEndian.Uint32(im.Text[pc-im.TextVA:])
+	k, rn, call := branchReg(w)
+	if !k || npc != CodeVA+4*uint64(im.Starts[(pc-im.TextVA)/4])+8 {
+		return 0, false, false
+	}
+	return rn, call, true
+}
+
+func branchReg(w uint32) (ok bool, rn int, call bool) {
+	switch w & 0xFFFFFC1F {
+	case 0xD61F0000, 0xD65F0000: // BR, RET
+		return true, int(w >> 5 & 31), false
+	case 0xD63F0000: // BLR
+		return true, int(w >> 5 & 31), true
+	}
+	return false, 0, false
+}
+
+// one translates instruction i, appended to out.
+func (im *Image) one(i int, out []uint32) []uint32 {
+	w := binary.LittleEndian.Uint32(im.Text[4*i:])
+	pc := im.TextVA + 4*uint64(i)
+	switch {
+	case w&0xFC000000 == 0x14000000: // B
+		return im.jump(out, pc, pc+uint64(sext(w, 26)<<2), false)
+	case w&0xFC000000 == 0x94000000: // BL
+		return im.jump(out, pc, pc+uint64(sext(w, 26)<<2), true)
+	case w&0xFF000010 == 0x54000000: // B.cond
+		cond := w & 15
+		target := pc + uint64(sext(w>>5, 19)<<2)
+		if cond >= 14 {
+			return im.jump(out, pc, target, false)
+		}
+		return im.cond(out, pc, target, 0x54000000|cond^1)
+	case w&0x7E000000 == 0x34000000: // CBZ, CBNZ
+		target := pc + uint64(sext(w>>5, 19)<<2)
+		return im.cond(out, pc, target, w&^0x00FFFFE0^1<<24)
+	case w&0x7E000000 == 0x36000000: // TBZ, TBNZ
+		target := pc + uint64(sext(w>>5, 14)<<2)
+		return im.cond(out, pc, target, w&^0x0007FFE0^1<<24)
+	}
+	if ok, rn, call := branchReg(w); ok {
+		// x18 = table entry of the target; then the call's return address.
+		out = append(out, addReg(18, rn, rn), orrImm(18, 18, TableBase), ldrImm(18, 18))
+		if call {
+			out = movConst(out, 30, pc+4)
+		}
+		return append(out, 0xD61F0000|18<<5) // br x18
+	}
+	switch {
+	case w&0x9F000000 == 0x10000000: // ADR
+		imm := sext(w>>29&3|w>>3&0x1FFFFC, 21)
+		return movConst(out, int(w&31), pc+uint64(imm))
+	case w&0x9F000000 == 0x90000000: // ADRP
+		imm := sext(w>>29&3|w>>3&0x1FFFFC, 21)
+		return movConst(out, int(w&31), pc&^0xFFF+uint64(imm<<12))
+	case w&0x3B000000 == 0x18000000: // load literal
+		addr := pc + uint64(sext(w>>5, 19)<<2)
+		ld, ok := literalAsOffset(w)
+		if !ok {
+			return append(out, nop) // PRFM
+		}
+		out = movConst(out, 18, addr)
+		if addr < lowLimit {
+			out = append(out, movk(18, AliasBase>>32, 32))
+		}
+		return append(out, ld)
+	case w == 0xD4000001, w&^31 == 0xD51BD040: // svc #0, msr tpidr_el0
+		return append(out, 0xD4200000|BrkSVC<<5)
+	case w&^31 == 0xD53BD040: // mrs tpidr_el0 -> tpidrro_el0
+		return append(out, 0xD53BD060|w&31)
+	case w&0xFFFFFFE0 == 0xD50B7420: // dc zva
+		rt := int(w & 31)
+		out = adjust(out, rt)
+		return append(out, 0xD50B7420|18)
+	}
+	if rn, wb, ok := loadStore(w); ok && rn != 31 {
+		out = adjust(out, rn)
+		out = append(out, w&^(31<<5)|18<<5)
+		return writeback(out, w, rn, wb)
+	}
+	return append(out, w)
+}
+
+// jump branches to the translation of target, or to target itself if it
+// has none; call puts the return address in x30 first.
+func (im *Image) jump(out []uint32, pc, target uint64, call bool) []uint32 {
+	if call {
+		out = movConst(out, 30, pc+4)
+	}
+	if im.InText(target) {
+		// In pass two, out is all the code so far; in pass one only the
+		// length counts.
+		from := CodeVA + 4*uint64(len(out))
+		to := CodeVA + 4*uint64(im.Starts[(target-im.TextVA)/4])
+		return append(out, 0x14000000|uint32(int64(to-from)>>2)&0x03FFFFFF)
+	}
+	out = movConst(out, 18, target)
+	return append(out, 0xD61F0000|18<<5)
+}
+
+// cond translates a conditional branch: inv, the opposite condition, skips
+// the branch to target.
+func (im *Image) cond(out []uint32, pc, target uint64, inv uint32) []uint32 {
+	skip := uint32(len(im.jump(nil, pc, target, false)) + 1) // in words
+	out = append(out, inv|skip<<5)
+	return im.jump(out, pc, target, false)
+}
+
+// loadStore reports whether w accesses memory through its base register
+// (bits 9:5), and by how much a writeback moves it (wb, with wbReg >= 0:
+// by that register).
+func loadStore(w uint32) (rn int, wb writebackKind, ok bool) {
+	rn = int(w >> 5 & 31)
+	switch {
+	case w&0xBFBF0000 == 0x0C000000: // SIMD multiple structures
+		return rn, writebackKind{}, true
+	case w&0xBFA00000 == 0x0C800000: // ... post-index
+		return rn, simdWriteback(w, true), true
+	case w&0xBF9F0000 == 0x0D000000: // SIMD single structure
+		return rn, writebackKind{}, true
+	case w&0xBF800000 == 0x0D800000: // ... post-index
+		return rn, simdWriteback(w, false), true
+	case w&0x3F000000 == 0x08000000: // exclusive, acquire/release, CAS
+		return rn, writebackKind{}, true
+	case w&0x3F200C00 == 0x19000000: // LDAPUR, STLUR
+		return rn, writebackKind{}, true
+	case w&0x3A000000 == 0x28000000: // pair
+		if w>>23&1 == 0 && w>>24&1 == 1 { // signed offset
+			return rn, writebackKind{}, true
+		}
+		if w>>23&3 == 0 { // no-allocate
+			return rn, writebackKind{}, true
+		}
+		var scale uint
+		if w>>26&1 == 0 {
+			scale = 2 + uint(w>>31&1)
+		} else {
+			scale = 2 + uint(w>>30&3)
+		}
+		return rn, writebackKind{imm: sext(w>>15, 7) << scale, on: true}, true
+	case w&0x3A000000 == 0x38000000: // register: immediate, register offset
+		if w>>24&1 == 1 { // unsigned offset
+			return rn, writebackKind{}, true
+		}
+		if w>>21&1 == 0 {
+			switch w >> 10 & 3 {
+			case 1, 3: // post-index, pre-index
+				return rn, writebackKind{imm: sext(w>>12, 9), on: true}, true
+			}
+			return rn, writebackKind{}, true // unscaled, unprivileged
+		}
+		switch w >> 10 & 3 {
+		case 2, 0: // register offset, atomics
+			return rn, writebackKind{}, true
+		}
+	}
+	return 0, writebackKind{}, false
+}
+
+type writebackKind struct {
+	on  bool
+	imm int64
+	reg int // by this register, if rOn
+	rOn bool
+}
+
+// simdWriteback is the writeback of a post-indexed SIMD load or store.
+func simdWriteback(w uint32, multiple bool) writebackKind {
+	if rm := int(w >> 16 & 31); rm != 31 {
+		return writebackKind{on: true, reg: rm, rOn: true}
+	}
+	q := int64(8)
+	if w>>30&1 == 1 {
+		q = 16
+	}
+	if multiple {
+		regs := map[uint32]int64{0: 4, 2: 4, 4: 3, 6: 3, 7: 1, 8: 2, 10: 2}[w>>12&15]
+		return writebackKind{on: true, imm: regs * q}
+	}
+	opcode, size := w>>13&7, w>>10&3
+	selem := int64(opcode&1<<1|w>>21&1) + 1
+	var esize int64
+	switch opcode >> 1 {
+	case 0:
+		esize = 1
+	case 1:
+		esize = 2
+	case 2:
+		if size&1 == 0 {
+			esize = 4
+		} else {
+			esize = 8
+		}
+	case 3: // replicate
+		esize = 1 << size
+	}
+	return writebackKind{on: true, imm: selem * esize}
+}
+
+func writeback(out []uint32, w uint32, rn int, wb writebackKind) []uint32 {
+	switch {
+	case !wb.on:
+		return out
+	case wb.rOn:
+		return append(out, addReg(rn, rn, wb.reg))
+	case wb.imm >= 0:
+		return append(out, 0x91000000|uint32(wb.imm)<<10|uint32(rn)<<5|uint32(rn))
+	default:
+		return append(out, 0xD1000000|uint32(-wb.imm)<<10|uint32(rn)<<5|uint32(rn))
+	}
+}
+
+// adjust puts in x18 the address that register r holds, or its alias if
+// it is below 4 GB: r | (r>>32 == 0) << AliasBit.
+func adjust(out []uint32, r int) []uint32 {
+	return append(out,
+		0xD360FC00|uint32(r)<<5|18,                     // lsr x18, xr, #32
+		0xDAC01000|18<<5|18,                            // clz x18, x18
+		0xD346FC00|18<<5|18,                            // lsr x18, x18, #6
+		0xAA000000|18<<16|AliasBit<<10|uint32(r)<<5|18, // orr x18, xr, x18, lsl #46
+	)
+}
+
+// literalAsOffset turns a load of a literal into the load from [x18].
+func literalAsOffset(w uint32) (uint32, bool) {
+	rt := w & 31
+	switch w>>26&1<<2 | w>>30&3 {
+	case 0: // LDR Wt
+		return 0xB9400000 | 18<<5 | rt, true
+	case 1: // LDR Xt
+		return 0xF9400000 | 18<<5 | rt, true
+	case 2: // LDRSW
+		return 0xB9800000 | 18<<5 | rt, true
+	case 4: // LDR St
+		return 0xBD400000 | 18<<5 | rt, true
+	case 5: // LDR Dt
+		return 0xFD400000 | 18<<5 | rt, true
+	case 6: // LDR Qt
+		return 0x3DC00000 | 18<<5 | rt, true
+	}
+	return 0, false // PRFM
+}
+
+const nop = 0xD503201F
+
+func sext(x uint32, bits uint) int64 {
+	return int64(int32(x<<(32-bits)) >> (32 - bits))
+}
+
+func addReg(d, n, m int) uint32 { return 0x8B000000 | uint32(m)<<16 | uint32(n)<<5 | uint32(d) }
+func ldrImm(t, n int) uint32    { return 0xF9400000 | uint32(n)<<5 | uint32(t) }
+func movk(d int, imm uint16, shift int) uint32 {
+	return 0xF2800000 | uint32(shift/16)<<21 | uint32(imm)<<5 | uint32(d)
+}
+
+// orrImm is ORR with TableBase (bits 44 and 45), the one immediate used.
+func orrImm(d, n int, imm uint64) uint32 {
+	if imm != TableBase {
+		panic("xlate: immediate")
+	}
+	// N=1, immr=20 (rotate right by 20: ones at 44..45), imms=1 (two ones).
+	return 0xB2400000 | 20<<16 | 1<<10 | uint32(n)<<5 | uint32(d)
+}
+
+// movConst loads x.
+func movConst(out []uint32, d int, x uint64) []uint32 {
+	out = append(out, 0xD2800000|uint32(uint16(x))<<5|uint32(d)) // movz
+	for sh := 16; sh < 64; sh += 16 {
+		if v := uint16(x >> sh); v != 0 {
+			out = append(out, movk(d, v, sh))
+		}
+	}
+	return out
+}
