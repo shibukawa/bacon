@@ -991,3 +991,16 @@ func (v *VCPU) DebugState() string {
 	v.c.GetSregs(&s)
 	return fmt.Sprintf("rip=%#x rsp=%#x rflags=%#x cr3=%#x user=%v vcpu-rip=%#x vcpu-rsp=%#x", rip, rsp, rflags, s.CR3, v.inUser, g.RIP, g.RSP)
 }
+
+// WillUseKVM reports whether NewMachine would run guest code with KVM
+// rather than in stub processes (which a confined process must be allowed
+// to start: package lockdown).
+func WillUseKVM() bool {
+	switch os.Getenv("BACON_BACKEND") {
+	case "kvm":
+		return true
+	case "systrap", "ptrace":
+		return false
+	}
+	return kvm.Open() == nil
+}

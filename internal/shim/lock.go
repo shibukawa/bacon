@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/hostos"
 )
 
@@ -51,5 +52,5 @@ func Remove(root, id string) error {
 		return err
 	}
 	l.Close()
-	return os.RemoveAll(containerDir(root, id))
+	return container.RemoveDirs(root, id)
 }

@@ -430,6 +430,9 @@ type CheckpointOptions struct {
 	// Upper maps the writable-layer directories of the container to those
 	// of the copy; files there are copied while the container is stopped.
 	Upper map[string]string
+	// UpperAs maps those of the copy to where they will be when it is
+	// restored, if they are moved before.
+	UpperAs map[string]string
 	// Layers names the image layer files (vfs.BlobData readers).
 	Layers map[io.ReaderAt]string
 	// Output identifies the host streams the container writes to
@@ -549,7 +552,7 @@ func newSaver(k *Kernel, o CheckpointOptions, cw *countWriter) *saver {
 		socks: map[*socket]int{}, ttys: map[*TTY]int{}, shms: map[*shmSeg]int{},
 	}
 	s.fs = &vfs.Saver{
-		Upper: o.Upper, Layers: o.Layers,
+		Upper: o.Upper, As: o.UpperAs, Layers: o.Layers,
 		Blob: func(p []byte) (int64, error) {
 			off := cw.n - s.blob
 			_, err := cw.Write(p)

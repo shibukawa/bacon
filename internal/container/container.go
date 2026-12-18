@@ -339,18 +339,9 @@ func (c *Container) Remove() {
 	os.RemoveAll(c.Dir)
 }
 
-// CheckpointPath is where Checkpoint puts the checkpoint for container id:
-// in memory where the system has a place for it (memCheckpointDir), else in
-// the container's directory.
-func CheckpointPath(store *image.Store, id string) string {
-	if dir := memCheckpointDir(); dir != "" {
-		return filepath.Join(dir, id+".checkpoint")
-	}
-	return filepath.Join(store.Root, "containers", id, "checkpoint")
-}
-
 // Checkpoint writes the running container's state for a copy, container
-// newID, to CheckpointPath(store, newID) (see Restore). c is paused while it
+// newID, for Restore (forkPaths: on Linux in c's own directories, which
+// TakeFork moves into place). c is paused while it
 // is written, then continues. Its writable layer on disk is copied into the
 // copy's directory meanwhile; an in-memory one goes into the checkpoint.
 //
@@ -361,23 +352,28 @@ func (c *Container) Checkpoint(store *image.Store, newID string) (keep uintptr, 
 	if c.K == nil || !c.K.Running() {
 		return 0, fmt.Errorf("container %s is not running", c.ID[:12])
 	}
-	dir := filepath.Join(store.Root, "containers", newID)
+	dir, ckPath := forkPaths(store, c.ID, newID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return 0, err
 	}
-	upper := map[string]string{}
+	if err := os.MkdirAll(filepath.Dir(ckPath), 0o700); err != nil {
+		return 0, err
+	}
+	upper, as := map[string]string{}, map[string]string{}
 	if !c.Spec.MemFS {
 		u := filepath.Join(dir, "upper")
 		if err := os.MkdirAll(u, 0o755); err != nil {
 			return 0, err
 		}
 		upper[filepath.Join(c.Dir, "upper")] = u
+		// Where it is after TakeFork.
+		as[u] = filepath.Join(store.Root, "containers", newID, "upper")
 	}
 	layers := map[io.ReaderAt]string{}
 	for _, f := range c.layers {
 		layers[f] = f.Name()
 	}
-	f, err := createCheckpoint(CheckpointPath(store, newID))
+	f, err := createCheckpoint(ckPath)
 	if err != nil {
 		return 0, err
 	}
@@ -395,7 +391,7 @@ func (c *Container) Checkpoint(store *image.Store, newID string) (keep uintptr, 
 		}
 	}()
 	return 0, c.K.Checkpoint(f, kernel.CheckpointOptions{
-		Upper: upper, Layers: layers, TTY: c.TTY,
+		Upper: upper, UpperAs: as, Layers: layers, TTY: c.TTY,
 		Output: func(w io.Writer) int {
 			switch {
 			case sameWriter(w, c.Spec.Stdout):

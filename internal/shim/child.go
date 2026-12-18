@@ -387,10 +387,11 @@ type realGuest struct {
 	store *image.Store
 	c     *container.Container // with its files; stays after a stop, except with Spec.MemFS
 
-	keep    bool      // the files outlive this process
-	lock    io.Closer // on the container's directory, with keep
-	stopped bool      // the last run is over
-	unsaved bool      // the container ran since its tree was saved
+	keep     bool      // the files outlive this process
+	lock     io.Closer // on the container's directory, with keep
+	confined bool      // package lockdown, before the first run
+	stopped  bool      // the last run is over
+	unsaved  bool      // the container ran since its tree was saved
 }
 
 func (g *realGuest) start(r *startRequest) (process, error) {
@@ -414,13 +415,20 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 	return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
 }
 
-// open sets g.c; with r.Restore it runs then. The caller holds g.mu.
+// open sets g.c; with r.Restore it runs then. The process is confined
+// before. The caller holds g.mu.
 func (g *realGuest) open(r *startRequest) error {
 	store, err := image.Open(r.Root)
 	if err != nil {
 		return err
 	}
 	g.store = store
+	if !g.confined {
+		if err := confine(r, store); err != nil {
+			return err
+		}
+		g.confined = true
+	}
 	if r.Keep && g.lock == nil {
 		// The process of an earlier server may still be saving.
 		if g.lock, err = lockContainer(r.Root, r.ID); err != nil {
