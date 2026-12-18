@@ -265,6 +265,7 @@ type Thread struct {
 	inGuest atomic.Bool
 	exits   atomic.Uint64 // times the thread left the guest (see kickOthers)
 	blocks  atomic.Uint64 // times it waited in Block (a pipe's writer streams until it does)
+	noSpin  bool          // the last Block lasted longer than blockSpin (spinBlock)
 	// streamPipe is the pipe that the thread last wrote to, whose reader
 	// may wait for more (pipe.coalesce). Only the thread uses it.
 	streamPipe *pipe
@@ -860,6 +861,11 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 	if t.Interrupted() {
 		return EINTR
 	}
+	start := time.Now()
+	defer func() { t.noSpin = time.Since(start) > blockSpin }()
+	if t.spinBlock(ch, timeout) {
+		return nil
+	}
 	var tc <-chan time.Time
 	var tm *time.Timer
 	var end time.Duration
@@ -914,6 +920,38 @@ func (t *Thread) setFast(f *vm.Fast) {
 		PID: uint64(p.PID), TID: uint64(t.TID),
 		UID: uint64(c.UID), EUID: uint64(c.EUID), GID: uint64(c.GID), EGID: uint64(c.EGID),
 	}, t.sigmask.Load(), t.pending.pending()|p.sharedPending.pending())
+}
+
+// blockSpin is how long Block polls before it sleeps. A thread that sleeps
+// in Go and is woken from another core takes some ten microseconds to run
+// again here; a request and its answer over a pipe took two of those.
+const blockSpin = 50 * time.Microsecond
+
+// spinBlock polls ch for up to blockSpin, if the thread's last Block was
+// that short too: threads that answer each other quickly keep doing so,
+// and one that waited long does not spin until it waits briefly again.
+// It reports whether ch fired. Anything else (a signal, a fork, a VP that
+// another thread wants) is left to Block's loop.
+func (t *Thread) spinBlock(ch <-chan struct{}, timeout time.Duration) bool {
+	if t.noSpin || timeout == 0 || t.P.k.M.Starving() {
+		return false
+	}
+	start := time.Now()
+	for i := 0; ; i++ {
+		select {
+		case <-ch:
+			return true
+		default:
+		}
+		if len(t.wake) > 0 {
+			return false
+		}
+		if i&31 == 31 {
+			if d := time.Since(start); d > blockSpin || timeout > 0 && d > timeout {
+				return false
+			}
+		}
+	}
 }
 
 // unpark gets the thread a VP again after Block gave it up, and returns err.
