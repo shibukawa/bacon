@@ -52,7 +52,8 @@ type PhysMem struct {
 
 	// layout, if set, is where address spaces put their stack, mmap area
 	// and executables (mm.layouter): PIE base, mmap top, stack top.
-	layout *[3]uint64
+	layout  *[3]uint64
+	hintMin uint64 // see HintMin
 
 	// kernelEntry is the top-level page table entry that every address
 	// space shares, for a ring-0 stub (amd64.KernelHalf); 0 if none.
@@ -76,6 +77,11 @@ func (m *PhysMem) Layout() (pieBase, mmapTop, stackTop uint64, ok bool) {
 	}
 	return m.layout[0], m.layout[1], m.layout[2], true
 }
+
+// HintMin is the lowest address that mmap gives for a hint: below, the
+// guest's memory cannot be used natively (the stub backend's stubLow), so
+// a hint there is as none. MAP_FIXED still goes anywhere.
+func (m *PhysMem) HintMin() uint64 { return m.hintMin }
 
 // KernelEntry implements amd64.KernelHalf.
 func (m *PhysMem) KernelEntry() uint64 { return m.kernelEntry }

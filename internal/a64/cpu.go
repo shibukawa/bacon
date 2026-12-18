@@ -136,6 +136,9 @@ func (c *CPU) Cancel() { c.cancel.Store(true) }
 // TakeCancel), and clears the request.
 func (c *CPU) TakeCancel() bool { return c.cancel.Swap(false) }
 
+// CancelPending reports whether a cancel waits to be taken.
+func (c *CPU) CancelPending() bool { return c.cancel.Load() }
+
 // Flush forgets all cached translations (TLB maintenance, a new TTBR0).
 func (c *CPU) Flush() {
 	c.tlb = [tlbSize]tlbEntry{}

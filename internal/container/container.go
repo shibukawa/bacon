@@ -231,7 +231,7 @@ func (c *Container) boot() error {
 	if n, err := strconv.Atoi(os.Getenv("BACON_VCPUS")); err == nil && n > 0 {
 		vcpus = uint32(n) // for testing: few VPs force threads to share them
 	}
-	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store)})
+	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store), XlateCache: xlateCache(c.store)})
 	if err != nil {
 		return err
 	}
@@ -446,7 +446,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		c.layers = append(c.layers, lf)
 		layers[lf.Name()] = lf
 	}
-	m, err := vm.NewMachine(vm.Config{RAM: cp.RAM(), VCPU: cp.VCPUs(), Shared: pcache.Default(c.store)})
+	m, err := vm.NewMachine(vm.Config{RAM: cp.RAM(), VCPU: cp.VCPUs(), Shared: pcache.Default(c.store), XlateCache: xlateCache(c.store)})
 	if err != nil {
 		return nil, err
 	}
@@ -951,3 +951,6 @@ func (c *Container) lookPath(name string, env []string) string {
 
 // Wait blocks until init exits.
 func (c *Container) Wait() int { return c.K.Wait() }
+
+// xlateCache is where translations of programs are kept (vm.Config).
+func xlateCache(root string) string { return filepath.Join(root, "cache", "xlate") }

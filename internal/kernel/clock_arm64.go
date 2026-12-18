@@ -139,10 +139,12 @@ func (k *Kernel) initArchPages() error {
 	c.hBase = vm.HostCounter()
 	c.monoBase = uint64(monotonicNow())
 	c.realOff.Store(time.Now().UnixNano() - int64(c.monoBase))
-	if c.vvarPA, err = mem.AllocPage(); err != nil {
+	// The vDSO reads the vvar page in the page before it: the vvar page
+	// ends a block and the vDSO starts the next (vvarVA).
+	if c.vvarPA, err = mem.AllocPageAlone(3); err != nil {
 		return err
 	}
-	if c.vdsoPA, err = mem.AllocPage(); err != nil {
+	if c.vdsoPA, err = mem.AllocPageAlone(0); err != nil {
 		return err
 	}
 	copy(mem.Page(c.vdsoPA), img.Bytes)
@@ -159,21 +161,38 @@ func (k *Kernel) initArchPages() error {
 // mapSpecialPages maps [vvar] and [vdso] into a new address space and
 // returns the vDSO address for AT_SYSINFO_EHDR.
 func (k *Kernel) mapSpecialPages(as *mm.AddressSpace) (uint64, error) {
-	base := as.TrampolineVA()
-	if err := as.MapFixedPage(base, k.clock.vvarPA, mm.PROT_READ, "[vvar]"); err != nil {
+	if err := as.MapFixedPage(k.vvarVA(as), k.clock.vvarPA, mm.PROT_READ, "[vvar]"); err != nil {
 		return 0, err
 	}
-	if err := as.MapFixedPage(base+vdso.PageSize, k.clock.vdsoPA, mm.PROT_READ|mm.PROT_EXEC, "[vdso]"); err != nil {
+	at := k.vdsoVA(as)
+	if err := as.MapFixedPage(at, k.clock.vdsoPA, mm.PROT_READ|mm.PROT_EXEC, "[vdso]"); err != nil {
 		return 0, err
 	}
-	return base + vdso.PageSize, nil
+	return at, nil
 }
+
+// vvarVA and vdsoVA are where the vvar page and the vDSO go: one after the
+// other; for memory mapped in blocks (vm.PhysMem.Blocks), the vvar page
+// ends a block and the vDSO starts the next, so that each is mapped by
+// itself.
+func (k *Kernel) vvarVA(as *mm.AddressSpace) uint64 {
+	return k.vdsoVA(as) - vdso.PageSize
+}
+
+func (k *Kernel) vdsoVA(as *mm.AddressSpace) uint64 {
+	if k.M.Mem.Blocks() {
+		return (as.TrampolineVA() + vdso.PageSize + vdsoBlock - 1) &^ (vdsoBlock - 1)
+	}
+	return as.TrampolineVA() + vdso.PageSize
+}
+
+const vdsoBlock = 4 * vdso.PageSize
 
 // sigreturnVA is the restorer for handlers installed without SA_RESTORER:
 // __kernel_rt_sigreturn in the vDSO.
 func (k *Kernel) sigreturnVA(as *mm.AddressSpace) uint64 {
 	img, _ := vdsoImage()
-	return as.TrampolineVA() + vdso.PageSize + uint64(img.Syms["__kernel_rt_sigreturn"])
+	return k.vdsoVA(as) + uint64(img.Syms["__kernel_rt_sigreturn"])
 }
 
 // saveClock records the clock for a checkpoint.
@@ -195,6 +214,8 @@ func (k *Kernel) restoreClock(r ckClock) {
 	c.realOff.Store(r.RealOff)
 	c.vvarPA, c.vdsoPA = r.VvarPA, r.VdsoPA
 	c.vvar = k.M.Mem.Page(c.vvarPA)
+	k.M.Mem.Alone(c.vvarPA)
+	k.M.Mem.Alone(c.vdsoPA)
 	c.mu.Lock()
 	c.publish(func() { atomic.StoreUint32(c.u32(vdso.VvarMode), 1) })
 	c.mu.Unlock()

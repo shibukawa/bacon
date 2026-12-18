@@ -458,7 +458,17 @@ type AddressSpace struct {
 	TLBGen  atomic.Uint64
 	pending []uint64 // pages awaiting TLB shootdown
 	tlbLog  tlbLog
+
+	native any // see SetNative
 }
+
+// SetNative attaches what a backend needs to run the program's code
+// natively (vm's translation of a program at low addresses), for the
+// address space and its forks.
+func (as *AddressSpace) SetNative(x any) { as.native = x }
+
+// Native returns what SetNative attached.
+func (as *AddressSpace) Native() any { return as.native }
 
 // tlbLog remembers what the last invalidations were for, so that a vCPU
 // whose flushes are costly (vm without a hypervisor) can flush less.
@@ -587,6 +597,14 @@ func (as *AddressSpace) free(start, end uint64) bool {
 		}
 	}
 	return true
+}
+
+// hintMin is the lowest address a hint of mmap may give (vm.PhysMem.HintMin).
+func (as *AddressSpace) hintMin() uint64 {
+	if h, ok := as.basePhys().(interface{ HintMin() uint64 }); ok {
+		return h.HintMin()
+	}
+	return 0
 }
 
 // mmapAlign is the alignment of the addresses mmap picks on phys (aligner).
@@ -743,7 +761,7 @@ func (as *AddressSpace) Mmap(addr, length uint64, prot, flags int, file Backing,
 		as.unmapLocked(addr, addr+length)
 	} else {
 		addr = pageDown(addr)
-		if addr == 0 || addr < MmapMin || addr+length > as.layout.MmapTop || !as.free(addr, addr+length) {
+		if addr == 0 || addr < MmapMin || addr < as.hintMin() || addr+length > as.layout.MmapTop || !as.free(addr, addr+length) {
 			var ok bool
 			addr, ok = as.findGap(length, as.layout.MmapTop)
 			if !ok {
@@ -913,14 +931,15 @@ func (as *AddressSpace) HandleFault(va uint64, write, exec bool) FaultResult {
 	return as.faultLocked(va, write)
 }
 
-// Covered reports whether a mapping covers va: a backend that maps the
-// pages of a block together may map those of its pages that no mapping
-// covers as they are (vm.PhysMem.Reserved), but must have the others
-// faulted in.
-func (as *AddressSpace) Covered(va uint64) bool {
+// Covered reports whether a mapping covers va, and whether it may be
+// accessed at all: a backend that maps the pages of a block together may
+// map those of its pages that no accessible mapping covers as they are
+// (vm.PhysMem.Reserved), but must have the others faulted in.
+func (as *AddressSpace) Covered(va uint64) (covered, accessible bool) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return as.find(va) != nil
+	v := as.find(va)
+	return v != nil, v != nil && v.Prot&(PROT_READ|PROT_WRITE|PROT_EXEC) != 0
 }
 
 // faultAround fills in the other pages of va's block for memory mapped in
@@ -940,6 +959,20 @@ func (as *AddressSpace) faultAround(va uint64) {
 			continue
 		}
 		if v := as.find(q); v != nil && v.Prot&(PROT_READ|PROT_WRITE|PROT_EXEC) != 0 {
+			as.faultPage(q, false)
+		}
+	}
+	// The pages of a file around it too, as Linux does (fault_around_bytes):
+	// a fault costs the stub backend much more than a page in from the
+	// cache, and the blocks there can then be mapped at once.
+	const around = 16 * PageSize
+	v := as.find(va)
+	if v == nil || v.File == nil || v.Shared != nil || v.Prot&(PROT_READ|PROT_EXEC) == 0 {
+		return
+	}
+	lo, hi := max(va&^(around-1), v.Start), min(va&^(around-1)+around, v.End)
+	for q := lo; q < hi; q += PageSize {
+		if (q < blk || q >= blk+bsize) && !pt.Present(as.tables.Lookup(q)) {
 			as.faultPage(q, false)
 		}
 	}
@@ -1215,6 +1248,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 		return nil, err
 	}
 	child.layout = as.layout
+	child.native = as.native
 	child.brkStart, child.brk = as.brkStart, as.brk
 	for _, v := range as.vmas {
 		c := *v

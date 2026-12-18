@@ -180,6 +180,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return fail(loadErrno(err))
 	}
+	if img.Interp == "" {
+		p.k.translateLow(as, inodeReader{p.k, ino})
+	}
 	top, err := as.SetupStack()
 	if err != nil {
 		return fail(ENOMEM)
