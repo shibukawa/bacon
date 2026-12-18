@@ -76,6 +76,11 @@ func (as *AddressSpace) Randomize() {
 // PIEBase implements loader.AddressSpace.
 func (as *AddressSpace) PIEBase() uint64 { return as.layout.PIEBase }
 
+// MmapTop is the top of the range where mmap picks addresses. Nothing is
+// put just above it but the stack, far above: the stub backend keeps code
+// of its own there (vm's stub windows).
+func (as *AddressSpace) MmapTop() uint64 { return as.layout.MmapTop }
+
 // TrampolineVA is where the kernel maps its rt_sigreturn trampoline (used
 // when a handler is installed without SA_RESTORER).
 func (as *AddressSpace) TrampolineVA() uint64 { return as.layout.StackTop + trampolineOffset }
