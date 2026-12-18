@@ -1,9 +1,16 @@
 package whptest
 
-import "github.com/shibukawa/bacon/internal/hvf"
+import (
+	"os"
+
+	"github.com/shibukawa/bacon/internal/hvf"
+)
 
 // missing says what this machine lacks to run virtual processors, if anything.
 func missing() string {
+	if os.Getenv("BACON_BACKEND") == "interp" {
+		return ""
+	}
 	switch err := hvf.Unavailable(); err {
 	case nil:
 		return ""

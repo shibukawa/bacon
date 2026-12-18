@@ -21,11 +21,13 @@ import (
 type machState struct {
 	hv  *hvf.VM
 	ids []atomic.Uint64 // per VP index: the vCPU's ID + 1 while it is bound
+	ip  *ipMachine      // set for the interpreter (interp_arm64.go)
 }
 
 type vpState struct {
 	c     *hvf.VCPU
 	vtOff uint64 // guest counter = host counter - vtOff
+	ip    *ipVP
 }
 
 var hvfRegs = [numRegs]hvf.Reg{
@@ -43,6 +45,9 @@ func init() {
 }
 
 func NewMachine(cfg Config) (*Machine, error) {
+	if UseInterpreter() {
+		return newInterpMachine(cfg)
+	}
 	if err := hvf.Unavailable(); err != nil {
 		return nil, err
 	}
@@ -96,13 +101,19 @@ func NewMachine(cfg Config) (*Machine, error) {
 // Close destroys the VM. Threads must have released their vCPUs.
 func (m *Machine) Close() {
 	m.Mem.StopRelease()
-	m.hv.Close()
+	if m.hv != nil {
+		m.hv.Close()
+	}
 	m.Mem.Close()
 }
 
 // bindVP creates the vCPU for slot idx on the calling thread, which stays
 // locked to the goroutine until unbindVP.
 func (m *Machine) bindVP(v *VCPU, idx uint32) error {
+	if m.ip != nil {
+		m.ipBind(v, idx)
+		return nil
+	}
 	runtime.LockOSThread()
 	c, err := hvf.NewVCPU()
 	if err != nil {
@@ -122,6 +133,10 @@ func (m *Machine) bindVP(v *VCPU, idx uint32) error {
 
 // unbindVP destroys v's vCPU; it must run on the thread of bindVP.
 func (m *Machine) unbindVP(v *VCPU) {
+	if m.ip != nil {
+		m.ipUnbind(v)
+		return
+	}
 	m.ids[v.Index].Store(0)
 	v.c.Close()
 	v.c = nil
@@ -133,6 +148,10 @@ func (m *Machine) unbindVP(v *VCPU) {
 // early one makes the next run return at once, which every thread
 // tolerates.
 func (m *Machine) cancelVP(i uint32) error {
+	if m.ip != nil {
+		m.ipCancel(i)
+		return nil
+	}
 	if id := m.ids[i].Load(); id != 0 {
 		return hvf.ExitVCPU(id - 1)
 	}
@@ -150,17 +169,38 @@ func hvfNames(names []reg, buf *[48]hvf.Reg) []hvf.Reg {
 }
 
 func (v *VCPU) getRegs(names []reg, vals []uint64) error {
+	if v.ip != nil {
+		v.ip.getRegs(names, vals)
+		return nil
+	}
 	var buf [48]hvf.Reg
 	return v.c.GetRegs(hvfNames(names, &buf), vals)
 }
 
 func (v *VCPU) setRegs(names []reg, vals []uint64) error {
+	if v.ip != nil {
+		v.ip.setRegs(names, vals)
+		return nil
+	}
 	var buf [48]hvf.Reg
 	return v.c.SetRegs(hvfNames(names, &buf), vals)
 }
 
-func (v *VCPU) getQ(q *[32][2]uint64) error { return v.c.GetQ(q) }
-func (v *VCPU) setQ(q *[32][2]uint64) error { return v.c.SetQ(q) }
+func (v *VCPU) getQ(q *[32][2]uint64) error {
+	if v.ip != nil {
+		*q = v.ip.cpu.V
+		return nil
+	}
+	return v.c.GetQ(q)
+}
+
+func (v *VCPU) setQ(q *[32][2]uint64) error {
+	if v.ip != nil {
+		v.ip.cpu.V = *q
+		return nil
+	}
+	return v.c.SetQ(q)
+}
 
 // HostCounter returns the host counter that the guest's virtual counter
 // follows: mach_absolute_time. (CNTVCT_EL0 of a host process differs from it
@@ -170,15 +210,22 @@ func HostCounter() uint64 { return hvf.AbsoluteTime() }
 // GuestCounter returns the guest's virtual counter (CNTVCT_EL0). The
 // framework does not report its value at the exit, so this is the value
 // now, which still bounds the offset that the clock calibration measures.
-func (v *VCPU) GuestCounter() (uint64, error) { return HostCounter() - v.vtOff, nil }
+func (v *VCPU) GuestCounter() (uint64, error) { return HostCounter() - v.vtOff, nil } // 0 for the interpreter
 
 // hvPastHvc makes the stubbed vCPU continue after its hvc. The framework
 // leaves PC after the hvc already, at the stub's post-hvc path.
-func (v *VCPU) hvPastHvc() {}
+func (v *VCPU) hvPastHvc() {
+	if v.ip != nil {
+		v.ip.pastHvc(v.scratch)
+	}
+}
 
 const ecHVC64 = 0x16
 
 func (v *VCPU) hvRun(e *vpExit) error {
+	if v.ip != nil {
+		return v.ip.run(v, e)
+	}
 	var x hvf.Exit
 	if err := v.c.Run(&x); err != nil {
 		return err

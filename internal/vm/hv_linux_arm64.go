@@ -36,3 +36,7 @@ func (v *VCPU) hvRun(e *vpExit) error                    { return errNoBackend }
 
 // HostCounter returns the host's virtual counter.
 func HostCounter() uint64 { return arm64.HostCounter() }
+
+// Interpreted reports whether guest code is interpreted: there is no
+// backend here at all yet.
+func (m *Machine) Interpreted() bool { return false }

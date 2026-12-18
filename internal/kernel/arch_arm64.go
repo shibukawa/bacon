@@ -48,10 +48,14 @@ func encodeStat(s Stat) []byte {
 	return b
 }
 
-func cpuinfo(*vm.Machine) string {
+func cpuinfo(m *vm.Machine) string {
+	features := "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp"
+	if m != nil && m.Interpreted() {
+		features = "fp asimd evtstrm crc32 atomics cpuid lrcpc dcpop"
+	}
 	var sb strings.Builder
 	for i := 0; i < runtime.NumCPU(); i++ {
-		fmt.Fprintf(&sb, "processor\t: %d\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\nCPU implementer\t: 0x51\nCPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x001\nCPU revision\t: 0\n\n", i)
+		fmt.Fprintf(&sb, "processor\t: %d\nBogoMIPS\t: 38.40\nFeatures\t: %s\nCPU implementer\t: 0x51\nCPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x001\nCPU revision\t: 0\n\n", i, features)
 	}
 	return sb.String()
 }
@@ -83,3 +87,15 @@ const (
 
 const defaultHWCap = hwcapFP | hwcapASIMD | hwcapAES | hwcapPMULL | hwcapSHA1 | hwcapSHA2 |
 	hwcapCRC32 | hwcapATOMICS | hwcapFPHP | hwcapASIMDHP | hwcapASIMDRDM | hwcapLRCPC | hwcapDCPOP | hwcapASIMDDP
+
+// interpHWCap is what the interpreter (vm.Machine.Interpreted) executes:
+// no cryptography, half precision, rounding doubling or dot products.
+const interpHWCap = hwcapFP | hwcapASIMD | hwcapCRC32 | hwcapATOMICS | hwcapLRCPC | hwcapDCPOP
+
+// hwcap is AT_HWCAP for programs of this kernel.
+func (k *Kernel) hwcap() uint64 {
+	if k.M != nil && k.M.Interpreted() {
+		return interpHWCap
+	}
+	return defaultHWCap
+}

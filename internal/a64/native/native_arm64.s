@@ -1,0 +1,95 @@
+//go:build darwin || linux
+
+#include "textflag.h"
+
+// State layout (see native.go).
+#define OFF_X 8
+#define OFF_NZCV (8+27*8)
+#define OFF_FPCR (OFF_NZCV+8)
+#define OFF_FPSR (OFF_FPCR+8)
+#define OFF_V (OFF_FPSR+8)
+
+// func run(st *State)
+TEXT ·run(SB), $32-8
+	MOVD	st+0(FP), R27
+	// Vector registers.
+	ADD	$OFF_V, R27, R0
+	VLD1.P	64(R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P	64(R0), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1.P	64(R0), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1.P	64(R0), [V12.D2, V13.D2, V14.D2, V15.D2]
+	VLD1.P	64(R0), [V16.D2, V17.D2, V18.D2, V19.D2]
+	VLD1.P	64(R0), [V20.D2, V21.D2, V22.D2, V23.D2]
+	VLD1.P	64(R0), [V24.D2, V25.D2, V26.D2, V27.D2]
+	VLD1.P	64(R0), [V28.D2, V29.D2, V30.D2, V31.D2]
+	MOVD	OFF_FPCR(R27), R0
+	MSR	R0, FPCR
+	MOVD	OFF_FPSR(R27), R0
+	MSR	R0, FPSR
+	MOVD	OFF_NZCV(R27), R0
+	MSR	R0, NZCV
+	LDP	(OFF_X+0*8)(R27), (R0, R1)
+	LDP	(OFF_X+2*8)(R27), (R2, R3)
+	LDP	(OFF_X+4*8)(R27), (R4, R5)
+	LDP	(OFF_X+6*8)(R27), (R6, R7)
+	LDP	(OFF_X+8*8)(R27), (R8, R9)
+	LDP	(OFF_X+10*8)(R27), (R10, R11)
+	LDP	(OFF_X+12*8)(R27), (R12, R13)
+	LDP	(OFF_X+14*8)(R27), (R14, R15)
+	LDP	(OFF_X+16*8)(R27), (R16, R17)
+	LDP	(OFF_X+19*8)(R27), (R19, R20)
+	LDP	(OFF_X+21*8)(R27), (R21, R22)
+	LDP	(OFF_X+23*8)(R27), (R23, R24)
+	LDP	(OFF_X+25*8)(R27), (R25, R26)
+	MOVD	0(R27), R27
+	CALL	(R27)
+	MOVD	st+0(FP), R27
+	STP	(R0, R1), (OFF_X+0*8)(R27)
+	STP	(R2, R3), (OFF_X+2*8)(R27)
+	STP	(R4, R5), (OFF_X+4*8)(R27)
+	STP	(R6, R7), (OFF_X+6*8)(R27)
+	STP	(R8, R9), (OFF_X+8*8)(R27)
+	STP	(R10, R11), (OFF_X+10*8)(R27)
+	STP	(R12, R13), (OFF_X+12*8)(R27)
+	STP	(R14, R15), (OFF_X+14*8)(R27)
+	STP	(R16, R17), (OFF_X+16*8)(R27)
+	STP	(R19, R20), (OFF_X+19*8)(R27)
+	STP	(R21, R22), (OFF_X+21*8)(R27)
+	STP	(R23, R24), (OFF_X+23*8)(R27)
+	STP	(R25, R26), (OFF_X+25*8)(R27)
+	MRS	NZCV, R0
+	MOVD	R0, OFF_NZCV(R27)
+	MRS	FPCR, R0
+	MOVD	R0, OFF_FPCR(R27)
+	MRS	FPSR, R0
+	MOVD	R0, OFF_FPSR(R27)
+	ADD	$OFF_V, R27, R0
+	VST1.P	[V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	VST1.P	[V4.D2, V5.D2, V6.D2, V7.D2], 64(R0)
+	VST1.P	[V8.D2, V9.D2, V10.D2, V11.D2], 64(R0)
+	VST1.P	[V12.D2, V13.D2, V14.D2, V15.D2], 64(R0)
+	VST1.P	[V16.D2, V17.D2, V18.D2, V19.D2], 64(R0)
+	VST1.P	[V20.D2, V21.D2, V22.D2, V23.D2], 64(R0)
+	VST1.P	[V24.D2, V25.D2, V26.D2, V27.D2], 64(R0)
+	VST1.P	[V28.D2, V29.D2, V30.D2, V31.D2], 64(R0)
+	// Leave FPCR as Go expects it.
+	MOVD	$0, R0
+	MSR	R0, FPCR
+	RET
+
+// func flushICache(addr, n uintptr)
+TEXT ·flushICache(SB), NOSPLIT, $0-16
+	MOVD	addr+0(FP), R0
+	MOVD	n+8(FP), R1
+	ADD	R0, R1, R1
+	AND	$~63, R0, R0
+loop:
+	WORD	$0xD50B7B20 // dc cvau, x0
+	WORD	$0xD5033B9F // dsb ish
+	WORD	$0xD50B7520 // ic ivau, x0
+	ADD	$64, R0, R0
+	CMP	R1, R0
+	BLO	loop
+	WORD	$0xD5033B9F // dsb ish
+	WORD	$0xD5033FDF // isb
+	RET

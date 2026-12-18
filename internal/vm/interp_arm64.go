@@ -1,0 +1,366 @@
+//go:build darwin
+
+package vm
+
+import (
+	"encoding/binary"
+	"fmt"
+	"os"
+	"sync/atomic"
+	"unsafe"
+
+	"github.com/shibukawa/bacon/internal/a64"
+	"github.com/shibukawa/bacon/internal/arm64"
+)
+
+// The interpreter backend: guest code runs in internal/a64 instead of a
+// virtual processor. It is slow, but needs nothing from the host: for Macs
+// where Hypervisor.framework cannot be used (CI runners that are virtual
+// machines themselves) and, later, for programs that the backend without a
+// hypervisor cannot run natively (see docs/macos-without-hvf.md).
+//
+// Only EL0 is interpreted. The EL1 stub of vm_arm64.go is not run: where
+// the hardware would enter it, the backend does what it does. An exception
+// from EL0 stores ESR, ELR, SPSR and FAR in the scratch page and exits as
+// the stub's hvc would; resuming after that hvc applies the requests of the
+// scratch page and returns to ELR; entering at FlushVA flushes and returns.
+
+// UseInterpreter reports whether BACON_BACKEND asks for the interpreter.
+func UseInterpreter() bool { return os.Getenv("BACON_BACKEND") == "interp" }
+
+// ipMachine is the interpreter's part of a Machine.
+type ipMachine struct {
+	slots []atomic.Pointer[ipVP] // per VP index, the bound vCPU
+}
+
+// ipVP is a vCPU of the interpreter.
+type ipVP struct {
+	cpu a64.CPU
+	bus ipBus
+
+	// The EL1 registers the stub protocol uses.
+	el1        bool // stopped "in the stub"
+	pc1        uint64
+	elr, spsr  uint64
+	esr, far   uint64
+	tpidr1     uint64
+	ttbr0      uint64
+	sp1        uint64
+	other      [numRegs]uint64 // registers the interpreter ignores
+	pendPC     uint64
+	pendPState uint64
+}
+
+// ipBus walks the guest's stage 1 tables (4 KB granule, 48-bit VA) in guest
+// physical memory.
+type ipBus struct {
+	mem  *PhysMem
+	root uint64
+}
+
+const (
+	descValid = 1 << 0
+	descTable = 1 << 1
+	descAPEL0 = 1 << 6
+	descAPRO  = 1 << 7
+	descAF    = 1 << 10
+	descUXN   = 1 << 54
+	descOA    = 0x0000_FFFF_FFFF_F000
+)
+
+func (b *ipBus) Walk(va uint64) (unsafe.Pointer, a64.Perm, uint32) {
+	table := b.root
+	if table == 0 {
+		return nil, 0, a64.FSCTranslation
+	}
+	for level := 0; level < 4; level++ {
+		idx := va >> (39 - 9*uint(level)) & 0x1FF
+		d := binary.LittleEndian.Uint64(b.mem.Bytes(table+idx*8, 8))
+		if d&descValid == 0 || d&descTable == 0 {
+			// Not valid, or a block (which bacon never makes).
+			return nil, 0, 0x04 | uint32(level)
+		}
+		if level < 3 {
+			table = d & descOA
+			continue
+		}
+		if d&descAF == 0 {
+			return nil, 0, a64.FSCAccessFlag
+		}
+		if d&descAPEL0 == 0 {
+			return nil, 0, a64.FSCPermission
+		}
+		perm := a64.PermRead
+		if d&descAPRO == 0 {
+			perm |= a64.PermWrite
+		}
+		if d&descUXN == 0 {
+			perm |= a64.PermExec
+		}
+		page := b.mem.Page(d & descOA)
+		return unsafe.Pointer(&page[0]), perm, 0
+	}
+	panic("unreachable")
+}
+
+// interpFeatures are the optional instructions the interpreter executes;
+// the kernel's HWCAP must not claim more (see Machine.Interpreted).
+var interpFeatures = a64.Features{LSE: true, CRC32: true, RCPC: true}
+
+// newInterpMachine makes a machine whose vCPUs are interpreted.
+func newInterpMachine(cfg Config) (*Machine, error) {
+	if cfg.RAM == 0 {
+		cfg.RAM = 1 << 30
+	}
+	if cfg.VCPU == 0 {
+		cfg.VCPU = 32
+	}
+	hostPage := uint64(os.Getpagesize())
+	cfg.RAM = (cfg.RAM + hostPage - 1) &^ (hostPage - 1)
+	mem, err := NewPhysMem(RAMBase, cfg.RAM)
+	if err != nil {
+		return nil, err
+	}
+	const top = 1 << 40
+	noMap := func(uintptr, uint64, uint64, uint32) error { return nil }
+	if cfg.Shared != nil {
+		mem.attachShared(cfg.Shared, top, noMap)
+	}
+	m := &Machine{Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(40))}
+	m.ip = &ipMachine{slots: make([]atomic.Pointer[ipVP], cfg.VCPU)}
+	m.vpPool.init(cfg.VCPU)
+	if err := m.buildKernel(cfg.VCPU); err != nil {
+		mem.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// Interpreted reports whether guest code is interpreted, which supports
+// fewer optional instructions (see InterpHWCap).
+func (m *Machine) Interpreted() bool { return m.ip != nil }
+
+func (m *Machine) ipBind(v *VCPU, idx uint32) {
+	p := &ipVP{}
+	p.bus.mem = m.Mem
+	p.cpu.Bus = &p.bus
+	p.cpu.Feat = interpFeatures
+	p.cpu.Counter = HostCounter
+	p.cpu.Freq = arm64.CounterFreq()
+	p.cpu.MIDR = 0x410FD4F0
+	v.ip = p
+	m.ip.slots[idx].Store(p)
+}
+
+func (m *Machine) ipUnbind(v *VCPU) {
+	m.ip.slots[v.Index].Store(nil)
+	v.ip = nil
+}
+
+func (m *Machine) ipCancel(i uint32) {
+	if p := m.ip.slots[i].Load(); p != nil {
+		p.cpu.Cancel()
+	}
+}
+
+func (p *ipVP) reg(r reg) uint64 {
+	c := &p.cpu
+	switch {
+	case r < rSP0:
+		return c.X[r-rX0]
+	}
+	switch r {
+	case rSP0:
+		return c.SP
+	case rSP1:
+		return p.sp1
+	case rPC:
+		if p.el1 {
+			return p.pc1
+		}
+		return c.PC
+	case rPSTATE:
+		if p.el1 {
+			return 0x3C5
+		}
+		return c.NZCV
+	case rELR1:
+		return p.elr
+	case rSPSR1:
+		return p.spsr
+	case rESR1:
+		return p.esr
+	case rFAR1:
+		return p.far
+	case rTPIDR0:
+		return c.TPIDR
+	case rTPIDR1:
+		return p.tpidr1
+	case rFPCR:
+		return c.FPCR
+	case rFPSR:
+		return c.FPSR
+	case rTTBR0:
+		return p.ttbr0
+	}
+	return p.other[r]
+}
+
+func (p *ipVP) setReg(r reg, v uint64) {
+	c := &p.cpu
+	if r < rSP0 {
+		c.X[r-rX0] = v
+		return
+	}
+	switch r {
+	case rSP0:
+		c.SP = v
+	case rSP1:
+		p.sp1 = v
+	case rPC:
+		p.pendPC = v
+	case rPSTATE:
+		p.pendPState = v
+	case rELR1:
+		p.elr = v
+	case rSPSR1:
+		p.spsr = v
+	case rESR1:
+		p.esr = v
+	case rFAR1:
+		p.far = v
+	case rTPIDR0:
+		c.TPIDR = v
+	case rTPIDR1:
+		p.tpidr1 = v
+	case rFPCR:
+		c.FPCR = v
+	case rFPSR:
+		c.FPSR = v
+	case rTTBR0:
+		p.ttbr0 = v &^ 1
+		p.bus.root = p.ttbr0 & descOA
+		c.Flush()
+	default:
+		p.other[r] = v
+	}
+}
+
+func (p *ipVP) getRegs(names []reg, vals []uint64) {
+	for i, r := range names {
+		vals[i] = p.reg(r)
+	}
+}
+
+// setRegs writes registers. PC and PSTATE take effect together: a PSTATE
+// at EL1 puts the vCPU "in the stub" at PC, one at EL0 resumes there.
+func (p *ipVP) setRegs(names []reg, vals []uint64) {
+	p.pendPC, p.pendPState = p.reg(rPC), p.reg(rPSTATE)
+	setPC := false
+	for i, r := range names {
+		p.setReg(r, vals[i])
+		if r == rPC || r == rPSTATE {
+			setPC = true
+		}
+	}
+	if setPC {
+		p.enter(p.pendPC, p.pendPState)
+	}
+}
+
+func (p *ipVP) enter(pc, pstate uint64) {
+	if pstate&0xF != 0 {
+		p.el1, p.pc1 = true, pc
+		return
+	}
+	p.el1 = false
+	p.cpu.PC = pc
+	p.cpu.NZCV = pstate & 0xF000_0000
+}
+
+// eret returns from the stub to EL0 at ELR with SPSR.
+func (p *ipVP) eret() {
+	p.cpu.ClearExclusive()
+	p.enter(p.elr, p.spsr)
+}
+
+// pastHvc continues after the stub's hvc: the requests of the scratch page,
+// then back to EL0.
+func (p *ipVP) pastHvc(scratch []byte) {
+	le := binary.LittleEndian
+	flags := le.Uint64(scratch[arm64.ScratchFlags:])
+	if flags&arm64.ResumeRoot != 0 {
+		p.setReg(rTTBR0, le.Uint64(scratch[arm64.ScratchRoot:]))
+	}
+	if flags&arm64.ResumeFlush != 0 {
+		p.cpu.Flush()
+	}
+	if flags&arm64.ResumeRet != 0 {
+		p.cpu.X[0] = le.Uint64(scratch[arm64.ScratchRet:])
+	}
+	p.eret()
+}
+
+// run interprets until the next exception of the guest, and reports it as
+// the stub would.
+func (p *ipVP) run(v *VCPU, e *vpExit) error {
+	if p.el1 {
+		if p.pc1 != FlushVA {
+			return fmt.Errorf("vcpu %d: interpreter asked to run EL1 code at %#x", v.Index, p.pc1)
+		}
+		p.cpu.Flush()
+		p.eret()
+	}
+	c := &p.cpu
+	x := c.Run()
+	if x.Kind == a64.ExcCanceled {
+		e.kind = exitCanceled
+		return nil
+	}
+	const il = 1 << 25
+	elr := c.PC
+	var esr, far uint64
+	switch x.Kind {
+	case a64.ExcSVC:
+		esr = arm64.ECSVC64<<26 | il | uint64(x.Imm)
+		elr += 4
+	case a64.ExcBRK:
+		esr = arm64.ECBRK64<<26 | il | uint64(x.Imm)
+	case a64.ExcUndefined:
+		esr = arm64.ECUnknown<<26 | il
+	case a64.ExcSysReg:
+		w := x.Insn
+		// ISS: Op0, Op2, Op1, CRn, Rt, CRm, direction (1 = read).
+		iss := uint64(w>>19&3)<<20 | uint64(w>>5&7)<<17 | uint64(w>>16&7)<<14 |
+			uint64(w>>12&15)<<10 | uint64(w&31)<<5 | uint64(w>>8&15)<<1 | uint64(w>>21&1)
+		esr = arm64.ECSysReg<<26 | il | iss
+	case a64.ExcDataAbort:
+		iss := uint64(x.FSC)
+		if x.Write {
+			iss |= 1 << 6
+		}
+		if x.CM {
+			iss |= 1 << 8
+		}
+		esr = arm64.ECDAbortLower<<26 | il | iss
+		far = x.Addr
+	case a64.ExcInstAbort:
+		esr = arm64.ECIAbortLower<<26 | il | uint64(x.FSC)
+		far = x.Addr
+	case a64.ExcPCAlign:
+		esr = arm64.ECPCAlign<<26 | il
+		far = x.Addr
+	case a64.ExcSPAlign:
+		esr = arm64.ECSPAlign<<26 | il
+	}
+	p.esr, p.elr, p.spsr, p.far = esr, elr, c.NZCV, far
+	le := binary.LittleEndian
+	le.PutUint64(v.scratch[arm64.ScratchESR:], esr)
+	le.PutUint64(v.scratch[arm64.ScratchELR:], elr)
+	le.PutUint64(v.scratch[arm64.ScratchSPSR:], c.NZCV)
+	le.PutUint64(v.scratch[arm64.ScratchFAR:], far)
+	p.el1, p.pc1 = true, perVCPUVA(v.Index)+arm64.VCPUPostOff
+	e.kind, e.imm = exitHvc, arm64.VecLowerA64Sync
+	copy(e.x[:], c.X[:9])
+	return nil
+}
