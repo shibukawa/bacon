@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Guest code is mapped from memory bacon writes. -->
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<!-- x18 kept per thread (macOS 26.4 and later). -->
+	<key>com.apple.security.custom-x18-abi-toggle</key>
+	<true/>
+</dict>
+</plist>

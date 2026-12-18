@@ -49,6 +49,44 @@ type ipVP struct {
 	other      [numRegs]uint64 // registers the interpreter ignores
 	pendPC     uint64
 	pendPState uint64
+
+	// native, if set, runs guest code in a stub process; the CPU is then
+	// the register file, and interprets what cannot run natively
+	// (stub_darwin_arm64.go).
+	native    *stubProc
+	needFlush bool // the TLB was flushed since the last native run
+	vStale    bool // V, FPCR and FPSR are in the stub's thread, not in cpu
+	vDirty    bool // V, FPCR and FPSR in cpu must go to the stub's thread
+}
+
+// flush forgets cached translations: the interpreter's TLB, and the
+// mappings of the stub.
+func (p *ipVP) flush() {
+	p.cpu.Flush()
+	p.needFlush = true
+}
+
+// syncV makes cpu hold the vector registers, FPCR and FPSR.
+func (p *ipVP) syncV() {
+	if p.vStale && p.native != nil {
+		if err := p.native.getV(&p.cpu); err != nil {
+			// The registers are lost; better to say so than go on with
+			// wrong ones.
+			panic(err)
+		}
+	}
+	p.vStale = false
+}
+
+func (p *ipVP) getQ(q *[32][2]uint64) {
+	p.syncV()
+	*q = p.cpu.V
+}
+
+func (p *ipVP) setQ(q *[32][2]uint64) {
+	p.syncV()
+	p.cpu.V = *q
+	p.vDirty = true
 }
 
 // ipBus walks the guest's stage 1 tables (4 KB granule, 48-bit VA) in guest
@@ -120,6 +158,12 @@ func newInterpMachine(cfg Config) (*Machine, error) {
 	mem, err := NewPhysMem(RAMBase, cfg.RAM)
 	if err != nil {
 		return nil, err
+	}
+	if os.Getenv("BACON_INTERP_BLOCKS") != "" {
+		// Diagnosis: memory as the stub backend lays it out.
+		mem.blocks = true
+		l := stubLayout
+		mem.layout = &l
 	}
 	const top = 1 << 40
 	noMap := func(uintptr, uint64, uint64, uint32) error { return nil }
@@ -197,8 +241,10 @@ func (p *ipVP) reg(r reg) uint64 {
 	case rTPIDR1:
 		return p.tpidr1
 	case rFPCR:
+		p.syncV()
 		return c.FPCR
 	case rFPSR:
+		p.syncV()
 		return c.FPSR
 	case rTTBR0:
 		return p.ttbr0
@@ -234,13 +280,17 @@ func (p *ipVP) setReg(r reg, v uint64) {
 	case rTPIDR1:
 		p.tpidr1 = v
 	case rFPCR:
+		p.syncV()
 		c.FPCR = v
+		p.vDirty = true
 	case rFPSR:
+		p.syncV()
 		c.FPSR = v
+		p.vDirty = true
 	case rTTBR0:
 		p.ttbr0 = v &^ 1
 		p.bus.root = p.ttbr0 & descOA
-		c.Flush()
+		p.flush()
 	default:
 		p.other[r] = v
 	}
@@ -293,7 +343,7 @@ func (p *ipVP) pastHvc(scratch []byte) {
 		p.setReg(rTTBR0, le.Uint64(scratch[arm64.ScratchRoot:]))
 	}
 	if flags&arm64.ResumeFlush != 0 {
-		p.cpu.Flush()
+		p.flush()
 	}
 	if flags&arm64.ResumeRet != 0 {
 		p.cpu.X[0] = le.Uint64(scratch[arm64.ScratchRet:])
@@ -308,11 +358,19 @@ func (p *ipVP) run(v *VCPU, e *vpExit) error {
 		if p.pc1 != FlushVA {
 			return fmt.Errorf("vcpu %d: interpreter asked to run EL1 code at %#x", v.Index, p.pc1)
 		}
-		p.cpu.Flush()
+		p.flush()
 		p.eret()
 	}
 	c := &p.cpu
-	x := c.Run()
+	var x *a64.Exception
+	if p.native != nil {
+		var err error
+		if x, err = p.native.run(v, p); err != nil {
+			return err
+		}
+	} else {
+		x = c.Run()
+	}
 	if x.Kind == a64.ExcCanceled {
 		e.kind = exitCanceled
 		return nil

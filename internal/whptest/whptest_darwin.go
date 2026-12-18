@@ -8,7 +8,7 @@ import (
 
 // missing says what this machine lacks to run virtual processors, if anything.
 func missing() string {
-	if os.Getenv("BACON_BACKEND") == "interp" {
+	if b := os.Getenv("BACON_BACKEND"); b == "interp" || b == "stub" {
 		return ""
 	}
 	switch err := hvf.Unavailable(); err {

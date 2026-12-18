@@ -64,6 +64,73 @@ type Phys interface {
 	SharedGet(k pcache.Key, load func([]byte)) (uint64, bool)
 }
 
+// imageGetAter is implemented by a Phys that loads cached file pages
+// several at a time (vm.PhysMem.ImageGetAt).
+type imageGetAter interface {
+	ImageGetAt(id, off uint64, load func(off uint64, b []byte)) (uint64, error)
+}
+
+// blockSpacer is implemented by a Phys that wants each address space to
+// say where a page goes when it takes one (vm.PhysMem.NewBlockSpace).
+type blockSpacer interface {
+	NewBlockSpace() (alloc func(va, near uint64) (uint64, error), end func(), ok bool)
+}
+
+// aligner is implemented by a Phys whose mappings work best at addresses
+// aligned more than to a page (vm.PhysMem.MmapAlign).
+type aligner interface {
+	MmapAlign() uint64
+}
+
+// MmapAlign passes on the alignment of the memory (aligner).
+func (p *spacePhys) MmapAlign() uint64 {
+	if a, ok := p.Phys.(aligner); ok {
+		return a.MmapAlign()
+	}
+	return PageSize
+}
+
+// basePhys is the memory below the address space's own allocator.
+func (as *AddressSpace) basePhys() Phys {
+	if p, ok := as.phys.(*spacePhys); ok {
+		return p.Phys
+	}
+	return as.phys
+}
+
+// allocAt takes a page for the virtual page va. For memory mapped in
+// blocks, it tells where the other pages of va's block already are, so
+// that the page can join them.
+func (as *AddressSpace) allocAt(va uint64) (uint64, error) {
+	if p, ok := as.phys.(*spacePhys); ok && p.allocAt != nil {
+		return p.allocAt(va, as.blockOf(va))
+	}
+	return as.phys.AllocPage()
+}
+
+// blockOf returns the RAM block that the present pages of va's block are
+// in, if they are all in one at their places, or 0.
+func (as *AddressSpace) blockOf(va uint64) uint64 {
+	const bsize = 4 * PageSize
+	blk := va &^ (bsize - 1)
+	var at uint64
+	for q := blk; q < blk+bsize; q += PageSize {
+		if q == pageDown(va) {
+			continue
+		}
+		d := as.tables.Lookup(q)
+		if !pt.Present(d) {
+			continue
+		}
+		b := pt.OA(d) - (q - blk)
+		if b%bsize != 0 || at != 0 && b != at {
+			return 0
+		}
+		at = b
+	}
+	return at
+}
+
 // spacer is implemented by a Phys that keeps the pages of each address space
 // together; see vm.PhysMem.NewSpace.
 type spacer interface {
@@ -73,11 +140,20 @@ type spacer interface {
 // spacePhys allocates pages for one address space.
 type spacePhys struct {
 	Phys
-	alloc func() (uint64, error)
-	end   func()
+	alloc   func() (uint64, error)
+	allocAt func(va, near uint64) (uint64, error) // if the memory is mapped in blocks
+	end     func()
 }
 
 func (p *spacePhys) AllocPage() (uint64, error) { return p.alloc() }
+
+// Layout passes on the layout of the memory, if it has one (layouter).
+func (p *spacePhys) Layout() (pieBase, mmapTop, stackTop uint64, ok bool) {
+	if l, ok := p.Phys.(layouter); ok {
+		return l.Layout()
+	}
+	return 0, 0, 0, false
+}
 
 // KernelEntry passes on the page tables shared by all address spaces, if
 // the memory has them (amd64.KernelHalf).
@@ -249,19 +325,63 @@ func (o *SharedObject) page(idx uint64) (pa uint64, read bool, err error) {
 		o.phys.Ref(pa)
 		return pa, false, nil
 	}
+	if o.pages == nil {
+		o.pages = map[uint64]uint64{} // mapped again after the last user left
+	}
+	if pa, ok := o.blockPage(idx); ok {
+		o.phys.Ref(pa)
+		return pa, o.file != nil && !inMemory(o.file), nil
+	}
 	if pa, err = o.phys.AllocPage(); err != nil {
 		return 0, false, err
 	}
+	o.load(idx, pa)
+	o.pages[idx] = pa
+	o.phys.Ref(pa)
+	return pa, o.file != nil && !inMemory(o.file), nil
+}
+
+func (o *SharedObject) load(idx, pa uint64) {
 	if o.file != nil {
 		o.file.ReadAt(o.phys.Page(pa), int64(idx*PageSize))
 		o.clean[idx] = maphash.Bytes(pageSeed, o.phys.Page(pa))
 	}
-	if o.pages == nil {
-		o.pages = map[uint64]uint64{} // mapped again after the last user left
+}
+
+// blockAllocator is implemented by memory that is mapped in blocks
+// (vm.PhysMem.AllocBlock).
+type blockAllocator interface {
+	AllocBlock() (uint64, error)
+}
+
+// blockPage gives the object the pages of idx's whole block at once, for
+// memory mapped in blocks, if none of them is there yet: mapped at a block
+// (mmap aligns to one), they can then be mapped as a whole. Called with
+// o.mu held.
+func (o *SharedObject) blockPage(idx uint64) (uint64, bool) {
+	phys := o.phys
+	if p, ok := phys.(*spacePhys); ok {
+		phys = p.Phys
 	}
-	o.pages[idx] = pa
-	o.phys.Ref(pa)
-	return pa, o.file != nil && !inMemory(o.file), nil
+	b, ok := phys.(blockAllocator)
+	if !ok {
+		return 0, false
+	}
+	first := idx &^ 3
+	for k := uint64(0); k < 4; k++ {
+		if _, ok := o.pages[first+k]; ok {
+			return 0, false
+		}
+	}
+	pa0, err := b.AllocBlock()
+	if err != nil {
+		return 0, false
+	}
+	for k := uint64(0); k < 4; k++ {
+		o.load(first+k, pa0+k*PageSize)
+		o.pages[first+k] = pa0 + k*PageSize
+	}
+	return pa0 + (idx-first)*PageSize, true
 }
 
 // ReadAt and WriteAt access the object's memory from the host, without
@@ -326,6 +446,7 @@ type AddressSpace struct {
 	ASID   uint16
 
 	layout        Layout
+	align         uint64 // of the addresses mmap picks (aligner)
 	brkStart, brk uint64
 
 	rss, peakRSS int // present pages, and the most there have been
@@ -382,13 +503,26 @@ func New(phys Phys, asid uint16) (*AddressSpace, error) {
 	}
 	if s, ok := phys.(spacer); ok {
 		alloc, end := s.NewSpace()
-		phys = &spacePhys{phys, alloc, end}
+		sp := &spacePhys{Phys: phys, alloc: alloc, end: end}
+		if b, ok := phys.(blockSpacer); ok {
+			if allocAt, bend, ok := b.NewBlockSpace(); ok {
+				// Pages for user memory come in blocks; the rest (page
+				// tables) one at a time as before.
+				sp.allocAt = allocAt
+				sp.end = func() { bend(); end() }
+			}
+		}
+		phys = sp
 	}
 	t, err := pt.New(phys, false)
 	if err != nil {
 		return nil, err
 	}
-	return &AddressSpace{phys: phys, tables: t, ASID: asid, layout: fixedLayout}, nil
+	align := uint64(PageSize)
+	if a, ok := phys.(aligner); ok && a.MmapAlign() > align {
+		align = a.MmapAlign()
+	}
+	return &AddressSpace{phys: phys, tables: t, ASID: asid, layout: fixedLayout(phys), align: align}, nil
 }
 
 // TTBR0 returns the TTBR0_EL1 value for this address space.
@@ -459,8 +593,12 @@ func (as *AddressSpace) free(start, end uint64) bool {
 	return true
 }
 
-// findGap searches top-down for a free range of length below top.
+// findGap searches top-down for a free range of length below top. For
+// memory mapped in blocks (align), a range never shares a block with
+// another mapping: a block of mixed pages is slow.
 func (as *AddressSpace) findGap(length, top uint64) (uint64, bool) {
+	a := as.align
+	length = (length + a - 1) &^ (a - 1)
 	end := top
 	for i := len(as.vmas) - 1; i >= -1; i-- {
 		var lo uint64 = MmapMin
@@ -471,8 +609,9 @@ func (as *AddressSpace) findGap(length, top uint64) (uint64, bool) {
 			}
 			lo = v.End
 		}
-		if lo < end && end-lo >= length {
-			return end - length, true
+		lo = (lo + a - 1) &^ (a - 1)
+		if e := end &^ (a - 1); lo < e && e-lo >= length {
+			return e - length, true
 		}
 		if i >= 0 && as.vmas[i].Start < end {
 			end = as.vmas[i].Start
@@ -608,6 +747,11 @@ func (as *AddressSpace) Mmap(addr, length uint64, prot, flags int, file Backing,
 			}
 		}
 	}
+	if as.align > PageSize {
+		// Memory mapped in blocks: a backend may have mapped a block that
+		// this mapping shares with others, with their rights.
+		as.invalidate(addr&^(as.align-1), (addr+length+as.align-1)&^(as.align-1))
+	}
 	v := &VMA{Start: addr, End: addr + length, Prot: prot, Flags: flags, Name: name, Off: off, Shared: shared}
 	if shared == nil {
 		v.File = file
@@ -695,6 +839,12 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 func (as *AddressSpace) SetBrk(start uint64) {
 	as.mu.Lock()
 	as.brkStart = pageUp(start) + as.layout.BrkOffset
+	if as.align > PageSize {
+		// Memory mapped in blocks: the heap's first page ends a block, so
+		// that a guard page there (musl's malloc puts one) has a block of
+		// its own and the heap starts at the next.
+		as.brkStart = (as.brkStart+PageSize+as.align-1)&^(as.align-1) - PageSize
+	}
 	as.brk = as.brkStart
 	as.mu.Unlock()
 }
@@ -711,6 +861,10 @@ func (as *AddressSpace) Brk(newBrk uint64) uint64 {
 	case newEnd > oldEnd:
 		if !as.free(oldEnd, newEnd) {
 			return as.brk
+		}
+		if as.align > PageSize {
+			// A backend may have mapped the block as it was (see Mmap).
+			as.invalidate(oldEnd&^(as.align-1), (newEnd+as.align-1)&^(as.align-1))
 		}
 		if v := as.find(oldEnd - 1); v != nil && v.Name == "[heap]" && v.End == oldEnd {
 			v.End = newEnd
@@ -755,6 +909,38 @@ func (as *AddressSpace) HandleFault(va uint64, write, exec bool) FaultResult {
 	return as.faultLocked(va, write)
 }
 
+// Covered reports whether a mapping covers va: a backend that maps the
+// pages of a block together may map those of its pages that no mapping
+// covers as they are (vm.PhysMem.Reserved), but must have the others
+// faulted in.
+func (as *AddressSpace) Covered(va uint64) bool {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.find(va) != nil
+}
+
+// faultAround fills in the other pages of va's block for memory mapped in
+// blocks (blockSpacer), as far as mappings cover them, so that the block
+// can be mapped as a whole: pages are otherwise filled in one fault at a
+// time. A backend may map the block's pages that no mapping covers as
+// they are (vm.PhysMem.Reserved), but not ones that a mapping does.
+func (as *AddressSpace) faultAround(va uint64) {
+	sp, ok := as.phys.(*spacePhys)
+	if !ok || sp.allocAt == nil {
+		return
+	}
+	const bsize = 4 * PageSize
+	blk := va &^ (bsize - 1)
+	for q := blk; q < blk+bsize; q += PageSize {
+		if q == pageDown(va) || pt.Present(as.tables.Lookup(q)) {
+			continue
+		}
+		if v := as.find(q); v != nil && v.Prot&(PROT_READ|PROT_WRITE|PROT_EXEC) != 0 {
+			as.faultPage(q, false)
+		}
+	}
+}
+
 func (as *AddressSpace) readPage(f Backing, b []byte, off int64) {
 	start := time.Now()
 	f.ReadAt(b, off)
@@ -779,6 +965,23 @@ func (as *AddressSpace) SetReadHook(f func(n int, d time.Duration)) {
 }
 
 func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
+	r := as.faultPage(va, write)
+	if r == FaultHandled {
+		as.faultAround(va)
+		if as.inBlocks() {
+			// A new private writable page (.data, .bss) whose block has
+			// pages of a file still shared read-only: those are copied
+			// too, or the block stays in pieces.
+			if d := as.tables.Lookup(pageDown(va)); pt.Writable(d) && d&pt.SwShared == 0 && as.blockOf(va) == 0 {
+				as.copyBlockMates(pageDown(va))
+			}
+		}
+	}
+	return r
+}
+
+// faultPage resolves a fault at va, for that page alone.
+func (as *AddressSpace) faultPage(va uint64, write bool) FaultResult {
 	page := pageDown(va)
 	v := as.find(page)
 	if v == nil {
@@ -810,15 +1013,21 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 			// in this container. It is mapped read-only, so a store copies it
 			// out through the normal refcount path.
 			fileOff := int64(v.Off + page - v.Start)
-			pa, err = as.phys.ImageGet(id, uint64(fileOff), func(b []byte) {
-				as.readPage(v.File, b, fileOff)
-			})
+			if g, ok := as.basePhys().(imageGetAter); ok {
+				pa, err = g.ImageGetAt(id, uint64(fileOff), func(off uint64, b []byte) {
+					as.readPage(v.File, b, int64(off))
+				})
+			} else {
+				pa, err = as.phys.ImageGet(id, uint64(fileOff), func(b []byte) {
+					as.readPage(v.File, b, fileOff)
+				})
+			}
 			if err != nil {
 				return FaultOOM
 			}
 			prot &^= pt.ProtWrite
 		} else {
-			pa, err = as.phys.AllocPage()
+			pa, err = as.allocAt(page)
 			if err != nil {
 				return FaultOOM
 			}
@@ -832,14 +1041,18 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 	}
 	if write && !pt.Writable(d) && v.Prot&PROT_WRITE != 0 {
 		old := pt.OA(d)
-		if d&pt.SwShared == 0 && as.phys.RefCount(old) > 1 {
-			pa, err := as.phys.AllocPage()
+		// For memory mapped in blocks, a page that is ours alone is copied
+		// too, with its block's other read-only pages (copyBlockMates),
+		// so that the block ends up in one block of RAM.
+		if d&pt.SwShared == 0 && (as.phys.RefCount(old) > 1 || as.inBlocks()) {
+			pa, err := as.allocAt(page)
 			if err != nil {
 				return FaultOOM
 			}
 			copy(as.phys.Page(pa), as.phys.Page(old))
 			as.deferFree(old)
 			as.tables.Map(page, pa, prot, 0)
+			as.copyBlockMates(page)
 		} else {
 			as.tables.Set(page, pt.PTE(old, prot)|d&pt.SwShared)
 		}
@@ -849,6 +1062,48 @@ func (as *AddressSpace) faultLocked(va uint64, write bool) FaultResult {
 	// Spurious (stale TLB): ask for invalidation.
 	as.invalidate(page, page+PageSize)
 	return FaultHandled
+}
+
+// inBlocks reports whether the memory is mapped in blocks (blockSpacer).
+func (as *AddressSpace) inBlocks() bool {
+	sp, ok := as.phys.(*spacePhys)
+	return ok && sp.allocAt != nil
+}
+
+// copyBlockMates follows a copy on write of page, or a new private
+// writable page, for memory mapped in blocks (blockSpacer): the other
+// pages of its block that are read-only and private (copies still to be
+// made, or code and RELRO next to .data) are copied too, into the same
+// block of RAM, so that the block can be mapped as a whole. Writable
+// pages are left alone: another thread may be writing them.
+func (as *AddressSpace) copyBlockMates(page uint64) {
+	if !as.inBlocks() {
+		return
+	}
+	const bsize = 4 * PageSize
+	blk := page &^ (bsize - 1)
+	for q := blk; q < blk+bsize; q += PageSize {
+		if q == page {
+			continue
+		}
+		v := as.find(q)
+		if v == nil || v.Shared != nil {
+			continue
+		}
+		d := as.tables.Lookup(q)
+		if !pt.Present(d) || !pt.Valid(d) || pt.Writable(d) || d&pt.SwShared != 0 {
+			continue
+		}
+		pa, err := as.allocAt(q)
+		if err != nil {
+			return
+		}
+		old := pt.OA(d)
+		copy(as.phys.Page(pa), as.phys.Page(old))
+		as.deferFree(old)
+		as.tables.Map(q, pa, toArmProt(v.Prot), 0)
+	}
+	as.invalidate(blk, blk+bsize)
 }
 
 // resolve returns the host bytes backing [va, va+n) within one page,
@@ -875,7 +1130,7 @@ func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
 			d = as.tables.Lookup(page)
 			old := pt.OA(d)
 			if as.phys.RefCount(old) > 1 {
-				pa, err := as.phys.AllocPage()
+				pa, err := as.allocAt(page)
 				if err != nil {
 					return nil, ErrNoMem
 				}
@@ -1144,13 +1399,41 @@ func (as *AddressSpace) Mremap(old, oldSize, newSize, newAddr uint64, flags int)
 		as.tables.Unmap(m.va)
 	}
 	as.unmapLocked(old, old+oldSize)
+	keep := min(oldSize, newSize)
+	// Blocks whose four pages all move (memory mapped in blocks).
+	full := map[uint64]int{}
 	for _, m := range moves {
-		as.tables.Set(newAddr+(m.va-old), m.d)
+		full[m.va&^(4*PageSize-1)]++
+	}
+	for _, m := range moves {
+		dst := newAddr + (m.va - old)
+		if as.inBlocks() && m.d&pt.SwShared == 0 &&
+			(!wholeBlockMoves(m.va, old, newAddr, keep) || full[m.va&^(4*PageSize-1)] != 4) {
+			// Memory mapped in blocks: a page of a block that does not
+			// move as a whole is copied, so that the new mapping's blocks
+			// are each in one block of RAM.
+			if pa, err := as.allocAt(dst); err == nil {
+				src := pt.OA(m.d)
+				copy(as.phys.Page(pa), as.phys.Page(src))
+				as.tables.Map(dst, pa, toArmProt(nv.Prot), 0)
+				as.deferFree(src)
+				continue
+			}
+		}
+		as.tables.Set(dst, m.d)
 	}
 	as.insert(&nv)
 	as.invalidate(old, old+oldSize)
 	as.invalidate(newAddr, newAddr+newSize)
 	return newAddr, nil
+}
+
+// wholeBlockMoves reports whether va's block lies within the n bytes that
+// mremap moves from old to dst, to a block (memory mapped in blocks).
+func wholeBlockMoves(va, old, dst, n uint64) bool {
+	const bsize = 4 * PageSize
+	blk := va &^ (bsize - 1)
+	return (dst-old)%bsize == 0 && blk >= old && blk+bsize <= old+n
 }
 
 // addRSS counts n pages that have become present. Called with as.mu held.

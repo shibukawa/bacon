@@ -3,6 +3,7 @@ package vm_test
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
 	"syscall"
 	"testing"
 	"time"
@@ -215,6 +216,9 @@ func TestShareable(t *testing.T) {
 // each other's stores.
 func TestRemapWhileGuestRuns(t *testing.T) {
 	whptest.Need(t)
+	if b := os.Getenv("BACON_BACKEND"); b == "interp" || b == "stub" {
+		t.Skip("RemapRAM is for Hypervisor.framework only") // and the guest would take minutes
+	}
 	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 1})
 	if err != nil {
 		t.Fatal(err)

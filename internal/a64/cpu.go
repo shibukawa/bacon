@@ -59,6 +59,7 @@ const (
 	ExcPCAlign                  // Addr (= PC)
 	ExcSPAlign                  // SP was not 16-byte aligned for an access
 	ExcSysReg                   // Insn: an MRS/MSR of a register EL0 may not use
+	ExcReached                  // RunOutside: PC entered the range
 )
 
 // Exception describes what stopped the CPU. Except for ExcCanceled, PC is
@@ -131,6 +132,10 @@ type CPU struct {
 // at once.
 func (c *CPU) Cancel() { c.cancel.Store(true) }
 
+// TakeCancel reports whether Cancel was called since the last Run (or
+// TakeCancel), and clears the request.
+func (c *CPU) TakeCancel() bool { return c.cancel.Swap(false) }
+
 // Flush forgets all cached translations (TLB maintenance, a new TTBR0).
 func (c *CPU) Flush() {
 	c.tlb = [tlbSize]tlbEntry{}
@@ -151,6 +156,32 @@ func (c *CPU) Run() *Exception {
 	}
 	n := checkEvery
 	for {
+		if n--; n == 0 {
+			n = checkEvery
+			if c.cancel.Swap(false) {
+				c.exc = Exception{Kind: ExcCanceled}
+				return &c.exc
+			}
+		}
+		insn, ok := c.fetch()
+		if !ok {
+			return &c.exc
+		}
+		if !c.step(insn) {
+			return &c.exc
+		}
+	}
+}
+
+// RunOutside is Run, but also stops (ExcReached) before an instruction
+// in [lo, hi): for a caller that runs code there by other means.
+func (c *CPU) RunOutside(lo, hi uint64) *Exception {
+	n := checkEvery
+	for {
+		if c.PC >= lo && c.PC < hi {
+			c.exc = Exception{Kind: ExcReached}
+			return &c.exc
+		}
 		if n--; n == 0 {
 			n = checkEvery
 			if c.cancel.Swap(false) {
