@@ -340,6 +340,12 @@ func (s *stubProc) stopCall() error {
 		return err
 	}
 	ev, _, err := s.stub.Await(-1)
+	for err == nil && ev.Code == winstub.StatusSingleStep && inWindows(s.wins, ev.Addr) {
+		// A step armed for a cancel, which came late.
+		if err = s.unstep(); err == nil {
+			ev, _, err = s.stub.Await(-1)
+		}
+	}
 	if err != nil {
 		return err
 	}

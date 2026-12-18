@@ -697,63 +697,75 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	}
 }
 
-// settleFor is how long a thread that a cancel stopped in a window goes on
-// before it is stopped again.
-const settleFor = time.Millisecond
+// How long a thread that a cancel stopped in a window goes on before it is
+// stopped again (settleFor), and how long a single step may take before it
+// is armed again (stepFor): one armed while the thread is in an NT system
+// call can be lost.
+const (
+	settleFor = time.Millisecond
+	stepFor   = 5 * time.Millisecond
+)
 
 // wait waits for the thread's next exception, or for its system call (nil:
 // taken into c). A cancel makes the thread single-step, so that it stops at
 // the next instruction (or at an exception it was raising, which comes
 // first). Stopped so in a window, on its way into or out of a system call,
-// it goes on for a while: until it is out, or has rung.
+// it goes on for a while: until it is out, or has rung. The cancel stays
+// pending in c until run takes it.
 func (s *stubProc) wait(c *a64.CPU, p *ipVP) (*winstub.Event, error) {
-	extra := []windows.Handle{s.cancelEv}
+	var bell []windows.Handle
 	if s.blk != nil {
-		extra = []windows.Handle{s.bellEv, s.cancelEv}
+		bell = []windows.Handle{s.bellEv}
 	}
-	timeout := time.Duration(-1)
-	stepping := false
+	withCancel := append(bell[:len(bell):len(bell)], s.cancelEv)
+	stepping, settling := false, false
 	for {
-		var ev *winstub.Event
-		var i int
-		var err error
-		if stepping {
-			// The step comes first: until then the thread may be stopped.
-			ev, _, err = s.stub.Await(-1)
-		} else {
-			ev, i, err = s.stub.Await(timeout, extra...)
+		timeout, extra := time.Duration(-1), withCancel
+		switch {
+		case stepping:
+			timeout, extra = stepFor, bell
+		case settling:
+			timeout = settleFor
 		}
+		ev, i, err := s.stub.Await(timeout, extra...)
 		switch {
 		case err != nil:
 			return nil, err
-		case ev != nil && stepping && ev.Code == winstub.StatusSingleStep && inWindows(s.wins, ev.Addr):
-			if err := s.unstep(); err != nil {
-				return nil, err
+		case ev != nil && ev.Code == winstub.StatusSingleStep:
+			stepping = false
+			if inWindows(s.wins, ev.Addr) || !c.CancelPending() {
+				// Not where the thread can stop for a cancel, or for none
+				// (a step armed before, which came late): it goes on.
+				if err := s.unstep(); err != nil {
+					return nil, err
+				}
+				settling = c.CancelPending()
+				if s.takeCall(c, p) {
+					return nil, nil
+				}
+				continue
 			}
-			stepping, timeout = false, settleFor
-			if s.takeCall(c, p) {
-				c.Cancel() // still leave once the call is done
-				return nil, nil
-			}
+			return ev, nil
 		case ev != nil:
 			return ev, nil
-		case i < 0: // settled long enough: stop it again
-			if err := s.armStep(); err != nil {
-				return nil, err
+		case i < 0 || extra[i] == s.cancelEv:
+			// A cancel, or the time to stop the thread (again).
+			if c.CancelPending() {
+				if err := s.armStep(true); err != nil {
+					return nil, err
+				}
+				stepping, settling = true, false
 			}
-			stepping = true
 		case extra[i] == s.bellEv:
 			if s.takeCall(c, p) {
-				if timeout >= 0 {
-					c.Cancel()
+				if stepping {
+					// The step has not come: it must not come later.
+					if err := s.armStep(false); err != nil {
+						return nil, err
+					}
 				}
 				return nil, nil
 			}
-		case c.CancelPending():
-			if err := s.armStep(); err != nil {
-				return nil, err
-			}
-			stepping = true
 		}
 	}
 }
@@ -771,8 +783,9 @@ func (s *stubProc) unstep() error {
 	}
 	return s.stub.Go()
 }
-// armStep sets PSTATE.SS of the running thread.
-func (s *stubProc) armStep() error {
+
+// armStep sets (or clears) PSTATE.SS of the running thread.
+func (s *stubProc) armStep(on bool) error {
 	t := s.stub.Thread
 	if err := winstub.SuspendThread(t); err != nil {
 		return err
@@ -780,7 +793,10 @@ func (s *stubProc) armStep() error {
 	ctx := winstub.NewContext()
 	err := winstub.GetContext(t, ctx, winstub.CtxControl)
 	if err == nil {
-		ctx.Cpsr |= ss
+		ctx.Cpsr &^= ss
+		if on {
+			ctx.Cpsr |= ss
+		}
 		err = winstub.SetContext(t, ctx, winstub.CtxControl)
 	}
 	if rerr := winstub.ResumeThread(t); err == nil {
