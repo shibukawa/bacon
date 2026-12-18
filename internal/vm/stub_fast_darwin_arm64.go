@@ -46,11 +46,10 @@ const (
 	winSlots   = 0xC000 // the slots, 16 bytes each
 	fastBlock  = 512
 	fastMaxVP  = (winSlots - winBlocks) / fastBlock
-	fastReach  = 120 << 20 // how far from a window sites may be
-	fastSpin   = 16384     // checks of the block before sleeping
-	doorbellID = 0x5C5     // the message of a thread with a system call
-	stubBell   = 0x5C50B   // the name of bacon's port in the stub
-	brkNoBlock = 0xFA1     // the common code found no block for its thread
+	fastSpin   = 16384   // checks of the block before sleeping
+	doorbellID = 0x5C5   // the message of a thread with a system call
+	stubBell   = 0x5C50B // the name of bacon's port in the stub
+	brkNoBlock = 0xFA1   // the common code found no block for its thread
 
 	// A block.
 	fbState = 0  // fastIdle, fastCall, fastDone
@@ -176,25 +175,6 @@ func windows(as any) ([2]uint64, bool) {
 		return [2]uint64{}, false
 	}
 	return [2]uint64{top, pie}, true
-}
-
-// window returns the window that code at va reaches.
-func window(wins [2]uint64, va uint64) (uint64, bool) {
-	for _, w := range wins {
-		if w != 0 && va+fastReach > w && va < w+fastReach {
-			return w, true
-		}
-	}
-	return 0, false
-}
-
-func inWindows(wins [2]uint64, va uint64) bool {
-	for _, w := range wins {
-		if w != 0 && va >= w && va < w+winSize {
-			return true
-		}
-	}
-	return false
 }
 
 // fastCommon is the code that the slots call; see the comment at the top.
@@ -598,14 +578,6 @@ func (s *stubProc) unmapWindows() {
 		}
 	}
 	s.wins, s.winsMapped = [2]uint64{}, false
-}
-
-// fastSites is where code being mapped is, for its svc to become branches
-// to slots (nil: they stay breakpoints).
-type fastSites struct {
-	fw   *fastWin
-	wins [2]uint64
-	va   uint64 // of the block
 }
 
 func (s *stubProc) sites(va uint64) *fastSites {
