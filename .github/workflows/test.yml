@@ -43,6 +43,30 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Why the hypervisor can or cannot be used here: whether the CPU offers
+      # virtualization to this VM (nested virtualization), whether a
+      # hypervisor runs, and whether the Windows Hypervisor Platform is on.
+      - name: Hypervisor
+        continue-on-error: true
+        run: |
+          $cpu = Get-CimInstance Win32_Processor
+          $cs = Get-CimInstance Win32_ComputerSystem
+          [pscustomobject]@{
+            CPU = $cpu.Name
+            Architecture = $env:PROCESSOR_ARCHITECTURE
+            Model = $cs.Model
+            HypervisorPresent = $cs.HypervisorPresent
+            VirtualizationFirmwareEnabled = $cpu.VirtualizationFirmwareEnabled
+            SecondLevelAddressTranslation = $cpu.SecondLevelAddressTranslationExtensions
+            WinHvPlatformDll = Test-Path "$env:SystemRoot\System32\WinHvPlatform.dll"
+          } | Format-List
+          Get-WindowsOptionalFeature -Online |
+            Where-Object FeatureName -Match 'Hyper-?V|HypervisorPlatform|VirtualMachinePlatform' |
+            Format-Table FeatureName, State -AutoSize
+          Get-Service vmcompute, hvhost -ErrorAction SilentlyContinue |
+            Format-Table Name, Status -AutoSize
+          systeminfo | Select-String -Context 0,4 'Hyper-V'
+
       - run: go build -o bacon.exe ./cmd/bacon
       - run: go vet ./...
 
