@@ -18,7 +18,9 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 ## Requirements
 
 - Windows 11 on ARM64, or Windows 10/11 x64
-- Optional feature **Windows Hypervisor Platform**
+- Optional feature **Windows Hypervisor Platform**. On ARM64 without it (such as GitHub's
+  windows-11-arm runners), bacon runs guest code natively in processes that it debugs, slower to
+  start programs; see [docs/windows-without-whp.md](docs/windows-without-whp.md)
 - Go 1.27+ (windows/arm64 or windows/amd64) to build
 
 ## Install
@@ -491,7 +493,8 @@ internal/whp         WinHvPlatform.dll bindings (common + arm64/amd64 definition
 internal/hvf         Hypervisor.framework bindings (macOS)
 internal/cfunc       calls to macOS libraries without cgo (purego)
 internal/mach        Mach calls without cgo: the stub process, its memory and exceptions (macOS)
-internal/a64         AArch64 interpreter (macOS without Hypervisor.framework)
+internal/winstub     NT calls for the stub process: placeholders, views, debug objects (ARM64 Windows)
+internal/a64         AArch64 interpreter (without Hypervisor.framework or WHP)
 internal/xlate       translation of Go programs at low addresses (likewise)
 internal/kvm         /dev/kvm bindings (Linux, x86-64)
 internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go,

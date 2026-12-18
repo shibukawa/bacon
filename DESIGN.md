@@ -158,6 +158,12 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 - Mac のページは 16 KB なので、`mm` はゲストの 4 KB のページを 16 KB のブロックにまとめて置く (`vm.PhysMem.NewBlockSpace`)。システムコールは、`svc` を共有メモリで受け渡す踏み台への分岐に書き換える。448 GB より下は使えないので、そこに固定した Go のプログラムはコードを翻訳し (`internal/xlate`)、そのほかはインタープリター (`internal/a64`) で動かす。
 - 詳しくは [docs/macos-without-hvf.md](docs/macos-without-hvf.md)。イメージを作る人向けには [docs/image-authors.md](docs/image-authors.md)。
 
+## ARM64 の Windows (WHP なし)
+
+- WHP が使えない ARM64 の Windows (GitHub のランナー) では、ゲストのコードを bacon の実行ファイル自身を起動したスタブのプロセスの中で直接動かす (`internal/vm/stub_windows_arm64.go`)。スタブはローダーのブレークポイントで止めて、最初のスレッドをゲストのスレッドにする。メモリはセクションのビューをプレースホルダーに写し、例外とレジスタはスタブごとのデバッグオブジェクトで扱う (`internal/winstub`)。`BACON_BACKEND=stub|interp` で選べる。
+- macOS の版とは、ページテーブルをたどって写すこと、フォルトとトラップの扱い、システムコールのスロットを共有している (`internal/vm/stub_arm64.go`、`stub_fast_arm64.go`)。システムコールの共通コードは、NT のイベントで bacon に知らせて待つ。
+- 詳しくは [docs/windows-without-whp.md](docs/windows-without-whp.md)。
+
 ## 既知の論点
 
 - ARM64 WHP の資料が少ない。定義値は Windows SDK の WinHvPlatformDefs.h と QEMU の WHPX arm64 実装を参照する。
