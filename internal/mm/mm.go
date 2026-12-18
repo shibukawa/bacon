@@ -460,7 +460,13 @@ type AddressSpace struct {
 	tlbLog  tlbLog
 
 	native any // see SetNative
+
+	released atomic.Bool // see Released
 }
+
+// Released reports whether Release was called: nothing runs the address
+// space any more.
+func (as *AddressSpace) Released() bool { return as.released.Load() }
 
 // SetNative attaches what a backend needs to run the program's code
 // natively (vm's translation of a program at low addresses), for the
@@ -1283,6 +1289,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 
 // Release frees all pages and tables.
 func (as *AddressSpace) Release() {
+	as.released.Store(true)
 	as.mu.Lock()
 	as.unmapLocked(0, UserTop)
 	as.tables.Free()

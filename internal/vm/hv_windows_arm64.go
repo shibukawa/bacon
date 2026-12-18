@@ -132,7 +132,7 @@ func (m *Machine) bindVP(v *VCPU, idx uint32) error {
 				return err
 			}
 			v.ip.native = p
-			// The stub's thread may hold another guest thread's vector
+			// The stubs' threads may hold another guest thread's vector
 			// registers: the first run writes this one's.
 			v.ip.vDirty = true
 		}

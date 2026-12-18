@@ -135,7 +135,7 @@ type stubMachine struct {
 	trampMem []byte
 
 	mu    sync.Mutex
-	procs []*stubProc // by VP index
+	procs []*stubSet // by VP index
 
 	// The quickest round trip to a stub (setTLS) of the first few, and
 	// how many were timed: where they are slow (a virtual machine, as CI
@@ -197,7 +197,7 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	sm := &stubMachine{exe: exe, sections: make([]atomic.Uintptr, cfg.RAM/commitChunk), procs: make([]*stubProc, cfg.VCPU)}
+	sm := &stubMachine{exe: exe, sections: make([]atomic.Uintptr, cfg.RAM/commitChunk), procs: make([]*stubSet, cfg.VCPU)}
 	mem.ram = stubRAM{sm}
 	l := stubLayout
 	mem.layout = &l
@@ -232,9 +232,9 @@ func newStubMachine(cfg Config) (*Machine, error) {
 
 func (sm *stubMachine) close() {
 	sm.mu.Lock()
-	for i, p := range sm.procs {
-		if p != nil {
-			p.kill()
+	for i, ss := range sm.procs {
+		if ss != nil {
+			ss.kill()
 			sm.procs[i] = nil
 		}
 	}
@@ -255,19 +255,104 @@ func (sm *stubMachine) closeRAM() {
 	}
 }
 
-// proc returns the stub of VP index idx, started on first use.
-func (sm *stubMachine) proc(idx uint32) (*stubProc, error) {
+// proc returns the stubs of VP index idx, the first started on first use.
+func (sm *stubMachine) proc(idx uint32) (*stubSet, error) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	if p := sm.procs[idx]; p != nil {
-		return p, nil
+	if ss := sm.procs[idx]; ss != nil {
+		return ss, nil
 	}
 	p, err := sm.start(idx)
 	if err != nil {
 		return nil, err
 	}
-	sm.procs[idx] = p
-	return p, nil
+	ss := &stubSet{sm: sm, idx: idx, procs: []*stubProc{p}, cur: p}
+	sm.procs[idx] = ss
+	return ss, nil
+}
+
+// stubsPerVP is how many stubs a VP keeps, each with the mappings of an
+// address space: a shell and the programs it starts take turns on a VP
+// (fork, exec, wait), and a stub that changes address spaces loses all its
+// mappings, its windows (where ASLR puts them) and its faults.
+const stubsPerVP = 3
+
+// stubSet is the stubs of a VP; it runs each address space in its own.
+type stubSet struct {
+	sm    *stubMachine
+	idx   uint32
+	mu    sync.Mutex // procs, for cancel and kill
+	procs []*stubProc
+	cur   *stubProc // the last to run
+	tick  uint64
+}
+
+func (ss *stubSet) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
+	if s := ss.pick(v); s != ss.cur {
+		p.syncV() // from the thread of the last
+		p.vDirty = true
+		ss.cur = s
+	}
+	return ss.cur.run(v, p)
+}
+
+func (ss *stubSet) getV(c *a64.CPU) error { return ss.cur.getV(c) }
+
+// pick returns the stub for v's address space: the one that has it, else
+// one whose address space is gone, a new one, or the one used least
+// recently.
+func (ss *stubSet) pick(v *VCPU) *stubProc {
+	ss.tick++
+	as := v.TLB
+	if as == nil || ss.cur.as == as {
+		ss.cur.used = ss.tick
+		return ss.cur
+	}
+	var free, old *stubProc
+	for _, s := range ss.procs {
+		if s.as == as {
+			s.used = ss.tick
+			return s
+		}
+		if r, ok := s.as.(interface{ Released() bool }); free == nil && (s.as == nil || ok && r.Released()) {
+			free = s
+		}
+		if old == nil || s.used < old.used {
+			old = s
+		}
+	}
+	if free == nil && len(ss.procs) < stubsPerVP {
+		if s, err := ss.sm.start(ss.idx); err == nil {
+			ss.mu.Lock()
+			ss.procs = append(ss.procs, s)
+			ss.mu.Unlock()
+			free = s
+		} else if stubTrace {
+			fmt.Fprintf(os.Stderr, "stub: another for VP %d: %v\n", ss.idx, err)
+		}
+	}
+	if free == nil {
+		free = old
+	}
+	free.used = ss.tick
+	return free
+}
+
+func (ss *stubSet) cancel() {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	for _, s := range ss.procs {
+		s.cancel()
+	}
+}
+
+func (ss *stubSet) kill() {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	for _, s := range ss.procs {
+		s.kill()
+	}
+	ss.procs = nil
 }
 
 // stubProc is one stub process and its thread.
@@ -280,7 +365,9 @@ type stubProc struct {
 	ctx      *winstub.Context
 	running  atomic.Bool
 
-	owner     *ipVP // the last to run; mappings belong to its address space
+	owner     *ipVP  // the last to run; mappings belong to its address space
+	as        TLBLog // that address space, where the vCPU has it
+	used      uint64 // stubSet.tick when it last ran
 	root      uint64
 	shadowGen uint64
 	tls       uint64 // TPIDR_EL0 of the thread
@@ -538,10 +625,19 @@ func (s *stubProc) shadowInsn(va uint64) (uint32, bool) {
 
 // prepare brings the mappings up to date for p's address space.
 func (s *stubProc) prepare(v *VCPU, p *ipVP) {
-	if g := s.shadow.generation(); s.owner != p || s.root != p.bus.root || s.shadowGen != g {
+	g := s.shadow.generation()
+	same := s.root == p.bus.root && s.shadowGen == g
+	if v.TLB != nil {
+		// Its log tells what changed since the mappings were made, by
+		// whichever vCPU, while another stub ran this one.
+		same = same && s.as == v.TLB
+	} else {
+		same = same && s.owner == p
+	}
+	if !same {
 		s.unmapAll()
-		s.owner, s.root, s.shadowGen = p, p.bus.root, g
-	} else if p.needFlush {
+		s.owner, s.root, s.as, s.shadowGen = p, p.bus.root, v.TLB, g
+	} else if p.needFlush || s.gen != v.FlushGen {
 		s.flushRanges(v, p)
 	}
 	p.needFlush = false
