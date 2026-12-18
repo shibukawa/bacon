@@ -26,14 +26,15 @@ import (
 // executable's own code never runs (winstub.StartStub).
 //
 // Guest RAM is a section for each chunk (commitChunk), mapped into bacon
-// and, as the guest's page tables say, into the stub: views of 4 KB pages,
-// or of runs of pages, in placeholders. Executable pages are mapped from a
+// and, as the guest's page tables say, into the stub: views of 16 KB blocks
+// (as on macOS: Windows could map 4 KB pages, but each view costs), or of
+// runs of blocks, in placeholders. Executable pages are mapped from a
 // copy whose svc are rewritten (shadowCache). Exceptions of the stub's
 // thread come to its debug object; bacon reads and writes the thread's
 // registers while it is stopped there.
 
 const (
-	blockSize = 4096 // Windows maps views of 4 KB pages (in placeholders)
+	blockSize = 16384 // as on macOS: fewer views to map, and runs of RAM that follows
 	blockMask = blockSize - 1
 
 	// What svc #0 becomes where no slot is in reach: a brk that Windows
@@ -193,6 +194,8 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	l := stubLayout
 	mem.layout = &l
 	mem.hintMin = highLo
+	mem.blocks = true
+	mem.initBlocks()
 	if err := sm.shadow.init(); err != nil {
 		mem.Close()
 		return nil, err
