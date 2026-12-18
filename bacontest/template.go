@@ -282,12 +282,21 @@ func (tp *Template) make(ctx context.Context, c *client) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		// The process that made it may have finished between the look for
+		// the ready one above and this create, freeing the name.
+		if rid, running, err := c.state(ctx, ready); err == nil && rid != "" && running {
+			c.remove(context.Background(), id)
+			return rid, nil
+		}
 		if err := tp.prepare(ctx, c, id); err != nil {
 			c.remove(context.Background(), id)
 			return "", err
 		}
 		if err := c.do(ctx, "POST", "/containers/"+id+"/rename", url.Values{"name": {ready}}, nil, nil); err != nil {
 			c.remove(context.Background(), id)
+			if isStatus(err, 409) {
+				continue // made by another process after all: use that one
+			}
 			return "", err
 		}
 		tp.removeOld(ctx, c, key)
