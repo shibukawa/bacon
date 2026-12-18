@@ -54,7 +54,7 @@ const (
 )
 
 // Version changes with what Translate makes (for caches of translations).
-const Version = 3
+const Version = 4
 
 // Options say how to translate.
 type Options struct {
@@ -226,11 +226,11 @@ func (im *Image) one(i int, out []uint32) []uint32 {
 			out = append(out, movk(18, AliasBase>>32, 32))
 		}
 		return append(out, ld)
-	case w == 0xD4000001 && im.Opts.FastSVC: // svc #0: the stub's code
+	case isSVC(w) && im.Opts.FastSVC: // svc: the stub's code
 		out = append(out, stpPre(16, 30, 31, -SyscallFrame))
 		from := CodeVA + 4*uint64(len(out))
 		return append(out, 0x94000000|uint32(int64(SyscallVA-from)>>2)&0x03FFFFFF, ldpPost(16, 30, 31, SyscallFrame))
-	case w == 0xD4000001, w&^31 == 0xD51BD040: // svc #0, msr tpidr_el0
+	case isSVC(w), w&^31 == 0xD51BD040: // svc, msr tpidr_el0
 		return append(out, 0xD4200000|BrkSVC<<5)
 	case w&^31 == 0xD53BD040: // mrs tpidr_el0 -> tpidrro_el0
 		return append(out, 0xD53BD060|w&31)
@@ -409,6 +409,10 @@ func literalAsOffset(w uint32) (uint32, bool) {
 
 const nop = 0xD503201F
 
+// isSVC reports whether w is an svc: a system call for Linux whatever its
+// immediate (svc #0x80 would be one of macOS's, which must not run).
+func isSVC(w uint32) bool { return w&0xFFE0001F == 0xD4000001 }
+
 func sext(x uint32, bits uint) int64 {
 	return int64(int32(x<<(32-bits)) >> (32 - bits))
 }
@@ -424,7 +428,7 @@ func ldpPost(t1, t2, n, imm int) uint32 { return pair(0xA8C00000, t1, t2, n, imm
 // the svc it stands for.
 func (im *Image) SyscallReturn(ret uint64) (svc uint64, ok bool) {
 	pc, start, ok := im.ToGuest(ret)
-	if !ok || start || !im.Opts.FastSVC || binary.LittleEndian.Uint32(im.Text[pc-im.TextVA:]) != 0xD4000001 ||
+	if !ok || start || !im.Opts.FastSVC || !isSVC(binary.LittleEndian.Uint32(im.Text[pc-im.TextVA:])) ||
 		ret != CodeVA+4*uint64(im.Starts[(pc-im.TextVA)/4])+8 {
 		return 0, false
 	}

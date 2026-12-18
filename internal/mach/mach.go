@@ -143,6 +143,7 @@ var (
 	threadTerminate     func(thread Port) int32
 	threadInfo          func(thread Port, flavor int32, info unsafe.Pointer, count *uint32) int32
 	machMsg             func(msg unsafe.Pointer, option int32, sendSize, rcvSize uint32, rcvName Port, timeout uint32, notify Port) int32
+	machMsgDestroy      func(msg unsafe.Pointer)
 	spawnattrInit       func(attr *uintptr) int32
 	spawnattrDestroy    func(attr *uintptr) int32
 	spawnattrSetPort    func(attr *uintptr, port Port, which int32) int32
@@ -180,6 +181,7 @@ func load() {
 		reg(&threadTerminate, "thread_terminate")
 		reg(&threadInfo, "thread_info")
 		reg(&machMsg, "mach_msg")
+		reg(&machMsgDestroy, "mach_msg_destroy")
 		reg(&spawnattrInit, "posix_spawnattr_init")
 		reg(&spawnattrDestroy, "posix_spawnattr_destroy")
 		reg(&spawnattrSetPort, "posix_spawnattr_setspecialport_np")
@@ -415,6 +417,13 @@ func Receive(buf []byte, port Port, timeoutMS int) (int, error) {
 	}
 	h := (*Header)(unsafe.Pointer(&buf[0]))
 	return int(h.Size), nil
+}
+
+// Destroy releases the rights a received message in buf carries. A
+// sender waiting for a reply gets an error at once.
+func Destroy(buf []byte) {
+	load()
+	machMsgDestroy(unsafe.Pointer(&buf[0]))
 }
 
 // Send sends the message in buf (its header's Size bytes).
