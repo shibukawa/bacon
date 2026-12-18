@@ -3,6 +3,7 @@ package winstub
 import (
 	"fmt"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -18,6 +19,7 @@ type Stub struct {
 	PID    uint32
 	TID    uint32
 	Dbg    DebugObject
+	Job    windows.Handle // its sandbox's (sandbox_windows.go), or 0
 
 	stopped *Event // the event the thread is stopped at, if any
 }
@@ -39,27 +41,61 @@ func (e *ErrTaken) Error() string {
 
 const startTimeout = 20 * time.Second
 
-// StartStub starts exe as a stub with ranges reserved.
-func StartStub(exe string, ranges []Range) (*Stub, error) {
+// StartStub starts a stub, in its sandbox (sandbox_windows.go), with
+// ranges reserved.
+func StartStub(ranges []Range) (*Stub, error) {
+	exe, err := stubImage()
+	if err != nil {
+		return nil, err
+	}
 	app, err := windows.UTF16PtrFromString(exe)
 	if err != nil {
 		return nil, err
 	}
-	cmd, err := windows.UTF16PtrFromString(`"` + exe + `" bacon-stub`)
+	cmd, err := windows.UTF16PtrFromString(`"` + exe + `"`)
 	if err != nil {
 		return nil, err
 	}
-	var si windows.StartupInfo
-	si.Cb = uint32(windowsSizeofStartupInfo)
+	var si windows.StartupInfoEx
+	si.Cb = uint32(unsafe.Sizeof(si))
 	var pi windows.ProcessInformation
-	const flags = windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW
-	if err := windows.CreateProcess(app, cmd, nil, nil, false, flags, nil, nil, &si, &pi); err != nil {
+	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW)
+	if sandboxed("mitigations") {
+		al, done, err := stubAttrs()
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		si.ProcThreadAttributeList = al.List()
+		flags |= windows.EXTENDED_STARTUPINFO_PRESENT
+	} else {
+		si.Cb = uint32(unsafe.Sizeof(si.StartupInfo))
+	}
+	if sandboxed("token") {
+		t, err := stubToken()
+		if err != nil {
+			return nil, err
+		}
+		err = windows.CreateProcessAsUser(t, app, cmd, nil, nil, false, flags, nil, nil, &si.StartupInfo, &pi)
+		t.Close()
+		if err != nil {
+			return nil, fmt.Errorf("winstub: CreateProcessAsUser %s: %w", exe, err)
+		}
+	} else if err := windows.CreateProcess(app, cmd, nil, nil, false, flags, nil, nil, &si.StartupInfo, &pi); err != nil {
 		return nil, fmt.Errorf("winstub: CreateProcess %s: %w", exe, err)
 	}
 	s := &Stub{Proc: pi.Process, Thread: pi.Thread, PID: pi.ProcessId, TID: pi.ThreadId}
 	fail := func(err error) (*Stub, error) {
 		s.Kill()
 		return nil, err
+	}
+	if sandboxed("job") {
+		if s.Job, err = stubJob(); err != nil {
+			return fail(err)
+		}
+		if err := windows.AssignProcessToJobObject(s.Job, s.Proc); err != nil {
+			return fail(fmt.Errorf("winstub: the stub's job: %w", err))
+		}
 	}
 	for _, r := range ranges {
 		if err := Reserve(s.Proc, r.Lo, r.Hi-r.Lo); err != nil {
@@ -87,7 +123,9 @@ func StartStub(exe string, ranges []Range) (*Stub, error) {
 		}
 		switch {
 		case ev.Exited():
-			return fail(fmt.Errorf("winstub: the stub exited while starting"))
+			var code uint32
+			windows.GetExitCodeProcess(s.Proc, &code)
+			return fail(fmt.Errorf("winstub: the stub exited while starting (%#x)", code))
 		case ev.IsException() && ev.TID == s.TID && ev.Code == StatusBreakpoint:
 			s.stopped = &ev
 			return s, nil
@@ -98,13 +136,14 @@ func StartStub(exe string, ranges []Range) (*Stub, error) {
 	}
 }
 
-const windowsSizeofStartupInfo = 104 // STARTUPINFOW on 64-bit Windows
-
 // Kill ends the stub.
 func (s *Stub) Kill() {
 	windows.TerminateProcess(s.Proc, 1)
 	if s.Dbg != 0 {
 		s.Dbg.Close()
+	}
+	if s.Job != 0 {
+		windows.CloseHandle(s.Job)
 	}
 	windows.CloseHandle(s.Thread)
 	windows.CloseHandle(s.Proc)

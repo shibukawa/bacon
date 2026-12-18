@@ -2,7 +2,6 @@ package winstub
 
 import (
 	"encoding/binary"
-	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -59,12 +58,8 @@ type probe struct {
 }
 
 func newProbe(t *testing.T) *probe {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t0 := time.Now()
-	s, err := StartStub(exe, probeRanges)
+	s, err := StartStub(probeRanges)
 	if err != nil {
 		t.Fatal(err)
 	}

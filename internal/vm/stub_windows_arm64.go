@@ -127,7 +127,6 @@ func rewriteCode(b []byte, svc func(off int) (uint32, bool)) {
 
 // stubMachine is the stub backend's part of a Machine.
 type stubMachine struct {
-	exe      string
 	sections []atomic.Uintptr // by chunk: the section of guest RAM
 	shadow   shadowCache
 	fast     fastWin // system calls without debug events (stub_fast_windows_arm64.go)
@@ -182,10 +181,6 @@ func (r stubRAM) decommit(addr unsafe.Pointer, off, size uint64) error {
 
 // newStubMachine makes a machine whose guest code runs in stubs.
 func newStubMachine(cfg Config) (*Machine, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
 	if cfg.RAM == 0 {
 		cfg.RAM = 1 << 30
 	}
@@ -197,7 +192,7 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	sm := &stubMachine{exe: exe, sections: make([]atomic.Uintptr, cfg.RAM/commitChunk), procs: make([]*stubSet, cfg.VCPU)}
+	sm := &stubMachine{sections: make([]atomic.Uintptr, cfg.RAM/commitChunk), procs: make([]*stubSet, cfg.VCPU)}
 	mem.ram = stubRAM{sm}
 	l := stubLayout
 	mem.layout = &l
@@ -392,7 +387,7 @@ func (sm *stubMachine) start(idx uint32) (*stubProc, error) {
 	var st *winstub.Stub
 	var err error
 	for try := 0; try < stubAttempts; try++ {
-		if st, err = winstub.StartStub(sm.exe, stubRanges); err == nil {
+		if st, err = winstub.StartStub(stubRanges); err == nil {
 			break
 		}
 		var taken *winstub.ErrTaken
