@@ -166,3 +166,6 @@ func (v *VCPU) hvRun(e *vpExit) error {
 	}
 	return nil
 }
+
+// Interpreted reports whether guest code is interpreted: never with WHP.
+func (m *Machine) Interpreted() bool { return false }

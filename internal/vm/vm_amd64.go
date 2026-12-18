@@ -254,3 +254,7 @@ func (r *Regs) RewindSyscall(t *Trap) {
 func (m *Machine) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
 	return m.Mem.Load(r, img)
 }
+
+// Interpreted reports whether guest code is interpreted: there is no
+// interpreter for x86-64.
+func (m *Machine) Interpreted() bool { return false }

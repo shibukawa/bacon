@@ -289,3 +289,6 @@ func (t *Thread) sysUtimesLegacy(nr, a0, a1, a2 uint64) uint64 {
 	n.Atime, n.Mtime, n.Ctime = at, mt, now
 	return 0
 }
+
+// hwcap is AT_HWCAP for programs of this kernel.
+func (k *Kernel) hwcap() uint64 { return defaultHWCap }

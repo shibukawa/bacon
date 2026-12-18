@@ -195,7 +195,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	}
 	sp, err := loader.BuildStack(as, top, img, argv, envp, loader.StackOptions{
 		UID: creds.UID, EUID: creds.EUID, GID: creds.GID, EGID: creds.EGID, Secure: secure,
-		HWCap: defaultHWCap, Platform: elfPlatform, ExecFn: execPath,
+		HWCap: p.k.hwcap(), Platform: elfPlatform, ExecFn: execPath,
 		VDSO: vdsoBase,
 	})
 	if err != nil {
