@@ -22,9 +22,11 @@ jobs:
           # not promise it), so the tests run containers.
           - os: windows-2025
             containers: true
-          # The ARM64 runners do not: those tests are skipped.
+          # The ARM64 runners do not: guest code is interpreted
+          # (internal/vm/interp_arm64.go), slowly.
           - os: windows-11-arm
-            containers: false
+            containers: true
+            backend: interp
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -33,6 +35,7 @@ jobs:
     env:
       BACON_HOME: ${{ github.workspace }}\.bacon-home
       BACON_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
+      BACON_BACKEND: ${{ matrix.backend }}
       # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
       GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
     steps:

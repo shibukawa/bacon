@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || windows
 
 package vm
 
@@ -53,10 +53,19 @@ type ipVP struct {
 	// native, if set, runs guest code in a stub process; the CPU is then
 	// the register file, and interprets what cannot run natively
 	// (stub_darwin_arm64.go).
-	native    *stubProc
+	native    nativeRunner
 	needFlush bool // the TLB was flushed since the last native run
 	vStale    bool // V, FPCR and FPSR are in the stub's thread, not in cpu
 	vDirty    bool // V, FPCR and FPSR in cpu must go to the stub's thread
+}
+
+// nativeRunner runs guest code natively for an interpreted vCPU.
+type nativeRunner interface {
+	// run runs the guest from the CPU's state until an exception that
+	// the kernel handles.
+	run(v *VCPU, p *ipVP) (*a64.Exception, error)
+	// getV loads V, FPCR and FPSR from the native thread into c.
+	getV(c *a64.CPU) error
 }
 
 // flush forgets cached translations: the interpreter's TLB, and the
@@ -159,13 +168,7 @@ func newInterpMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	if os.Getenv("BACON_INTERP_BLOCKS") != "" {
-		// Diagnosis: memory as the stub backend lays it out.
-		mem.blocks = true
-		mem.initBlocks()
-		l := stubLayout
-		mem.layout = &l
-	}
+	interpLayout(mem)
 	const top = 1 << 40
 	noMap := func(uintptr, uint64, uint64, uint32) error { return nil }
 	if cfg.Shared != nil {

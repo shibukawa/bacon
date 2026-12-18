@@ -51,6 +51,17 @@ const (
 // stubLayout keeps address spaces where the stub can map them.
 var stubLayout = [3]uint64{0x2AAA_AAAA_0000, 0x7EFF_F000_0000, 0x7EFF_FFFF_0000}
 
+// interpLayout, for BACON_INTERP_BLOCKS (a diagnosis), makes the
+// interpreter's memory as the stub backend lays it out.
+func interpLayout(mem *PhysMem) {
+	if os.Getenv("BACON_INTERP_BLOCKS") != "" {
+		mem.blocks = true
+		mem.initBlocks()
+		l := stubLayout
+		mem.layout = &l
+	}
+}
+
 // UseStub reports whether BACON_BACKEND asks for the stub backend.
 func UseStub() bool { return os.Getenv("BACON_BACKEND") == "stub" }
 
