@@ -617,8 +617,13 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 		s.mapBlock(v, p, s.retryMap)
 		s.retryMap = 0
 	}
+	quick := false // the thread stopped at a fault that mapAlone dealt with
 	for {
-		if !waiting {
+		if quick {
+			if err := s.stub.Go(); err != nil {
+				return nil, fmt.Errorf("vm: resume the stub: %w", err)
+			}
+		} else if !waiting {
 			if c.TakeCancel() {
 				return canceled, nil
 			}
@@ -641,7 +646,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 				return nil, fmt.Errorf("vm: resume the stub: %w", err)
 			}
 		}
-		waiting = false
+		waiting, quick = false, false
 		ev, err := s.wait(c, p)
 		if err != nil {
 			return nil, fmt.Errorf("vm: wait for the stub: %w", err)
@@ -650,6 +655,10 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			// A system call: the thread waits in the window.
 			s.vFromBlock(p)
 			return &a64.Exception{Kind: a64.ExcSVC}, nil
+		}
+		if s.mapAlone(v, p, ev) {
+			quick = true
+			continue
 		}
 		p.vStale = true
 		if err := winstub.GetContext(s.stub.Thread, s.ctx, ctxRegs); err != nil {
@@ -698,6 +707,36 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			return x, err
 		}
 	}
+}
+
+// mapAlone deals with an access violation that mapping a block is all it
+// needs (most of them), without the thread's registers: reading and writing
+// them costs as much as the debug event. The thread's state stays as it
+// stopped.
+func (s *stubProc) mapAlone(v *VCPU, p *ipVP, ev *winstub.Event) bool {
+	if ev.Code != winstub.StatusAccessViol || p.cpu.CancelPending() || inWindows(s.wins, ev.Addr) {
+		return false
+	}
+	addr, need := ev.Info[1], a64.PermRead
+	switch ev.Info[0] {
+	case 1:
+		need = a64.PermWrite
+	case 8:
+		need = a64.PermExec
+	}
+	if _, perm, ok := walkPA(p.bus.mem, p.bus.root, addr); !ok || perm&need != need {
+		return false // the guest's own fault: for the kernel
+	}
+	if ok, fault := s.mapBlock(v, p, addr); !ok || fault != 0 {
+		return false
+	}
+	if need == a64.PermExec && s.mapped[addr&^blockMask]&protExec == 0 {
+		return false // code in a block mapped as data: interpreted
+	}
+	if stubTrace {
+		fmt.Fprintf(os.Stderr, "stub %d: exc %#x pc %#x info %#x: mapped %#x as %d\n", s.pid, ev.Code, ev.Addr, ev.Info, addr&^blockMask, s.mapped[addr&^blockMask])
+	}
+	return true
 }
 
 // How long a thread that a cancel stopped in a window goes on before it is
