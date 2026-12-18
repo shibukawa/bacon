@@ -273,10 +273,11 @@ type stubProc struct {
 	port   mach.Port // its exceptions, and our cancels
 	thread mach.Port
 
-	exc       mach.Exception
-	inExc     bool // the thread waits for the reply to exc
-	suspended bool // the thread is suspended (after a cancel)
-	running   atomic.Bool
+	exc        mach.Exception
+	inExc      bool // the thread waits for the reply to exc
+	suspended  bool // the thread is suspended (after a cancel)
+	running    atomic.Bool
+	cancelSent atomic.Bool // a cancel message waits in the port
 
 	stubMaps
 	owner     *ipVP // the last to run; mappings belong to its address space
@@ -352,8 +353,13 @@ func (s *stubProc) kill() {
 
 // cancel makes the thread leave guest code (see ipMachine's cancel).
 func (s *stubProc) cancel() {
-	if s.running.Load() {
-		mach.SendEmpty(s.port, stubCancelID)
+	// One cancel message at a time: the port takes few messages, and
+	// those the kernel sends at every TLB shootdown would crowd out the
+	// thread's ring (which is sent without waiting) and its exceptions.
+	if s.running.Load() && s.cancelSent.CompareAndSwap(false, true) {
+		if mach.SendEmpty(s.port, stubCancelID) != nil {
+			s.cancelSent.Store(false)
+		}
 	}
 }
 
@@ -507,6 +513,9 @@ func (s *stubProc) receive(timeoutMS int) (exc bool, id int32, err error) {
 			return false, 0, err
 		}
 		if !mach.IsException(id) {
+			if id == stubCancelID {
+				s.cancelSent.Store(false)
+			}
 			return false, id, nil
 		}
 		mine := s.exc.Thread == s.thread
@@ -527,8 +536,9 @@ const (
 
 // take takes what the thread rang for with message id.
 func (s *stubProc) take(id int32, c *a64.CPU, p *ipVP) (int, bool) {
-	switch {
-	case id == doorbellID && s.takeCall(c, p):
+	// Whatever the message (a ring or a cancel): the thread's block says
+	// whether it waits in a call.
+	if s.takeCall(c, p) {
 		return evCall, true
 	}
 	return 0, false
@@ -546,6 +556,8 @@ func (s *stubProc) wait(c *a64.CPU, p *ipVP) (int, error) {
 			s.inExc = true
 			return evExc, nil
 		}
+		// A call is in its block whether or not its ring came (one sent
+		// to a full port is dropped).
 		if ev, ok := s.take(id, c, p); ok {
 			return ev, nil
 		}
@@ -570,6 +582,10 @@ func (s *stubProc) drain(c *a64.CPU, p *ipVP, timeoutMS int) (int, bool) {
 	for {
 		exc, id, err := s.receive(timeoutMS)
 		if err != nil {
+			if s.takeCall(c, p) { // rang, but the ring was dropped
+				c.Cancel()
+				return evCall, true
+			}
 			return 0, false
 		}
 		if exc {
