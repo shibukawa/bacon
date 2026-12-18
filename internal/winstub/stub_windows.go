@@ -155,38 +155,59 @@ func (s *Stub) Next(timeout time.Duration) (*Event, bool, error) {
 }
 
 // Await waits for the guest thread's next exception, letting other events
-// go, or for extra (if not 0) to be signaled: then it returns nil.
-func (s *Stub) Await(extra windows.Handle) (*Event, error) {
-	hs := []windows.Handle{s.Dbg.Handle()}
-	if extra != 0 {
-		hs = append(hs, extra)
+// go, or for one of extra to be signaled, up to timeout (negative:
+// forever). It returns the exception, or the index in extra of the handle
+// signaled, or -1 on a timeout.
+func (s *Stub) Await(timeout time.Duration, extra ...windows.Handle) (*Event, int, error) {
+	hs := append([]windows.Handle{s.Dbg.Handle()}, extra...)
+	var deadline time.Time
+	if timeout >= 0 {
+		deadline = time.Now().Add(timeout)
 	}
 	for {
-		i, err := WaitAny(hs, -1)
-		if err != nil {
-			return nil, err
+		t := time.Duration(-1)
+		if timeout >= 0 {
+			if t = time.Until(deadline); t < 0 {
+				t = 0
+			}
 		}
-		if i == 1 {
-			return nil, nil
+		i, err := WaitAny(hs, t)
+		if err != nil {
+			return nil, -1, err
+		}
+		if i < 0 {
+			return nil, -1, nil
+		}
+		if i > 0 {
+			return nil, i - 1, nil
 		}
 		// The object can be signaled without an event (once, after the
 		// last was taken).
 		ev, ok, err := s.Dbg.Wait(0)
 		if err != nil {
-			return nil, err
+			return nil, -1, err
 		}
 		if !ok {
 			continue
 		}
 		if ev.Exited() {
-			return nil, fmt.Errorf("winstub: the stub exited")
+			return nil, -1, fmt.Errorf("winstub: the stub exited")
 		}
 		if ev.IsException() && ev.TID == s.TID {
 			s.stopped = &ev
-			return &ev, nil
+			return &ev, -1, nil
 		}
 		if err := s.Dbg.Continue(&ev); err != nil {
-			return nil, err
+			return nil, -1, err
 		}
 	}
+}
+
+// Duplicate makes a handle of proc's for h, with the same access.
+func (s *Stub) Duplicate(h windows.Handle) (windows.Handle, error) {
+	var d windows.Handle
+	if err := windows.DuplicateHandle(windows.CurrentProcess(), h, s.Proc, &d, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
+		return 0, fmt.Errorf("DuplicateHandle: %w", err)
+	}
+	return d, nil
 }

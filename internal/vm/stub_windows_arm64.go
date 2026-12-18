@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -34,7 +35,6 @@ import (
 const (
 	blockSize = 4096 // Windows maps views of 4 KB pages (in placeholders)
 	blockMask = blockSize - 1
-	winSize   = 4 << 20
 
 	// What svc #0 becomes where no slot is in reach: a brk that Windows
 	// reports as an illegal instruction (only brk #0xF000 is a breakpoint).
@@ -127,6 +127,7 @@ type stubMachine struct {
 	exe      string
 	sections []atomic.Uintptr // by chunk: the section of guest RAM
 	shadow   shadowCache
+	fast     fastWin // system calls without debug events (stub_fast_windows_arm64.go)
 	tramp    sharedMem
 	trampMem []byte
 
@@ -201,6 +202,7 @@ func newStubMachine(cfg Config) (*Machine, error) {
 		mem.Close()
 		return nil, err
 	}
+	sm.initFast()
 	binary.LittleEndian.PutUint32(sm.trampMem[0:], stubTrampCode)
 	binary.LittleEndian.PutUint32(sm.trampMem[4:], insnBrkF000)
 	m := &Machine{Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(40))}
@@ -224,6 +226,7 @@ func (sm *stubMachine) close() {
 	}
 	sm.mu.Unlock()
 	sm.shadow.close()
+	sm.fast.close()
 	if sm.trampMem != nil {
 		freeSharedMem(sm.tramp, sm.trampMem)
 	}
@@ -272,6 +275,16 @@ type stubProc struct {
 
 	views  map[uint64]uint64 // view's first page -> its end
 	viewOf map[uint64]uint64 // page -> the first page of its view
+
+	// System calls without debug events (stub_fast_windows_arm64.go).
+	blkMem     sharedMem
+	blk        []byte         // the stub's block
+	bellEv     windows.Handle // set by the thread with a system call
+	wakeEv     windows.Handle // set by bacon when it is done
+	wins       [2]uint64      // the windows mapped
+	winsMapped bool
+	winViews   []uint64
+	parked     *park // the thread waits in a system call
 }
 
 func (sm *stubMachine) start(idx uint32) (*stubProc, error) {
@@ -305,12 +318,17 @@ func (sm *stubMachine) start(idx uint32) (*stubProc, error) {
 		p.kill()
 		return nil, err
 	}
+	if err := p.initBlock(); err != nil {
+		p.kill()
+		return nil, fmt.Errorf("vm: stub block: %w", err)
+	}
 	return p, nil
 }
 
 func (s *stubProc) kill() {
 	s.stub.Kill()
 	windows.CloseHandle(s.cancelEv)
+	s.closeBlock()
 }
 
 // cancel makes the thread leave guest code (see ipMachine's cancel).
@@ -477,7 +495,6 @@ func (s *stubProc) protect(lo, size uint64, prot int32) {
 
 func (s *stubProc) guestOf(b uint64) (uint64, bool)          { return b, false }
 func (s *stubProc) aliasRanges(r [][2]uint64) [][2]uint64    { return r }
-func (s *stubProc) sites(va uint64) *fastSites               { return nil }
 func (s *stubProc) insnAt(p *ipVP, pc uint64) (uint32, bool) { return guestInsn(p, pc) }
 
 func setVInto(c *a64.CPU, ctx *winstub.Context) uint32 {
@@ -505,6 +522,7 @@ func (s *stubProc) prepare(v *VCPU, p *ipVP) {
 	}
 	p.needFlush = false
 	s.gen = v.FlushGen
+	s.mapWindows(v)
 }
 
 // getV reads the vector registers, FPCR and FPSR of the stopped thread.
@@ -531,6 +549,7 @@ const ctxRegs = winstub.CtxControl | winstub.CtxInteger | winstub.CtxX18
 // setTLS sets the thread's TPIDR_EL0 to tls: it runs the trampoline.
 func (s *stubProc) setTLS(tls uint64) error {
 	s.ctx.Pc, s.ctx.X[0] = stubTramp, tls
+	s.ctx.Cpsr &^= ss
 	if err := winstub.SetContext(s.stub.Thread, s.ctx, winstub.CtxControl|winstub.CtxInteger); err != nil {
 		return err
 	}
@@ -538,7 +557,7 @@ func (s *stubProc) setTLS(tls uint64) error {
 		return err
 	}
 	for {
-		ev, err := s.stub.Await(0)
+		ev, _, err := s.stub.Await(-1)
 		if err != nil {
 			return err
 		}
@@ -558,6 +577,36 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	canceled := &a64.Exception{Kind: a64.ExcCanceled}
 	s.running.Store(true)
 	defer s.running.Store(false)
+	waiting := false // the thread runs: wait for it
+	// The thread may wait in the system call the kernel just did. Its
+	// windows stay where they are until it is out of them (prepare may
+	// move them).
+	if s.parked != nil {
+		switch {
+		case c.TakeCancel():
+			return canceled, nil
+		case s.simpleReturn(p):
+			if stubTrace {
+				fmt.Fprintf(os.Stderr, "stub %d: return %#x\n", s.pid, c.X[0])
+			}
+			s.prepare(v, p) // before the thread goes on: the call may have unmapped
+			if err := s.finishCall(c.X[0]); err != nil {
+				return nil, err
+			}
+			waiting = true
+		default:
+			if stubTrace {
+				fmt.Fprintf(os.Stderr, "stub %d: not simple: pc %#x (site %#x) same p %v\n", s.pid, c.PC, s.parked.site, s.parked.p == p)
+			}
+			if s.parked.p == p {
+				p.syncV()
+			}
+			if err := s.stopCall(); err != nil {
+				return nil, err
+			}
+			p.vDirty = true // the thread's were the call's
+		}
+	}
 	s.prepare(v, p)
 	if s.retryMap != 0 {
 		// The kernel has dealt with the fault there (a page filled in, a
@@ -566,30 +615,38 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 		s.retryMap = 0
 	}
 	for {
-		if c.TakeCancel() {
-			return canceled, nil
-		}
-		if !s.tlsSet || s.tls != c.TPIDR {
-			if err := s.setTLS(c.TPIDR); err != nil {
-				return nil, fmt.Errorf("vm: stub TLS: %w", err)
+		if !waiting {
+			if c.TakeCancel() {
+				return canceled, nil
+			}
+			if !s.tlsSet || s.tls != c.TPIDR {
+				if err := s.setTLS(c.TPIDR); err != nil {
+					return nil, fmt.Errorf("vm: stub TLS: %w", err)
+				}
+			}
+			flags := uint32(ctxRegs)
+			if p.vDirty {
+				p.syncV()
+				flags |= setVInto(c, s.ctx)
+				p.vDirty = false
+			}
+			toContext(c, s.ctx)
+			if err := winstub.SetContext(s.stub.Thread, s.ctx, flags); err != nil {
+				return nil, fmt.Errorf("vm: resume the stub: %w", err)
+			}
+			if err := s.stub.Go(); err != nil {
+				return nil, fmt.Errorf("vm: resume the stub: %w", err)
 			}
 		}
-		flags := uint32(ctxRegs)
-		if p.vDirty {
-			p.syncV()
-			flags |= setVInto(c, s.ctx)
-			p.vDirty = false
-		}
-		toContext(c, s.ctx)
-		if err := winstub.SetContext(s.stub.Thread, s.ctx, flags); err != nil {
-			return nil, fmt.Errorf("vm: resume the stub: %w", err)
-		}
-		if err := s.stub.Go(); err != nil {
-			return nil, fmt.Errorf("vm: resume the stub: %w", err)
-		}
-		ev, err := s.wait(c)
+		waiting = false
+		ev, err := s.wait(c, p)
 		if err != nil {
 			return nil, fmt.Errorf("vm: wait for the stub: %w", err)
+		}
+		if ev == nil {
+			// A system call: the thread waits in the window.
+			s.vFromBlock(p)
+			return &a64.Exception{Kind: a64.ExcSVC}, nil
 		}
 		p.vStale = true
 		if err := winstub.GetContext(s.stub.Thread, s.ctx, ctxRegs); err != nil {
@@ -620,12 +677,17 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 				e.kind = excTrap // what svc or MSR TPIDR_EL0 became
 			}
 		default:
-			return nil, fmt.Errorf("%w: exception %#x at %#x (%#x)", errStubBroken, ev.Code, ev.Addr, ev.Info)
+			return nil, fmt.Errorf("%w: exception %#x at %#x (%#x; sp %#x lr %#x)", errStubBroken, ev.Code, ev.Addr, ev.Info, c.SP, c.X[30])
 		}
 		if stubTrace {
 			fmt.Fprintf(os.Stderr, "stub %d: exc %#x pc %#x info %#x sp %#x lr %#x x0-7 %#x tls %#x\n", s.pid, ev.Code, c.PC, ev.Info, c.SP, c.X[30], c.X[:8], c.TPIDR)
 		}
-		x, err := s.handleExc(v, p, e)
+		var x *a64.Exception
+		if inWindows(s.wins, c.PC) {
+			x, err = s.handleInWindow(v, p, e)
+		} else {
+			x, err = s.handleExc(v, p, e)
+		}
 		if x != nil && (x.Kind == a64.ExcDataAbort || x.Kind == a64.ExcInstAbort) {
 			s.retryMap = x.Addr
 		}
@@ -635,26 +697,80 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	}
 }
 
-// wait waits for the thread's next exception. A cancel makes the thread
-// single-step, so that it stops at the next instruction (or at an
-// exception it was raising, which comes first).
-func (s *stubProc) wait(c *a64.CPU) (*winstub.Event, error) {
-	extra := s.cancelEv
+// settleFor is how long a thread that a cancel stopped in a window goes on
+// before it is stopped again.
+const settleFor = time.Millisecond
+
+// wait waits for the thread's next exception, or for its system call (nil:
+// taken into c). A cancel makes the thread single-step, so that it stops at
+// the next instruction (or at an exception it was raising, which comes
+// first). Stopped so in a window, on its way into or out of a system call,
+// it goes on for a while: until it is out, or has rung.
+func (s *stubProc) wait(c *a64.CPU, p *ipVP) (*winstub.Event, error) {
+	extra := []windows.Handle{s.cancelEv}
+	if s.blk != nil {
+		extra = []windows.Handle{s.bellEv, s.cancelEv}
+	}
+	timeout := time.Duration(-1)
+	stepping := false
 	for {
-		ev, err := s.stub.Await(extra)
-		if err != nil || ev != nil {
-			return ev, err
+		var ev *winstub.Event
+		var i int
+		var err error
+		if stepping {
+			// The step comes first: until then the thread may be stopped.
+			ev, _, err = s.stub.Await(-1)
+		} else {
+			ev, i, err = s.stub.Await(timeout, extra...)
 		}
-		if !c.CancelPending() {
-			continue
-		}
-		if err := s.armStep(); err != nil {
+		switch {
+		case err != nil:
 			return nil, err
+		case ev != nil && stepping && ev.Code == winstub.StatusSingleStep && inWindows(s.wins, ev.Addr):
+			if err := s.unstep(); err != nil {
+				return nil, err
+			}
+			stepping, timeout = false, settleFor
+			if s.takeCall(c, p) {
+				c.Cancel() // still leave once the call is done
+				return nil, nil
+			}
+		case ev != nil:
+			return ev, nil
+		case i < 0: // settled long enough: stop it again
+			if err := s.armStep(); err != nil {
+				return nil, err
+			}
+			stepping = true
+		case extra[i] == s.bellEv:
+			if s.takeCall(c, p) {
+				if timeout >= 0 {
+					c.Cancel()
+				}
+				return nil, nil
+			}
+		case c.CancelPending():
+			if err := s.armStep(); err != nil {
+				return nil, err
+			}
+			stepping = true
 		}
-		extra = 0
 	}
 }
 
+// unstep lets the thread, stopped for a single step, go on.
+func (s *stubProc) unstep() error {
+	ctx := winstub.NewContext()
+	t := s.stub.Thread
+	if err := winstub.GetContext(t, ctx, winstub.CtxControl); err != nil {
+		return err
+	}
+	ctx.Cpsr &^= ss
+	if err := winstub.SetContext(t, ctx, winstub.CtxControl); err != nil {
+		return err
+	}
+	return s.stub.Go()
+}
 // armStep sets PSTATE.SS of the running thread.
 func (s *stubProc) armStep() error {
 	t := s.stub.Thread

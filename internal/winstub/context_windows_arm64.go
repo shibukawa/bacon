@@ -65,3 +65,18 @@ func SetContext(thread windows.Handle, c *Context, flags uint32) error {
 	}
 	return nil
 }
+
+// SyscallNumber returns the system call number of an ntdll function, which
+// on ARM64 begins with svc #n.
+func SyscallNumber(name string) (uint16, error) {
+	p := ntdll.NewProc(name)
+	if err := p.Find(); err != nil {
+		return 0, err
+	}
+	a := p.Addr()
+	w := **(**uint32)(unsafe.Pointer(&a))
+	if w&0xFFE0001F != 0xD4000001 {
+		return 0, fmt.Errorf("winstub: %s begins with %#08x, not svc", name, w)
+	}
+	return uint16(w >> 5), nil
+}

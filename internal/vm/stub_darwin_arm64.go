@@ -190,7 +190,7 @@ func newStubMachine(cfg Config) (*Machine, error) {
 		return nil, err
 	}
 	if !stubSlowCalls {
-		if err := sm.fast.init(); err != nil {
+		if err := sm.fast.init(fastCommon()); err != nil {
 			sm.shadow.close()
 			mem.Close()
 			mach.Deallocate(ram)
