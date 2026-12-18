@@ -63,7 +63,7 @@ func main() {
 // below 4 GB (through the alias) or above.
 func TestTranslateEachInstruction(t *testing.T) {
 	text, va := goProgram(t)
-	im, err := Translate(text, va)
+	im, err := Translate(text, va, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

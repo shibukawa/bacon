@@ -17,6 +17,9 @@ type ASImage struct {
 	TLBGen        uint64
 	Pending       []uint64
 	VMAs          []VMAImage
+	// Native is the code that was translated for the backend (SetNative),
+	// to be translated again: start and length.
+	Native [2]uint64
 }
 
 // VMAImage is a saved mapping; File and Shared are the caller's numbers.

@@ -3,8 +3,10 @@ package vm
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"unsafe"
 
 	"github.com/shibukawa/bacon/internal/a64"
@@ -45,8 +47,12 @@ func (m *Machine) Translate(textVA uint64, text []byte) (any, error) {
 var stubNoXlate = os.Getenv("BACON_STUB_NOXLATE") != ""
 
 func (sm *stubMachine) translate(textVA uint64, text []byte) (*stubXlate, error) {
+	opts := xlate.Options{FastSVC: sm.fast.mem != nil}
 	h := sha256.New()
-	binary.Write(h, binary.LittleEndian, textVA)
+	binary.Write(h, binary.LittleEndian, [3]uint64{xlate.Version, textVA, uint64(len(text))})
+	if opts.FastSVC {
+		h.Write([]byte{1})
+	}
 	h.Write(text)
 	var key [32]byte
 	h.Sum(key[:0])
@@ -55,15 +61,20 @@ func (sm *stubMachine) translate(textVA uint64, text []byte) (*stubXlate, error)
 	if x, ok := sm.xlates[key]; ok {
 		return x, nil
 	}
-	im, err := xlate.Translate(text, textVA)
-	if err != nil {
-		return nil, err
+	im := sm.cached(key, text, textVA, opts)
+	if im == nil {
+		var err error
+		if im, err = xlate.Translate(text, textVA, opts); err != nil {
+			return nil, err
+		}
+		sm.cache(key, im)
 	}
 	x := &stubXlate{im: im}
 	code := make([]byte, 4*len(im.Code))
 	for i, w := range im.Code {
 		binary.LittleEndian.PutUint32(code[4*i:], w)
 	}
+	var err error
 	if x.code, x.codeLen, err = entryWith(code, 0); err != nil {
 		return nil, err
 	}
@@ -78,6 +89,75 @@ func (sm *stubMachine) translate(textVA uint64, text []byte) (*stubXlate, error)
 	}
 	sm.xlates[key] = x
 	return x, nil
+}
+
+// TextRange is the program's code that was translated (for checkpoints:
+// kernel's translateLow is made again on restore).
+func (x *stubXlate) TextRange() (va, n uint64) {
+	return x.im.TextVA, uint64(len(x.im.Text))
+}
+
+// The cache of translations on disk: by key, the translated code and where
+// each instruction's translation starts.
+const xlateMagic = "BACONXL1"
+
+func (sm *stubMachine) cachePath(key [32]byte) string {
+	return filepath.Join(sm.xlateDir, hex.EncodeToString(key[:]))
+}
+
+func (sm *stubMachine) cached(key [32]byte, text []byte, textVA uint64, opts xlate.Options) *xlate.Image {
+	if sm.xlateDir == "" {
+		return nil
+	}
+	b, err := os.ReadFile(sm.cachePath(key))
+	if err != nil || len(b) < 16 || string(b[:8]) != xlateMagic {
+		return nil
+	}
+	le := binary.LittleEndian
+	nc, ns := uint64(le.Uint32(b[8:])), uint64(le.Uint32(b[12:]))
+	if uint64(len(b)) != 16+4*(nc+ns) {
+		return nil
+	}
+	words := func(b []byte) []uint32 {
+		w := make([]uint32, len(b)/4)
+		for i := range w {
+			w[i] = le.Uint32(b[4*i:])
+		}
+		return w
+	}
+	im, err := xlate.Load(text, textVA, opts, words(b[16:16+4*nc]), words(b[16+4*nc:]))
+	if err != nil {
+		return nil
+	}
+	return im
+}
+
+func (sm *stubMachine) cache(key [32]byte, im *xlate.Image) {
+	if sm.xlateDir == "" || os.MkdirAll(sm.xlateDir, 0o755) != nil {
+		return
+	}
+	le := binary.LittleEndian
+	b := make([]byte, 16, 16+4*(len(im.Code)+len(im.Starts)))
+	copy(b, xlateMagic)
+	le.PutUint32(b[8:], uint32(len(im.Code)))
+	le.PutUint32(b[12:], uint32(len(im.Starts)))
+	for _, w := range im.Code {
+		b = le.AppendUint32(b, w)
+	}
+	for _, w := range im.Starts {
+		b = le.AppendUint32(b, w)
+	}
+	f, err := os.CreateTemp(sm.xlateDir, "tmp-*")
+	if err != nil {
+		return
+	}
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || os.Rename(f.Name(), sm.cachePath(key)) != nil {
+		os.Remove(f.Name())
+	}
 }
 
 // entryWith makes a memory entry with b at off, a multiple of blocks long.
@@ -217,6 +297,10 @@ func (s *stubProc) handleXlate(v *VCPU, p *ipVP) (x *a64.Exception, done bool, e
 			c.PC = target
 			return nil, true, nil
 		}
+	case addr == s.npc && addr == xlate.SyscallVA && s.backToSVC(p):
+		// A system call where the windows are not mapped (too many
+		// VPs): the slow way.
+		return &a64.Exception{Kind: a64.ExcSVC}, true, nil
 	case addr == s.npc && s.xl.im.InText(addr):
 		// Back to the program's code from code that runs as it is (a
 		// return from the vDSO): the PC is converted when it goes on.

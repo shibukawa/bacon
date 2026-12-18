@@ -41,10 +41,28 @@ const (
 	AliasBase = 1 << AliasBit    // + address, for addresses below 4 GB
 	TableBase = 0x3000_0000_0000 // + 2*address: the translation (8 bytes)
 	CodeVA    = 0x3800_0000_0000 // the translated code
-	BrkSVC    = 0xB5C            // what svc #0 and MSR TPIDR_EL0 become
-	lowLimit  = 1 << 32          // addresses below are aliased
-	maxText   = 1 << 30          // text that can be translated
+	SyscallVA = CodeVA - 4<<20   // the stub's code for system calls (Options.FastSVC)
+
+	// SyscallFrame is how far below SP a system call's frame starts. It
+	// is 48 bytes long, and leaves alone what is just below SP, which Go
+	// uses: its frame pointer at -8, and runtime.clone's child its
+	// arguments, across a system call, as Linux leaves them.
+	SyscallFrame = 128
+	BrkSVC       = 0xB5C   // what svc #0 and MSR TPIDR_EL0 become
+	lowLimit     = 1 << 32 // addresses below are aliased
+	maxText      = 1 << 30 // text that can be translated
 )
+
+// Version changes with what Translate makes (for caches of translations).
+const Version = 2
+
+// Options say how to translate.
+type Options struct {
+	// FastSVC calls the stub's code at SyscallVA for svc #0, with x16 and
+	// x30 saved below SP, as the stub backend's slots do; else svc #0
+	// becomes a breakpoint.
+	FastSVC bool
+}
 
 // Image is the translation of the code of a program.
 type Image struct {
@@ -52,14 +70,15 @@ type Image struct {
 	Text   []byte   // ... and its bytes
 	Code   []uint32 // at CodeVA
 	Starts []uint32 // per instruction of Text: where its translation starts in Code
+	Opts   Options
 }
 
 // Translate translates text, which is at textVA.
-func Translate(text []byte, textVA uint64) (*Image, error) {
+func Translate(text []byte, textVA uint64, opts Options) (*Image, error) {
 	if len(text)%4 != 0 || textVA%4 != 0 || textVA+uint64(len(text)) > lowLimit || len(text) > maxText {
 		return nil, errors.New("xlate: text not translatable")
 	}
-	im := &Image{TextVA: textVA, Text: text, Starts: make([]uint32, len(text)/4+1)}
+	im := &Image{TextVA: textVA, Text: text, Starts: make([]uint32, len(text)/4+1), Opts: opts}
 	n := len(text) / 4
 	var size uint32
 	for i := 0; i < n; i++ {
@@ -75,6 +94,21 @@ func Translate(text []byte, textVA uint64) (*Image, error) {
 		return nil, fmt.Errorf("xlate: %d words, %d planned", len(im.Code), size)
 	}
 	return im, nil
+}
+
+// Load makes the Image that Translate made of text, from its Code and
+// Starts (kept in a cache), after checking that they fit.
+func Load(text []byte, textVA uint64, opts Options, code, starts []uint32) (*Image, error) {
+	n := len(text) / 4
+	if len(starts) != n+1 || starts[n] != uint32(len(code)) {
+		return nil, errors.New("xlate: translation does not fit the code")
+	}
+	for i := range n {
+		if starts[i] > starts[i+1] {
+			return nil, errors.New("xlate: translation out of order")
+		}
+	}
+	return &Image{TextVA: textVA, Text: text, Code: code, Starts: starts, Opts: opts}, nil
 }
 
 // Table returns the table of translations, for TableBase + 2*TextVA on.
@@ -192,6 +226,10 @@ func (im *Image) one(i int, out []uint32) []uint32 {
 			out = append(out, movk(18, AliasBase>>32, 32))
 		}
 		return append(out, ld)
+	case w == 0xD4000001 && im.Opts.FastSVC: // svc #0: the stub's code
+		out = append(out, stpPre(16, 30, 31, -SyscallFrame))
+		from := CodeVA + 4*uint64(len(out))
+		return append(out, 0x94000000|uint32(int64(SyscallVA-from)>>2)&0x03FFFFFF, ldpPost(16, 30, 31, SyscallFrame))
 	case w == 0xD4000001, w&^31 == 0xD51BD040: // svc #0, msr tpidr_el0
 		return append(out, 0xD4200000|BrkSVC<<5)
 	case w&^31 == 0xD53BD040: // mrs tpidr_el0 -> tpidrro_el0
@@ -373,6 +411,24 @@ const nop = 0xD503201F
 
 func sext(x uint32, bits uint) int64 {
 	return int64(int32(x<<(32-bits)) >> (32 - bits))
+}
+
+func pair(op uint32, t1, t2, n, imm int) uint32 {
+	return op | uint32(imm/8)&0x7F<<15 | uint32(t2)<<10 | uint32(n)<<5 | uint32(t1)
+}
+func stpPre(t1, t2, n, imm int) uint32  { return pair(0xA9800000, t1, t2, n, imm) }
+func ldpPost(t1, t2, n, imm int) uint32 { return pair(0xA8C00000, t1, t2, n, imm) }
+
+// SyscallReturn reports whether ret is where the stub's code for system
+// calls returns to in the translation (after the call of FastSVC), and
+// the svc it stands for.
+func (im *Image) SyscallReturn(ret uint64) (svc uint64, ok bool) {
+	pc, start, ok := im.ToGuest(ret)
+	if !ok || start || !im.Opts.FastSVC || binary.LittleEndian.Uint32(im.Text[pc-im.TextVA:]) != 0xD4000001 ||
+		ret != CodeVA+4*uint64(im.Starts[(pc-im.TextVA)/4])+8 {
+		return 0, false
+	}
+	return pc, true
 }
 
 func addReg(d, n, m int) uint32 { return 0x8B000000 | uint32(m)<<16 | uint32(n)<<5 | uint32(d) }

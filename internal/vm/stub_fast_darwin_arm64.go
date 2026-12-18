@@ -12,13 +12,16 @@ import (
 	"github.com/shibukawa/bacon/internal/a64"
 	"github.com/shibukawa/bacon/internal/arm64"
 	"github.com/shibukawa/bacon/internal/mach"
+	"github.com/shibukawa/bacon/internal/xlate"
 )
 
 // System calls without Mach exceptions. A Mach exception costs about 16 µs;
 // a guest's svc #0 instead becomes a branch to a slot of its own in a
 // window of code that the stub maps near the guest's code. The slot saves
-// x16 and x30 on the guest's stack (AArch64 Linux has no red zone: what is
-// below SP is free) and calls the window's common code, which stores the
+// x16 and x30 on the guest's stack, in a frame some way below SP
+// (xlate.SyscallFrame: AArch64 Linux has no red zone, but Go keeps things
+// just below SP across a system call) and calls the window's common code,
+// which stores the
 // registers in the thread's block of shared memory, rings bacon (a Mach
 // message, which is cheap next to an exception) and waits: it spins a
 // little, then sleeps on the block (ulock). bacon hands the system call to
@@ -116,9 +119,9 @@ func (fw *fastWin) slot(site int64) (int64, bool) {
 	}
 	le := binary.LittleEndian
 	b := fw.mem[off : off+16]
-	le.PutUint32(b[0:], stpPre(16, 30, 31, -48))
+	le.PutUint32(b[0:], stpPre(16, 30, 31, -xlate.SyscallFrame))
 	le.PutUint32(b[4:], bl(-(off + 4)))
-	le.PutUint32(b[8:], ldpPost(16, 30, 31, 48))
+	le.PutUint32(b[8:], ldpPost(16, 30, 31, xlate.SyscallFrame))
 	le.PutUint32(b[12:], arm64.B(int32(site+4-(off+12))))
 	mach.ICacheInvalidate(unsafe.Pointer(&b[0]), 16)
 	fw.slots[site] = i
@@ -154,7 +157,8 @@ func (fw *fastWin) setThread(idx uint32, tid uint64) {
 }
 
 // windows returns where the windows of an address space go: above its mmap
-// area and below its PIE base.
+// area and below its PIE base; for a translated program, just below its
+// translation (stub_xlate_darwin_arm64.go), where its svc call.
 func windows(as any) ([2]uint64, bool) {
 	l, ok := as.(interface {
 		PIEBase() uint64
@@ -165,6 +169,9 @@ func windows(as any) ([2]uint64, bool) {
 	}
 	top := (l.MmapTop() + blockMask) &^ blockMask
 	pie := l.PIEBase()&^blockMask - winSize
+	if xlateOf(as) != nil {
+		pie = xlate.SyscallVA
+	}
 	if pie < stubLow || top+winSize > stubHigh {
 		return [2]uint64{}, false
 	}
@@ -191,8 +198,9 @@ func inWindows(wins [2]uint64, va uint64) bool {
 }
 
 // fastCommon is the code that the slots call; see the comment at the top.
-// The slot made a frame of 48 bytes below the guest's SP, with its x16 and
-// x30 at [sp]; x30 is the address in the slot to return to. Only the
+// The slot made a frame of 48 bytes, xlate.SyscallFrame below the guest's
+// SP, with its x16 and x30 at [sp]; x30 is the address in the slot to
+// return to. Only the
 // slot's store and the first one here may fault on the guest's stack: the
 // others are between them (handleInWindow).
 func fastCommon() []uint32 {
@@ -227,7 +235,7 @@ func fastCommon() []uint32 {
 	a.emit(ldp(0, 16, 31, 0)) // its x16, x30
 	a.emit(str(0, 1, fbX+8*16))
 	a.emit(str(16, 1, fbX+8*30))
-	a.emit(addImm(0, 31, 48))
+	a.emit(addImm(0, 31, xlate.SyscallFrame))
 	a.emit(str(0, 1, fbSP))
 	a.emit(ldp(0, 16, 31, 16)) // NZCV, the return address
 	a.emit(stp(0, 16, 1, fbNZCV))
@@ -317,7 +325,7 @@ func (s *stubProc) leaveCall(c *a64.CPU) bool {
 	b := fw.block(s.idx)
 	le := binary.LittleEndian
 	ret := le.Uint64(b[fbRet:])
-	site, ok := s.slotSite(ret - 8)
+	svc, ok := s.callSite(ret)
 	if !ok {
 		return false
 	}
@@ -326,7 +334,7 @@ func (s *stubProc) leaveCall(c *a64.CPU) bool {
 	}
 	c.SP = le.Uint64(b[fbSP:])
 	c.NZCV = le.Uint64(b[fbNZCV:]) & 0xF000_0000
-	c.PC = site.svc + 4
+	c.PC = svc + 4
 	fw.state(s.idx).Store(fastIdle)
 	return true
 }
@@ -467,15 +475,8 @@ func (s *stubProc) takeCall(c *a64.CPU, p *ipVP) bool {
 	b := fw.block(s.idx)
 	le := binary.LittleEndian
 	ret := le.Uint64(b[fbRet:])
-	var site uint64
-	for _, w := range s.wins {
-		if w != 0 && ret >= w && ret < w+winSize {
-			if off, ok := fw.site(ret - w); ok {
-				site = w + uint64(off)
-			}
-		}
-	}
-	if site == 0 {
+	site, ok := s.callSite(ret)
+	if !ok {
 		return false
 	}
 	for i := range c.X[:31] {
@@ -697,7 +698,7 @@ func (s *stubProc) backToSVC(p *ipVP) bool {
 		return true
 	}
 	// In the common code, with the frame made: x16 and x30 are in it.
-	site, ok := s.slotSite(c.X[30] - 8)
+	svc, ok := s.callSite(c.X[30])
 	if !ok {
 		return false
 	}
@@ -707,9 +708,23 @@ func (s *stubProc) backToSVC(p *ipVP) bool {
 		return false
 	}
 	c.X[16], c.X[30] = x16, x30
-	c.SP += 48
-	c.PC = site.svc
+	c.SP += xlate.SyscallFrame
+	c.PC = svc
 	return true
+}
+
+// callSite returns the svc of a call of the common code that returns to
+// ret: in a slot, or in a translated program (stub_xlate_darwin_arm64.go).
+func (s *stubProc) callSite(ret uint64) (uint64, bool) {
+	if s.xl != nil {
+		if svc, ok := s.xl.im.SyscallReturn(ret); ok {
+			return svc, true
+		}
+	}
+	if site, ok := s.slotSite(ret - 8); ok {
+		return site.svc, true
+	}
+	return 0, false
 }
 
 type slotAt struct{ slot, svc uint64 }
@@ -729,3 +744,7 @@ func (s *stubProc) slotSite(pc uint64) (slotAt, bool) {
 
 // fastCalls counts the system calls that came the fast way (for tests).
 var fastCalls atomic.Int64
+
+// The windows' common code is at their start: a translated program calls
+// it at xlate.SyscallVA.
+var _ = [1]int{}[xlate.CodeVA-xlate.SyscallVA-winSize]

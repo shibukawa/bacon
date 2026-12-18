@@ -95,9 +95,10 @@ type stubMachine struct {
 	shadow shadowCache
 	fast   fastWin // system calls without exceptions (stub_fast_darwin_arm64.go)
 
-	mu     sync.Mutex
-	procs  []*stubProc             // by VP index
-	xlates map[[32]byte]*stubXlate // by the program's code (stub_xlate_darwin_arm64.go)
+	mu       sync.Mutex
+	procs    []*stubProc             // by VP index
+	xlates   map[[32]byte]*stubXlate // by the program's code (stub_xlate_darwin_arm64.go)
+	xlateDir string                  // and on disk
 }
 
 // stubRAM backs guest RAM with the memory entry (PhysMem.ram).
@@ -142,7 +143,7 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	l := stubLayout
 	mem.layout = &l
 	mem.hintMin = stubLow
-	sm := &stubMachine{path: path, ram: ram, procs: make([]*stubProc, cfg.VCPU)}
+	sm := &stubMachine{path: path, ram: ram, procs: make([]*stubProc, cfg.VCPU), xlateDir: cfg.XlateCache}
 	if err := sm.makeTramp(); err != nil {
 		mem.Close()
 		mach.Deallocate(ram)

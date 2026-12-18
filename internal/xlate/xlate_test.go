@@ -146,7 +146,7 @@ lit:
 		t.Fatalf("program: exception %d at %#x", x.Kind, want.PC)
 	}
 
-	im, err := Translate(text, textVA)
+	im, err := Translate(text, textVA, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestTranslateADRP(t *testing.T) {
 	w := uint32(0x90000000 | 2<<29&0x60000000 | 3)
 	text := make([]byte, 0x1238)
 	binary.LittleEndian.PutUint32(text[0x1234:], w)
-	im, err := Translate(text, textVA)
+	im, err := Translate(text, textVA, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,5 +210,48 @@ func TestTranslateADRP(t *testing.T) {
 	c.Step()
 	if want := uint64(pc&^0xFFF + 2<<12); c.X[3] != want {
 		t.Errorf("x3 = %#x, want %#x", c.X[3], want)
+	}
+}
+
+// With FastSVC, svc #0 calls the stub's code with x16 and x30 saved, and
+// the program goes on past it with them as they were.
+func TestTranslateFastSVC(t *testing.T) {
+	text := make([]byte, 8)
+	binary.LittleEndian.PutUint32(text[0:], 0xD4000001) // svc #0
+	binary.LittleEndian.PutUint32(text[4:], 0xD4200020) // brk #1
+	im, err := Translate(text, textVA, Options{FastSVC: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := pages{}
+	code := make([]byte, 4*len(im.Code))
+	for i, w := range im.Code {
+		binary.LittleEndian.PutUint32(code[4*i:], w)
+	}
+	mem.put(CodeVA, code)
+	stub := make([]byte, 8)
+	binary.LittleEndian.PutUint32(stub, 0xD65F03C0) // the stub's code: ret
+	mem.put(SyscallVA, stub)
+	mem.put(stackVA, make([]byte, 4096))
+	c := &a64.CPU{Bus: mem}
+	c.X[16], c.X[30], c.SP = 0x1616, 0x3030, stackVA+0x800
+	c.PC, _ = im.ToNative(textVA)
+	var ret uint64
+	for range 10 {
+		if c.PC == SyscallVA {
+			ret = c.X[30]
+		}
+		if x := c.Step(); x != nil {
+			if x.Kind != a64.ExcBRK || x.Imm != 1 {
+				t.Fatalf("exception %d at %#x", x.Kind, c.PC)
+			}
+			break
+		}
+	}
+	if c.X[16] != 0x1616 || c.X[30] != 0x3030 || c.SP != stackVA+0x800 {
+		t.Errorf("x16 %#x x30 %#x sp %#x after the call", c.X[16], c.X[30], c.SP)
+	}
+	if svc, ok := im.SyscallReturn(ret); !ok || svc != textVA {
+		t.Errorf("return %#x: svc %#x %v", ret, svc, ok)
 	}
 }

@@ -52,3 +52,19 @@ func (k *Kernel) translateLow(as *mm.AddressSpace, exe io.ReaderAt) {
 		return // one code segment: Go's
 	}
 }
+
+// translateAgain translates the code of a restored program again: the code
+// that was translated, read back from the address space.
+func (k *Kernel) translateAgain(as *mm.AddressSpace, va, n uint64) {
+	tr, ok := any(k.M).(translator)
+	if !ok {
+		return
+	}
+	text := make([]byte, n)
+	if err := as.CopyIn(va, text); err != nil {
+		return // interpreted then
+	}
+	if x, err := tr.Translate(va, text); err == nil && x != nil {
+		as.SetNative(x)
+	}
+}
