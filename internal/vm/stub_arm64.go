@@ -624,7 +624,6 @@ type shadowSlot struct {
 	hash uint64
 }
 
-const shadowSize = 256 << 20
 
 func (sc *shadowCache) init() error {
 	e, b, err := newSharedMem(shadowSize)

@@ -44,6 +44,8 @@ const (
 	brkRewritten = 0xB5C // what svc and MSR TPIDR_EL0 became
 )
 
+const shadowSize = 256 << 20 // the rewritten copies of code
+
 // stubSpan is where guest memory can be mapped in a stub.
 var stubSpan = [2]uint64{stubLow, stubHigh}
 

@@ -2,17 +2,34 @@ package vm
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 
+	"github.com/shibukawa/bacon/internal/a64"
+	"github.com/shibukawa/bacon/internal/arm64"
 	"github.com/shibukawa/bacon/internal/winstub"
 )
 
 // The stub backend on Windows: guest code runs natively in processes that
 // bacon debugs, without the Windows Hypervisor Platform (see
-// docs/windows-without-whp.md and stub_arm64.go).
+// docs/windows-without-whp.md and stub_arm64.go). A stub is the bacon
+// executable started suspended, with the guest's ranges of its address
+// space reserved before Windows puts anything there, and stopped at the
+// loader's breakpoint: its initial thread runs guest code, and the
+// executable's own code never runs (winstub.StartStub).
+//
+// Guest RAM is a section for each chunk (commitChunk), mapped into bacon
+// and, as the guest's page tables say, into the stub: views of 4 KB pages,
+// or of runs of pages, in placeholders. Executable pages are mapped from a
+// copy whose svc are rewritten (shadowCache). Exceptions of the stub's
+// thread come to its debug object; bacon reads and writes the thread's
+// registers while it is stopped there.
 
 const (
 	blockSize = 4096 // Windows maps views of 4 KB pages (in placeholders)
@@ -22,15 +39,42 @@ const (
 	// What svc #0 becomes where no slot is in reach: a brk that Windows
 	// reports as an illegal instruction (only brk #0xF000 is a breakpoint).
 	insnBrkRewritten = 0xD4200000 | 0xB5C<<5
+	insnBrkF000      = 0xD43E0000
+
+	shadowSize = 64 << 20 // committed: the paging file holds it all
+
+	lowLo, lowHi = 0x10000, 0x7FFE0000 // below: nothing; above: KUSER_SHARED_DATA
+	highLo       = 4 << 40             // below: the stub's stack, PEB, heaps
+	engineLo     = 0x7EDF_FF00_0000    // from here: the backend's own pages
+	highHi       = 0x7EE0_0000_0000    // above: Windows's images
+	stubTramp    = engineLo            // the trampoline that sets TPIDR_EL0
+	stubAttempts = 12                  // stubs to try when a range is taken
+	ss           = 1 << 21             // PSTATE.SS: single step
+
+	pageReadOnly = windows.PAGE_READONLY
+	pageRW       = windows.PAGE_READWRITE
+	pageRX       = windows.PAGE_EXECUTE_READ
+	noAccess     = windows.PAGE_NOACCESS
+
+	stubTrampCode = 0xD51BD040 // msr tpidr_el0, x0
 )
 
-// The ranges of a stub's address space that are reserved for the guest
-// before Windows puts anything there (winstub.StartStub): low, where
-// programs that are not PIE are, and high, for the rest.
-var stubRanges = []winstub.Range{{Lo: 0x10000, Hi: 0x7FFE0000}, {Lo: 4 << 40, Hi: 0x7EE0_0000_0000}}
+// The ranges of a stub's address space reserved for the guest: low, where
+// programs that are not PIE are, and high, for the rest and the backend.
+var stubRanges = []winstub.Range{{Lo: lowLo, Hi: lowHi}, {Lo: highLo, Hi: highHi}}
 
 // stubSpan bounds the ranges.
-var stubSpan = [2]uint64{0x10000, 0x7EE0_0000_0000}
+var stubSpan = [2]uint64{lowLo, engineLo}
+
+// stubLayout keeps address spaces where the stub can map them: PIE base,
+// mmap top, stack top.
+var stubLayout = [3]uint64{0x2AAA_AAAA_0000, 0x7EDF_E000_0000, 0x7EDF_EFFF_0000}
+
+// interpLayout lays the interpreter's memory out as usual.
+func interpLayout(mem *PhysMem) {}
+
+// UseStub reports whether BACON_BACKEND asks for the stub backend.
+func UseStub() bool { return os.Getenv("BACON_BACKEND") == "stub" }
 
 // sharedMem is memory that stubs map: a section.
 type sharedMem = windows.Handle
@@ -56,20 +100,575 @@ func freeSharedMem(h sharedMem, b []byte) {
 }
 
 // rewriteCode turns svc #0 into a breakpoint, or, with svc, into a branch
-// to its slot (fastWin). TPIDR_EL0 needs nothing: Windows keeps it (but for
-// NT system calls, which only the fast path makes; see fastCommon).
+// to its slot (fastWin), and MSR TPIDR_EL0 into a breakpoint: the thread
+// keeps TPIDR_EL0 (but across NT system calls, which only the backend's
+// own code makes), so MRS runs as it is, but bacon must know what is
+// written (CONTEXT does not have it).
 func rewriteCode(b []byte, svc func(off int) (uint32, bool)) {
 	le := binary.LittleEndian
 	for i := 0; i+4 <= len(b); i += 4 {
-		if le.Uint32(b[i:]) != insnSVC0 {
+		switch w := le.Uint32(b[i:]); {
+		case w == insnSVC0:
+			if svc != nil {
+				if br, ok := svc(i); ok {
+					le.PutUint32(b[i:], br)
+					continue
+				}
+			}
+			le.PutUint32(b[i:], insnBrkRewritten)
+		case w&^31 == 0xD51BD040: // msr tpidr_el0, xN
+			le.PutUint32(b[i:], insnBrkRewritten)
+		}
+	}
+}
+
+// stubMachine is the stub backend's part of a Machine.
+type stubMachine struct {
+	exe      string
+	sections []atomic.Uintptr // by chunk: the section of guest RAM
+	shadow   shadowCache
+	tramp    sharedMem
+	trampMem []byte
+
+	mu    sync.Mutex
+	procs []*stubProc // by VP index
+}
+
+// stubRAM backs guest RAM with a section for each chunk (PhysMem.ram).
+type stubRAM struct{ sm *stubMachine }
+
+func (r stubRAM) commit(addr unsafe.Pointer, off, size uint64) error {
+	i := off / commitChunk
+	if r.sm.sections[i].Load() != 0 {
+		return nil // a decommit that failed left it there
+	}
+	h, err := windows.CreateFileMapping(windows.InvalidHandle, nil, windows.PAGE_READWRITE, uint32(size>>32), uint32(size), nil)
+	if err != nil {
+		return fmt.Errorf("CreateFileMapping(%d): %w", size, err)
+	}
+	if err := splitPlaceholder(uintptr(addr), uintptr(size)); err != nil {
+		windows.CloseHandle(h)
+		return err
+	}
+	if err := winstub.MapView(h, windows.CurrentProcess(), uint64(uintptr(addr)), size, 0, pageRW); err != nil {
+		windows.CloseHandle(h)
+		return err
+	}
+	r.sm.sections[i].Store(uintptr(h))
+	return nil
+}
+
+func (r stubRAM) decommit(addr unsafe.Pointer, off, size uint64) error {
+	if err := hostDecommit(addr, size); err != nil {
+		return err
+	}
+	// Stubs may still map pages of it until they flush: the section lives
+	// as long as they do.
+	if h := r.sm.sections[off/commitChunk].Swap(0); h != 0 {
+		windows.CloseHandle(windows.Handle(h))
+	}
+	return nil
+}
+
+// newStubMachine makes a machine whose guest code runs in stubs.
+func newStubMachine(cfg Config) (*Machine, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.RAM == 0 {
+		cfg.RAM = 1 << 30
+	}
+	if cfg.VCPU == 0 {
+		cfg.VCPU = 32
+	}
+	cfg.RAM = (cfg.RAM + commitChunk - 1) &^ (commitChunk - 1)
+	mem, err := NewPhysMem(RAMBase, cfg.RAM)
+	if err != nil {
+		return nil, err
+	}
+	sm := &stubMachine{exe: exe, sections: make([]atomic.Uintptr, cfg.RAM/commitChunk), procs: make([]*stubProc, cfg.VCPU)}
+	mem.ram = stubRAM{sm}
+	l := stubLayout
+	mem.layout = &l
+	mem.hintMin = highLo
+	if err := sm.shadow.init(); err != nil {
+		mem.Close()
+		return nil, err
+	}
+	if sm.tramp, sm.trampMem, err = newSharedMem(blockSize); err != nil {
+		sm.shadow.close()
+		mem.Close()
+		return nil, err
+	}
+	binary.LittleEndian.PutUint32(sm.trampMem[0:], stubTrampCode)
+	binary.LittleEndian.PutUint32(sm.trampMem[4:], insnBrkF000)
+	m := &Machine{Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(40))}
+	m.ip = &ipMachine{slots: make([]atomic.Pointer[ipVP], cfg.VCPU)}
+	m.st = sm
+	m.vpPool.init(cfg.VCPU)
+	if err := m.buildKernel(cfg.VCPU); err != nil {
+		m.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+func (sm *stubMachine) close() {
+	sm.mu.Lock()
+	for i, p := range sm.procs {
+		if p != nil {
+			p.kill()
+			sm.procs[i] = nil
+		}
+	}
+	sm.mu.Unlock()
+	sm.shadow.close()
+	if sm.trampMem != nil {
+		freeSharedMem(sm.tramp, sm.trampMem)
+	}
+}
+
+// closeRAM closes the sections of guest RAM, after PhysMem.Close.
+func (sm *stubMachine) closeRAM() {
+	for i := range sm.sections {
+		if h := sm.sections[i].Swap(0); h != 0 {
+			windows.CloseHandle(windows.Handle(h))
+		}
+	}
+}
+
+// proc returns the stub of VP index idx, started on first use.
+func (sm *stubMachine) proc(idx uint32) (*stubProc, error) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if p := sm.procs[idx]; p != nil {
+		return p, nil
+	}
+	p, err := sm.start(idx)
+	if err != nil {
+		return nil, err
+	}
+	sm.procs[idx] = p
+	return p, nil
+}
+
+// stubProc is one stub process and its thread.
+type stubProc struct {
+	stubMaps
+	sm       *stubMachine
+	idx      uint32
+	stub     *winstub.Stub
+	cancelEv windows.Handle // set by cancel
+	ctx      *winstub.Context
+	running  atomic.Bool
+
+	owner     *ipVP // the last to run; mappings belong to its address space
+	root      uint64
+	shadowGen uint64
+	tls       uint64 // TPIDR_EL0 of the thread
+	tlsSet    bool
+	retryMap  uint64 // where the last fault for the kernel was
+
+	views  map[uint64]uint64 // view's first page -> its end
+	viewOf map[uint64]uint64 // page -> the first page of its view
+}
+
+func (sm *stubMachine) start(idx uint32) (*stubProc, error) {
+	var st *winstub.Stub
+	var err error
+	for try := 0; try < stubAttempts; try++ {
+		if st, err = winstub.StartStub(sm.exe, stubRanges); err == nil {
+			break
+		}
+		var taken *winstub.ErrTaken
+		if !errors.As(err, &taken) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("vm: start the stub: %w", err)
+	}
+	ev, err := windows.CreateEvent(nil, 0, 0, nil)
+	if err != nil {
+		st.Kill()
+		return nil, err
+	}
+	p := &stubProc{sm: sm, idx: idx, stub: st, cancelEv: ev, ctx: winstub.NewContext(),
+		views: map[uint64]uint64{}, viewOf: map[uint64]uint64{}}
+	p.stubMaps.init(p, &sm.shadow, int(st.PID))
+	if err := winstub.Split(st.Proc, stubTramp, blockSize); err != nil {
+		p.kill()
+		return nil, err
+	}
+	if err := winstub.MapView(sm.tramp, st.Proc, stubTramp, blockSize, 0, pageRX); err != nil {
+		p.kill()
+		return nil, err
+	}
+	return p, nil
+}
+
+func (s *stubProc) kill() {
+	s.stub.Kill()
+	windows.CloseHandle(s.cancelEv)
+}
+
+// cancel makes the thread leave guest code (see ipMachine's cancel).
+func (s *stubProc) cancel() {
+	if s.running.Load() {
+		windows.SetEvent(s.cancelEv)
+	}
+}
+
+// The stubOS of a Windows stub.
+
+func (s *stubProc) mappable(blk uint64) bool {
+	return blk >= lowLo && blk < lowHi || blk >= highLo && blk < engineLo
+}
+
+func (s *stubProc) runUnmappable(c *a64.CPU) *a64.Exception {
+	switch pc := c.PC; {
+	case pc < lowLo:
+		return c.RunWithin(0, lowLo)
+	case pc >= lowHi && pc < highLo:
+		return c.RunWithin(lowHi, highLo)
+	case pc >= engineLo:
+		return c.RunWithin(engineLo, ^uint64(0))
+	}
+	return nil
+}
+
+func winProt(prot int32) uint32 {
+	switch {
+	case prot&protExec != 0:
+		return pageRX
+	case prot&protWrite != 0:
+		return pageRW
+	case prot&protRead != 0:
+		return pageReadOnly
+	}
+	return noAccess
+}
+
+// mapView maps a view of section at off over [lo, hi), a range of
+// placeholders: as one view if it is one placeholder (or part of one),
+// else a view for each page (each page that was mapped before is a
+// placeholder of its own, or part of a larger one).
+func (s *stubProc) mapView(sec windows.Handle, lo, hi, off uint64, prot int32) error {
+	// What is mapped there goes first (macOS maps over it).
+	for b := lo; b < hi; b += blockSize {
+		if _, ok := s.viewOf[b]; ok {
+			s.unmapRange(b, b+blockSize)
+		}
+	}
+	if s.mapOneView(sec, lo, hi, off, prot) == nil {
+		return nil
+	}
+	for b := lo; b < hi; b += blockSize {
+		if err := s.mapOneView(sec, b, b+blockSize, off+(b-lo), prot); err != nil {
+			for o := lo; o < b; o += blockSize {
+				s.unmapView(o, o+blockSize)
+			}
+			if stubTrace {
+				fmt.Fprintf(os.Stderr, "stub %d: %v (%s; view %#x)\n", s.pid, err, winstub.Query(s.stub.Proc, b), s.viewOf[b])
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *stubProc) mapOneView(sec windows.Handle, lo, hi, off uint64, prot int32) error {
+	proc := s.stub.Proc
+	// A placeholder of its own: split off (where it is one already, the
+	// split fails, and the view takes it as it is).
+	winstub.Split(proc, lo, hi-lo)
+	if err := winstub.MapView(sec, proc, lo, hi-lo, off, winProt(prot)); err != nil {
+		return err
+	}
+	s.views[lo] = hi
+	for b := lo; b < hi; b += blockSize {
+		s.viewOf[b] = lo
+	}
+	return nil
+}
+
+func (s *stubProc) mapRAM(lo, hi, off uint64, prot int32) error {
+	// A view for each chunk: each is a section.
+	for lo < hi {
+		i := off / commitChunk
+		sec := windows.Handle(s.sm.sections[i].Load())
+		if sec == 0 {
+			return fmt.Errorf("vm: chunk %d has no memory", i)
+		}
+		n := min(hi-lo, (i+1)*commitChunk-off)
+		if err := s.mapView(sec, lo, lo+n, off%commitChunk, prot); err != nil {
+			return err
+		}
+		lo, off = lo+n, off+n
+	}
+	return nil
+}
+
+func (s *stubProc) mapShadow(blk, off uint64, prot int32) error {
+	return s.mapView(s.sm.shadow.entry, blk, blk+blockSize, off, prot)
+}
+
+// unmapRange unmaps the views in [lo, hi). A view that extends beyond goes
+// as a whole: its other pages are no longer mapped either.
+func (s *stubProc) unmapRange(lo, hi uint64) {
+	for b := lo; b < hi; b += blockSize {
+		v, ok := s.viewOf[b]
+		if !ok {
 			continue
 		}
-		if svc != nil {
-			if br, ok := svc(i); ok {
-				le.PutUint32(b[i:], br)
-				continue
+		end := s.views[v]
+		s.unmapView(v, end)
+		for o := v; o < end; o += blockSize {
+			if o < lo || o >= hi {
+				delete(s.mapped, o)
+				delete(s.ramOf, o)
 			}
 		}
-		le.PutUint32(b[i:], insnBrkRewritten)
 	}
+}
+
+func (s *stubProc) unmapView(v, end uint64) {
+	winstub.UnmapView(s.stub.Proc, v)
+	delete(s.views, v)
+	for o := v; o < end; o += blockSize {
+		delete(s.viewOf, o)
+	}
+}
+
+func (s *stubProc) unmapAll() {
+	for v, end := range s.views {
+		s.unmapView(v, end)
+	}
+	clear(s.mapped)
+	clear(s.ramOf)
+}
+
+// protect changes the protection of [lo, lo+size) a view at a time
+// (VirtualProtectEx does not cross views). A page it fails for is
+// unmapped: it must not stay more accessible than it should be.
+func (s *stubProc) protect(lo, size uint64, prot int32) {
+	hi := lo + size
+	for b := lo; b < hi; {
+		v, ok := s.viewOf[b]
+		if !ok {
+			b += blockSize
+			continue
+		}
+		end := min(s.views[v], hi)
+		if err := winstub.Protect(s.stub.Proc, b, end-b, winProt(prot)); err != nil {
+			if stubTrace {
+				fmt.Fprintf(os.Stderr, "stub %d: %v\n", s.pid, err)
+			}
+			for o := b; o < end; o += blockSize {
+				delete(s.mapped, o)
+				delete(s.ramOf, o)
+			}
+			s.unmapRange(b, end)
+		}
+		b = end
+	}
+}
+
+func (s *stubProc) guestOf(b uint64) (uint64, bool)          { return b, false }
+func (s *stubProc) aliasRanges(r [][2]uint64) [][2]uint64    { return r }
+func (s *stubProc) sites(va uint64) *fastSites               { return nil }
+func (s *stubProc) insnAt(p *ipVP, pc uint64) (uint32, bool) { return guestInsn(p, pc) }
+
+func setVInto(c *a64.CPU, ctx *winstub.Context) uint32 {
+	ctx.V, ctx.Fpcr, ctx.Fpsr = c.V, uint32(c.FPCR), uint32(c.FPSR)
+	return winstub.CtxFloat
+}
+
+// shadowInsn reads the instruction the stub has at va.
+func (s *stubProc) shadowInsn(va uint64) (uint32, bool) {
+	var b [4]byte
+	var n uintptr
+	if err := windows.ReadProcessMemory(s.stub.Proc, uintptr(va), &b[0], 4, &n); err != nil || n != 4 {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint32(b[:]), true
+}
+
+// prepare brings the mappings up to date for p's address space.
+func (s *stubProc) prepare(v *VCPU, p *ipVP) {
+	if g := s.shadow.generation(); s.owner != p || s.root != p.bus.root || s.shadowGen != g {
+		s.unmapAll()
+		s.owner, s.root, s.shadowGen = p, p.bus.root, g
+	} else if p.needFlush {
+		s.flushRanges(v, p)
+	}
+	p.needFlush = false
+	s.gen = v.FlushGen
+}
+
+// getV reads the vector registers, FPCR and FPSR of the stopped thread.
+func (s *stubProc) getV(c *a64.CPU) error {
+	if err := winstub.GetContext(s.stub.Thread, s.ctx, winstub.CtxFloat); err != nil {
+		return fmt.Errorf("vm: stub vector registers: %w", err)
+	}
+	c.V, c.FPCR, c.FPSR = s.ctx.V, uint64(s.ctx.Fpcr), uint64(s.ctx.Fpsr)
+	return nil
+}
+
+func toContext(c *a64.CPU, ctx *winstub.Context) {
+	ctx.X = [31]uint64(c.X[:31])
+	ctx.Sp, ctx.Pc, ctx.Cpsr = c.SP, c.PC, uint32(c.NZCV&0xF000_0000)
+}
+
+func fromContext(ctx *winstub.Context, c *a64.CPU) {
+	copy(c.X[:31], ctx.X[:])
+	c.SP, c.PC, c.NZCV = ctx.Sp, ctx.Pc, uint64(ctx.Cpsr)&0xF000_0000
+}
+
+const ctxRegs = winstub.CtxControl | winstub.CtxInteger | winstub.CtxX18
+
+// setTLS sets the thread's TPIDR_EL0 to tls: it runs the trampoline.
+func (s *stubProc) setTLS(tls uint64) error {
+	s.ctx.Pc, s.ctx.X[0] = stubTramp, tls
+	if err := winstub.SetContext(s.stub.Thread, s.ctx, winstub.CtxControl|winstub.CtxInteger); err != nil {
+		return err
+	}
+	if err := s.stub.Go(); err != nil {
+		return err
+	}
+	for {
+		ev, err := s.stub.Await(0)
+		if err != nil {
+			return err
+		}
+		if ev.Code == winstub.StatusBreakpoint && ev.Addr == stubTramp+4 {
+			s.tls, s.tlsSet = tls, true
+			return nil
+		}
+		return fmt.Errorf("vm: stub trampoline: exception %#x at %#x", ev.Code, ev.Addr)
+	}
+}
+
+var errStubBroken = errors.New("vm: the stub's thread stopped unexpectedly")
+
+// run runs p's guest code natively until something for the kernel.
+func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
+	c := &p.cpu
+	canceled := &a64.Exception{Kind: a64.ExcCanceled}
+	s.running.Store(true)
+	defer s.running.Store(false)
+	s.prepare(v, p)
+	if s.retryMap != 0 {
+		// The kernel has dealt with the fault there (a page filled in, a
+		// copy on write): map the block now rather than at the next fault.
+		s.mapBlock(v, p, s.retryMap)
+		s.retryMap = 0
+	}
+	for {
+		if c.TakeCancel() {
+			return canceled, nil
+		}
+		if !s.tlsSet || s.tls != c.TPIDR {
+			if err := s.setTLS(c.TPIDR); err != nil {
+				return nil, fmt.Errorf("vm: stub TLS: %w", err)
+			}
+		}
+		flags := uint32(ctxRegs)
+		if p.vDirty {
+			p.syncV()
+			flags |= setVInto(c, s.ctx)
+			p.vDirty = false
+		}
+		toContext(c, s.ctx)
+		if err := winstub.SetContext(s.stub.Thread, s.ctx, flags); err != nil {
+			return nil, fmt.Errorf("vm: resume the stub: %w", err)
+		}
+		if err := s.stub.Go(); err != nil {
+			return nil, fmt.Errorf("vm: resume the stub: %w", err)
+		}
+		ev, err := s.wait(c)
+		if err != nil {
+			return nil, fmt.Errorf("vm: wait for the stub: %w", err)
+		}
+		p.vStale = true
+		if err := winstub.GetContext(s.stub.Thread, s.ctx, ctxRegs); err != nil {
+			return nil, fmt.Errorf("vm: stub state: %w", err)
+		}
+		fromContext(s.ctx, c)
+		var e stubExc
+		switch ev.Code {
+		case winstub.StatusSingleStep:
+			// Stopped for a cancel (wait).
+			c.TakeCancel()
+			return canceled, nil
+		case winstub.StatusAccessViol, winstub.StatusInPageError:
+			e = stubExc{kind: excFault, addr: ev.Info[1], acc: accRead}
+			switch ev.Info[0] {
+			case 1:
+				e.acc = accWrite
+			case 8:
+				e.acc = accExec
+			}
+		case winstub.StatusBreakpoint:
+			c.PC = ev.Addr // Windows reports it past the brk
+			e.kind = excTrap
+		case winstub.StatusIllegalInsn, winstub.StatusPrivInsn, winstub.StatusDatatypeMis:
+			c.PC = ev.Addr
+			e.kind = excIllegal
+			if w, ok := s.shadowInsn(ev.Addr); ok && w == insnBrkRewritten {
+				e.kind = excTrap // what svc or MSR TPIDR_EL0 became
+			}
+		default:
+			return nil, fmt.Errorf("%w: exception %#x at %#x (%#x)", errStubBroken, ev.Code, ev.Addr, ev.Info)
+		}
+		if stubTrace {
+			fmt.Fprintf(os.Stderr, "stub %d: exc %#x pc %#x info %#x sp %#x lr %#x x0-7 %#x tls %#x\n", s.pid, ev.Code, c.PC, ev.Info, c.SP, c.X[30], c.X[:8], c.TPIDR)
+		}
+		x, err := s.handleExc(v, p, e)
+		if x != nil && (x.Kind == a64.ExcDataAbort || x.Kind == a64.ExcInstAbort) {
+			s.retryMap = x.Addr
+		}
+		if err != nil || x != nil {
+			return x, err
+		}
+	}
+}
+
+// wait waits for the thread's next exception. A cancel makes the thread
+// single-step, so that it stops at the next instruction (or at an
+// exception it was raising, which comes first).
+func (s *stubProc) wait(c *a64.CPU) (*winstub.Event, error) {
+	extra := s.cancelEv
+	for {
+		ev, err := s.stub.Await(extra)
+		if err != nil || ev != nil {
+			return ev, err
+		}
+		if !c.CancelPending() {
+			continue
+		}
+		if err := s.armStep(); err != nil {
+			return nil, err
+		}
+		extra = 0
+	}
+}
+
+// armStep sets PSTATE.SS of the running thread.
+func (s *stubProc) armStep() error {
+	t := s.stub.Thread
+	if err := winstub.SuspendThread(t); err != nil {
+		return err
+	}
+	ctx := winstub.NewContext()
+	err := winstub.GetContext(t, ctx, winstub.CtxControl)
+	if err == nil {
+		ctx.Cpsr |= ss
+		err = winstub.SetContext(t, ctx, winstub.CtxControl)
+	}
+	if rerr := winstub.ResumeThread(t); err == nil {
+		err = rerr
+	}
+	return err
 }

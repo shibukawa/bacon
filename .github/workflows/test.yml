@@ -22,11 +22,11 @@ jobs:
           # not promise it), so the tests run containers.
           - os: windows-2025
             containers: true
-          # The ARM64 runners do not: guest code is interpreted
-          # (internal/vm/interp_arm64.go), slowly.
+          # The ARM64 runners do not: guest code runs natively in a debugged
+          # stub process (internal/vm/stub_windows_arm64.go).
           - os: windows-11-arm
             containers: true
-            backend: interp
+            backend: stub
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:

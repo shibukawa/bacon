@@ -202,6 +202,32 @@ func (c *CPU) RunOutside(lo, hi uint64) *Exception {
 	}
 }
 
+// RunWithin is Run, but also stops (ExcReached) before an instruction
+// outside [lo, hi): for a caller that runs code elsewhere by other means.
+func (c *CPU) RunWithin(lo, hi uint64) *Exception {
+	n := checkEvery
+	for {
+		if c.PC < lo || c.PC >= hi {
+			c.exc = Exception{Kind: ExcReached}
+			return &c.exc
+		}
+		if n--; n == 0 {
+			n = checkEvery
+			if c.cancel.Swap(false) {
+				c.exc = Exception{Kind: ExcCanceled}
+				return &c.exc
+			}
+		}
+		insn, ok := c.fetch()
+		if !ok {
+			return &c.exc
+		}
+		if !c.step(insn) {
+			return &c.exc
+		}
+	}
+}
+
 // Step executes one instruction; it returns the exception, if any.
 func (c *CPU) Step() *Exception {
 	insn, ok := c.fetch()

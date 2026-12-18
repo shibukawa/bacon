@@ -308,3 +308,12 @@ func NewSection(size uint64) (windows.Handle, error) {
 }
 
 var errShort = errors.New("winstub: short read")
+
+// Query describes the region of proc's memory at addr (for diagnosis).
+func Query(proc windows.Handle, addr uint64) string {
+	var mi windows.MemoryBasicInformation
+	if err := windows.VirtualQueryEx(proc, uintptr(addr), &mi, unsafe.Sizeof(mi)); err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("base %#x alloc %#x size %#x state %#x type %#x prot %#x", mi.BaseAddress, mi.AllocationBase, mi.RegionSize, mi.State, mi.Type, mi.Protect)
+}

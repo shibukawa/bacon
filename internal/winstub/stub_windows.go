@@ -153,3 +153,40 @@ func (s *Stub) Next(timeout time.Duration) (*Event, bool, error) {
 		}
 	}
 }
+
+// Await waits for the guest thread's next exception, letting other events
+// go, or for extra (if not 0) to be signaled: then it returns nil.
+func (s *Stub) Await(extra windows.Handle) (*Event, error) {
+	hs := []windows.Handle{s.Dbg.Handle()}
+	if extra != 0 {
+		hs = append(hs, extra)
+	}
+	for {
+		i, err := WaitAny(hs, -1)
+		if err != nil {
+			return nil, err
+		}
+		if i == 1 {
+			return nil, nil
+		}
+		// The object can be signaled without an event (once, after the
+		// last was taken).
+		ev, ok, err := s.Dbg.Wait(0)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		if ev.Exited() {
+			return nil, fmt.Errorf("winstub: the stub exited")
+		}
+		if ev.IsException() && ev.TID == s.TID {
+			s.stopped = &ev
+			return &ev, nil
+		}
+		if err := s.Dbg.Continue(&ev); err != nil {
+			return nil, err
+		}
+	}
+}

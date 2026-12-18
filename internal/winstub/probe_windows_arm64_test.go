@@ -319,3 +319,21 @@ func TestProbeTPIDR(t *testing.T) {
 	}
 }
 func runtimeNumCPU() int { return runtime.NumCPU() }
+
+// TestProbeTPIDRExceptions checks TPIDR_EL0 across an illegal instruction
+// and an access violation.
+func TestProbeTPIDRExceptions(t *testing.T) {
+	p := newProbe(t)
+	const magic = 0x5A5A_1234_5678_9ABC
+	// msr; udf; mrs x6; brk.  msr; ldr x0, [x2] (unmapped); mrs x6; brk
+	p.code(256, msrTPX3, 0, mrsX6TP, insnBrk)
+	p.code(272, msrTPX3, 0xF9400040, mrsX6TP, insnBrk)
+	for _, pc := range []uint64{codeVA + 256, codeVA + 272} {
+		ev := p.run(pc, map[int]uint64{3: magic, 2: unmapped})
+		t.Logf("stop %#x at %#x", ev.Code, ev.Addr)
+		p.ctx.Pc += 4
+		p.ctx.X[6] = 1
+		ev = p.run(p.ctx.Pc, nil)
+		t.Logf("then %#x at %#x: x6 %#x", ev.Code, ev.Addr, p.ctx.X[6])
+	}
+}
