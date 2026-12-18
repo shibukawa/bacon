@@ -105,10 +105,6 @@ func (e *Exception) Reply() error {
 type Stub struct {
 	Task Port
 	PID  int
-
-	// Faults is set if the stub sends faults to a handler at a fixed
-	// address (SIGSEGV and SIGBUS) rather than as Mach exceptions.
-	Faults bool
 }
 
 // StartStub starts the stub at path and receives its task port.
@@ -140,10 +136,10 @@ func StartStub(path string) (*Stub, error) {
 			return nil, err
 		}
 		h := (*Header)(unsafe.Pointer(&buf[0]))
-		if h.ID == 0x0BAC0 || h.ID == 0x0BAC1 {
+		if h.ID == 0x0BAC0 {
 			// body (4), then the port descriptor: name first.
 			task := binary.LittleEndian.Uint32(buf[28:])
-			return &Stub{Task: task, PID: pid, Faults: h.ID == 0x0BAC1}, nil
+			return &Stub{Task: task, PID: pid}, nil
 		}
 	}
 }

@@ -93,7 +93,6 @@ type stubMachine struct {
 	tramp  mach.Port // memory entry of the trampoline page
 	shadow shadowCache
 	fast   fastWin // system calls without exceptions (stub_fast_darwin_arm64.go)
-	sig    sigMem  // faults without exceptions (stub_sig_darwin_arm64.go)
 
 	mu    sync.Mutex
 	procs []*stubProc // by VP index
@@ -159,15 +158,6 @@ func newStubMachine(cfg Config) (*Machine, error) {
 			return nil, err
 		}
 	}
-	if !stubSlowFaults {
-		if err := sm.sig.init(int(cfg.VCPU)); err != nil {
-			sm.fast.close()
-			sm.shadow.close()
-			mem.Close()
-			mach.Deallocate(ram)
-			return nil, err
-		}
-	}
 	m := &Machine{Mem: mem}
 	m.ip = &ipMachine{slots: make([]atomic.Pointer[ipVP], cfg.VCPU)}
 	m.st = sm
@@ -179,7 +169,9 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	return m, nil
 }
 
-// makeTramp writes the trampoline and the fault handler (sigCode).
+// makeTramp writes the trampoline: it sets TPIDRRO_EL0, where the guest's
+// TPIDR_EL0 lives, to x0 (the machine-dependent call that libSystem uses
+// for its own thread pointer), then stops.
 func (sm *stubMachine) makeTramp() error {
 	e, err := mach.NewMemoryEntry(blockSize)
 	if err != nil {
@@ -191,12 +183,13 @@ func (sm *stubMachine) makeTramp() error {
 		return err
 	}
 	le := binary.LittleEndian
-	tramp, handler := sigCode()
-	for i, w := range tramp {
+	for i, w := range []uint32{
+		0xD2B00010,                 // movz x16, #0x8000, lsl #16
+		0xD2800043,                 // mov x3, #2
+		0xD4001001,                 // svc #0x80
+		0xD4200000 | brkTLSDone<<5, // brk #brkTLSDone
+	} {
 		le.PutUint32(b[4*i:], w)
-	}
-	for i, w := range handler {
-		le.PutUint32(b[sigHandler-stubTramp+4*uint64(i):], w)
 	}
 	mach.UnmapLocal(b)
 	sm.tramp = e
@@ -214,7 +207,6 @@ func (sm *stubMachine) close() {
 	sm.mu.Unlock()
 	sm.shadow.close()
 	sm.fast.close()
-	sm.sig.close()
 	mach.Deallocate(sm.tramp)
 	mach.Deallocate(sm.ram)
 }
@@ -267,11 +259,6 @@ type stubProc struct {
 	winsMapped bool
 	parked     *park // the thread waits in a system call
 
-	// Faults without exceptions (stub_sig_darwin_arm64.go).
-	sigOn  bool  // the stub has it
-	inSig  bool  // the thread waits in its fault handler
-	sigFor *ipVP // for this guest thread
-
 	retryMap uint64 // where the last fault for the kernel was
 }
 
@@ -286,10 +273,7 @@ func (sm *stubMachine) start(idx uint32) (*stubProc, error) {
 		return nil, err
 	}
 	p := &stubProc{sm: sm, idx: idx, stub: s, port: port, mapped: map[uint64]int32{}, ramOf: map[uint64]uint64{}}
-	mask := uint32(mach.MaskBadInstruction | mach.MaskArithmetic | mach.MaskBreakpoint | mach.MaskSoftware)
-	if !s.Faults || sm.sig.mem == nil {
-		mask |= mach.MaskBadAccess // else signals (startSig)
-	}
+	mask := uint32(mach.MaskBadAccess | mach.MaskBadInstruction | mach.MaskArithmetic | mach.MaskBreakpoint | mach.MaskSoftware)
 	if err := mach.SetTaskExceptionPorts(s.Task, mask, port, mach.BehaviorStateIdentity|mach.CodesBit, mach.FlavorThread); err != nil {
 		p.kill()
 		return nil, err
@@ -311,10 +295,6 @@ func (sm *stubMachine) start(idx uint32) (*stubProc, error) {
 		le.PutUint32(b[fbHdr+4:], 24) // size
 		le.PutUint32(b[fbHdr+8:], stubBell)
 		le.PutUint32(b[fbHdr+20:], doorbellID)
-	}
-	if err := p.startSig(); err != nil {
-		p.kill()
-		return nil, err
 	}
 	return p, nil
 }
@@ -784,10 +764,6 @@ func (s *stubProc) getV(c *a64.CPU) error {
 	if s.thread == 0 {
 		return nil
 	}
-	if s.inSig {
-		s.getSigV(c)
-		return nil
-	}
 	var n mach.NEONState
 	var err error
 	for try := 0; try < 1000; try++ {
@@ -801,10 +777,6 @@ func (s *stubProc) getV(c *a64.CPU) error {
 }
 
 func (s *stubProc) setV(c *a64.CPU) error {
-	if s.inSig {
-		s.setSigV(c)
-		return nil
-	}
 	n := mach.NEONState{V: c.V, FPCR: uint32(c.FPCR), FPSR: uint32(c.FPSR)}
 	return mach.SetNEONState(s.thread, &n)
 }
@@ -823,9 +795,6 @@ func fromThreadState(st *mach.ThreadState, c *a64.CPU) {
 
 // resume lets the stopped thread continue with st (its state as edited).
 func (s *stubProc) resume(st *mach.ThreadState) error {
-	if s.inSig {
-		return s.resumeSig(st)
-	}
 	if s.inExc {
 		s.replied, s.repliedTo = true, *s.exc.State
 		*s.exc.State = *st
@@ -869,7 +838,6 @@ const (
 	evExc    = iota // raised an exception (s.exc)
 	evCancel        // nothing: stopped for a cancel
 	evCall          // rang for a system call (stub_fast_darwin_arm64.go)
-	evFault         // rang for a fault (stub_sig_darwin_arm64.go)
 )
 
 // take takes what the thread rang for with message id.
@@ -877,8 +845,6 @@ func (s *stubProc) take(id int32, c *a64.CPU, p *ipVP) (int, bool) {
 	switch {
 	case id == doorbellID && s.takeCall(c, p):
 		return evCall, true
-	case id == sigBellID && s.takeFault(c, p):
-		return evFault, true
 	}
 	return 0, false
 }
@@ -934,11 +900,9 @@ func (s *stubProc) drain(c *a64.CPU, p *ipVP, timeoutMS int) (int, bool) {
 }
 
 // settle lets a thread that a cancel stopped in a window (on its way into
-// or out of a system call) or outside guest code (in libSystem's signal
-// trampoline or the fault handler) go on until it is back in guest code,
-// or has rung.
+// or out of a system call) go on until it is out, or has rung.
 func (s *stubProc) settle(c *a64.CPU, p *ipVP, st *mach.ThreadState) (int, error) {
-	for inWindows(s.wins, st.PC) || outsideGuest(st.PC) {
+	for inWindows(s.wins, st.PC) {
 		if err := mach.ResumeThread(s.thread); err != nil {
 			return 0, err
 		}
@@ -979,10 +943,6 @@ func (s *stubProc) retire() {
 	s.thread = 0
 	s.inExc, s.suspended, s.tlsSet, s.replied = false, false, false, false
 	s.parked = nil
-	if s.inSig {
-		s.inSig = false
-		s.sm.sig.state(s.idx).Store(fastIdle)
-	}
 	if s.sm.fast.mem != nil && s.idx < fastMaxVP {
 		s.sm.fast.setThread(s.idx, 0)
 		s.sm.fast.state(s.idx).Store(fastIdle)
@@ -1044,7 +1004,7 @@ func (s *stubProc) waitTramp(tls uint64) error {
 			continue // a cancel: the request stays in the CPU
 		}
 		s.inExc = true
-		if s.exc.Type == mach.ExcBreakpoint && s.exc.State.PC == sigTrampBrk {
+		if s.exc.Type == mach.ExcBreakpoint && s.exc.State.PC == stubTramp+12 {
 			s.tls, s.tlsSet = tls, true
 			return nil
 		}
@@ -1092,9 +1052,6 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			s.retire()
 		}
 	}
-	if s.inSig && s.sigFor != p {
-		s.retire() // another guest thread's fault: its state is in its CPU
-	}
 	if s.thread == 0 {
 		if err := s.restart(p); err != nil {
 			return nil, err
@@ -1106,14 +1063,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 				return canceled, nil
 			}
 			if !s.tlsSet || s.tls != c.TPIDR {
-				if s.inSig {
-					// The trampoline cannot run in the fault handler.
-					p.syncV()
-					s.retire()
-					if err := s.restart(p); err != nil {
-						return nil, err
-					}
-				} else if err := s.setTLS(c.TPIDR); err != nil {
+				if err := s.setTLS(c.TPIDR); err != nil {
 					return nil, fmt.Errorf("vm: stub TLS: %w", err)
 				}
 			}

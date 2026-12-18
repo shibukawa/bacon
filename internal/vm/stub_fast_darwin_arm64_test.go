@@ -47,7 +47,6 @@ func TestFastEncodings(t *testing.T) {
 		{stlrW(31, 19), "stlr wzr, [x19]"},
 		{ret, "ret"},
 		{dmbISH, "dmb ish"},
-		{stpPost(13, 14, 11, 16), "stp x13, x14, [x11], #16"},
 		{ldpPost(13, 14, 9, 16), "ldp x13, x14, [x9], #16"},
 		{arm64.MOVZ(1, 0x11, 0), "mov x1, #0x11"},
 		{brk(brkNoBlock), "brk #" + strconv.Itoa(brkNoBlock)},
