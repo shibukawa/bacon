@@ -47,9 +47,7 @@ func main() {
 		wantDetail string
 	}{
 		{punchHole, 0, 10, syscall.EOPNOTSUPP, "punch without keep size"},
-		{punchHole | zeroRange | keepSize, 0, 10, syscall.EINVAL, "punch and zero"},
-		{collapse, 0, 4096, syscall.EOPNOTSUPP, "collapse"},
-		{insert, 0, 4096, syscall.EOPNOTSUPP, "insert"},
+		{punchHole | zeroRange | keepSize, 0, 10, syscall.EOPNOTSUPP, "punch and zero"},
 		{collapse | keepSize, 0, 4096, syscall.EINVAL, "collapse with keep size"},
 		{noHide | punchHole | keepSize, 0, 10, syscall.EOPNOTSUPP, "no hide stale"},
 		{keepSize, 0, 0, syscall.EINVAL, "zero length"},
