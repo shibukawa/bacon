@@ -474,7 +474,16 @@ func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
 }
 
 func (t *Thread) sysClose(fd int) uint64 {
-	return errno(t.P.FDs.Close(fd))
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	err = t.P.FDs.Close(fd)
+	if s, ok := f.Ops.(*socket); ok && err == nil && f.refs.Load() == 1 {
+		t.lingerClose(s, f.NonBlock()) // the last descriptor
+	}
+	f.DecRef()
+	return errno(err)
 }
 
 func (t *Thread) getFile(fd int) (*File, error) { return t.P.FDs.Get(fd) }

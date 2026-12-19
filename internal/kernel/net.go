@@ -281,6 +281,7 @@ type socket struct {
 	conn           net.Conn   // host connection
 	tx             chan []byte
 	txLen          int
+	lingered       bool // close has waited for SO_LINGER, or was not to (lingerClose)
 	connErr        Errno
 	shutRd, shutWr bool
 	allSent        bool // writeLoop ended, and conn is a duplex.Conn
@@ -406,7 +407,7 @@ func (s *socket) Readiness(mask uint32) uint32 {
 func (s *socket) Release() {
 	s.mu.Lock()
 	wait, linger := s.linger()
-	if linger && wait > 0 && s.state == ssConnected && s.conn != nil {
+	if linger && wait > 0 && s.state == ssConnected && s.conn != nil && !s.lingered {
 		s.waitSent(wait)
 	}
 	abort := linger && wait <= 0 && s.state == ssConnected && s.stream() && s.family != AF_UNIX
@@ -2237,7 +2238,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendto(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_RECVFROM:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
-			return nl.recvfrom(t, a1, a2, a4, a5), true
+			return nl.recvfrom(t, a1, a2, a4, a5, i(a3), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvfrom(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_SENDMSG:
@@ -2247,7 +2248,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendmsg(i(a0), a1, i(a2)), true
 	case SYS_RECVMSG:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
-			return nl.recvmsg(t, a1), true
+			return nl.recvmsg(t, a1, i(a2), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvmsg(i(a0), a1, i(a2)), true
 	case SYS_SENDMMSG:

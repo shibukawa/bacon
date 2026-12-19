@@ -257,6 +257,10 @@ func (t *Thread) filterSeccomp(s *seccomp, nr uint64, args [6]uint64, traced boo
 		return 0, true
 	case secRetErrno:
 		return uint64(-int64(min(r&secRetData, 4095))), false
+	case secRetUserNotif:
+		// Nothing can listen for it (SECCOMP_FILTER_FLAG_NEW_LISTENER is
+		// refused), and Linux fails the call then.
+		return errno(ENOSYS), false
 	case secRetTrace:
 		if traced {
 			return 0, true

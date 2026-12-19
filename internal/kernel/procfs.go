@@ -122,6 +122,12 @@ func (k *Kernel) procSys() *vfs.Inode {
 					"randomize_va_space": val("2"),
 					"overflowuid":        val("65534"),
 					"overflowgid":        val("65534"),
+					"seccomp": dirNode(func() map[string]*vfs.Inode {
+						return map[string]*vfs.Inode{
+							"actions_avail":  val("kill_process kill_thread trap errno trace log allow"),
+							"actions_logged": val("kill_process kill_thread trap errno user_notif trace log"),
+						}
+					}),
 					"random": dirNode(func() map[string]*vfs.Inode {
 						return map[string]*vfs.Inode{
 							"uuid":    genText(func() string { return randomUUID() + "\n" }),
@@ -620,8 +626,7 @@ func (k *Kernel) SetupMounts() {
 	pts := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("pts", pts)
 	vfs.Mount(pts, k.ptys.init())
-	mq := vfs.NewInode(dev.FS, S_IFDIR|0o1777)
-	dev.SetChild("mqueue", mq)
+	dev.SetChild("mqueue", k.mqueueDir())
 	vfs.Mount(devMount, dev)
 
 	// /sys (mostly empty)

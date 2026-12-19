@@ -114,6 +114,51 @@ func (s *socket) linger() (wait time.Duration, on bool) {
 	return time.Duration(int32(binary.LittleEndian.Uint32(b[4:]))) * time.Second, true
 }
 
+// lingerClose is close of the last descriptor of s with SO_LINGER on and a
+// time, as on Linux: it waits until the data is sent, the host's socket's
+// queue included (hostUnsent), until the time is up or a signal comes. A
+// non-blocking socket does not wait. Release then waits no more; a socket
+// released otherwise (the process exits) waits there, until the data is
+// handed to the host.
+func (t *Thread) lingerClose(s *socket, nonblock bool) {
+	s.mu.Lock()
+	wait, on := s.linger()
+	if !on || wait <= 0 || s.state != ssConnected || s.conn == nil || !s.stream() || s.family == AF_UNIX {
+		s.mu.Unlock()
+		return
+	}
+	s.lingered = true
+	conn := s.conn
+	s.mu.Unlock()
+	if nonblock {
+		return
+	}
+	ch := make(chan struct{}, 1)
+	s.q.Subscribe(ch)
+	defer s.q.Unsubscribe(ch)
+	end := time.Now().Add(wait)
+	for {
+		s.mu.Lock()
+		pending, failed := s.txLen > 0, s.soErr != 0
+		s.mu.Unlock()
+		if failed {
+			return
+		}
+		if !pending {
+			if n, ok := hostUnsent(conn); !ok || n == 0 {
+				return
+			}
+		}
+		left := time.Until(end)
+		if left <= 0 {
+			return
+		}
+		if err := t.Block(ch, min(left, 2*time.Millisecond)); err == EINTR {
+			return
+		}
+	}
+}
+
 func (t *Thread) sysSetsockopt(fd, level, name int, val, vlen uint64) uint64 {
 	s, f, err := t.sockFile(fd)
 	if err != nil {
