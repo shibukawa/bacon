@@ -400,10 +400,6 @@ func (s *stubProc) mapShadow(blk, off uint64, prot int32) error {
 	return err
 }
 
-// around is a block: mapBlock maps no more than its runs of RAM that
-// follows, and most blocks there are in runs.
-func (s *stubProc) around() uint64 { return blockSize }
-
 func (s *stubProc) protect(lo, size uint64, prot int32) { mach.Protect(s.stub.Task, lo, size, prot) }
 
 func (s *stubProc) guestOf(b uint64) (uint64, bool) {

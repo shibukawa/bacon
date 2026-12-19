@@ -31,9 +31,6 @@ var (
 	procVirtualProtectEx      = kernel32.NewProc("VirtualProtectEx")
 	procFlushInstructionCache = kernel32.NewProc("FlushInstructionCache")
 
-	procQueryPerformanceCounter   = kernel32.NewProc("QueryPerformanceCounter")
-	procQueryPerformanceFrequency = kernel32.NewProc("QueryPerformanceFrequency")
-
 	procVirtualAlloc2    = kernelbase.NewProc("VirtualAlloc2")
 	procMapViewOfFile3   = kernelbase.NewProc("MapViewOfFile3")
 	procUnmapViewOfFile2 = kernelbase.NewProc("UnmapViewOfFile2")
@@ -319,19 +316,4 @@ func Query(proc windows.Handle, addr uint64) string {
 		return err.Error()
 	}
 	return fmt.Sprintf("base %#x alloc %#x size %#x state %#x type %#x prot %#x", mi.BaseAddress, mi.AllocationBase, mi.RegionSize, mi.State, mi.Type, mi.Protect)
-}
-
-// Since returns the time since t, a Ticks, precisely: time.Now on Windows
-// only moves every half millisecond or so.
-func Since(t int64) time.Duration {
-	var f int64
-	procQueryPerformanceFrequency.Call(uintptr(unsafe.Pointer(&f)))
-	return time.Duration(float64(Ticks()-t) * 1e9 / float64(f))
-}
-
-// Ticks reads the performance counter.
-func Ticks() int64 {
-	var c int64
-	procQueryPerformanceCounter.Call(uintptr(unsafe.Pointer(&c)))
-	return c
 }

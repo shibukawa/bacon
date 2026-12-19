@@ -36,8 +36,6 @@ import (
 const (
 	blockSize = 16384 // as on macOS: fewer views to map, and runs of RAM that follows
 	blockMask = blockSize - 1
-	mapAround = 64 << 10 // bytes around a fault mapped with it where faults are slow (around)
-	slowTrip  = 20 * time.Microsecond
 
 	// What svc #0 becomes where no slot is in reach: a brk that Windows
 	// reports as an illegal instruction (only brk #0xF000 is a breakpoint).
@@ -135,12 +133,6 @@ type stubMachine struct {
 
 	mu    sync.Mutex
 	procs []*stubSet // by VP index
-
-	// The quickest round trip to a stub (setTLS) of the first few, and
-	// how many were timed: where they are slow (a virtual machine, as CI
-	// runners are), faults map more around them (around).
-	trips   atomic.Int32
-	minTrip atomic.Int64
 }
 
 // stubRAM backs guest RAM with a section for each chunk (PhysMem.ram).
@@ -367,6 +359,7 @@ type stubProc struct {
 	shadowGen uint64
 	tls       uint64 // TPIDR_EL0 of the thread
 	tlsSet    bool
+	ctxIs     bool   // ctx has the stopped thread's registers (ctxRegs)
 	retryMap  uint64 // where the last fault for the kernel was
 
 	views  map[uint64]uint64 // view's first page -> its end
@@ -589,16 +582,6 @@ func (s *stubProc) protect(lo, size uint64, prot int32) {
 	}
 }
 
-// around maps a fault's neighbors too where debug events are slow: there a
-// mapping costs much less than the fault it saves; here (6 µs a trip)
-// about as much.
-func (s *stubProc) around() uint64 {
-	if stubAround || s.sm.trips.Load() > 0 && time.Duration(s.sm.minTrip.Load()) > slowTrip {
-		return mapAround
-	}
-	return blockSize
-}
-
 func (s *stubProc) guestOf(b uint64) (uint64, bool)          { return b, false }
 func (s *stubProc) aliasRanges(r [][2]uint64) [][2]uint64    { return r }
 func (s *stubProc) insnAt(p *ipVP, pc uint64) (uint32, bool) { return guestInsn(p, pc) }
@@ -654,6 +637,18 @@ func toContext(c *a64.CPU, ctx *winstub.Context) {
 	ctx.Sp, ctx.Pc, ctx.Cpsr = c.SP, c.PC, uint32(c.NZCV&0xF000_0000)
 }
 
+// sameRegs reports whether ctx holds c's registers (toContext; the other
+// bits of CPSR are Windows', but for SS).
+func sameRegs(c *a64.CPU, ctx *winstub.Context) bool {
+	return ctx.X == [31]uint64(c.X[:31]) && ctx.Sp == c.SP && ctx.Pc == c.PC && ctx.Cpsr&(0xF000_0000|ss) == uint32(c.NZCV&0xF000_0000)
+}
+
+// resume lets the stopped thread go on.
+func (s *stubProc) resume() error {
+	s.ctxIs = false
+	return s.stub.Go()
+}
+
 func fromContext(ctx *winstub.Context, c *a64.CPU) {
 	copy(c.X[:31], ctx.X[:])
 	c.SP, c.PC, c.NZCV = ctx.Sp, ctx.Pc, uint64(ctx.Cpsr)&0xF000_0000
@@ -668,13 +663,11 @@ func (s *stubProc) setTLS(tls uint64) error {
 	if err := winstub.SetContext(s.stub.Thread, s.ctx, winstub.CtxControl|winstub.CtxInteger); err != nil {
 		return err
 	}
-	t0 := winstub.Ticks()
-	if err := s.stub.Go(); err != nil {
+	if err := s.resume(); err != nil {
 		return err
 	}
 	for {
 		ev, _, err := s.stub.Await(-1)
-		s.sm.timeTrip(winstub.Since(t0))
 		if err != nil {
 			return err
 		}
@@ -683,26 +676,6 @@ func (s *stubProc) setTLS(tls uint64) error {
 			return nil
 		}
 		return fmt.Errorf("vm: stub trampoline: exception %#x at %#x", ev.Code, ev.Addr)
-	}
-}
-
-// stubAround maps around faults wherever (BACON_STUB_AROUND=1), for tests.
-var stubAround = os.Getenv("BACON_STUB_AROUND") != ""
-
-// timeTrip records a round trip to a stub, of the first few.
-func (sm *stubMachine) timeTrip(d time.Duration) {
-	n := sm.trips.Add(1)
-	if n > 16 {
-		return
-	}
-	for {
-		m := sm.minTrip.Load()
-		if m != 0 && m <= int64(d) || sm.minTrip.CompareAndSwap(m, int64(d)) {
-			break
-		}
-	}
-	if n == 16 && stubTrace {
-		fmt.Fprintf(os.Stderr, "stub: round trip %v at least (around a fault: %d bytes)\n", time.Duration(sm.minTrip.Load()), map[bool]int{true: mapAround, false: blockSize}[time.Duration(sm.minTrip.Load()) > slowTrip])
 	}
 }
 
@@ -754,7 +727,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	quick := false // the thread stopped at a fault that mapAlone dealt with
 	for {
 		if quick {
-			if err := s.stub.Go(); err != nil {
+			if err := s.resume(); err != nil {
 				return nil, fmt.Errorf("vm: resume the stub: %w", err)
 			}
 		} else if !waiting {
@@ -772,11 +745,16 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 				flags |= setVInto(c, s.ctx)
 				p.vDirty = false
 			}
-			toContext(c, s.ctx)
-			if err := winstub.SetContext(s.stub.Thread, s.ctx, flags); err != nil {
-				return nil, fmt.Errorf("vm: resume the stub: %w", err)
+			// The kernel often leaves them as they were (a fault it dealt
+			// with): the thread has them still. (SetThreadContext costs
+			// as much as the round trip; 50 µs on a CI runner.)
+			if !s.ctxIs || flags != ctxRegs || !sameRegs(c, s.ctx) {
+				toContext(c, s.ctx)
+				if err := winstub.SetContext(s.stub.Thread, s.ctx, flags); err != nil {
+					return nil, fmt.Errorf("vm: resume the stub: %w", err)
+				}
 			}
-			if err := s.stub.Go(); err != nil {
+			if err := s.resume(); err != nil {
 				return nil, fmt.Errorf("vm: resume the stub: %w", err)
 			}
 		}
@@ -798,6 +776,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 		if err := winstub.GetContext(s.stub.Thread, s.ctx, ctxRegs); err != nil {
 			return nil, fmt.Errorf("vm: stub state: %w", err)
 		}
+		s.ctxIs = true
 		fromContext(s.ctx, c)
 		var e stubExc
 		switch ev.Code {
@@ -884,7 +863,7 @@ func (s *stubProc) tlsTrap(p *ipVP) (bool, error) {
 	if err := winstub.SetContext(s.stub.Thread, s.ctx, flags); err != nil {
 		return false, fmt.Errorf("vm: resume the stub: %w", err)
 	}
-	if err := s.stub.Go(); err != nil {
+	if err := s.resume(); err != nil {
 		return false, fmt.Errorf("vm: resume the stub: %w", err)
 	}
 	s.tls, s.tlsSet = tls, true
@@ -1005,7 +984,7 @@ func (s *stubProc) unstep() error {
 	if err := winstub.SetContext(t, ctx, winstub.CtxControl); err != nil {
 		return err
 	}
-	return s.stub.Go()
+	return s.resume()
 }
 
 // armStep sets (or clears) PSTATE.SS of the running thread.
@@ -1014,6 +993,7 @@ func (s *stubProc) armStep(on bool) error {
 	if err := winstub.SuspendThread(t); err != nil {
 		return err
 	}
+	s.ctxIs = false
 	ctx := winstub.NewContext()
 	err := winstub.GetContext(t, ctx, winstub.CtxControl)
 	if err == nil {
