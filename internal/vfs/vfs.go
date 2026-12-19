@@ -155,7 +155,8 @@ type FS struct {
 	mu   sync.Mutex
 	open map[*HostData]struct{} // open files in Upper
 
-	hostMu sync.Mutex // see lockHost
+	hostMu   sync.Mutex               // see lockHost
+	hostSync atomic.Pointer[hostSync] // of the bind mount, for Recheck
 }
 
 // CloseFiles closes the host files backing fs. They are reopened on use, so
@@ -499,6 +500,15 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 			p := filepath.Join(n.Host, name)
 			f, err := openHost(p, os.O_RDWR|os.O_CREATE|os.O_EXCL)
 			if err != nil {
+				if os.IsExist(err) {
+					// Another container or a host program made it since
+					// the directory was read; the host watcher may not have
+					// told yet. Take it in, so an open without O_EXCL finds
+					// it when it tries again.
+					if h := hostInode(p, n.FS); h != nil {
+						n.SetChild(name, h)
+					}
+				}
 				return nil, hostErr(err)
 			}
 			c.Data = newHostData(f, p)

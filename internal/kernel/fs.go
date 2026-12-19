@@ -392,6 +392,9 @@ func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File,
 				return nil, false, err
 			}
 			f, err = t.openInode(child, flags, abs)
+			if err == ENOENT && stale(dir, name, child) {
+				return t.openPath(dirfd, p, flags, mode)
+			}
 			return f, false, err
 		}
 		if strings.HasSuffix(p, "/") {
@@ -408,6 +411,11 @@ func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File,
 			mode &^= S_ISGID
 		}
 		n, err := dir.Create(name, S_IFREG|mode&0o7777&^t.P.FS.Umask, uid, gid)
+		if err == EEXIST && flags&O_EXCL == 0 && dir.Child(name) != nil {
+			// Made on the host meanwhile (by another container, say), and
+			// taken in by Create: open it.
+			return t.openPath(dirfd, p, flags, mode)
+		}
 		if err != nil {
 			return nil, false, err
 		}
@@ -433,7 +441,25 @@ func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File,
 		}
 	}
 	f, err = t.openInode(n, flags, abs)
+	if err == ENOENT && n.Host != "" {
+		if dir, name, child, perr := t.parentAt(dirfd, p); perr == nil && child == n && stale(dir, name, n) {
+			return t.openPath(dirfd, p, flags, mode)
+		}
+	}
 	return f, false, err
+}
+
+// stale reports whether the host file of n, name in dir, was gone when it
+// was opened because the entry no longer is n on the host: another container
+// or a host program removed or replaced it, and the host watcher has not
+// told yet. It brings the entry up to date, so that looking again finds
+// what is there now.
+func stale(dir *vfs.Inode, name string, n *vfs.Inode) bool {
+	if n.Host == "" || !dir.HasEntry(name, n) {
+		return false
+	}
+	dir.Recheck(name)
+	return !dir.HasEntry(name, n)
 }
 
 func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
