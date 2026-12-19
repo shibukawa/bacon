@@ -123,6 +123,8 @@ func (k *Kernel) procSys() *vfs.Inode {
 		"kernel/overflowgid":            val("65534"),
 		"kernel/random/uuid":            func() string { return randomUUID() + "\n" },
 		"kernel/random/boot_id":         val(k.bootID),
+		"kernel/seccomp/actions_avail":  val(seccompActionsAvail),
+		"kernel/seccomp/actions_logged": func() string { return k.seccompLogged() + "\n" },
 		"vm/overcommit_memory":          val("1"),
 		"vm/max_map_count":              val("65530"),
 		"fs/file-max":                   val("9223372036854775807"),

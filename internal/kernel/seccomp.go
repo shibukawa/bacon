@@ -3,6 +3,7 @@ package kernel
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/vm"
@@ -75,6 +76,7 @@ type bpfInsn struct {
 type seccompFilter struct {
 	prog []bpfInsn
 	prev *seccompFilter
+	log  bool // SECCOMP_FILTER_FLAG_LOG
 }
 
 // seccompState is what a thread is under. Never changed once published.
@@ -317,6 +319,14 @@ func (f *seccompFilter) run(data *[seccompDataSize / 4]uint32) uint32 {
 // seccompAction runs the filters of s for the system call of trap e and
 // returns the action that wins.
 func (t *Thread) seccompAction(s *seccompState, e *vm.Trap) uint32 {
+	ret, _ := t.seccompMatch(s, e)
+	return ret
+}
+
+// seccompMatch is seccompAction, and whether the filter whose action won
+// asked for logging (SECCOMP_FILTER_FLAG_LOG). Of equal actions, the newest
+// filter's wins, as on Linux.
+func (t *Thread) seccompMatch(s *seccompState, e *vm.Trap) (uint32, bool) {
 	var data [seccompDataSize / 4]uint32
 	data[0] = uint32(e.Nr)
 	data[1] = seccompArch
@@ -325,13 +335,13 @@ func (t *Thread) seccompAction(s *seccompState, e *vm.Trap) uint32 {
 	for i, v := range e.Args {
 		data[4+2*i], data[5+2*i] = uint32(v), uint32(v>>32)
 	}
-	ret := uint32(SECCOMP_RET_ALLOW)
+	ret, log := uint32(SECCOMP_RET_ALLOW), false
 	for f := s.filter; f != nil; f = f.prev {
 		if r := f.run(&data); int32(r&SECCOMP_RET_ACTION_FULL) < int32(ret&SECCOMP_RET_ACTION_FULL) {
-			ret = r
+			ret, log = r, f.log
 		}
 	}
-	return ret
+	return ret, log
 }
 
 // seccompEnter decides about the system call of trap e under s. It returns
@@ -343,16 +353,14 @@ func (t *Thread) seccompEnter(s *seccompState, e *vm.Trap) (uint64, bool) {
 		case SYS_READ, SYS_WRITE, SYS_EXIT, SYS_RT_SIGRETURN:
 			return 0, true
 		}
-		t.seccompLog("strict", e, SECCOMP_RET_KILL_THREAD)
+		t.seccompLog("strict", e, SECCOMP_RET_KILL_THREAD, true)
 		t.seccompKill(SIGKILL, false)
 		return 0, false
 	}
-	ret := t.seccompAction(s, e)
+	ret, log := t.seccompMatch(s, e)
 	action, data := ret&SECCOMP_RET_ACTION_FULL, ret&SECCOMP_RET_DATA
-	// Linux writes some of these to the audit log (more with
-	// SECCOMP_FILTER_FLAG_LOG); here the trace gets all of them.
 	if action != SECCOMP_RET_ALLOW {
-		t.seccompLog("filter", e, ret)
+		t.seccompLog("filter", e, ret, log)
 	}
 	switch action {
 	case SECCOMP_RET_ALLOW, SECCOMP_RET_LOG:
@@ -390,8 +398,62 @@ func (t *Thread) seccompKill(sig int, process bool) {
 	t.exitThread(0)
 }
 
-func (t *Thread) seccompLog(what string, e *vm.Trap, ret uint32) {
-	if tr := t.P.k.Trace; tr != nil {
+// Logging: Linux writes an action to the audit log, here the trace, by the
+// rules of seccomp_log. RET_LOG and the kills are logged if
+// kernel.seccomp.actions_logged has them; trap, errno, trace and
+// user_notif only if also the filter that returned them was installed with
+// SECCOMP_FILTER_FLAG_LOG; allow never. actions_logged is read-only here
+// and can be set with docker run --sysctl.
+
+// seccompActionNames are the names of actions in /proc/sys/kernel/seccomp.
+var seccompActionNames = map[uint32]string{
+	SECCOMP_RET_KILL_PROCESS: "kill_process", SECCOMP_RET_KILL_THREAD: "kill_thread",
+	SECCOMP_RET_TRAP: "trap", SECCOMP_RET_ERRNO: "errno", SECCOMP_RET_USER_NOTIF: "user_notif",
+	SECCOMP_RET_TRACE: "trace", SECCOMP_RET_LOG: "log", SECCOMP_RET_ALLOW: "allow",
+}
+
+const (
+	// seccompActionsAvail is actions_avail: what SECCOMP_GET_ACTION_AVAIL
+	// accepts (user_notif is not, there are no listeners).
+	seccompActionsAvail = "kill_process kill_thread trap errno trace log allow"
+	// seccompActionsLogged is the default of actions_logged.
+	seccompActionsLogged = "kill_process kill_thread trap errno user_notif trace log"
+)
+
+// seccompLogged is kernel.seccomp.actions_logged.
+func (k *Kernel) seccompLogged() string {
+	if v, ok := k.Sysctls["kernel.seccomp.actions_logged"]; ok {
+		return v
+	}
+	return seccompActionsLogged
+}
+
+// seccompLogs reports whether an action is logged, requested meaning that
+// the filter asked for it.
+func (k *Kernel) seccompLogs(ret uint32, requested bool) bool {
+	action := ret & SECCOMP_RET_ACTION_FULL
+	switch action {
+	case SECCOMP_RET_ALLOW:
+		return false
+	case SECCOMP_RET_TRAP, SECCOMP_RET_ERRNO, SECCOMP_RET_TRACE, SECCOMP_RET_USER_NOTIF:
+		if !requested {
+			return false
+		}
+	case SECCOMP_RET_LOG, SECCOMP_RET_KILL_THREAD:
+	default:
+		action = SECCOMP_RET_KILL_PROCESS // and what is unknown
+	}
+	name := seccompActionNames[action]
+	for _, f := range strings.Fields(k.seccompLogged()) {
+		if f == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Thread) seccompLog(what string, e *vm.Trap, ret uint32, requested bool) {
+	if tr := t.P.k.Trace; tr != nil && t.P.k.seccompLogs(ret, requested) {
 		fmt.Fprintf(tr, "[%d] seccomp %s: %s(%d) -> %#x\n", t.TID, what, sysName(e.Nr), e.Nr, ret)
 	}
 }
@@ -478,7 +540,7 @@ func (t *Thread) seccompFilterSet(flags uint32, uargs uint64) uint64 {
 	if cur != nil && cur.mode != SECCOMP_MODE_FILTER {
 		return errno(EINVAL)
 	}
-	nf := &seccompFilter{prog: prog}
+	nf := &seccompFilter{prog: prog, log: flags&SECCOMP_FILTER_FLAG_LOG != 0}
 	total := len(prog) + 4
 	if cur != nil {
 		nf.prev = cur.filter
@@ -561,6 +623,7 @@ func (t *Thread) seccompStatus() (mode, filters int) {
 type ckSeccomp struct {
 	Prog []uint64 // code<<48 | jt<<40 | jf<<32 | k
 	Prev int
+	Log  bool
 }
 
 func (s *saver) seccomp(f *seccompFilter) int {
@@ -573,7 +636,7 @@ func (s *saver) seccomp(f *seccompFilter) int {
 	if s.filters == nil {
 		s.filters = map[*seccompFilter]int{}
 	}
-	r := ckSeccomp{Prev: s.seccomp(f.prev)}
+	r := ckSeccomp{Prev: s.seccomp(f.prev), Log: f.log}
 	for _, in := range f.prog {
 		r.Prog = append(r.Prog, uint64(in.code)<<48|uint64(in.jt)<<40|uint64(in.jf)<<32|uint64(in.k))
 	}
@@ -594,7 +657,7 @@ func (l *restorer) seccomp(id int) *seccompFilter {
 		l.filters = map[int]*seccompFilter{}
 	}
 	r := l.img.Seccomp[id-1]
-	f := &seccompFilter{prev: l.seccomp(r.Prev)}
+	f := &seccompFilter{prev: l.seccomp(r.Prev), log: r.Log}
 	for _, v := range r.Prog {
 		f.prog = append(f.prog, bpfInsn{uint16(v >> 48), uint8(v >> 40), uint8(v >> 32), uint32(v)})
 	}
