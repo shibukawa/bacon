@@ -275,7 +275,11 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			for fd, f := range p.FDs.List() {
 				f := f
 				fm[itoa(fd)] = genText(func() string {
-					return fmt.Sprintf("pos:\t%d\nflags:\t0%o\nmnt_id:\t1\n", f.Off, f.Flags())
+					s := fmt.Sprintf("pos:\t%d\nflags:\t0%o\nmnt_id:\t1\n", f.Off, f.Flags())
+					if x, ok := f.Ops.(interface{ fdinfo() string }); ok {
+						s += x.fdinfo()
+					}
+					return s
 				})
 			}
 			return own(fm)
@@ -481,7 +485,9 @@ func (p *Process) statusText(t *Thread) string {
 		nnp = 1
 	}
 	line("NoNewPrivs", "%d", nnp)
-	line("Seccomp", "0")
+	mode, filters := t.seccompStatus()
+	line("Seccomp", "%d", mode)
+	line("Seccomp_filters", "%d", filters)
 	cpus := p.k.allowedCPUs()
 	line("Cpus_allowed", "%s", cpusAllowed(cpus))
 	line("Cpus_allowed_list", "%s", cpuList(cpus))

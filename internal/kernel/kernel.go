@@ -216,6 +216,7 @@ type Process struct {
 	status        int // wait status
 	reaped        bool
 	childEv       WaitQueue // children changed state
+	exitQ         WaitQueue // it or one of its threads exited, or it was reaped (pidfds)
 	sharedPending sigQueue
 	vforkDone     chan struct{}
 	rlimits       map[int][2]uint64
@@ -223,6 +224,8 @@ type Process struct {
 	itimerGen     uint64        // identifies the current itimer
 	itimerNext    time.Duration // when it fires next
 	itimerIval    time.Duration // its interval
+	itimerVirt    *cpuAlarm     // ITIMER_VIRTUAL, nil until armed; the pointer under mu
+	itimerProf    *cpuAlarm     // ITIMER_PROF, likewise
 	start         time.Time
 	ctty          atomic.Pointer[TTY] // controlling terminal
 	cpuGone       cpuTimes            // of ended threads
@@ -235,6 +238,9 @@ type Process struct {
 	mmShared      bool // vfork child borrowing the parent's address space
 	exitSignal    int
 	personality   uint32 // only ADDR_NO_RANDOMIZE has an effect, at exec
+	parentTID     int    // the thread of parent that created it (PR_SET_PDEATHSIG); under mu
+	subreaper     bool   // PR_SET_CHILD_SUBREAPER; under mu
+	adoptOff      bool   // its children were handed on: it takes no more; under mu
 
 	// Job control (see jobctl.go), under mu except stoppedFlag.
 	stoppedFlag atomic.Bool   // group stop in effect
@@ -263,6 +269,8 @@ type Thread struct {
 	altFlags       int
 	clearTID       uint64
 	robust         uint64
+	pdeathSig      atomic.Int32                 // PR_SET_PDEATHSIG
+	seccomp        atomic.Pointer[seccompState] // nil: no filter (seccomp.go)
 
 	// wake is signalled when a signal arrives so blocking syscalls return.
 	wake    chan struct{}
@@ -601,7 +609,14 @@ func (t *Thread) handleException() bool {
 	case vm.TrapSyscall:
 		t.regsSet = false
 		a := e.Args
-		ret := t.syscall(e.Nr, a[0], a[1], a[2], a[3], a[4], a[5])
+		var ret uint64
+		run := true
+		if sc := t.seccomp.Load(); sc != nil {
+			ret, run = t.seccompEnter(sc, e)
+		}
+		if run {
+			ret = t.syscall(e.Nr, a[0], a[1], a[2], a[3], a[4], a[5])
+		}
 		if t.exited.Load() {
 			return true
 		}
@@ -680,6 +695,7 @@ func (t *Thread) exitThread(code int) {
 	t.stopStream()
 	p := t.P
 	k := p.k
+	t.exitRobustList()
 	if t.clearTID != 0 {
 		var z [4]byte
 		if p.MM.CopyOut(t.clearTID, z[:]) == nil {
@@ -699,6 +715,9 @@ func (t *Thread) exitThread(code int) {
 	p.mu.Unlock()
 	if last {
 		p.exit()
+	} else {
+		p.orphanThreadKids(t)
+		p.exitQ.Notify()
 	}
 }
 
@@ -740,30 +759,21 @@ func (p *Process) exit() {
 	if p.itimer != nil {
 		p.itimer.Stop()
 	}
+	p.stopCPUItimers()
 	if p.vforkDone != nil {
 		close(p.vforkDone)
 		p.vforkDone = nil
 	}
-	// Reparent children to init.
 	k.mu.Lock()
 	initp := k.init
 	k.mu.Unlock()
 	p.mu.Lock()
 	kids := p.children
 	p.children = map[int]*Process{}
+	p.adoptOff = true
 	p.mu.Unlock()
 	if initp != nil && initp != p {
-		initp.mu.Lock()
-		for pid, c := range kids {
-			c.mu.Lock()
-			c.parent = initp
-			z := c.zombie
-			c.mu.Unlock()
-			initp.children[pid] = c
-			_ = z
-		}
-		initp.mu.Unlock()
-		initp.childEv.Notify()
+		p.orphan(kids, initp)
 	}
 	p.mu.Lock()
 	p.zombie = true
@@ -774,6 +784,7 @@ func (p *Process) exit() {
 		winevent.ProcessExited(&k.Events, p.PID, p.Exe, status>>8&0xff, status&0x7f)
 	}
 	close(p.Done)
+	p.exitQ.Notify()
 	if p == initp {
 		// Container ends: kill everything else.
 		k.mu.Lock()
@@ -796,24 +807,30 @@ func (p *Process) exit() {
 		return
 	}
 	if parent != nil {
-		code := int32(1) // CLD_EXITED
-		st := int32(status >> 8 & 0xff)
-		if status&0x7f != 0 {
-			code = 2 // CLD_KILLED
-			st = int32(status & 0x7f)
-		}
-		parent.Sig.mu.Lock()
-		act := parent.Sig.act[SIGCHLD-1]
-		parent.Sig.mu.Unlock()
-		if p.exitSignal == SIGCHLD && (act.Handler == sigIgn || act.Flags&SA_NOCLDWAIT != 0) {
-			p.reap()
-		} else if p.exitSignal != 0 {
-			parent.signal(SigInfo{Signo: p.exitSignal, Code: code, PID: int32(p.PID), UID: p.Creds.UID, Status: st})
-		}
-		parent.childEv.Notify()
+		p.notifyExit(parent, status)
 	} else {
 		p.reap()
 	}
+}
+
+// notifyExit tells parent that its child p, a zombie with status, has
+// exited, or reaps p if parent does not want to wait for it.
+func (p *Process) notifyExit(parent *Process, status int) {
+	code := int32(1) // CLD_EXITED
+	st := int32(status >> 8 & 0xff)
+	if status&0x7f != 0 {
+		code = 2 // CLD_KILLED
+		st = int32(status & 0x7f)
+	}
+	parent.Sig.mu.Lock()
+	act := parent.Sig.act[SIGCHLD-1]
+	parent.Sig.mu.Unlock()
+	if p.exitSignal == SIGCHLD && (act.Handler == sigIgn || act.Flags&SA_NOCLDWAIT != 0) {
+		p.reap()
+	} else if p.exitSignal != 0 {
+		parent.signal(SigInfo{Signo: p.exitSignal, Code: code, PID: int32(p.PID), UID: p.Creds.UID, Status: st})
+	}
+	parent.childEv.Notify()
 }
 
 func (p *Process) reap() {
@@ -834,6 +851,7 @@ func (p *Process) reap() {
 		k.cpuGone = k.cpuGone.add(cpu)
 	}
 	k.mu.Unlock()
+	p.exitQ.Notify()
 }
 
 // interrupt wakes the thread from a blocking syscall or kicks it out of the guest.
@@ -916,11 +934,12 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 }
 
 // setFast tells the guest's fast path of system calls (vm.Fast) what it
-// answers with. Traced threads have none: every system call is shown.
+// answers with. Traced threads have none: every system call is shown. Nor
+// have threads with seccomp filters: every system call is filtered.
 func (t *Thread) setFast(f *vm.Fast) {
 	p := t.P
 	c := p.Creds
-	f.Set(p.k.Trace == nil, vm.FastIDs{
+	f.Set(p.k.Trace == nil && t.seccomp.Load() == nil, vm.FastIDs{
 		PID: uint64(p.PID), TID: uint64(t.TID),
 		UID: uint64(c.UID), EUID: uint64(c.EUID), GID: uint64(c.GID), EGID: uint64(c.EGID),
 	}, t.sigmask.Load(), t.pending.pending()|p.sharedPending.pending())

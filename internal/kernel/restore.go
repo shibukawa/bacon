@@ -136,6 +136,7 @@ type restorer struct {
 	ttys    []*TTY
 	shms    []*shmSeg
 	mqs     []*mqueue
+	filters map[int]*seccompFilter // made when needed
 
 	post []func()
 }
@@ -302,6 +303,10 @@ func (l *restorer) thread(id int) *Thread {
 		start: r.Regs, name: r.Name,
 	}
 	t.sigmask.Store(r.Sigmask)
+	t.pdeathSig.Store(int32(r.PdeathSig))
+	if r.SeccompMode != 0 {
+		t.seccomp.Store(&seccompState{mode: r.SeccompMode, filter: l.seccomp(r.Seccomp)})
+	}
 	t.pending.load(r.Pending)
 	l.threads[id-1] = t
 	t.P = l.proc(r.P)
@@ -327,6 +332,7 @@ func (l *restorer) proc(id int) *Process {
 		exitSignal: r.ExitSignal, personality: r.Personality,
 		threads: map[int]*Thread{}, children: map[int]*Process{},
 		stopReport: r.StopReport, contReport: r.ContReport,
+		parentTID: r.ParentTID, subreaper: r.Subreaper, adoptOff: r.AdoptOff,
 	}
 	if p.rlimits == nil {
 		p.rlimits = map[int][2]uint64{}
@@ -368,6 +374,12 @@ func (l *restorer) proc(id int) *Process {
 	}
 	if r.Timers != nil {
 		p.timers = l.timerTable(r.Timers, p)
+	}
+	for i, it := range r.CPUItimers {
+		if it[0] > 0 && len(r.Threads) > 0 {
+			which := ITIMER_VIRTUAL + i
+			l.post = append(l.post, func() { p.setItimer(which, it[0], it[1]) })
+		}
 	}
 	if r.ItimerLeft > 0 && len(r.Threads) > 0 {
 		left, ival := r.ItimerLeft, r.ItimerIval
@@ -432,6 +444,22 @@ func (l *restorer) timerTable(r *ckTimerTab, p *Process) *timerTable {
 			value: ct.Value, interval: ct.Interval, overrun: ct.Overrun, armed: ct.Armed,
 		}
 		t.timers[ct.ID] = pt
+		if ct.CPU {
+			l.post = append(l.post, func() {
+				k := l.k
+				th, q := k.threads[ct.CPUTID], k.procs[ct.CPUPID]
+				if th == nil && q == nil {
+					// What it counted is gone: it never fires again.
+					th = &Thread{TID: ct.CPUTID, P: p}
+					th.exited.Store(true)
+				}
+				pt.onCPU(th, q, ct.CPUUser)
+				if pt.armed {
+					pt.cpu.set(max(ct.Left, 1), pt.interval)
+				}
+			})
+			continue
+		}
 		if pt.armed {
 			left := ct.Left
 			l.post = append(l.post, func() {
@@ -694,9 +722,30 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 		return o
 	case okOutput:
 		return &hostOutput{w: l.out(r.Output)}
+	case okPidfd:
+		return l.pidfd(r.Pidfd)
 	}
 	l.fail("unknown file kind %d (%s)", r.Kind, f.Path)
 	return nil
+}
+
+func (l *restorer) pidfd(r *ckPidfd) *pidFD {
+	o := &pidFD{p: l.proc(r.P)}
+	if o.p == nil {
+		o.p = &Process{k: l.k, PID: r.PID, zombie: true, reaped: true, Done: make(chan struct{})}
+		close(o.p.Done)
+	}
+	if r.TID != 0 {
+		// The thread, if it is still there, else one that has exited.
+		o.t = &Thread{TID: r.TID, P: o.p}
+		o.t.exited.Store(true)
+		l.post = append(l.post, func() { // once the process has its threads
+			if t := o.p.threads[r.TID]; t != nil {
+				o.t = t
+			}
+		})
+	}
+	return o
 }
 
 // doneReader blocks until the kernel is done, then reports EOF.

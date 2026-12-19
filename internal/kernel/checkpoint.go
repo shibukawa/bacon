@@ -91,6 +91,7 @@ type ckImage struct {
 	InodeSock  map[int]int // inode -> socket (bound unix sockets)
 	Locks      []ckLock    // file locks
 	Unsupp     []string
+	Seccomp    []ckSeccomp // filters, which threads share
 }
 
 // ckClock is the arch-specific clock state (clock_*.go).
@@ -131,6 +132,9 @@ type ckThread struct {
 	Kind               int
 	VforkChild         int
 	Name               string
+	PdeathSig          int
+	SeccompMode        int
+	Seccomp            int // filter
 }
 
 type ckProc struct {
@@ -164,6 +168,10 @@ type ckProc struct {
 	Stopped          bool
 	StopReport       int
 	ContReport       bool
+	ParentTID        int
+	Subreaper        bool
+	AdoptOff         bool
+	CPUItimers       [2][2]time.Duration // ITIMER_VIRTUAL, ITIMER_PROF: CPU time left (> 0: armed), interval
 }
 
 // ckCreds adds what Creds does not export, which gob would leave out.
@@ -198,6 +206,11 @@ type ckTimer struct {
 	Left                          time.Duration
 	Overrun                       int
 	Armed                         bool
+	// On a CPU clock (Left is CPU time then): of the thread CPUTID, else of
+	// the process CPUPID.
+	CPU            bool
+	CPUTID, CPUPID int
+	CPUUser        bool
 }
 
 type ckFD struct {
@@ -258,6 +271,7 @@ const (
 	okOutput
 	okPtmx
 	okMqueue
+	okPidfd
 )
 
 type ckOps struct {
@@ -281,6 +295,13 @@ type ckOps struct {
 	Output  int
 	Inotify *ckInotify
 	Mqueue  int
+	Pidfd   *ckPidfd
+}
+
+// ckPidfd is a pidfd. P is 0 for a process that was reaped, which the copy
+// only knows by its ID.
+type ckPidfd struct {
+	P, PID, TID int // TID: of a thread's pidfd (PIDFD_THREAD), else 0
 }
 
 type ckInotify struct {
@@ -590,6 +611,7 @@ type saver struct {
 	ttys    map[*TTY]int
 	shms    map[*shmSeg]int
 	mqs     map[*mqueue]int
+	filters map[*seccompFilter]int // made when needed
 	fixups  []func()
 }
 
@@ -798,7 +820,10 @@ func (s *saver) thread(t *Thread) int {
 		TID: t.TID, Sigmask: t.sigmask.Load(), SavedMask: t.savedMask, HasSaved: t.hasSaved,
 		Pending: t.pending.save(), AltSP: t.altSP, AltSize: t.altSize, AltFlags: t.altFlags,
 		ClearTID: t.clearTID, Robust: t.robust, Regs: snap.regs, Kind: snap.kind,
-		Name: t.name,
+		Name: t.name, PdeathSig: int(t.pdeathSig.Load()),
+	}
+	if sc := t.seccomp.Load(); sc != nil {
+		r.SeccompMode, r.Seccomp = sc.mode, s.seccomp(sc.filter)
 	}
 	if snap.kind == freezeSyscall && r.HasSaved {
 		// The call (sigsuspend, ppoll, pselect) runs again and swaps the
@@ -831,6 +856,7 @@ func (s *saver) proc(p *Process) int {
 		ExitSignal: p.exitSignal, Personality: p.personality, MMShared: p.mmShared, Start: p.start,
 		Rlimits: make(map[int][2]uint64, len(p.rlimits)),
 		Vfork:   p.vforkDone != nil, Stopped: p.stoppedFlag.Load(), StopReport: p.stopReport, ContReport: p.contReport,
+		ParentTID: p.parentTID, Subreaper: p.subreaper, AdoptOff: p.adoptOff,
 	}
 	for k, v := range p.rlimits {
 		r.Rlimits[k] = v
@@ -854,7 +880,13 @@ func (s *saver) proc(p *Process) int {
 		r.ItimerLeft = max(p.itimerNext-monotonicNow(), time.Nanosecond)
 		r.ItimerIval = p.itimerIval
 	}
+	cpuAlarms := [2]*cpuAlarm{p.itimerVirt, p.itimerProf}
 	p.mu.Unlock()
+	for i, a := range cpuAlarms {
+		if a != nil {
+			r.CPUItimers[i][0], r.CPUItimers[i][1] = a.get()
+		}
+	}
 	cpu, kids := p.cpuTimes(), p.childTimes()
 	r.CPU, r.KidsCPU = [2]time.Duration{cpu.user, cpu.sys}, [2]time.Duration{kids.user, kids.sys}
 	r.SharedPending = p.sharedPending.save()
@@ -950,7 +982,17 @@ func (s *saver) timerTable(t *timerTable) *ckTimerTab {
 			ID: pt.id, Clock: pt.clock, Signo: pt.signo, Notify: pt.notify, TID: pt.tid,
 			Value: pt.value, Interval: pt.interval, Overrun: pt.overrun, Armed: pt.armed,
 		}
-		if pt.armed {
+		if pt.cpu != nil {
+			ct.CPU, ct.CPUUser = true, pt.cpuUser
+			if pt.cpuThread != nil {
+				ct.CPUTID = pt.cpuThread.TID
+			} else {
+				ct.CPUPID = pt.cpuProc.PID
+			}
+			if pt.armed {
+				ct.Left, _ = pt.cpu.get()
+			}
+		} else if pt.armed {
 			ct.Left = max(pt.next-monotonicNow(), 0)
 		}
 		pt.mu.Unlock()
@@ -1205,6 +1247,15 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 		return ckOps{Kind: okInput, Data: append([]byte(nil), o.buf...), EOF: o.eof}
 	case *hostOutput:
 		return ckOps{Kind: okOutput, Output: s.output(o.w)}
+	case *pidFD:
+		r := &ckPidfd{PID: o.p.PID}
+		if o.t != nil {
+			r.TID = o.t.TID
+		}
+		if _, reaped := o.exited(); !reaped {
+			r.P = s.proc(o.p)
+		}
+		return ckOps{Kind: okPidfd, Pidfd: r}
 	}
 	s.fail("cannot save an open %T (%s)", ops, f.Path)
 	return ckOps{}

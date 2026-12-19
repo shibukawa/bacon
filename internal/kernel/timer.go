@@ -28,7 +28,15 @@ type posixTimer struct {
 	next     time.Duration // monotonicNow
 	timer    *time.Timer
 	overrun  int
+	lastOver int // the overrun of the last expiry (timer_getoverrun)
 	armed    bool
+
+	// On a CPU clock (cputimer.go): the alarm, and the thread or process
+	// whose time it counts.
+	cpu       *cpuAlarm
+	cpuThread *Thread
+	cpuProc   *Process
+	cpuUser   bool
 }
 
 type timerTable struct {
@@ -69,8 +77,13 @@ func (pt *posixTimer) fire() {
 	} else {
 		pt.armed = false
 	}
+	pt.deliverLocked()
+}
+
+// deliverLocked sends the signal of an expiry, unlocking pt.
+func (pt *posixTimer) deliverLocked() {
 	si := SigInfo{Signo: pt.signo, Code: SI_TIMER, TimerID: int32(pt.id), Overrun: int32(pt.overrun), Value: pt.value}
-	pt.overrun = 0
+	pt.lastOver, pt.overrun = pt.overrun, 0
 	notify, tid, p := pt.notify, pt.tid, pt.p
 	pt.mu.Unlock()
 	switch notify {
@@ -80,7 +93,37 @@ func (pt *posixTimer) fire() {
 			t.signalThread(si)
 		}
 	default:
-		p.signal(si)
+		var prefer *Thread
+		if pt.cpu != nil { // to who spent the time, see runningThread
+			if prefer = pt.cpuThread; prefer == nil || !prefer.cpu.running(pt.cpuUser) {
+				prefer = p.runningThread(si.Signo, pt.cpuUser)
+			}
+		}
+		p.signalTo(si, prefer)
+	}
+}
+
+// cpuFire is the expiry of a timer on a CPU clock.
+func (pt *posixTimer) cpuFire(overrun int) {
+	pt.mu.Lock()
+	if !pt.armed {
+		pt.mu.Unlock()
+		return
+	}
+	if pt.interval == 0 {
+		pt.armed = false
+	}
+	pt.overrun += overrun
+	pt.deliverLocked()
+}
+
+// onCPU makes pt count the CPU time of th or p.
+func (pt *posixTimer) onCPU(th *Thread, p *Process, user bool) {
+	pt.cpuThread, pt.cpuProc, pt.cpuUser = th, p, user
+	if th != nil {
+		pt.cpu = th.threadCPUAlarm(user, pt.cpuFire)
+	} else {
+		pt.cpu = p.processCPUAlarm(user, pt.cpuFire)
 	}
 }
 
@@ -99,6 +142,15 @@ func (t *Thread) sysTimerCreate(clock int, sevp, idp uint64) uint64 {
 		if pt.notify != SIGEV_NONE && (pt.signo < 1 || pt.signo > NSIG) {
 			return errno(EINVAL)
 		}
+	}
+	switch clock {
+	case 0, 1, 4, 5, 6, 7, 8, 9, 11:
+	default:
+		th, p, user, err := t.cpuClockOf(clock)
+		if err != nil {
+			return errno(err)
+		}
+		pt.onCPU(th, p, user)
 	}
 	tab := t.P.timerTab()
 	tab.mu.Lock()
@@ -130,7 +182,12 @@ func (pt *posixTimer) spec() []byte {
 	le := binary.LittleEndian
 	le.PutUint64(b[0:], uint64(pt.interval/time.Second))
 	le.PutUint64(b[8:], uint64(pt.interval%time.Second))
-	if pt.armed {
+	if pt.cpu != nil {
+		if rem, _ := pt.cpu.get(); pt.armed && rem > 0 {
+			le.PutUint64(b[16:], uint64(rem/time.Second))
+			le.PutUint64(b[24:], uint64(rem%time.Second))
+		}
+	} else if pt.armed {
 		rem := pt.next - monotonicNow()
 		if rem <= 0 {
 			rem = 1
@@ -162,6 +219,14 @@ func (t *Thread) sysTimerSettime(id, flags int, newv, oldv uint64) uint64 {
 	}
 	pt.armed = false
 	pt.interval = interval
+	if pt.cpu != nil {
+		if value > 0 && flags&1 != 0 { // TIMER_ABSTIME
+			value = max(value-cpuClockRead(pt.cpuThread, pt.cpuProc, pt.cpuUser), 1)
+		}
+		pt.armed = value > 0
+		pt.cpu.set(value, interval)
+		return 0
+	}
 	if value > 0 {
 		if flags&1 != 0 { // TIMER_ABSTIME
 			now := t.P.k.clockNow(pt.clock)
@@ -198,12 +263,19 @@ func (t *Thread) sysTimerDelete(id int) uint64 {
 		return errno(EINVAL)
 	}
 	pt.mu.Lock()
+	pt.disarmLocked()
+	pt.mu.Unlock()
+	return 0
+}
+
+func (pt *posixTimer) disarmLocked() {
 	pt.armed = false
 	if pt.timer != nil {
 		pt.timer.Stop()
 	}
-	pt.mu.Unlock()
-	return 0
+	if pt.cpu != nil {
+		pt.cpu.stop()
+	}
 }
 
 // stopTimers runs at exec/exit.
@@ -219,10 +291,7 @@ func (p *Process) stopTimers() {
 	defer tab.mu.Unlock()
 	for _, pt := range tab.timers {
 		pt.mu.Lock()
-		pt.armed = false
-		if pt.timer != nil {
-			pt.timer.Stop()
-		}
+		pt.disarmLocked()
 		pt.mu.Unlock()
 	}
 }
@@ -241,7 +310,9 @@ func (t *Thread) timerSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
 		if pt == nil {
 			return errno(EINVAL), true
 		}
-		return 0, true
+		pt.mu.Lock()
+		defer pt.mu.Unlock()
+		return uint64(pt.lastOver), true
 	case SYS_TIMER_DELETE:
 		return t.sysTimerDelete(i(a0)), true
 	}

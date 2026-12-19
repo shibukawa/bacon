@@ -11,7 +11,8 @@ import (
 // use for PTHREAD_PRIO_INHERIT mutexes; musl checks for them when such a
 // mutex is set up. The word holds the TID of the owner and FUTEX_WAITERS
 // while threads wait in the kernel. Guest threads have no priorities to
-// raise here, so these are plain locks. Nothing is done for owners that die.
+// raise here, so these are plain locks. A robust one whose owner dies (see
+// futex_robust.go) goes to a waiter with FUTEX_OWNER_DIED kept in the word.
 
 const (
 	futexWaiters = 0x80000000
@@ -25,6 +26,21 @@ func (ft *futexTable) piWaiters(key futexKey) (n int) {
 	for _, w := range ft.waiters {
 		if w.key == key && w.bitset == 0 {
 			n++
+		}
+	}
+	return n
+}
+
+// wakePI wakes one waiter for the PI lock at key and returns how many
+// waited. Called with the table's lock held.
+func (ft *futexTable) wakePI(key futexKey) int {
+	n := ft.piWaiters(key)
+	for i, w := range ft.waiters {
+		if w.key == key && w.bitset == 0 {
+			w.woken = true
+			close(w.ch)
+			ft.waiters = append(ft.waiters[:i], ft.waiters[i+1:]...)
+			break
 		}
 	}
 	return n
@@ -56,9 +72,9 @@ func (t *Thread) futexLockPI(addr uint64, utime uint64, private, try bool) uint6
 		old, err := t.P.MM.Update32(addr, func(v uint32) uint32 {
 			switch {
 			case v&futexTIDMask == 0 && others:
-				return tid | futexWaiters
+				return tid | futexWaiters | v&futexOwnerDied
 			case v&futexTIDMask == 0:
-				return tid
+				return tid | v&futexOwnerDied
 			case v&futexTIDMask == tid || try:
 				return v
 			}
@@ -121,18 +137,8 @@ func (t *Thread) futexUnlockPI(addr uint64, private bool) uint64 {
 		return errno(EPERM)
 	}
 	var next uint32
-	if n := ft.piWaiters(key); n > 0 {
-		for i, w := range ft.waiters {
-			if w.key == key && w.bitset == 0 {
-				w.woken = true
-				close(w.ch)
-				ft.waiters = append(ft.waiters[:i], ft.waiters[i+1:]...)
-				break
-			}
-		}
-		if n > 1 {
-			next = futexWaiters
-		}
+	if n := ft.wakePI(key); n > 1 {
+		next = futexWaiters
 	}
 	if _, err := t.P.MM.Update32(addr, func(uint32) uint32 { return next }); err != nil {
 		return errno(EFAULT)

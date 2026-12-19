@@ -93,10 +93,9 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		t.clearTID = a0
 		return uint64(t.TID)
 	case SYS_SET_ROBUST_LIST:
-		t.robust = a0
-		return 0
+		return t.sysSetRobustList(a0, a1)
 	case SYS_GET_ROBUST_LIST:
-		return errno(ENOSYS)
+		return t.sysGetRobustList(i(a0), a1, a2)
 	case SYS_CLONE:
 		return t.archClone(a0, a1, a2, a3, a4)
 	case SYS_CLONE3:
@@ -109,6 +108,12 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		return t.sysWait4(i(a0), a1, i(a2), a3)
 	case SYS_WAITID:
 		return t.sysWaitid(i(a0), i(a1), a2, i(a3), a4)
+	case SYS_PIDFD_OPEN:
+		return t.sysPidfdOpen(i(a0), i(a1))
+	case SYS_PIDFD_SEND_SIGNAL:
+		return t.sysPidfdSendSignal(i(a0), i(a1), a2, uint32(a3))
+	case SYS_PIDFD_GETFD:
+		return t.sysPidfdGetfd(i(a0), i(a1), uint32(a2))
 	case SYS_FUTEX:
 		return t.sysFutex(a0, i(a1), uint32(a2), a3, a4, uint32(a5))
 	case SYS_SCHED_YIELD:
@@ -291,7 +296,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_SETITIMER:
 		return t.sysSetitimer(i(a0), a1, a2)
 	case SYS_GETITIMER:
-		return errno(p.MM.CopyOut(a1, make([]byte, 32)))
+		return t.sysGetitimer(i(a0), a1)
 
 	// --- credentials ---
 	case SYS_GETUID:
@@ -426,8 +431,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		p.FS.mu.Unlock()
 		return uint64(old)
 	case SYS_SECCOMP:
-		p.k.Unsupported("seccomp")
-		return 0
+		return t.sysSeccomp(uint32(a0), uint32(a1), a2)
 	case SYS_UNSHARE:
 		p.k.Unsupported("unshare")
 		return errno(EPERM)
@@ -464,8 +468,10 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		PR_SET_DUMPABLE         = 4
 		PR_SET_NAME             = 15
 		PR_GET_NAME             = 16
+		PR_GET_SECCOMP          = 21
 		PR_SET_SECCOMP          = 22
 		PR_SET_CHILD_SUBREAPER  = 36
+		PR_GET_CHILD_SUBREAPER  = 37
 		PR_SET_VMA              = 0x53564d41
 		PR_SET_TAGGED_ADDR_CTRL = 55
 		PR_GET_TAGGED_ADDR_CTRL = 56
@@ -493,15 +499,16 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		b := make([]byte, 16)
 		copy(b, t.comm())
 		return errno(p.MM.CopyOut(a1, b))
-	case PR_SET_PDEATHSIG, PR_SET_DUMPABLE, PR_SET_CHILD_SUBREAPER, PR_SET_VMA:
+	case PR_SET_PDEATHSIG, PR_GET_PDEATHSIG:
+		return t.prctlPdeathsig(op == PR_SET_PDEATHSIG, a1)
+	case PR_SET_CHILD_SUBREAPER, PR_GET_CHILD_SUBREAPER:
+		return t.prctlSubreaper(op == PR_SET_CHILD_SUBREAPER, a1)
+	case PR_SET_DUMPABLE, PR_SET_VMA:
 		return 0
 	case PR_GET_DUMPABLE:
 		return 1
-	case PR_GET_PDEATHSIG:
-		return errno(p.MM.CopyOut(a1, make([]byte, 4)))
-	case PR_SET_SECCOMP:
-		p.k.Unsupported("seccomp")
-		return 0
+	case PR_SET_SECCOMP, PR_GET_SECCOMP:
+		return t.prctlSeccomp(op == PR_SET_SECCOMP, a1, a2)
 	case PR_SET_TAGGED_ADDR_CTRL, PR_GET_TAGGED_ADDR_CTRL:
 		return errno(EINVAL)
 	}
@@ -636,35 +643,12 @@ func (t *Thread) sysClockGettime(clock int, ts uint64) uint64 {
 		d = t.P.k.realNow()
 	case 1, 4, 6, 7, 9: // MONOTONIC, RAW, COARSE, BOOTTIME, BOOTTIME_ALARM
 		d = t.P.k.monoNow()
-	case 2: // PROCESS_CPUTIME_ID
-		d = t.P.cpuTimes().total()
-	case 3: // THREAD_CPUTIME_ID
-		d = t.cpu.read().total()
-	default:
-		// The clock of another process or thread: ~pid<<3 | 4 (thread) | kind.
-		if clock >= 0 {
-			return errno(EINVAL)
+	default: // CPU clocks
+		th, p, user, err := t.cpuClockOf(clock)
+		if err != nil {
+			return errno(err)
 		}
-		id := ^(clock >> 3)
-		if clock&4 != 0 {
-			o := t
-			if id != 0 {
-				o = t.P.k.Thread(id)
-			}
-			if o == nil || o.P != t.P {
-				return errno(EINVAL)
-			}
-			d = o.cpu.read().total()
-		} else {
-			o := t.P
-			if id != 0 {
-				o = t.P.k.Process(id)
-			}
-			if o == nil {
-				return errno(EINVAL)
-			}
-			d = o.cpuTimes().total()
-		}
+		d = cpuClockRead(th, p, user)
 	}
 	var b [16]byte
 	binary.LittleEndian.PutUint64(b[0:], uint64(d/time.Second))
@@ -735,31 +719,6 @@ func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
 		rem = 0
 	}
 	return t.sleep(d, rem)
-}
-
-func (t *Thread) sysSetitimer(which int, newv, oldv uint64) uint64 {
-	p := t.P
-	if oldv != 0 {
-		p.MM.CopyOut(oldv, make([]byte, 32))
-	}
-	if which != 0 { // only ITIMER_REAL
-		p.k.Unsupported("setitimer virtual/prof")
-		return 0
-	}
-	if newv == 0 {
-		return 0
-	}
-	var b [32]byte
-	if err := p.MM.CopyIn(newv, b[:]); err != nil {
-		return errno(EFAULT)
-	}
-	le := binary.LittleEndian
-	interval := time.Duration(le.Uint64(b[0:]))*time.Second + time.Duration(le.Uint64(b[8:]))*time.Microsecond
-	value := time.Duration(le.Uint64(b[16:]))*time.Second + time.Duration(le.Uint64(b[24:]))*time.Microsecond
-	p.mu.Lock()
-	p.armItimerLocked(value, interval)
-	p.mu.Unlock()
-	return 0
 }
 
 // armItimerLocked (re)starts ITIMER_REAL: SIGALRM after value, then every
