@@ -185,7 +185,7 @@ func (t *Thread) sysSplice(infd int, offIn uint64, outfd int, offOut uint64, len
 		if err != nil {
 			return errno(err)
 		}
-		r, err := t.spliceToPipe(in, off, op, n, nonblock || out.NonBlock())
+		r, err := t.spliceToPipe(in, off, op, n, nonblock || out.NonBlock(), nonblock)
 		if r > 0 && off >= 0 {
 			t.putOff(offIn, off+int64(r))
 		}
@@ -230,8 +230,9 @@ func (t *Thread) spliceFromPipe(p *pipe, out *File, off int64, n int, nonblock b
 }
 
 // spliceToPipe moves up to n bytes from the file in, at off unless it is
-// -1, to p.
-func (t *Thread) spliceToPipe(in *File, off int64, p *pipe, n int, nonblock bool) (int, error) {
+// -1, to p. dontwait (SPLICE_F_NONBLOCK) makes a socket's read not block
+// either, as MSG_DONTWAIT does: Linux passes it on to the socket.
+func (t *Thread) spliceToPipe(in *File, off int64, p *pipe, n int, nonblock, dontwait bool) (int, error) {
 	ch := make(chan struct{}, 1)
 	p.q.Subscribe(ch)
 	defer p.q.Unsubscribe(ch)
@@ -241,7 +242,11 @@ func (t *Thread) spliceToPipe(in *File, off int64, p *pipe, n int, nonblock bool
 	}
 	b := make([]byte, min(n, space))
 	var r int
-	if off >= 0 {
+	if s, ok := in.Ops.(*socket); ok && dontwait {
+		var anc []rights
+		r, _, anc, _, err = t.sockRecv(s, in, b, MSG_DONTWAIT)
+		dropRights(anc)
+	} else if off >= 0 {
 		r, err = in.Ops.Pread(t, in, b, off)
 	} else {
 		r, err = in.Ops.Read(t, in, b)
