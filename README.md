@@ -492,6 +492,10 @@ For a database that takes long to seed, start it once and give each test a copy 
 `bacon fork` ([above](#forking-running-containers)), through the API that bacon adds, instead of a
 new container.
 
+For Go tests, the module [bacontest](bacontest) does this: a template container is made and
+seeded once, also for later runs and other packages, and each test gets a copy of it with
+`tmpl.Fork(t)`, removed when the test ends.
+
 ### Terminals and file watching
 
 Containers have pseudo-terminals (`/dev/ptmx`, `/dev/pts`), so `tmux`, `script` and programs
