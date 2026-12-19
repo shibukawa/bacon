@@ -1,0 +1,59 @@
+---
+title: ビデオコーデック
+description: --device /dev/video10 で、GPU のハードウェアの H.264 と HEVC のコーデックを V4L2 のデバイスとしてコンテナに渡す。
+---
+
+```
+bacon run --rm --device /dev/video10 -v C:\video:/v my-ffmpeg \
+  ffmpeg -c:v h264_v4l2m2m -i /v/in.mp4 -c:v hevc_v4l2m2m -b:v 6M /v/out.mp4
+```
+
+コンテナには V4L2 の memory-to-memory のデコーダー (`/dev/video10`) とエンコーダー (`/dev/video11`) が見える。
+Raspberry Pi と同じインターフェースと番号である。`--device` にどちらの名前を指定しても両方が付く。`bacon serve` を通して
+docker CLI でも使える。
+
+```
+ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC or Media Foundation
+```
+
+処理はホストが [hwmediacodec](https://github.com/shibukawa/hwmediacodec) で行う。そのため、イメージに GPU のドライバーはいらず、
+コンテナがドライバーに触れることもない。ホストがハードウェアで持つコーデックは `bacon report` が一覧する
+([リファレンス](../reference.mdx#不具合の報告)を参照)。
+
+## GPU
+
+資料とテストがあるのは Windows である。Linux にはまだこのデバイスがない。
+
+| GPU | ホストで使うもの | 状態 |
+|---|---|---|
+| NVIDIA (x64) | NVDEC、NVENC | テスト済み: RTX 2060 Max-Q |
+| AMD | Media Foundation | テスト済み: Ryzen 9 4900HS の Radeon |
+| Intel | Media Foundation | bacon ではテストしていない |
+| Qualcomm (ARM64) | Media Foundation | テストしていない。ビルドは通る |
+
+GPU が複数あれば NVIDIA が先になる。それを飛ばすには、(コンテナではなく) bacon の環境に
+`HWMEDIACODEC_BACKENDS=mediafoundation` を設定する。
+
+CUDA、NVENC、NVDEC を直接使うプログラムには、[`--gpus all`](./gpu.mdx) が NVIDIA のコーデックへのもう 1 つの道である。
+
+## 使い方
+
+- **ffmpeg**: `h264_v4l2m2m` と `hevc_v4l2m2m` を、デコーダー (`-i` の前) とエンコーダーとして使う。`-b:v` を指定する。
+- **GStreamer**: `v4l2h264dec`、`v4l2h265dec`、`v4l2h264enc`、`v4l2h265enc`。Debian は x86 向けの GStreamer をこれらの要素なしで
+  ビルドしている。Alpine にはある。
+
+## 制限
+
+- 8 ビットの 4:2:0 だけ (NV12 と YU12)。AV1、VP9、10 ビットの HEVC はなく、エンコーダーは B フレームを作らない。
+- レベルはエンコーダーが自分で選ぶ。レベルの設定は受け付けるが効かない。
+- どの画像も、GPU、bacon、コンテナの間でコピーする。
+- NVIDIA のドライバーは、同時に開けるエンコーダーの数を制限する (ドライバー 512.78 では 3 つ)。それを超えると失敗し、
+  2 つ目の GPU には移らない。
+- ffmpeg 5.1 は、ストリームの途中で画像の大きさが変わると止まる。GStreamer は同じストリームを扱える。
+- メモリマップのバッファーだけ。DMABUF の export、ユーザーポインター、メディアコントローラーはない。
+- コーデックのデバイスを持つコンテナは [fork](../memfs-and-fork.mdx) できない。
+
+## テストしたもの
+
+テストした両方の GPU で、1080p60 の H.264 と HEVC。デコードしたフレームは、B フレームがあっても、シークの後でも、
+(GStreamer では) 大きさが変わっても、ffmpeg のソフトウェアデコーダーのものと一致する。

@@ -6,7 +6,7 @@ description: Install bacon, give it the name docker if you like, and run your fi
 The [releases](https://github.com/shibukawa/bacon/releases) have installers. Each installs the
 `bacon` command, which takes the commands of docker, together with the
 [docker CLI](#the-docker-cli) that bacon runs for compose, build and the like. On Windows and
-macOS they also install the [app](./monitor.mdx) that keeps bacon in the tray: bacon in the Start
+macOS they also install the [app](./ui/index.mdx#open-it-in-the-app) that keeps bacon in the tray: bacon in the Start
 menu, `/Applications/bacon.app`.
 
 ## Installers
@@ -88,7 +88,7 @@ The name `docker` stays Docker's own unless you give it to bacon:
 bacon install docker       # undo with: bacon uninstall docker
 ```
 
-"docker as a name for bacon" in the settings of the [monitor](./monitor.mdx) does the same.
+"docker as a name for bacon" in the settings of the [monitor](./ui/settings.mdx) does the same.
 Started as `docker`, bacon has only the commands of docker.
 
 - On Linux and macOS the name is a symbolic link `~/.local/bin/docker`. bacon does not change
@@ -130,7 +130,7 @@ Containers run in `bacon serve`. You rarely start it yourself:
   back. Use it to have containers with a restart policy back after logging in.
 - A `bacon serve` of another version is replaced when it has no running containers.
 
-On Windows and macOS the [app](./monitor.mdx#the-app) starts `bacon serve` too, and keeps it while
+On Windows and macOS the [app](./ui/index.mdx#open-it-in-the-app) starts `bacon serve` too, and keeps it while
 the app runs.
 
 Images and containers are stored under `~/.bacon` (`%USERPROFILE%\.bacon` on Windows); set
@@ -189,7 +189,7 @@ Open `http://127.0.0.1:8080/`. Ports are published on `127.0.0.1` unless you giv
 bacon ui
 ```
 
-opens the [monitor](./monitor.mdx) in the browser: the containers, their logs, processes and
+opens the [monitor](./ui/monitor.mdx) in the browser: the containers, their logs, processes and
 graphs.
 
 </Step>

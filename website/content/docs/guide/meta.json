@@ -6,7 +6,7 @@
     "docker",
     "building-images",
     "compose",
-    "monitor",
+    "ui",
     "platforms"
   ]
 }

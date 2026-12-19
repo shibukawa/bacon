@@ -1,0 +1,129 @@
+---
+title: GPU
+description: --gpus all でコンテナにホストの GPU を渡す。Windows では CUDA、macOS では Vulkan (試作)。
+---
+
+```
+bacon run --gpus all IMAGE ...
+```
+
+| ホスト | コンテナが得るもの | 状態 |
+|---|---|---|
+| Windows | WSL2 と同じく、CUDA (と Windows のドライバーのほかのユーザーモードのライブラリ) | 試作。NVIDIA でテスト済み |
+| macOS (Apple Silicon) | Mesa の Venus ドライバー、virglrenderer、MoltenVK を通した Vulkan | 実験的 |
+| Linux | まだ何もない | — |
+
+<Callout type="warn">
+`--gpus` はコンテナにホストの GPU ドライバーへのアクセスを与える。信頼できるイメージにだけ使うこと。GPU を持つコンテナは
+[fork](../memfs-and-fork.mdx) できない。
+</Callout>
+
+使える形は `--gpus all` だけで、Docker API ではまだ使えない。`bacon run` を使う。
+
+## Windows: CUDA
+
+イメージに何も入れる必要はない。WSL2 と同じく、Linux のユーザーモードのライブラリは Windows のドライバーから来る:
+
+```
+CUDA program -> libcuda.so (WSL build) -> ioctl(/dev/dxg) -> bacon -> D3DKMT* (gdi32.dll) -> GPU driver
+```
+
+bacon は、WSL2 が見せるインターフェースの `/dev/dxg` を実装する。その呼び出しは Windows の D3DKMT 関数と対応しており、
+bacon がそれを変換してドライバーを呼ぶ。ドライバーの私的なデータはそのまま渡すので、ここに GPU のベンダーに固有のものはない。
+WSL2 と同じく、bacon はドライバーのライブラリを `/usr/lib/wsl/lib` に、ドライバーストアを `/usr/lib/wsl/drivers` に、
+読み取り専用でマウントする。
+
+### 結果
+
+RTX 2060 Max-Q、ドライバー 512.78 (CUDA 11.6)、Windows 11 x86-64。すべてのコピーとカーネルの結果を確かめた。
+
+| `cuda_bench.py` | WSL2 | bacon |
+|---|---|---|
+| コンテキストの作成 | 206 ms | 156 ms |
+| ページング可能なコピー、上り / 下り | 3.2 / 3.6 GB/s | 2.5 / 2.5 GB/s |
+| ピン留めしたコピー、上り / 下り | 6.6 / 6.5 GB/s | 6.2 / 6.8 GB/s |
+| 計算カーネル | 117 ms | 116 ms |
+| 起動 + 同期 | 32 µs | 45 µs |
+
+ほかに通ったもの: `nvidia-smi`、20 回の連続実行、1 つのコンテナの 3 つのプロセス、同時に 3 つのコンテナ。
+`python:3.10-slim` に pip で入れた PyTorch 1.13.1+cu116 は、小さなネットワークを学習し (300 ステップで 7.4 秒)、
+その行列積は CPU のものと一致する。
+
+### AMD と Intel
+
+CUDA そのものは NVIDIA の GPU でしか動かない。
+
+- **AMD**: Ryzen 9 4900HS の内蔵 GPU では、ベンダーのライブラリを使わないテスト (デバイス、キュー、フェンス、待ち、
+  GPU 向けに写したプログラムのメモリ) が、WSL2 と同じく bacon でも通る。これは bacon が AMD のドライバーに届くことを示すが、
+  プログラムがそれで計算できることは示さない。ROCm は試していない。AMD はその GPU を WSL でサポートしていない。
+- **Intel**: Intel の GPU は手元になかった。Intel の OpenCL ランタイム (`ubuntu:24.04` の `intel-opencl-icd`) は起動し、
+  libdxcore を読み込んでアダプターを問い合わせ、どちらの GPU も Intel のものではなかったので止まる。
+
+最新のドライバーで Intel の GPU を試すには:
+
+```
+bacon run --rm --gpus all ubuntu:24.04 sh -c "apt-get update; apt-get install -y intel-opencl-icd clinfo; clinfo -l"
+```
+
+### 制限
+
+- ゲストの CPU は、ホストにあれば AVX2 と FMA を持つが、AVX-512 と AMX はない。
+- コンテナのすべてのプロセスが 1 つの GPU のアドレス空間を共有する。ドライバーからは Windows のプロセス (bacon) が 1 つに見えるからである。
+- 実装していないもの: sync file、ネイティブのフェンス、ホストとの共有、プロセスの列挙、機能の問い合わせ。未対応として返す。
+
+## macOS: Vulkan
+
+Mesa はイメージが持ち (Debian と Ubuntu の `mesa-vulkan-drivers`、25.0 以降)、virglrenderer は bacon が持つ:
+
+```
+Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
+  -> virglrenderer -> virgl_render_server -> Vulkan loader -> MoltenVK -> Metal
+```
+
+bacon は Venus が使う DRM のデバイス `/dev/dri/renderD128` を実装し、そのコマンドの流れをそのまま virglrenderer に渡す。
+間に仮想の GPU デバイスはない。
+
+### 準備
+
+virglrenderer は bacon に含まれない。一度ビルドする:
+
+```
+brew install molten-vk vulkan-loader vulkan-headers meson ninja
+tools/darwin/build-virglrenderer.sh ~/bacon-virgl
+export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ beside bacon's bin/
+bacon run --rm --gpus all IMAGE vulkaninfo --summary
+```
+
+レンダーサーバーは、ライブラリの隣の `../libexec` か `RENDER_SERVER_EXEC_PATH` から取る。これには bacon を cgo 付きでビルドする
+必要がある。`CGO_ENABLED=0` のビルドには Vulkan がない ([ビルド](../../build/index.mdx)を参照)。
+
+### 結果
+
+Apple M2、macOS 27.2、Mesa 25.0.7 の `debian:trixie-slim`。ゲストには `Virtio-GPU Venus (Apple M2)`、Vulkan 1.2 が見える。
+
+| `vk_compute.c` | ホストの MoltenVK | bacon の Venus | bacon の llvmpipe (CPU) |
+|---|---|---|---|
+| 計算 | 131–161 Gsteps/s | 130–155 Gsteps/s | 4.6 Gsteps/s |
+| 空の submit + 待ち | 18–21 µs | 170 µs | 42 µs |
+
+llama.cpp の `llama-bench` (Qwen2.5 0.5B Instruct Q4_K_M、`-ngl 99`)、1 秒あたりのトークン数:
+
+| | ホストの Metal | ホストの Vulkan (MoltenVK) | bacon の Venus |
+|---|---|---|---|
+| pp512 | 2789 | 1613 | 1609 |
+| tg128 | 146 | 56.7 | 56.8 |
+
+GPU の上の仕事はホストと同じ速さで動き、submit ごとに約 150 µs 多くかかる。llama.cpp は、その Vulkan のバックエンドが
+ホストで直接動くのと同じ速さで動く。Apple の GPU では、そのバックエンドは Metal のものより遅い。その差は MoltenVK から来るもので、
+bacon からではない。
+
+### 制限
+
+- 計算とオフスクリーンの描画だけ。表示はない (WSI のサーフェスやスワップチェーンはない)。
+- Vulkan 1.2 と、MoltenVK が持つ機能。イメージに Mesa 25.0 以降が必要。
+- Venus だけ。OpenGL (virgl) はなく、DRM の syncobj もない。
+
+## テスト
+
+`testdata/gpu` に上のプログラムがある: `dxg_generic.py` (どのベンダーでも)、`cuda_basic.py`、`cuda_bench.py`、
+`torch_train.py`、`vk_compute.c`。`BACON_TRACE_DXG=1` で、bacon が `/dev/dxg` で受けた呼び出しを表示する。

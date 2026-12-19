@@ -11,14 +11,24 @@ const inter = Inter({
   subsets: ['latin'],
 });
 
-export const metadata: Metadata = {
-  title: {
-    template: '%s | bacon',
-    default: 'bacon — Linux containers without a Linux kernel',
+const descriptions: Record<string, { title: string; description: string }> = {
+  en: {
+    title: 'bacon — Linux containers without a Linux kernel',
+    description:
+      'A Docker-compatible container runtime that runs unmodified Linux programs without a Linux kernel, on Windows, macOS and Linux.',
   },
-  description:
-    'A Docker-compatible container runtime that runs unmodified Linux programs without a Linux kernel, on Windows, macOS and Linux.',
+  ja: {
+    title: 'bacon — Linux カーネルなしで動く Linux コンテナ',
+    description:
+      'Linux のプログラムをそのまま Linux カーネルなしで動かす Docker 互換のコンテナランタイム。Windows、macOS、Linux に対応。',
+  },
 };
+
+export async function generateMetadata({ params }: LayoutProps<'/[lang]'>): Promise<Metadata> {
+  const { lang } = await params;
+  const d = descriptions[lang] ?? descriptions.en;
+  return { title: { template: '%s | bacon', default: d.title }, description: d.description };
+}
 
 export function generateStaticParams() {
   return i18n.languages.map((lang) => ({ lang }));

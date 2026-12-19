@@ -71,7 +71,7 @@ container sees datagrams to a published UDP port come from the host (`host.docke
 its answers go back to the sender.
 
 Ports are published on `127.0.0.1` unless an address is given. "Ports on all addresses" in the
-settings of the [monitor](./monitor.mdx) publishes ports without an address on all addresses of the
+settings of the [monitor](./ui/settings.mdx) publishes ports without an address on all addresses of the
 machine, as Docker does, so that a phone or another machine on the network reaches them.
 
 Host port 0 gets a free port when the container starts, as in Docker; `docker port` and `docker ps`
@@ -148,7 +148,7 @@ started in the background does not end while such a container waits to restart; 
 state appears in `docker ps` and `docker inspect`. A check that times out is killed with its
 process group.
 
-The Health tab of a container in the [monitor](./monitor.mdx) says why a check fails: the command,
+The Health tab of a container in the [monitor](./ui/monitor.mdx) says why a check fails: the command,
 its settings and the latest runs with duration, exit code and output.
 
 ## Logs and events

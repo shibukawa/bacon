@@ -8,7 +8,7 @@ itself: no collector has to run. What it does with them depends on how `bacon se
 
 | Mode | Turned on by | What happens to the traces |
 |---|---|---|
-| **Monitor** | on by default; off with `bacon serve --ui off` | Shown in the [monitor](../guide/monitor.mdx), under Traces and on the map. The latest 50,000 spans are kept, in memory only. |
+| **Monitor** | on by default; off with `bacon serve --ui off` | Shown in the [monitor](../guide/ui/monitor.mdx), under Traces and on the map. The latest 50,000 spans are kept, in memory only. |
 | **Forward** | `bacon serve -otlp URL`, or the monitor's setting **Send traces also to** | Passed on as OTLP over HTTP to another tool, such as Jaeger or an OpenTelemetry Collector on this machine. Works with the monitor off too. |
 | **Both** | the monitor on, and a forward address | Shown in the monitor and passed on. |
 
@@ -84,7 +84,7 @@ appear sooner.
   requests at the same time have a part in it; their number is shown.
 - The spans of a request are joined by the trace ID that the programs pass on, so a service without
   OpenTelemetry is missing from the trace. The map still shows the HTTP requests that reach such services,
-  one hop at a time (see [Monitor](../guide/monitor.mdx#programs-without-opentelemetry)).
+  one hop at a time (see [Monitor](../guide/ui/monitor.mdx#programs-without-opentelemetry)).
 - A request that goes from one container to another with HTTP or gRPC and a `traceparent` header appears on
   the map at once, before its spans arrive.
 

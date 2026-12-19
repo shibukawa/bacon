@@ -48,7 +48,7 @@ What follows from that:
   host, also by Windows editors, reach `inotify` in the container.
 - **bacon can see inside.** Because it implements the system calls, it can copy a running
   container with its processes and memory ([`bacon fork`](../advanced/memfs-and-fork.mdx)) and show
-  HTTP requests between containers without changing them ([the monitor](./monitor.mdx)).
+  HTTP requests between containers without changing them ([the monitor](./ui/monitor.mdx)).
 
 The approach is that of gVisor, whose Sentry implements Linux in Go in user space, and of
 dockless on macOS. Unlike WSL1, which handles Linux system calls in a driver of the NT kernel,
@@ -105,5 +105,5 @@ backends, from the design notes:
 - [Installation](./installation.mdx): installers, the `docker` command and a quick start.
 - [Docker compatibility](./docker.mdx): what works, what is partial, what is missing.
 - [Compose](./compose.mdx): several containers, health checks, secrets.
-- [Monitor](./monitor.mdx): containers, the service map, traces and HTTP.
+- [bacon UI](./ui/index.mdx): the monitor of containers, the service map, traces and HTTP, and the settings.
 - [Platforms](./platforms.mdx): what each system and backend supports.

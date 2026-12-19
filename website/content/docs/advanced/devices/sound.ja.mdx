@@ -1,0 +1,49 @@
+---
+title: サウンド
+description: --device /dev/snd でコンテナにホストの既定のサウンドデバイスを渡す。PulseAudio と ALSA で使える。
+---
+
+```
+bacon run --device /dev/snd IMAGE ...
+```
+
+docker CLI でも使える (`bacon serve` を通した `docker run --device /dev/snd`)。指定するデバイスで、コンテナにできることが決まる:
+
+| `--device` | 再生 | 録音 |
+|---|---|---|
+| `/dev/snd`、`/dev/snd/pcmC0D0c` | できる | できる |
+| `/dev/snd/pcmC0D0p`、`/dev/snd/controlC0` | できる | できない |
+
+| ホスト | 再生と録音に使うもの |
+|---|---|
+| Windows | 共有モードの WASAPI。Windows がコンテナの音をほかのプログラムと混ぜる |
+| macOS | Core Audio。端末がマイクを使ってよいかを macOS が一度だけ尋ねる |
+| Linux | まだない。コンテナが再生したものは捨てる |
+
+## コンテナの中では
+
+プログラムは 2 つの方法でデバイスに届く。どちらもイメージに設定はいらない:
+
+- **PulseAudio**: bacon 自身がサーバーで、ソケットは `/run/bacon/pulse.sock` である。コンテナが `-e` で設定しない限り、
+  `PULSE_SERVER` がそこを指す。クライアントには libpulse 1.0 以降が必要。
+- **ALSA**: `/dev/snd/controlC0`、`pcmC0D0p`、`pcmC0D0c`。それぞれの向きに 32 本までのストリーム。
+
+## 制限
+
+<Callout type="warn">
+録音は、プログラムが録音しているあいだだけ、ホストのマイクを開く。bacon は先に尋ねない。再生だけでよいコンテナには
+`/dev/snd/pcmC0D0p` を使うこと。
+</Callout>
+
+- PulseAudio のモニターのソース (`parec -d bacon_output.monitor`) は、コンテナだけでなく、ホストが再生するものすべてを録音する。
+  これは録音として扱う。macOS では無音を録音する。
+- ALSA のカードにはミキサーの要素がないので、`amixer` と `alsamixer` には何も出ない。`pactl` か、ホストの音量の設定を使う。
+- `ffmpeg -f pulse` は最後の 1 秒未満を待たずに終わり、その分が切れる。`-f alsa` には影響しない。
+- MIDI、シーケンサー、タイマーのデバイスはない。
+- サウンドを持つコンテナは [fork](../memfs-and-fork.mdx) できない。
+- macOS で `CGO_ENABLED=0` でビルドした bacon では、コンテナには無音が届き、再生したものは捨てる。
+
+## テストしたもの
+
+Windows 11 x64、`debian:bookworm`: `paplay`、`parec`、`pactl`、`aplay` と `arecord` (read/write と mmap、`hw`、`plughw`、
+`default`)、sox、`ffmpeg -f alsa`。
