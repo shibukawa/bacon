@@ -6,7 +6,7 @@ import { Traces, Trace } from "./traces.js";
 import { ServiceMap } from "./map.js";
 import { keeping, closeKept } from "./files.js";
 import { healthQuery } from "./health.js";
-import { ContainerActions, Images, Volumes, Networks } from "./manage.js";
+import { ContainerActions, ProjectActions, Images, Volumes, Networks } from "./manage.js";
 import { System } from "./system.js";
 
 const main = document.getElementById("main"), connection = document.getElementById("connection");
@@ -35,6 +35,20 @@ function showStatus(el, c) {
 }
 
 function portLink(p) {
+  // A port on all addresses is shown as other machines reach it: on the
+  // local network, and over Tailscale if this machine is on it.
+  if (p.Reach?.length) {
+    const title = `Other machines reach it at ${p.Reach.map(r => r.Addr + (r.Via ? ` (${r.Via})` : "")).join(", ")}; this one also at localhost:${p.HostPort}`;
+    const one = (r, i) => {
+      const text = i ? r.Addr : `${r.Addr}→${p.Container}`, label = r.Via ? h("small", { className: "muted" }, " " + r.Via) : null;
+      return p.Proto === "tcp"
+        ? h("div", {}, h("a", { href: `http://${r.Addr}/`, target: "_blank", rel: "noopener noreferrer", title }, text), label)
+        : h("div", { title }, text + (i ? "" : "/" + p.Proto), label);
+    };
+    // The first of the local network, and the first of each other way.
+    const shown = p.Reach.filter((r, i) => p.Reach.findIndex(o => o.Via === r.Via) === i);
+    return h("span", {}, shown.map(one));
+  }
   const at = (p.Host.includes(":") ? `[${p.Host}]` : p.Host) + ":" + p.HostPort, text = `${p.HostPort}→${p.Container}`;
   return p.Proto === "tcp"
     ? h("a", { href: `http://${at}/`, target: "_blank", rel: "noopener noreferrer", title: "Open " + at }, text)
@@ -68,18 +82,23 @@ class Overview {
     if (shape !== this.shape) {
       this.shape = shape;
       this.els.clear();
+      this.projects = new Map();
       this.list.replaceChildren(...order.map(p => this.group(p, groups.get(p), order.length > 1)));
       if (!shown.length) {
         this.list.append(h("p", { className: "empty" }, rows.length ? "No container matches." : "There are no containers. Start one with docker run or docker compose up."));
       }
     }
     shown.forEach(c => this.row(c));
+    // A project's buttons act on all its containers, also those not shown.
+    for (const [p, acts] of this.projects) acts.update(rows.filter(c => c.Project === p));
   }
 
   group(project, list, several) {
     const head = ["Container", "Status", "CPU", "Memory", "File read / write", "Network in / out", "Ports", ...(readOnly ? [] : [""])];
+    let acts = null;
+    if (project && !readOnly) this.projects.set(project, acts = new ProjectActions(project));
     return h("section", { className: "card" },
-      project ? h("h2", {}, project, h("span", { className: "muted" }, " compose project")) : several && h("h2", {}, "Other containers"),
+      project ? h("div", { className: "project-head" }, h("h2", {}, project, h("span", { className: "muted" }, " compose project")), acts?.el) : several && h("h2", {}, "Other containers"),
       h("div", { className: "scroll" }, h("table", { className: "containers" + (readOnly ? "" : " acting") },
         h("thead", {}, h("tr", {}, head.map((t, i) => h("th", { scope: "col", className: i >= 2 && i <= 5 ? "num" : "" }, t)))),
         h("tbody", {}, list.map(c => {

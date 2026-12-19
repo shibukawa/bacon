@@ -42,11 +42,43 @@ export class System {
       a.Remote && ["Page for other machines", h("span", {}, code("http://" + a.Remote), h("div", { className: "muted" }, "Get its address with ", code("bacon ui -remote")))],
     ].filter(Boolean);
     this.el.replaceChildren(h("section", { className: "card" }, h("h3", {}, "This bacon serve"),
-      h("dl", {}, pairs.flatMap(([k, d]) => [h("dt", {}, k), h("dd", {}, d)]))), ...v.Features.map(f => this.feature(f, v.Features)));
+      h("dl", {}, pairs.flatMap(([k, d]) => [h("dt", {}, k), h("dd", {}, d)]))),
+      ...(v.Options || []).map(o => this.option(o)), ...v.Features.map(f => this.feature(f, v.Features)));
     // The system may ask the user while this page was opened elsewhere, or
     // before it was opened: look again until the answer is there.
     clearTimeout(this.again);
     if (v.Features.some(f => f.State === "waiting")) this.again = setTimeout(() => this.load(), 2000);
+  }
+
+  // option shows a setting with a value, and saves it when it changes.
+  option(o) {
+    const msg = h("div", { className: "problem", role: "alert" }), saved = h("span", { className: "muted" });
+    const id = "option-" + o.Name, fixed = !!o.Fixed;
+    const save = async value => {
+      setText(msg, "");
+      setText(saved, "Saving…");
+      try {
+        const st = await post(`options/${o.Name}`, { Value: value });
+        setText(saved, "Saved. " + st.Applies + ".");
+        o.Value = st.Value;
+      } catch (e) {
+        setText(saved, "");
+        setText(msg, e.message);
+      }
+    };
+    let field;
+    if (o.Kind === "switch") {
+      field = h("label", {}, h("input", { type: "checkbox", id, checked: o.Value === "1", disabled: fixed, onchange: e => save(e.target.checked ? "1" : "0") }), " " + o.Title);
+    } else {
+      const input = h("input", { type: o.Kind === "number" ? "number" : "text", id, value: o.Value, placeholder: o.Hint || "", disabled: fixed,
+        min: o.Kind === "number" ? "0" : undefined, onkeydown: e => e.key === "Enter" && button.click() });
+      const button = h("button", { className: "small", disabled: fixed, onclick: () => save(input.value) }, "Save");
+      field = h("span", {}, h("label", { htmlFor: id }, o.Title + " "), input, o.Kind === "number" && o.Hint ? " " + o.Hint + " " : " ", button);
+    }
+    return h("section", { className: "card" }, h("h3", {}, o.Title),
+      h("p", {}, o.About),
+      h("div", { className: "bar" }, field, saved),
+      h("p", { className: "muted" }, fixed ? o.Fixed + ": it cannot be changed here." : o.Applies + "."), msg);
   }
 
   // feature shows something that bacon sets up on this machine, with a button

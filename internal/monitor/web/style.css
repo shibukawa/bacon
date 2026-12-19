@@ -192,6 +192,8 @@ header { flex-wrap: wrap; }
 .actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .title .actions { margin-left: auto; }
 .actions .problem { flex-basis: 100%; }
+.project-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.project-head .actions { margin-left: auto; }
 .problem { color: var(--bad); white-space: normal; overflow-wrap: anywhere; }
 .problem:empty { display: none; }
 button:disabled { opacity: .5; cursor: default; }

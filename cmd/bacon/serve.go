@@ -70,10 +70,11 @@ func cmdServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
+	// What the settings page set, before the page cache is made.
+	applySettings(d, d.Store.Root, *forward)
 	// Keep the shared page cache alive between container runs: its section
 	// lasts while some process has it open.
 	pcache.Default(d.Store.Root)
-	d.ForwardTo = *forward
 	if *trace {
 		d.Trace = os.Stderr
 	}
@@ -101,7 +102,7 @@ func cmdServe(args []string) int {
 	var mon func()
 	if *ui != "off" {
 		var err error
-		if mon, err = serveUI(d, engine, *ui, *remote, features, act); err != nil { // not needed to run containers
+		if mon, err = serveUI(d, engine, *ui, *remote, features, serveOptions(d, d.Store.Root, *forward), act); err != nil { // not needed to run containers
 			fmt.Fprintln(os.Stderr, "bacon: the monitor is not available:", err)
 		}
 	}

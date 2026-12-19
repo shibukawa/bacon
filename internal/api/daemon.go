@@ -61,9 +61,9 @@ type Daemon struct {
 	OnFile func(*Ctr, httptap.File)
 	// OnCheck gets the start and end of each run of a container's health check.
 	// The same rules apply.
-	OnCheck func(c *Ctr, start, end time.Time)
-	// ForwardTo is a URL that also gets the traces, see otlp.ForwardURL.
-	ForwardTo string
+	OnCheck    func(c *Ctr, start, end time.Time)
+	forwardTo  atomic.Pointer[string] // see SetForwardTo
+	publishAll atomic.Bool            // see SetPublishAll
 
 	lock io.Closer // on the containers on disk; nil: containers end with the daemon
 	// closing is set when the daemon stops all containers to end: restart
@@ -73,6 +73,26 @@ type Daemon struct {
 
 	reaper reaperAPI // for Ryuk containers of Testcontainers
 }
+
+// SetForwardTo sets a URL that also gets the traces of containers that start
+// from now on, see otlp.ForwardURL; "" for none.
+func (d *Daemon) SetForwardTo(url string) { d.forwardTo.Store(&url) }
+
+// ForwardTo returns the URL set with SetForwardTo.
+func (d *Daemon) ForwardTo() string {
+	if p := d.forwardTo.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+// SetPublishAll makes the ports that containers publish without an address
+// listen on all addresses of the host, as Docker does, from the next start of
+// each container on. By default they listen on 127.0.0.1 only.
+func (d *Daemon) SetPublishAll(on bool) { d.publishAll.Store(on) }
+
+// PublishAll reports what SetPublishAll set.
+func (d *Daemon) PublishAll() bool { return d.publishAll.Load() }
 
 func NewDaemon(store *image.Store) (*Daemon, error) {
 	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, networks: builtinNetworks(), ips: map[netip.Addr]*Ctr{}, events: newBroadcaster()}
@@ -105,6 +125,9 @@ type Ctr struct {
 	up      atomic.Bool // has active endpoints; set under d.mu
 	ip      netip.Addr  // from the first start until removal; guarded by d.mu
 	run     *netRun     // while peers can connect; guarded by d.mu
+	// allAddrs is whether the ports without an address listen on all
+	// addresses, as Daemon.PublishAll was at the last start.
+	allAddrs atomic.Bool
 
 	mu           sync.Mutex
 	ck           *shim.CheckpointFile // while Fork starts the copy
@@ -328,7 +351,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.MemFS = true
 		}
 	}
-	if v, ok := cfg.Labels["bacon.otel"]; ok && v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo != "") {
+	if v, ok := cfg.Labels["bacon.otel"]; ok && v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo() != "") {
 		spec.DefaultEnv = otelEnv(c.Service())
 	}
 	if cfg.Entrypoint != nil {
@@ -373,6 +396,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 			ip := b.HostIP
 			if ip == "" || ip == "0.0.0.0" || ip == "::" {
 				ip = "127.0.0.1"
+				if c.allAddrs.Load() {
+					ip = "0.0.0.0"
+				}
 			}
 			hp := b.HostPort
 			if hp == "" {
@@ -512,6 +538,7 @@ func (c *Ctr) launchLocked() (fresh bool, err error) {
 // startLocked runs the container. With restore it continues from the
 // checkpoint that was written for it.
 func (c *Ctr) startLocked(restore bool) error {
+	c.allAddrs.Store(c.d.PublishAll())
 	spec, err := c.spec()
 	if err != nil {
 		return err
@@ -553,7 +580,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	if f := c.d.OnSpans; f != nil {
 		c.shim.OnSpans(func(b otlp.Batch) { f(c, b) })
 	}
-	c.shim.ForwardTo(c.d.ForwardTo)
+	c.shim.ForwardTo(c.d.ForwardTo())
 	if f := c.d.OnSightings; f != nil {
 		c.shim.OnSightings(func(l []kernel.Sighting) { f(c, l) })
 	}

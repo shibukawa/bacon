@@ -40,7 +40,7 @@ func uiFile(root string) string { return filepath.Join(root, "ui.json") }
 // API, which the settings page shows, and features are what it can turn on
 // and off. Pages that are open count as use of bacon serve (act). The
 // returned function deletes what the monitor keeps.
-func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feature, act *activity) (func(), error) {
+func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feature, options []monitor.Option, act *activity) (func(), error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func serveUI(d *api.Daemon, engine, addr, remote string, features []monitor.Feat
 	}
 	s := monitor.New(d)
 	info := uiInfo{Addr: ln.Addr().String(), Token: s.Token}
-	s.About, s.Features = monitor.About{Home: d.Store.Root, Engine: engine, Monitor: info.Addr}, features
+	s.About, s.Features, s.Options = monitor.About{Home: d.Store.Root, Engine: engine, Monitor: info.Addr}, features, options
 	if view != nil {
 		info.ViewAddr, info.ViewToken = view.Addr().String(), s.ViewToken
 		s.About.Remote = info.ViewAddr

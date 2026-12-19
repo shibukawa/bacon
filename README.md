@@ -291,6 +291,20 @@ or run programs in them: that takes the docker CLI. Images that need a login als
 command lines appear as they are. Containers never wait for the page: if it cannot keep up
 with the output, it says where some is missing. Measurements are kept in memory only.
 
+A docker compose project has buttons for all its containers: start, stop and restart them in the
+order of `depends_on` (those that others depend on start first and stop last), and remove the
+project like `docker compose down`, with its networks and, if you say so, its volumes
+(`down -v`). A removed project comes back with `docker compose up`.
+
+The Settings page also has settings of `bacon serve`, kept in `settings.json` in `BACON_HOME` for
+the next one:
+
+| Setting | What it does | Takes effect |
+|---|---|---|
+| Ports on all addresses | Published ports without an address (`-p 8080:80`) listen on all addresses of the machine, as with Docker, so that a phone or another machine on the network reaches them. `docker ps` shows them as `0.0.0.0`; the monitor shows the addresses that others use: of the local network and, if the machine is on [Tailscale](https://tailscale.com), its Tailscale address. Off (the default): only `127.0.0.1` | For containers that start from then on |
+| Send traces also to | Like `bacon serve -otlp`, which comes first if it is given | For containers that start from then on |
+| Shared page cache | Its size in MB, 0 for none; `BACON_PAGECACHE_MB` comes first | When `bacon serve` starts again |
+
 ### App
 
 On Windows and macOS, the installers also have an app, bacon (a burger full of bacon), which

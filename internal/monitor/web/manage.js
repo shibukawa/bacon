@@ -50,6 +50,56 @@ export class ContainerActions {
   }
 }
 
+// ProjectActions are the buttons of a docker compose project: they act on all
+// its containers, in the order of depends_on.
+export class ProjectActions {
+  constructor(project) {
+    this.project = project;
+    const p = encodeURIComponent(project);
+    const button = (label, doing, f) => h("button", { className: "small", onclick: e => this.run(e.target, label, doing, f), ariaLabel: `${label} ${project}` }, label);
+    this.start = button("Start all", "Starting…", () => post(`projects/${p}/start`));
+    this.stop = button("Stop all", "Stopping…", () => post(`projects/${p}/stop`));
+    this.restart = button("Restart all", "Restarting…", () => post(`projects/${p}/restart`));
+    this.remove = button("Remove…", "Removing…", () => {
+      const n = this.list.length;
+      if (!confirm(`Remove project ${project}: ${n === 1 ? "its container" : `its ${n} containers`} and its networks, like docker compose down? ` +
+        "Files of the containers outside of volumes are lost. docker compose up makes them again.")) return;
+      const volumes = confirm(`Also remove the volumes of ${project}, like docker compose down -v? Their data is lost.\n\nOK: remove them too. Cancel: keep them.`);
+      return remove(`projects/${p}${volumes ? "?volumes=1" : ""}`);
+    });
+    this.msg = h("div", { className: "problem", role: "alert" });
+    this.el = h("div", { className: "actions project-actions" }, this.start, this.stop, this.restart, this.remove, this.msg);
+    this.list = [];
+  }
+
+  update(list) {
+    this.list = list;
+    const running = list.some(c => c.State === "running"), stopped = list.some(c => c.State !== "running");
+    this.start.hidden = !stopped;
+    this.stop.hidden = this.restart.hidden = !running;
+    for (const b of [this.start, this.stop, this.restart, this.remove]) b.disabled = !!this.busy || list.some(c => c.State === "removing");
+  }
+
+  async run(el, label, doing, f) {
+    if (this.busy) return;
+    setText(this.msg, "");
+    try {
+      const done = f();
+      if (!done) return; // not confirmed
+      this.busy = true;
+      setText(el, doing);
+      this.update(this.list);
+      await done;
+    } catch (e) {
+      setText(this.msg, e.message);
+    } finally {
+      this.busy = false;
+      setText(el, label);
+      this.update(this.list);
+    }
+  }
+}
+
 const usedBy = names => names.length ? names.join(", ") : h("span", { className: "muted" }, "–");
 
 // List is a page with a table that is read again every few seconds, as docker
