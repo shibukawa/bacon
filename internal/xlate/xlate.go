@@ -22,6 +22,14 @@
 //   - svc #0 and writes of TPIDR_EL0 become breakpoints, reads of
 //     TPIDR_EL0 read TPIDRRO_EL0, as for code that runs as it is.
 //
+// Code that uses x18 as well (C, C++, Rust: Options.AllRegs) borrows a
+// register instead: one that the instruction overwrites anyway (the
+// destination of a load), or else one that it saves just below SP, where
+// nothing lives on Linux (there is no red zone: signal frames go there),
+// and loads back after. An indirect branch borrows x17 so, and goes
+// through a pad per target that loads it back. A thread stopped by an
+// exception with a register borrowed has it back first (Image.Spilled).
+//
 // Each instruction becomes a short sequence; an exception in one comes
 // from an instruction that changes nothing the program sees before it
 // (so it maps back to the original instruction), and a thread stopped
@@ -51,10 +59,19 @@ const (
 	BrkSVC       = 0xB5C   // what svc #0 and MSR TPIDR_EL0 become
 	lowLimit     = 1 << 32 // addresses below are aliased
 	maxText      = 1 << 30 // text that can be translated
+
+	// SpillOff is where a borrowed register is kept, from SP (AllRegs).
+	SpillOff = -16
+	// maxCode is how long the translation can be: its direct branches, and
+	// its calls of SyscallVA, must reach (128 MB).
+	maxCode = 128<<20 - (CodeVA - SyscallVA)
+	// padWords is the length of a pad (AllRegs): the load of x17 and the
+	// branch to the translation.
+	padWords = 2
 )
 
 // Version changes with what Translate makes (for caches of translations).
-const Version = 4
+const Version = 5
 
 // Options say how to translate.
 type Options struct {
@@ -62,16 +79,22 @@ type Options struct {
 	// x30 saved below SP, as the stub backend's slots do; else svc #0
 	// becomes a breakpoint.
 	FastSVC bool
+	// AllRegs is for code that may use every register, x18 included (all
+	// but Go's): registers are borrowed and given back (see above).
+	AllRegs bool
 }
 
 // Image is the translation of the code of a program.
 type Image struct {
 	TextVA uint64   // the program's code...
 	Text   []byte   // ... and its bytes
-	Code   []uint32 // at CodeVA
+	Code   []uint32 // at CodeVA; with AllRegs, the pads after the translations
 	Starts []uint32 // per instruction of Text: where its translation starts in Code
 	Opts   Options
 }
+
+// pads is where the pads start in Code (AllRegs): padWords per instruction.
+func (im *Image) pads() uint32 { return im.Starts[len(im.Starts)-1] }
 
 // Translate translates text, which is at textVA.
 func Translate(text []byte, textVA uint64, opts Options) (*Image, error) {
@@ -86,12 +109,26 @@ func Translate(text []byte, textVA uint64, opts Options) (*Image, error) {
 		size += uint32(len(im.one(i, nil)))
 	}
 	im.Starts[n] = size
-	im.Code = make([]uint32, 0, size)
+	total := uint64(size)
+	if opts.AllRegs {
+		total += padWords * uint64(n)
+	}
+	if 4*total > maxCode {
+		return nil, fmt.Errorf("xlate: translation too long (%d MB)", 4*total>>20)
+	}
+	im.Code = make([]uint32, 0, total)
 	for i := 0; i < n; i++ {
 		im.Code = im.one(i, im.Code)
 	}
 	if uint32(len(im.Code)) != size {
 		return nil, fmt.Errorf("xlate: %d words, %d planned", len(im.Code), size)
+	}
+	if opts.AllRegs {
+		for i := 0; i < n; i++ {
+			im.Code = append(im.Code, unspill(17))
+			from, to := len(im.Code), int(im.Starts[i])
+			im.Code = append(im.Code, 0x14000000|uint32(to-from)&0x03FFFFFF) // b
+		}
 	}
 	return im, nil
 }
@@ -100,7 +137,11 @@ func Translate(text []byte, textVA uint64, opts Options) (*Image, error) {
 // Starts (kept in a cache), after checking that they fit.
 func Load(text []byte, textVA uint64, opts Options, code, starts []uint32) (*Image, error) {
 	n := len(text) / 4
-	if len(starts) != n+1 || starts[n] != uint32(len(code)) {
+	pads := uint64(0)
+	if opts.AllRegs {
+		pads = padWords * uint64(n)
+	}
+	if len(starts) != n+1 || uint64(starts[n])+pads != uint64(len(code)) {
 		return nil, errors.New("xlate: translation does not fit the code")
 	}
 	for i := range n {
@@ -115,7 +156,11 @@ func Load(text []byte, textVA uint64, opts Options, code, starts []uint32) (*Ima
 func (im *Image) Table() []byte {
 	b := make([]byte, 8*(len(im.Starts)-1))
 	for i := range len(im.Starts) - 1 {
-		binary.LittleEndian.PutUint64(b[8*i:], CodeVA+4*uint64(im.Starts[i]))
+		at := uint64(im.Starts[i])
+		if im.Opts.AllRegs {
+			at = uint64(im.pads()) + padWords*uint64(i)
+		}
+		binary.LittleEndian.PutUint64(b[8*i:], CodeVA+4*at)
 	}
 	return b
 }
@@ -145,6 +190,9 @@ func (im *Image) ToGuest(npc uint64) (pc uint64, start, ok bool) {
 		return 0, false, false
 	}
 	w := uint32((npc - CodeVA) / 4)
+	if w >= im.pads() { // a pad: on its way to the translation
+		return im.TextVA + 4*uint64((w-im.pads())/padWords), false, true
+	}
 	i := sort.Search(len(im.Starts), func(i int) bool { return im.Starts[i] > w }) - 1
 	if i < 0 || i >= len(im.Starts)-1 {
 		return 0, false, false
@@ -161,10 +209,36 @@ func (im *Image) Dispatch(npc uint64) (rn int, call bool, ok bool) {
 	}
 	w := binary.LittleEndian.Uint32(im.Text[pc-im.TextVA:])
 	k, rn, call := branchReg(w)
-	if !k || npc != CodeVA+4*uint64(im.Starts[(pc-im.TextVA)/4])+8 {
+	at := uint64(2) // after add and orr
+	if im.Opts.AllRegs {
+		at++ // and the spill
+	}
+	if !k || npc != CodeVA+4*(uint64(im.Starts[(pc-im.TextVA)/4])+at) {
 		return 0, false, false
 	}
 	return rn, call, true
+}
+
+// Spilled reports which register the translation has borrowed at npc,
+// kept at SP+SpillOff (AllRegs). A thread stopped there by an exception
+// has it back from there first: then the program's state is the one
+// before the instruction.
+func (im *Image) Spilled(npc uint64) (r int, ok bool) {
+	if !im.Opts.AllRegs || !im.InCode(npc) || npc%4 != 0 {
+		return 0, false
+	}
+	if w := uint32((npc - CodeVA) / 4); w >= im.pads() {
+		return 17, (w-im.pads())%padWords == 0 // before the pad's load
+	}
+	pc, start, ok := im.ToGuest(npc)
+	if !ok || start {
+		return 0, false
+	}
+	first := im.Code[im.Starts[(pc-im.TextVA)/4]]
+	if first&^31 != spill(0) {
+		return 0, false
+	}
+	return int(first & 31), true
 }
 
 func branchReg(w uint32) (ok bool, rn int, call bool) {
@@ -181,6 +255,11 @@ func branchReg(w uint32) (ok bool, rn int, call bool) {
 func (im *Image) one(i int, out []uint32) []uint32 {
 	w := binary.LittleEndian.Uint32(im.Text[4*i:])
 	pc := im.TextVA + 4*uint64(i)
+	if im.Opts.AllRegs {
+		if out, ok := im.oneAll(out, w, pc); ok {
+			return out
+		}
+	}
 	switch {
 	case w&0xFC000000 == 0x14000000: // B
 		return im.jump(out, pc, pc+uint64(sext(w, 26)<<2), false)
@@ -236,11 +315,11 @@ func (im *Image) one(i int, out []uint32) []uint32 {
 		return append(out, 0xD53BD060|w&31)
 	case w&0xFFFFFFE0 == 0xD50B7420: // dc zva
 		rt := int(w & 31)
-		out = adjust(out, rt)
+		out = adjust(out, rt, 18)
 		return append(out, 0xD50B7420|18)
 	}
 	if rn, wb, ok := loadStore(w); ok && rn != 31 {
-		out = adjust(out, rn)
+		out = adjust(out, rn, 18)
 		out = append(out, w&^(31<<5)|18<<5)
 		return writeback(out, w, rn, wb)
 	}
@@ -250,6 +329,10 @@ func (im *Image) one(i int, out []uint32) []uint32 {
 // jump branches to the translation of target, or to target itself if it
 // has none; call puts the return address in x30 first.
 func (im *Image) jump(out []uint32, pc, target uint64, call bool) []uint32 {
+	if im.Opts.AllRegs && !im.InText(target) {
+		// No register to spare: the stub interprets the branch.
+		return append(out, 0xD4200000|BrkSVC<<5)
+	}
 	if call {
 		out = movConst(out, 30, pc+4)
 	}
@@ -271,6 +354,134 @@ func (im *Image) cond(out []uint32, pc, target uint64, inv uint32) []uint32 {
 	out = append(out, inv|skip<<5)
 	return im.jump(out, pc, target, false)
 }
+
+// oneAll translates what borrows a register with AllRegs; ok is false for
+// the rest, translated as for Go.
+func (im *Image) oneAll(out []uint32, w uint32, pc uint64) (_ []uint32, ok bool) {
+	if ok, rn, call := branchReg(w); ok {
+		// x17 = table entry of the target, which leads to a pad that loads
+		// x17 back; then the call's return address.
+		out = append(out, spill(17), addReg(17, rn, rn), orrImm(17, 17, TableBase), ldrImm(17, 17))
+		if call {
+			out = movConst(out, 30, pc+4)
+		}
+		return append(out, 0xD61F0000|17<<5), true // br x17
+	}
+	switch {
+	case w&0x3B000000 == 0x18000000: // load literal
+		addr := pc + uint64(sext(w>>5, 19)<<2)
+		ld, ok := literalAsOffset(w)
+		if !ok {
+			return append(out, nop), true // PRFM
+		}
+		s, rt := 17, int(w&31)
+		gpr := w>>26&1 == 0 && rt != 31
+		if gpr {
+			s = rt // the destination
+		} else {
+			out = append(out, spill(s))
+		}
+		out = movConst(out, s, addr)
+		if addr < lowLimit {
+			out = append(out, movk(s, AliasBase>>32, 32))
+		}
+		out = append(out, ld&^(31<<5)|uint32(s)<<5)
+		if !gpr {
+			out = append(out, unspill(s))
+		}
+		return out, true
+	case w&0xFFFFFFE0 == 0xD50B7420: // dc zva
+		rt := int(w & 31)
+		s := scratch(w)
+		out = append(out, spill(s))
+		out = adjust(out, rt, s)
+		return append(out, 0xD50B7420|uint32(s), unspill(s)), true
+	}
+	rn, wb, ok := loadStore(w)
+	if !ok || rn == 31 {
+		return out, false
+	}
+	if d, plain, ok := loadInto(w); ok {
+		// The load's destination holds the address until the load.
+		out = adjust(out, rn, d)
+		out = append(out, plain&^(31<<5)|uint32(d)<<5)
+		return writeback(out, w, rn, wb), true
+	}
+	s := scratch(w)
+	out = append(out, spill(s))
+	out = adjust(out, rn, s)
+	out = append(out, w&^(31<<5)|uint32(s)<<5) // a writeback here changes s alone
+	out = writeback(out, w, rn, wb)
+	return append(out, unspill(s)), true
+}
+
+// loadInto reports whether w loads general registers from memory, one of
+// them, d, not used otherwise (for the address) and not written back to;
+// plain is w without writeback.
+func loadInto(w uint32) (d int, plain uint32, ok bool) {
+	rt, rn, rt2, rm := int(w&31), int(w>>5&31), int(w>>10&31), int(w>>16&31)
+	if rt == 31 || rt == rn {
+		return 0, 0, false
+	}
+	switch {
+	case w&0x3A000000 == 0x38000000 && w>>26&1 == 0: // one register
+		size, opc := w>>30, w>>22&3
+		if opc == 0 || size == 3 && opc == 2 || size >= 2 && opc == 3 {
+			return 0, 0, false // a store, PRFM, unallocated
+		}
+		if w>>24&1 == 1 { // unsigned offset
+			return rt, w, true
+		}
+		if w>>21&1 == 1 {
+			if w>>10&3 == 2 && rm != rt { // register offset
+				return rt, w, true
+			}
+			return 0, 0, false // atomics, LDRAA
+		}
+		switch w >> 10 & 3 {
+		case 0: // unscaled
+			return rt, w, true
+		case 1: // post-index: no offset
+			return rt, w &^ (0x1FF<<12 | 3<<10), true
+		case 3: // pre-index: the offset
+			return rt, w &^ (3 << 10), true
+		}
+		return 0, 0, false // unprivileged
+	case w&0x3A000000 == 0x28000000 && w>>26&1 == 0 && w>>22&1 == 1: // pair
+		if w>>30 == 3 || rt2 == rt {
+			return 0, 0, false
+		}
+		switch w >> 23 & 3 {
+		case 0, 2: // no-allocate, offset
+			return rt, w, true
+		case 1: // post-index: no offset
+			return rt, w&^(3<<23|0x7F<<15) | 2<<23, true
+		case 3: // pre-index: the offset
+			return rt, w&^(3<<23) | 2<<23, true
+		}
+	case w&0x3FE00000 == 0x08400000, w&0x3FE00000 == 0x08C00000: // LDXR, LDAXR, LDAR, LDLAR
+		return rt, w, true
+	case w&0xBFE00000 == 0x88600000 && rt2 != rt: // LDXP, LDAXP
+		return rt, w, true
+	}
+	return 0, 0, false
+}
+
+// scratch picks a register to borrow for w: one that none of its register
+// fields can name.
+func scratch(w uint32) int {
+	for r := 17; ; r-- {
+		if r != int(w&31) && r != int(w>>5&31) && r != int(w>>10&31) && r != int(w>>16&31) {
+			return r
+		}
+	}
+}
+
+// spill and unspill keep xr at SP+SpillOff: stur, ldur.
+const spillImm = SpillOff & 0x1FF
+
+func spill(r int) uint32   { return 0xF8000000 | spillImm<<12 | 31<<5 | uint32(r) }
+func unspill(r int) uint32 { return 0xF8400000 | spillImm<<12 | 31<<5 | uint32(r) }
 
 // loadStore reports whether w accesses memory through its base register
 // (bits 9:5), and by how much a writeback moves it (wb, with wbReg >= 0:
@@ -376,14 +587,15 @@ func writeback(out []uint32, w uint32, rn int, wb writebackKind) []uint32 {
 	}
 }
 
-// adjust puts in x18 the address that register r holds, or its alias if
-// it is below 4 GB: r | (r>>32 == 0) << AliasBit.
-func adjust(out []uint32, r int) []uint32 {
+// adjust puts in xs (not r) the address that register r holds, or its
+// alias if it is below 4 GB: r | (r>>32 == 0) << AliasBit.
+func adjust(out []uint32, r, s int) []uint32 {
+	d := uint32(s)
 	return append(out,
-		0xD360FC00|uint32(r)<<5|18,                     // lsr x18, xr, #32
-		0xDAC01000|18<<5|18,                            // clz x18, x18
-		0xD346FC00|18<<5|18,                            // lsr x18, x18, #6
-		0xAA000000|18<<16|AliasBit<<10|uint32(r)<<5|18, // orr x18, xr, x18, lsl #46
+		0xD360FC00|uint32(r)<<5|d,                    // lsr xs, xr, #32
+		0xDAC01000|d<<5|d,                            // clz xs, xs
+		0xD346FC00|d<<5|d,                            // lsr xs, xs, #6
+		0xAA000000|d<<16|AliasBit<<10|uint32(r)<<5|d, // orr xs, xr, xs, lsl #46
 	)
 }
 

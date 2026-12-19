@@ -78,7 +78,47 @@ func run(t *testing.T, mem pages, pc uint64, init func(*a64.CPU)) (*a64.CPU, *a6
 // The translation runs as the program does, on memory below 4 GB through
 // the aliases.
 func TestTranslateRuns(t *testing.T) {
-	text := assemble(t, `
+	testTranslateRuns(t, Options{}, "")
+}
+
+// With AllRegs, also for code that uses x18 and the registers borrowed.
+func TestTranslateRunsAllRegs(t *testing.T) {
+	testTranslateRuns(t, Options{AllRegs: true}, `
+	add x18, x0, #8
+	ldr x18, [x18]
+	str x18, [x0, #24]
+	mov x18, #16
+	ldr x17, [x0, x18]
+	ldr x18, [x0, x18]
+	mov x16, x0
+	ldp x16, x17, [x16]
+	stp x16, x17, [x0, #32]!
+	ldr q3, lit
+	str q3, [x0, #-16]
+	adr x17, sub3
+	blr x17
+	mov x18, x0
+	str x17, [x18, #8]
+	adr x18, sub3
+	blr x18
+	ldaxr x18, [x0]
+	stlxr w17, x18, [x0]
+	ldr x18, [x0], #-16
+	ldr x16, [x0, #16]!
+	stp x17, x18, [x0, #-16]
+	dc zva, x0
+	ldr x15, [x0, #-16]
+	b l2
+sub3:
+	add x18, x30, #4
+	mov x17, #77
+	ret
+l2:
+`)
+}
+
+func testTranslateRuns(t *testing.T, opts Options, more string) {
+	text := assemble(t, more+`
 	ldr x2, [x0]
 	ldr x3, [x0, #8]!
 	ldr x4, [x0], #8
@@ -146,7 +186,7 @@ lit:
 		t.Fatalf("program: exception %d at %#x", x.Kind, want.PC)
 	}
 
-	im, err := Translate(text, textVA, Options{})
+	im, err := Translate(text, textVA, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,12 +212,17 @@ lit:
 		t.Errorf("stopped at %#x (guest %#x, start %v), want %#x", got.PC, pc, start, want.PC)
 	}
 	for r := range 31 {
-		if r != 18 && got.X[r] != want.X[r] {
+		if (r != 18 || opts.AllRegs) && got.X[r] != want.X[r] {
 			t.Errorf("x%d = %#x, want %#x", r, got.X[r], want.X[r])
 		}
 	}
 	if got.SP != want.SP || got.NZCV != want.NZCV || got.V != want.V {
 		t.Errorf("sp %#x nzcv %#x v %v; want %#x %#x %v", got.SP, got.NZCV, got.V[:3], want.SP, want.NZCV, want.V[:3])
+	}
+	if opts.AllRegs {
+		// Where registers were kept, below SP.
+		at := want.SP - stackVA - -SpillOff
+		copy(tr[stackVA][at:at+8], orig[stackVA][at:])
 	}
 	for _, va := range []uint64{dataVA, stackVA} {
 		if !bytes.Equal(tr[va], orig[va]) {

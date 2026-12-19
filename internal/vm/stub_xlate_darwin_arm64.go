@@ -33,25 +33,29 @@ type stubXlate struct {
 }
 
 // Translate translates the code of a program fixed at low addresses, text
-// at textVA, for the stub backend; nil if the machine is not one. The
+// at textVA, for the stub backend; nil if the machine is not one. allRegs
+// is for code that may use x18 (any but Go's: xlate.Options.AllRegs). The
 // result goes to the address space (mm.AddressSpace.SetNative).
-func (m *Machine) Translate(textVA uint64, text []byte) (any, error) {
-	if m.st == nil || stubNoXlate {
+func (m *Machine) Translate(textVA uint64, text []byte, allRegs bool) (any, error) {
+	if m.st == nil || stubNoXlate == "1" || allRegs && stubNoXlate == "c" {
 		return nil, nil
 	}
-	return m.st.translate(textVA, text)
+	return m.st.translate(textVA, text, allRegs)
 }
 
-// stubNoXlate interprets programs at low addresses instead
-// (BACON_STUB_NOXLATE=1), for diagnosis.
-var stubNoXlate = os.Getenv("BACON_STUB_NOXLATE") != ""
+// stubNoXlate interprets programs at low addresses instead, for diagnosis:
+// BACON_STUB_NOXLATE=1 all of them, =c all but Go's.
+var stubNoXlate = os.Getenv("BACON_STUB_NOXLATE")
 
-func (sm *stubMachine) translate(textVA uint64, text []byte) (*stubXlate, error) {
-	opts := xlate.Options{FastSVC: sm.fast.mem != nil}
+func (sm *stubMachine) translate(textVA uint64, text []byte, allRegs bool) (*stubXlate, error) {
+	opts := xlate.Options{FastSVC: sm.fast.mem != nil, AllRegs: allRegs}
 	h := sha256.New()
 	binary.Write(h, binary.LittleEndian, [3]uint64{xlate.Version, textVA, uint64(len(text))})
 	if opts.FastSVC {
 		h.Write([]byte{1})
+	}
+	if opts.AllRegs {
+		h.Write([]byte{2})
 	}
 	h.Write(text)
 	var key [32]byte
@@ -92,9 +96,14 @@ func (sm *stubMachine) translate(textVA uint64, text []byte) (*stubXlate, error)
 }
 
 // TextRange is the program's code that was translated (for checkpoints:
-// kernel's translateLow is made again on restore).
+// kernel's translateLow is made again on restore), with bit 63 of va set
+// for AllRegs.
 func (x *stubXlate) TextRange() (va, n uint64) {
-	return x.im.TextVA, uint64(len(x.im.Text))
+	va = x.im.TextVA
+	if x.im.Opts.AllRegs {
+		va |= 1 << 63
+	}
+	return va, uint64(len(x.im.Text))
 }
 
 // The cache of translations on disk: by key, the translated code and where
@@ -218,12 +227,22 @@ func (s *stubProc) toNative(st *mach.ThreadState) {
 	}
 }
 
-func (s *stubProc) toGuest(c *a64.CPU) {
+// A register the translation borrowed is given back from below SP
+// (xlate.Image.Spilled), so that the state is the program's before the
+// instruction.
+func (s *stubProc) toGuest(c *a64.CPU, p *ipVP) {
 	s.npc = c.PC
-	if s.xl != nil {
-		if pc, _, ok := s.xl.im.ToGuest(c.PC); ok {
-			c.PC = pc
+	if s.xl == nil {
+		return
+	}
+	if r, ok := s.xl.im.Spilled(c.PC); ok {
+		va := c.SP - -xlate.SpillOff
+		if pa, _, ok := walkPA(p.bus.mem, p.bus.root, va); ok {
+			c.X[r] = binary.LittleEndian.Uint64(p.bus.mem.Bytes(pa|va&(a64.PageSize-1), 8))
 		}
+	}
+	if pc, _, ok := s.xl.im.ToGuest(c.PC); ok {
+		c.PC = pc
 	}
 }
 
@@ -286,6 +305,10 @@ func (s *stubProc) handleXlate(v *VCPU, p *ipVP) (x *a64.Exception, done bool, e
 		}
 		x, err := s.emulate(v, p, false) // the one instruction, as the program has it
 		return x, true, err
+	case addr >= 1<<47 && s.xl.im.InCode(s.npc):
+		// Beyond any address: a register offset that held the pointer, its
+		// base the alias of a small number. As the program has it.
+		return s.emulateXlate(v, p)
 	case s.xl.im.InCode(s.npc):
 		// An indirect branch whose target has no translation: there as
 		// it is (the vDSO, a signal trampoline).
@@ -307,6 +330,14 @@ func (s *stubProc) handleXlate(v *VCPU, p *ipVP) (x *a64.Exception, done bool, e
 		return nil, true, nil
 	}
 	return nil, false, nil
+}
+
+func (s *stubProc) emulateXlate(v *VCPU, p *ipVP) (*a64.Exception, bool, error) {
+	if stubTrace {
+		fmt.Fprintf(os.Stderr, "stub %d: emulate at %#x (fault at %#x)\n", s.stub.PID, p.cpu.PC, s.exc.Code[1])
+	}
+	x, err := s.emulate(v, p, false)
+	return x, true, err
 }
 
 // mapAlias maps the alias of a block below 4 GB, if its pages are one
