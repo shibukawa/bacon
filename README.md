@@ -369,6 +369,15 @@ so `- /app/node_modules` keeps the image's `node_modules` under a bind mount of 
 anonymous volumes that no other container uses. `--volumes-from NAME[:ro|:rw]` mounts what another
 container mounts.
 
+File locks (`flock`, `fcntl` record locks and OFD locks) on files in bind mounts and volumes also
+hold against other containers and host programs, so two containers can share one SQLite
+database. Inside a container they keep the semantics of Linux. Between processes there are some
+differences. `F_GETLK` reports a lock held outside the container with `l_pid` 0. A deadlock with
+another process is not detected (`EDEADLK`). A wait for such a lock checks again every few
+milliseconds instead of waking at once. On macOS, a host program's `flock` also conflicts with
+`fcntl` locks, as macOS always does. On Windows, locks only hold between containers, not against
+Windows programs. A copy made by `bacon fork` loses the locks that the original still holds.
+
 These options of `docker run` work as in Docker:
 
 - `--init`: bacon's kernel acts as the init. Orphaned processes are reaped, and the main process

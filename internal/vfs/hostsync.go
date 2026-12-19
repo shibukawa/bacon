@@ -41,6 +41,27 @@ type hostSync struct {
 	notify HostNotify
 }
 
+func newHostSync(root *Inode, only string, notify HostNotify) *hostSync {
+	s := &hostSync{root: root, only: only, notify: notify}
+	if only == "" {
+		root.FS.hostSync.Store(s)
+	}
+	return s
+}
+
+// Recheck brings the entry name of the host directory n up to date now,
+// instead of when the host watcher tells. A guest that found the entry
+// stale, such as a file another container removed, calls it before it
+// looks again.
+func (n *Inode) Recheck(name string) {
+	if n.Host == "" || n.FS == nil {
+		return
+	}
+	if s := n.FS.hostSync.Load(); s != nil {
+		s.entry(n, name)
+	}
+}
+
 // lockHost keeps hostSync from looking while a guest changes directory
 // entries on the host and in the tree. Call the result to unlock.
 func lockHost(dirs ...*Inode) func() {

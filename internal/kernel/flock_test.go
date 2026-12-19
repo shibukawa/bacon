@@ -88,3 +88,39 @@ func TestLockRange(t *testing.T) {
 		}
 	}
 }
+
+// TestHostUnion checks what the host holds for the record locks of several
+// owners (unionOf), and the changes from one state to the next (diffSegs).
+func TestHostUnion(t *testing.T) {
+	a, b := &FDTable{}, &FDTable{}
+	end := func(e int64) string {
+		if e == offsetMax {
+			return "max"
+		}
+		return fmt.Sprint(e)
+	}
+	u := unionOf([]rangeLock{
+		{owner: a, start: 0, end: 9},
+		{owner: b, start: 5, end: 14},
+		{owner: b, write: true, start: 15, end: 19},
+		{owner: a, write: true, start: 20, end: offsetMax},
+		{owner: b, start: 30, end: 39},
+	})
+	got := ""
+	for _, g := range u {
+		got += fmt.Sprintf("%d:%d-%s ", g.t, g.start, end(g.end))
+	}
+	if want := "1:0-14 2:15-max "; got != want {
+		t.Errorf("union %q, want %q", got, want)
+	}
+	if u := unionOf(nil); u != nil {
+		t.Errorf("union of nothing: %v", u)
+	}
+	got = ""
+	for _, op := range diffSegs(u, []hostSeg{{0, 4, 1}, {10, 19, 2}}) {
+		got += fmt.Sprintf("%d-%s:%d>%d ", op.start, end(op.end), op.from, op.to)
+	}
+	if want := "5-9:1>0 10-14:1>2 20-max:2>0 "; got != want {
+		t.Errorf("diff %q, want %q", got, want)
+	}
+}

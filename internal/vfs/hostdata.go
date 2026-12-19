@@ -23,11 +23,12 @@ type HostData struct {
 	f        *os.File
 	writable bool // f allows writing
 	Path     string
-	size     int64 // fallback while f is nil
-	users    int   // open guest files
-	unlinked bool  // Path no longer names this file
-	private  bool  // in the container's writable layer; stays open
-	fs       *FS   // of a private file, for FS.CloseFiles
+	size     int64     // fallback while f is nil
+	users    int       // open guest files
+	unlinked bool      // Path no longer names this file
+	private  bool      // in the container's writable layer; stays open
+	fs       *FS       // of a private file, for FS.CloseFiles
+	lock     *HostLock // made by Inode.HostLock
 
 	mapped atomic.Bool // a mapping may read the file without a user
 	used   atomic.Bool // used since the idle timer last looked
