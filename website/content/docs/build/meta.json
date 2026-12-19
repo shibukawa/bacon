@@ -1,6 +1,6 @@
 {
   "title": "Build",
-  "description": "Build bacon from source",
-  "root": true,
-  "pages": ["index"]
+  "pages": [
+    "index"
+  ]
 }

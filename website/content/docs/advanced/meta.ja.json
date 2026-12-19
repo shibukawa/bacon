@@ -1,6 +1,13 @@
 {
   "title": "高度なガイド",
-  "description": "名前、トレース、デバイス、fork、テスト",
-  "root": true,
-  "pages": ["local-names", "opentelemetry", "devices", "memfs-and-fork", "go-testing", "without-hypervisor", "security", "reference"]
+  "pages": [
+    "local-names",
+    "opentelemetry",
+    "devices",
+    "memfs-and-fork",
+    "go-testing",
+    "without-hypervisor",
+    "security",
+    "reference"
+  ]
 }

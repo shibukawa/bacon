@@ -1,6 +1,13 @@
 {
   "title": "Advanced",
-  "description": "Names, traces, devices, forks and tests",
-  "root": true,
-  "pages": ["local-names", "opentelemetry", "devices", "memfs-and-fork", "go-testing", "without-hypervisor", "security", "reference"]
+  "pages": [
+    "local-names",
+    "opentelemetry",
+    "devices",
+    "memfs-and-fork",
+    "go-testing",
+    "without-hypervisor",
+    "security",
+    "reference"
+  ]
 }
