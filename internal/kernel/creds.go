@@ -129,7 +129,14 @@ func (t *Thread) sysSetid(nr, a0, a1, a2 uint64) uint64 {
 	p := t.P
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.Creds.setID(nr, uint32(a0), uint32(a1), uint32(a2))
+	old := p.Creds
+	ret := p.Creds.setID(nr, uint32(a0), uint32(a1), uint32(a2))
+	if c := &p.Creds; c.EUID != old.EUID || c.EGID != old.EGID || c.FSUID != old.FSUID || c.FSGID != old.FSGID {
+		// As commit_creds does: a new effective or file system ID
+		// clears the parent-death signal.
+		p.deathSig.Store(0)
+	}
+	return ret
 }
 
 func (t *Thread) sysSetgroups(size, list uint64) uint64 {

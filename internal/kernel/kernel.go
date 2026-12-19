@@ -804,6 +804,7 @@ func (t *Thread) exitThread(code int) {
 	p.mu.Unlock()
 	k.alarms.drop(p, t)
 	t.traceEnd(status)
+	p.exitQ.Notify() // pidfds of the thread (PIDFD_THREAD)
 	if last {
 		p.exit()
 	} else {
@@ -913,6 +914,7 @@ func (p *Process) reap() {
 	p.reaped = true
 	parent := p.parent
 	p.mu.Unlock()
+	p.exitQ.Notify() // pidfds hang up
 	if parent != nil {
 		parent.mu.Lock()
 		delete(parent.children, p.PID)

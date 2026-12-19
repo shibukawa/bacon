@@ -56,9 +56,9 @@ func (t *Thread) futexLockPI(addr uint64, utime uint64, private, try bool) uint6
 		old, err := t.P.MM.Update32(addr, func(v uint32) uint32 {
 			switch {
 			case v&futexTIDMask == 0 && others:
-				return tid | futexWaiters
+				return tid | futexWaiters | v&futexOwnerDied
 			case v&futexTIDMask == 0:
-				return tid
+				return tid | v&futexOwnerDied
 			case v&futexTIDMask == tid || try:
 				return v
 			}

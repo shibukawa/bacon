@@ -294,6 +294,8 @@ type ckOps struct {
 	Timer   *ckTimerFD
 	Mask    uint64
 	P       int
+	Thread  int // of a pidfd with PIDFD_THREAD, if the thread is alive
+	DeadTID int // of one whose thread has exited
 	TTY     int
 	EOF     bool
 	Output  int
@@ -1225,7 +1227,13 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 	case *hostOutput:
 		return ckOps{Kind: okOutput, Output: s.output(o.w)}
 	case *pidFD:
-		return ckOps{Kind: okPidFD, P: s.proc(o.p)}
+		r := ckOps{Kind: okPidFD, P: s.proc(o.p)}
+		if o.t != nil && o.t.exited.Load() {
+			r.DeadTID = o.t.TID
+		} else if o.t != nil {
+			r.Thread = s.thread(o.t)
+		}
+		return r
 	case *mqFile:
 		return ckOps{Kind: okMQ, MQ: s.mq(o.mq)}
 	case *memFile:

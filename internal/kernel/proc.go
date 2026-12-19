@@ -218,6 +218,8 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	}
 	was := t.TID
 	t.lead()
+	// The robust list is in the old program's memory (Linux: exec_mm_release).
+	t.releaseRobust()
 	old := p.MM
 	sharedOld := p.mmShared
 	p.setMM(as)
@@ -519,7 +521,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
 			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
 			rlimits: map[int][2]uint64{}, start: time.Now(),
-			personality: p.personality,
+			personality: p.personality, auxv: p.auxv,
 		}
 		np.undumpable.Store(p.undumpable.Load())
 		np.maker.Store(t)

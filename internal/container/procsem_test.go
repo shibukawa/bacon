@@ -51,3 +51,10 @@ func TestCPUTimers(t *testing.T) {
 func TestCPUSleep(t *testing.T) {
 	runGuestGo(t, "cpusleep")
 }
+
+// TestProcAuxv runs testdata/auxv: /proc/self/auxv is the auxiliary vector
+// the program started with (golang.org/x/sys/cpu reads it for HWCAP), in a
+// forked child too.
+func TestProcAuxv(t *testing.T) {
+	runGuestGo(t, "auxv")
+}

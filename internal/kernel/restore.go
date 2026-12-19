@@ -691,7 +691,12 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 	case okOutput:
 		return &hostOutput{w: l.out(r.Output)}
 	case okPidFD:
-		return &pidFD{p: l.proc(r.P)}
+		f := &pidFD{p: l.proc(r.P), t: l.thread(r.Thread)}
+		if r.DeadTID != 0 {
+			f.t = &Thread{TID: r.DeadTID, P: f.p}
+			f.t.exited.Store(true)
+		}
+		return f
 	case okMQ:
 		return &mqFile{mq: l.mq(r.MQ)}
 	case okMem:

@@ -10,6 +10,13 @@ import . "github.com/shibukawa/bacon/internal/linux"
 func (t *Thread) threadGone() {
 	p := t.P
 	p.mu.Lock()
+	if p.exiting {
+		// The whole process goes: giveAway signals the children once
+		// they have their new parent, as Linux's forget_original_parent
+		// does, so that the signal's handler sees it.
+		p.mu.Unlock()
+		return
+	}
 	var kids []*Process
 	for _, c := range p.children {
 		if c.maker.CompareAndSwap(t, nil) {
@@ -18,13 +25,15 @@ func (t *Thread) threadGone() {
 	}
 	p.mu.Unlock()
 	for _, c := range kids {
-		c.parentGone()
+		c.parentGone(p)
 	}
 }
 
-func (p *Process) parentGone() {
+// parentGone sends p its parent-death signal, from the parent that ended
+// (Linux: SEND_SIG_NOINFO from that task).
+func (p *Process) parentGone(parent *Process) {
 	if sig := int(p.deathSig.Load()); sig != 0 {
-		p.signal(SigInfo{Signo: sig, Code: SI_USER})
+		p.signal(SigInfo{Signo: sig, Code: SI_USER, PID: int32(parent.PID), UID: parent.creds().UID})
 	}
 }
 
@@ -81,7 +90,7 @@ func (p *Process) giveAway() {
 	heir.mu.Unlock()
 	for _, c := range kids {
 		c.maker.Store(nil)
-		c.parentGone()
+		c.parentGone(p)
 	}
 	for _, c := range dead {
 		c.tellExit(heir) // which did not hear of it yet
