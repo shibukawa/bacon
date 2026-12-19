@@ -104,10 +104,12 @@ services, IOKit and the network stay open, as Hypervisor.framework, Core Audio a
 `bacon run`, `bacon build`, `bacon serve` (with the Docker CLI), `bacon fork`, the shared page cache and
 bind mounts following host changes work, and container processes show up in `ps` and Activity
 Monitor as `IMAGE@container`. Sound plays and records through Core Audio; macOS asks once whether
-the terminal may use the microphone. `bacon run --gpus all` gives Vulkan programs the GPU through
-Mesa's Venus driver, virglrenderer and MoltenVK (experimental; build virglrenderer with
-`tools/darwin/build-virglrenderer.sh`, see [docs/gpu.md](docs/gpu.md#macos-vulkan)). Not yet on
-macOS: recording what the host plays (it records silence), and writing events to the system log.
+the terminal may use the microphone, and, for recording what the host plays (macOS 14.2 or later),
+whether it may record system audio (see [docs/audio.md](docs/audio.md)). `bacon run --gpus all`
+gives Vulkan programs the GPU through Mesa's Venus driver, virglrenderer and MoltenVK
+(experimental; the package installs virglrenderer, see [docs/gpu.md](docs/gpu.md#macos-vulkan)).
+H.264 and HEVC encode and decode on VideoToolbox (see [docs/video.md](docs/video.md)). Not yet
+on macOS: writing events to the system log.
 
 ### Linux (experimental)
 
@@ -617,7 +619,7 @@ internal/linux       Linux ABI constants (syscall numbers and open flags per arc
 internal/mm          address spaces: VMAs, demand paging, COW, mmap
 internal/loader      ELF loader, initial stack
 internal/kernel      Linux system calls, processes, signals, files, sockets, procfs
-internal/audio       sound devices of Windows (WASAPI)
+internal/audio       sound devices of the host (WASAPI, Core Audio)
 internal/pulse       PulseAudio server for containers
 internal/video       helpers for the V4L2 codec devices
 internal/vfs         container file system over image layer tars
