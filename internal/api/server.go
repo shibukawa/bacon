@@ -189,7 +189,7 @@ func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 		"GoVersion":     runtime.Version(),
 		"Os":            "linux",
 		"Arch":          image.Arch,
-		"KernelVersion": "6.12.0-bacon",
+		"KernelVersion": kernelRelease,
 		"BuildTime":     time.Now().Format(time.RFC3339),
 		"Components": []map[string]any{{
 			"Name": "Engine", "Version": Version,
@@ -214,6 +214,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	}
 	ims, _ := s.D.Store.Visible()
 	host, _ := os.Hostname()
+	osName, osVersion := operatingSystem()
 	writeJSON(w, 200, map[string]any{
 		"ID": "bacon", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": paused,
 		"ContainersStopped": stopped, "Images": len(ims), "Driver": "bacon-layers",
@@ -222,10 +223,10 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		"Debug": false, "NFd": 0, "NGoroutines": runtime.NumGoroutine(),
 		"SystemTime": time.Now().Format(time.RFC3339Nano), "LoggingDriver": "json-file",
 		"CgroupDriver": "none", "CgroupVersion": "2", "NEventsListener": 0,
-		"KernelVersion": "6.12.0-bacon", "OperatingSystem": "bacon (Linux syscall emulation on Windows Hypervisor Platform)",
-		"OSVersion": "", "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
+		"KernelVersion": kernelRelease, "OperatingSystem": osName,
+		"OSVersion": osVersion, "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
 		"IndexServerAddress": "https://index.docker.io/v1/", "NCPU": runtime.NumCPU(),
-		"MemTotal": 8 << 30, "DockerRootDir": s.D.Store.Root, "Name": host,
+		"MemTotal": memTotal(), "DockerRootDir": s.D.Store.Root, "Name": host,
 		"ServerVersion": Version, "Labels": []string{}, "ExperimentalBuild": false,
 		"SecurityOptions": []string{}, "Runtimes": map[string]any{"bacon": map[string]string{"path": "bacon"}},
 		"DefaultRuntime": "bacon", "Swarm": map[string]any{"LocalNodeState": "inactive"},
