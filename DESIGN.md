@@ -108,7 +108,9 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 4. **M3**: TTY、ネットワーク (socket→Winsock)、epoll、ポート公開。
 5. **M4**: Docker Engine API サーバ。docker CLI / compose が使える。
 6. **build**: `bacon build`、`docker build` (BuildKit / 旧ビルダ)、`docker compose build`。
-7. 以降: volume、amd64 イメージ (FEX 等の JIT) 、互換性テスト。
+7. 以降: volume、互換性テスト。
+
+ホストと違うアーキテクチャのイメージ (arm64 の機械での linux/amd64 など) は扱わない。エミュレーション (FEX などの JIT) は作らず、そうしたイメージはエラーになる。
 
 ## ビルド
 

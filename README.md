@@ -2,6 +2,7 @@
 
 A Docker-compatible container runtime for Windows that runs unmodified Linux programs
 **without a Linux kernel**, on ARM64 (linux/arm64 images) and x86-64 (linux/amd64 images).
+Each host runs the images of its own architecture only: there is no emulation of the other one.
 
 Each container is a Windows Hypervisor Platform (WHP) partition with no guest kernel. Guest
 programs run natively in user mode and every system call, page fault or other exception exits
