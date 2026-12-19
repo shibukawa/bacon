@@ -18,7 +18,9 @@ to gVisor, and to dockless on macOS). See [DESIGN.md](DESIGN.md).
 ## Requirements
 
 - Windows 11 on ARM64, or Windows 10/11 x64
-- Optional feature **Windows Hypervisor Platform**
+- Optional feature **Windows Hypervisor Platform**. On ARM64 without it (such as GitHub's
+  windows-11-arm runners), bacon runs guest code natively in processes that it debugs, slower to
+  start programs; see [docs/windows-without-whp.md](docs/windows-without-whp.md)
 - Go 1.27+ (windows/arm64 or windows/amd64) to build
 
 ## Install
@@ -77,6 +79,20 @@ play is discarded, and `--gpus` has no Vulkan:
 ```
 GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/bacon ./cmd/bacon
 ```
+
+Where Hypervisor.framework cannot create VMs (a Mac that is itself a virtual machine, such as a
+GitHub runner), bacon runs guest code natively in a helper process, `bacon-stub`, which the
+package installs next to bacon. It is slower to start programs (postgres:17-alpine takes 3.7
+seconds rather than 1.4) and about as fast to run them. Build it with:
+
+```
+cc -O2 -Wl,-platform_version,macos,11.0,12.0 -o bin/bacon-stub tools/darwin/bacon-stub.c
+codesign -f -s - --entitlements tools/darwin/stub.entitlements bin/bacon-stub
+```
+
+bacon looks for it next to itself or at `BACON_STUB`; `BACON_BACKEND=stub` forces it. See
+[docs/macos-without-hvf.md](docs/macos-without-hvf.md), and [docs/image-authors.md](docs/image-authors.md)
+for building images that run at full speed there.
 
 `bacon run`, `bacon build`, `bacon serve` (with the Docker CLI), `bacon fork`, the shared page cache and
 bind mounts following host changes work, and container processes show up in `ps` and Activity
@@ -485,6 +501,10 @@ cmd/bacon            CLI (run, build, pull, images, serve, fork, rootfs)
 internal/whp         WinHvPlatform.dll bindings (common + arm64/amd64 definitions)
 internal/hvf         Hypervisor.framework bindings (macOS)
 internal/cfunc       calls to macOS libraries without cgo (purego)
+internal/mach        Mach calls without cgo: the stub process, its memory and exceptions (macOS)
+internal/winstub     NT calls for the stub process: placeholders, views, debug objects (ARM64 Windows)
+internal/a64         AArch64 interpreter (without Hypervisor.framework or WHP)
+internal/xlate       translation of Go programs at low addresses (likewise)
 internal/kvm         /dev/kvm bindings (Linux, x86-64)
 internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go,
                      one hv_<os>_<arch>.go per hypervisor; sysemu_linux*.go without KVM)

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"syscall"
 	"unsafe"
 
@@ -162,9 +163,16 @@ func applyLandlock(abi int, p Policy) error {
 		}
 	}
 	// All threads at once where the kernel can; else each thread (which
-	// Go can do only without cgo).
+	// Go can do only without cgo). The kernel checks no_new_privs of the
+	// calling thread before the flags: without it, a kernel that does not
+	// know them would fail with EPERM rather than EINVAL.
 	e := unix.EINVAL
 	if !noTsync {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			return err
+		}
 		_, _, e = unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), restrictSelfTsync|restrictSelfNNP, 0)
 	}
 	if e == 0 {
