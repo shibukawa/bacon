@@ -176,12 +176,15 @@ static void input(void *ref, AudioQueueRef q, AudioQueueBufferRef b, const Audio
 	}
 }
 
-OSStatus bacon_record_open(bacon_audio *a, double rate, uint32_t period, double *latency) {
+OSStatus bacon_record_open(bacon_audio *a, double rate, uint32_t period, CFStringRef uid, double *latency) {
 	AudioStreamBasicDescription f = float_format(rate, a->ch);
 	OSStatus st = AudioQueueNewInput(&f, input, a, NULL, NULL, 0, &a->queue);
 	if (st != noErr) {
 		a->queue = NULL;
 		return st;
+	}
+	if (uid != NULL) {
+		st = AudioQueueSetProperty(a->queue, kAudioQueueProperty_CurrentDevice, &uid, sizeof uid);
 	}
 	for (int i = 0; i < BACON_QUEUE_BUFFERS && st == noErr; i++) {
 		st = AudioQueueAllocateBuffer(a->queue, period * a->ch * 4, &a->bufs[i]);
@@ -194,7 +197,7 @@ OSStatus bacon_record_open(bacon_audio *a, double rate, uint32_t period, double 
 		a->queue = NULL;
 		return st;
 	}
-	*latency = device_latency(bacon_default_device(1), 1) + period / rate;
+	*latency = (uid != NULL ? 0 : device_latency(bacon_default_device(1), 1)) + period / rate;
 	return noErr;
 }
 
