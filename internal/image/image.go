@@ -167,7 +167,7 @@ func (s *Store) ConfigBytes(im *Image) ([]byte, string) {
 
 // LayerPath returns the uncompressed tar for a diff ID.
 func (s *Store) LayerPath(diffID string) string {
-	return filepath.Join(s.Root, "layers", strings.ReplaceAll(diffID, ":", "_")+".tar")
+	return filepath.Join(s.Root, "layers", LayerName(diffID))
 }
 
 func (s *Store) imagePath(id string) string {
@@ -835,6 +835,61 @@ func (s *Store) AddLayer(write func(w io.Writer) error) (diffID string, size int
 		return diffID, fi.Size(), nil // possibly open, so it could not be replaced
 	}
 	return diffID, fi.Size(), replaceLayer(tmp.Name(), p)
+}
+
+// AddLayerIn is AddLayer for a process that may not write to the store
+// (a confined build step): the layer goes into dir, as LayerName(diffID),
+// for TakeLayer.
+func AddLayerIn(dir string, write func(w io.Writer) error) (diffID string, err error) {
+	tmp, err := os.CreateTemp(dir, "layer-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	h := sha256.New()
+	bw := bufio.NewWriterSize(io.MultiWriter(tmp, h), 1<<20)
+	if err := write(bw); err != nil {
+		return "", err
+	}
+	if err := bw.Flush(); err != nil {
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	diffID = HashDigest(h)
+	return diffID, os.Rename(tmp.Name(), filepath.Join(dir, LayerName(diffID)))
+}
+
+// LayerName is the name of layer diffID's file (in the store and for
+// AddLayerIn).
+func LayerName(diffID string) string { return strings.ReplaceAll(diffID, ":", "_") + ".tar" }
+
+// TakeLayer moves layer diffID that AddLayerIn wrote into dir into the
+// store. Its contents must have that digest: whoever wrote it is not
+// trusted.
+func (s *Store) TakeLayer(dir, diffID string) error {
+	path := filepath.Join(dir, LayerName(diffID))
+	if filepath.Base(path) != LayerName(diffID) || !strings.HasPrefix(diffID, "sha256:") {
+		return fmt.Errorf("layer %q: not a digest", diffID)
+	}
+	if !verifyFile(path, diffID) {
+		return fmt.Errorf("layer %s: its contents do not match", diffID)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		return err
+	}
+	p := s.LayerPath(diffID)
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if old, err := os.Stat(p); err == nil && old.Size() == fi.Size() {
+		os.Remove(path) // possibly open, so it could not be replaced
+		return nil
+	}
+	return replaceLayer(path, p)
 }
 
 // verifyFile checks a file's sha256 against "sha256:<hex>".

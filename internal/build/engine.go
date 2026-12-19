@@ -51,6 +51,10 @@ type Engine struct {
 	hashes  map[blobKey]string // contents of files in layers
 	jobs    map[string]*job
 	newJobs chan struct{} // closed and replaced when a job is added
+
+	// layerOut is where a confined build step puts the layers it makes,
+	// which the engine that started it takes into the store (step.go).
+	layerOut string
 }
 
 type blobKey struct {
@@ -175,13 +179,20 @@ func (t *tree) close() {
 // commit stores the changes since snap as a layer on top of base. Every step
 // yields a layer, even an empty one, to match the image history.
 func (e *Engine) commit(base *ref, snap *vfs.Snapshot, skip func(string) bool) (*ref, error) {
-	id, _, err := e.Store.AddLayer(func(w io.Writer) error {
+	write := func(w io.Writer) error {
 		tw := tar.NewWriter(w)
 		if _, err := snap.WriteDiff(tw, skip); err != nil {
 			return err
 		}
 		return tw.Close()
-	})
+	}
+	var id string
+	var err error
+	if e.layerOut != "" {
+		id, err = image.AddLayerIn(e.layerOut, write)
+	} else {
+		id, _, err = e.Store.AddLayer(write)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("store layer: %w", err)
 	}

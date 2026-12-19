@@ -1,4 +1,4 @@
-package shim
+package container
 
 import (
 	"errors"
@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/guestguard"
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/lockdown"
@@ -14,15 +13,18 @@ import (
 	"github.com/shibukawa/bacon/internal/vm"
 )
 
-// confine confines the process to what the container needs (package
-// lockdown), once, before any of its guest code runs. BACON_LOCKDOWN=off
-// leaves it unconfined; =require makes a container fail to start rather
+// Confine confines the process to what container id needs (package
+// lockdown), before any of its guest code runs: the images, its own
+// directories (OwnDirs) and write, its bind mounts. The process of a
+// container (package shim) and that of a build step call it.
+// BACON_LOCKDOWN=off leaves it unconfined; =require makes it fail rather
 // than run unconfined.
-func confine(r *startRequest, store *image.Store) error {
+func Confine(store *image.Store, id string, binds []Bind, write []string) error {
 	if lockdown.Disabled() {
 		return nil
 	}
-	p := policy(r, store)
+	p := Policy(store, id, binds)
+	p.Write = append(p.Write, write...)
 	// Now, while the process can: the shared page cache is reached
 	// through the other processes that hold it, and the mark that lets
 	// the guest's connections through the host is a file (guestguard).
@@ -38,16 +40,16 @@ func confine(r *startRequest, store *image.Store) error {
 		if lockdown.Required() {
 			return fmt.Errorf("lockdown: %w", err)
 		}
-		fmt.Fprintf(os.Stderr, "bacon: container %.12s is not confined fully (%v)\n", r.ID, err)
+		fmt.Fprintf(os.Stderr, "bacon: container %.12s is not confined fully (%v)\n", id, err)
 	}
 	if os.Getenv("BACON_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "bacon: container %.12s confined: %v\n", r.ID, st)
+		fmt.Fprintf(os.Stderr, "bacon: container %.12s confined: %v\n", id, st)
 	}
 	return nil
 }
 
-// policy is what the process of the container may still reach.
-func policy(r *startRequest, store *image.Store) lockdown.Policy {
+// Policy is what the process of container id may still reach.
+func Policy(store *image.Store, id string, binds []Bind) lockdown.Policy {
 	root := store.Root
 	p := lockdown.Policy{
 		// The images, and what the kernel reads of the host: names and
@@ -57,10 +59,10 @@ func policy(r *startRequest, store *image.Store) lockdown.Policy {
 			"/etc", "/usr/share/zoneinfo", "/usr/share/ca-certificates", "/run/systemd/resolve",
 			"/proc", "/sys",
 		},
-		Write:   container.OwnDirs(store, r.ID),
+		Write:   OwnDirs(store, id),
 		Devices: []string{"/dev/kvm", "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"},
 	}
-	for _, b := range r.Spec.Binds {
+	for _, b := range binds {
 		if b.ReadOnly {
 			p.Read = append(p.Read, b.Host)
 		} else {
