@@ -446,6 +446,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	tid := k.allocID()
 	nt := &Thread{TID: tid, wake: make(chan struct{}, 1), start: regs}
 	nt.sigmask.Store(t.sigmask.Load())
+	nt.seccomp.Store(t.seccomp.Load())
 	if a.flags&CLONE_CHILD_CLEARTID != 0 {
 		nt.clearTID = a.childTID
 	}
@@ -457,6 +458,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		nt.P = p
 		p.mu.Lock()
 		nt.name = t.name
+		nt.seccomp.Store(t.seccomp.Load()) // again: not to miss a SECCOMP_FILTER_FLAG_TSYNC
 		if p.exiting {
 			p.mu.Unlock()
 			return errno(EAGAIN)

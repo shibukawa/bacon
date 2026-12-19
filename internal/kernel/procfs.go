@@ -481,7 +481,9 @@ func (p *Process) statusText(t *Thread) string {
 		nnp = 1
 	}
 	line("NoNewPrivs", "%d", nnp)
-	line("Seccomp", "0")
+	mode, filters := t.seccompStatus()
+	line("Seccomp", "%d", mode)
+	line("Seccomp_filters", "%d", filters)
 	line("Cpus_allowed_list", "0-%d", runtime.NumCPU()-1)
 	line("voluntary_ctxt_switches", "%d", switches)
 	line("nonvoluntary_ctxt_switches", "0")

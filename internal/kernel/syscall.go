@@ -444,8 +444,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		p.FS.mu.Unlock()
 		return uint64(old)
 	case SYS_SECCOMP:
-		p.k.Unsupported("seccomp")
-		return 0
+		return t.sysSeccomp(uint32(a0), uint32(a1), a2)
 	case SYS_UNSHARE:
 		p.k.Unsupported("unshare")
 		return errno(EPERM)
@@ -482,6 +481,7 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		PR_SET_DUMPABLE         = 4
 		PR_SET_NAME             = 15
 		PR_GET_NAME             = 16
+		PR_GET_SECCOMP          = 21
 		PR_SET_SECCOMP          = 22
 		PR_SET_CHILD_SUBREAPER  = 36
 		PR_GET_CHILD_SUBREAPER  = 37
@@ -520,9 +520,8 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		return 0
 	case PR_GET_DUMPABLE:
 		return 1
-	case PR_SET_SECCOMP:
-		p.k.Unsupported("seccomp")
-		return 0
+	case PR_SET_SECCOMP, PR_GET_SECCOMP:
+		return t.prctlSeccomp(op == PR_SET_SECCOMP, a1, a2)
 	case PR_SET_TAGGED_ADDR_CTRL, PR_GET_TAGGED_ADDR_CTRL:
 		return errno(EINVAL)
 	}

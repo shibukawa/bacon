@@ -263,7 +263,8 @@ type Thread struct {
 	altFlags       int
 	clearTID       uint64
 	robust         uint64
-	pdeathSig      atomic.Int32 // PR_SET_PDEATHSIG
+	pdeathSig      atomic.Int32                 // PR_SET_PDEATHSIG
+	seccomp        atomic.Pointer[seccompState] // nil: no filter (seccomp.go)
 
 	// wake is signalled when a signal arrives so blocking syscalls return.
 	wake    chan struct{}
@@ -602,7 +603,14 @@ func (t *Thread) handleException() bool {
 	case vm.TrapSyscall:
 		t.regsSet = false
 		a := e.Args
-		ret := t.syscall(e.Nr, a[0], a[1], a[2], a[3], a[4], a[5])
+		var ret uint64
+		run := true
+		if sc := t.seccomp.Load(); sc != nil {
+			ret, run = t.seccompEnter(sc, e)
+		}
+		if run {
+			ret = t.syscall(e.Nr, a[0], a[1], a[2], a[3], a[4], a[5])
+		}
 		if t.exited.Load() {
 			return true
 		}
@@ -919,11 +927,12 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 }
 
 // setFast tells the guest's fast path of system calls (vm.Fast) what it
-// answers with. Traced threads have none: every system call is shown.
+// answers with. Traced threads have none: every system call is shown. Nor
+// have threads with seccomp filters: every system call is filtered.
 func (t *Thread) setFast(f *vm.Fast) {
 	p := t.P
 	c := p.Creds
-	f.Set(p.k.Trace == nil, vm.FastIDs{
+	f.Set(p.k.Trace == nil && t.seccomp.Load() == nil, vm.FastIDs{
 		PID: uint64(p.PID), TID: uint64(t.TID),
 		UID: uint64(c.UID), EUID: uint64(c.EUID), GID: uint64(c.GID), EGID: uint64(c.EGID),
 	}, t.sigmask.Load(), t.pending.pending()|p.sharedPending.pending())

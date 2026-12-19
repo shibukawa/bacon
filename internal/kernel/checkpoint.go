@@ -88,6 +88,7 @@ type ckImage struct {
 	InodePipe  map[int]int // inode -> pipe (FIFOs)
 	InodeSock  map[int]int // inode -> socket (bound unix sockets)
 	Unsupp     []string
+	Seccomp    []ckSeccomp // filters, which threads share
 }
 
 // ckClock is the arch-specific clock state (clock_*.go).
@@ -118,6 +119,8 @@ type ckThread struct {
 	VforkChild         int
 	Name               string
 	PdeathSig          int
+	SeccompMode        int
+	Seccomp            int // filter
 }
 
 type ckProc struct {
@@ -552,6 +555,7 @@ type saver struct {
 	socks   map[*socket]int
 	ttys    map[*TTY]int
 	shms    map[*shmSeg]int
+	filters map[*seccompFilter]int // made when needed
 	fixups  []func()
 }
 
@@ -731,6 +735,9 @@ func (s *saver) thread(t *Thread) int {
 		Pending: t.pending.save(), AltSP: t.altSP, AltSize: t.altSize, AltFlags: t.altFlags,
 		ClearTID: t.clearTID, Robust: t.robust, Regs: snap.regs, Kind: snap.kind,
 		Name: t.name, PdeathSig: int(t.pdeathSig.Load()),
+	}
+	if sc := t.seccomp.Load(); sc != nil {
+		r.SeccompMode, r.Seccomp = sc.mode, s.seccomp(sc.filter)
 	}
 	if snap.kind == freezeSyscall && r.HasSaved {
 		// The call (sigsuspend, ppoll, pselect) runs again and swaps the

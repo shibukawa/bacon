@@ -1,6 +1,9 @@
 package container
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 // Process semantics that programs rely on without seeing them fail: robust
 // futexes, death signals and subreapers, pidfds, seccomp, CPU-time timers.
@@ -23,4 +26,13 @@ func TestPdeathsigSubreaper(t *testing.T) {
 // pidfd_send_signal, pidfd_getfd and CLONE_PIDFD.
 func TestPidfd(t *testing.T) {
 	runGuestGo(t, "pidfd")
+}
+
+// TestSeccomp runs testdata/seccomp: filters of hand-written BPF and what
+// they do, strict mode, TSYNC and inheritance.
+func TestSeccomp(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("its SIGSYS handler is arm64 code")
+	}
+	runGuestGo(t, "seccomp")
 }

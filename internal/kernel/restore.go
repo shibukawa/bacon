@@ -135,6 +135,7 @@ type restorer struct {
 	socks   []*socket
 	ttys    []*TTY
 	shms    []*shmSeg
+	filters map[int]*seccompFilter // made when needed
 
 	post []func()
 }
@@ -262,6 +263,9 @@ func (l *restorer) thread(id int) *Thread {
 	}
 	t.sigmask.Store(r.Sigmask)
 	t.pdeathSig.Store(int32(r.PdeathSig))
+	if r.SeccompMode != 0 {
+		t.seccomp.Store(&seccompState{mode: r.SeccompMode, filter: l.seccomp(r.Seccomp)})
+	}
 	t.pending.load(r.Pending)
 	l.threads[id-1] = t
 	t.P = l.proc(r.P)

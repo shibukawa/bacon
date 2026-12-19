@@ -63,6 +63,8 @@ type SigInfo struct {
 	Band    int64
 	Raw     []byte // from rt_sigqueueinfo
 	Sync    bool   // raised by the trap in Thread.exc
+	Syscall int32  // SIGSYS of seccomp: the call, its architecture (Addr: after the instruction)
+	Arch    uint32
 }
 
 const (
@@ -82,6 +84,12 @@ func (si *SigInfo) bytes() []byte {
 	binary.LittleEndian.PutUint32(b[4:], uint32(si.Errno))
 	binary.LittleEndian.PutUint32(b[8:], uint32(si.Code))
 	if si.Raw != nil {
+		return b
+	}
+	if si.Signo == SIGSYS && si.Code == SYS_SECCOMP_CODE {
+		binary.LittleEndian.PutUint64(b[16:], si.Addr) // si_call_addr
+		binary.LittleEndian.PutUint32(b[24:], uint32(si.Syscall))
+		binary.LittleEndian.PutUint32(b[28:], si.Arch)
 		return b
 	}
 	switch si.Signo {
