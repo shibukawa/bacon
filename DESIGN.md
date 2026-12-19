@@ -170,6 +170,17 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 - **arm64**: KVM は使わず、いつもスタブプロセスで動かす (`internal/vm/stub_linux_arm64.go`)。macOS と Windows のスタブと同じ形で、システムコールは seccomp の `SECCOMP_RET_TRACE` で受ける。
 - **未対応**: arm64 の KVM (ゲストの hvc が PSCI として処理されホストに来ない。Linux 6.4 の SMCCC フィルタか未割り当てアドレスへの書き込みで exit させる必要がある)、音声出力 (捨てる)、GPU とビデオコーデック、イベントログ。
 
+## macOS の閉じ込め
+
+- **Seatbelt** (`internal/lockdown/lockdown_darwin.go`、`container/confine_darwin.go`): Linux と同じく、コンテナのプロセスとビルドの段のプロセスは、最初のゲストのコードが動く前に `sandbox_init` (cgo なし、`internal/cfunc`) で自分を閉じ込める。プロファイルは `(allow default)` から、Landlock が閉じるものを閉じる。
+  - **ファイル**: 読めるのはイメージ (`layers`、`images`、`blobs`)、自分の実行ファイル (`bin/<hash>`)、システムのもの (`/System`、`/usr/lib`、`/usr/share`、`/private/etc`、`/private/var/db/timezone`、`/private/var/run/resolv.conf`、Core Audio がプロセスに読み込む `/Library/Audio/Plug-Ins` など) とルートディレクトリ (dyld が共有キャッシュを探すのに読む)。書けるのは自分のディレクトリ、bind mount (`:ro` は読むだけ)、スタブの翻訳のキャッシュ (`cache/xlate`、共有ページキャッシュと同じくコンテナの間で共有)。`stat` はどこでもできる (Landlock と同じ)。Seatbelt はリンクをたどった後のパスで調べるので、パスは先にたどる (`/tmp` → `/private/tmp`)。
+  - **プログラム**: 起動できるのは `bacon-stub` と virglrenderer の `virgl_render_server` だけ。Unix ソケットは mDNSResponder と syslog と `Policy.Sockets` だけ。シグナルは同じ sandbox の中だけ。
+  - **閉じないもの**: Mach のサービス、IOKit、ネットワーク。Hypervisor.framework、Core Audio、Metal、スタブの task port が使い、ネットワークはコンテナのものだからである。
+  - **スタブ**: sandbox の中で sandbox は作れない (`sandbox_init` は `EPERM`)。閉じ込めたプロセスのスタブは、すでに sandbox の中にいれば (`sandbox_check`) 自分の `(deny default)` を省く。その代わり、コンテナのプロファイルがスタブのパス (`process-path`) にほぼ何も許さない: dyld が起動に読むもの (`/System`、`/usr/lib`、自分の実行ファイル) と `sysctl` の読み取りだけ。`(deny default)` は操作ごとの規則より弱いので、上で許したファイル、プログラム、ネットワーク、シグナルの操作は、スタブには名前を挙げて閉じる。
+  - **GPU**: virglrenderer の置き場 (bacon の `lib/` と `libexec/`、または Homebrew のプレフィックス) を読め、Metal のシェーダーのキャッシュ (`$DARWIN_USER_CACHE_DIR/com.apple.metal`) に書ける。キャッシュがないと、レンダーサーバーが起動するたびにシェーダーをコンパイルし直す (0.5 秒)。
+  - **fork**: Linux と同じく、コピーは元のコンテナのディレクトリの中 (`forks/<newID>`) に書き、サーバーが移す (`container/fork_unix.go`)。
+  - 拒否は統合ログに出る (`log show --predicate 'eventMessage CONTAINS "Sandbox:"'`)。`BACON_LOCKDOWN=require`、`=off` は Linux と同じ。
+
 ## macOS (Hypervisor.framework なし)
 
 - Hypervisor.framework が VM を作れない Mac (仮想マシン: GitHub のランナー) では、ゲストのコードを `bacon-stub` (`tools/darwin/bacon-stub.c`) のプロセスの中で直接動かす (`internal/vm/stub_darwin_arm64.go`)。Linux の KVM なしの版と同じ考えで、スタブのメモリ、スレッド、例外は Mach の task port で扱う (`internal/mach`)。`BACON_BACKEND=stub|interp` で選べる。
@@ -187,4 +198,4 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 - ARM64 WHP の資料が少ない。定義値は Windows SDK の WinHvPlatformDefs.h と QEMU の WHPX arm64 実装を参照する。
 - ファイルの Linux メタデータ (uid/gid/mode/デバイス/シンボリックリンク) は NTFS 上にそのまま表せないので、索引 DB で持つ。
 - 大文字小文字の区別: upper ディレクトリはディレクトリ単位の case-sensitive 属性を立てるか、ファイル名をエンコードする。
-- 分離: dockless と同様に信頼できないイメージ用ではない (ホスト側プロセスはユーザー権限で動く)。将来 AppContainer で囲う。
+- 分離: dockless と同様に信頼できないイメージ用ではない (ホスト側プロセスはユーザー権限で動く)。Linux と macOS では、コンテナのプロセスを閉じ込めて、乗っ取られても届く範囲を狭める (Landlock と seccomp、Seatbelt)。Windows はまだ閉じ込めない (AppContainer で囲う予定)。`BACON_LOCKDOWN=require` は、閉じ込められない OS ではコンテナの起動を失敗させる。

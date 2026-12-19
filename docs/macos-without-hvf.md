@@ -171,6 +171,7 @@ Linux の版と同じく、ゲストのコードはホストの普通のプロ�
 
 - **書き換え**。実行できるページはすべて書き換えてから写すので、ゲストのコードの `svc` は、即値にかかわらず (`svc #0x80` も) bacon に届く (`isSVC`。翻訳したコードも同じ)。
 - **sandbox**。それでも、スタブ自身のコード、dyld、libSystem、窓の共通コードはスタブの中にあり、ゲストがそこへ飛び込めば XNU のシステムコールを呼べる。そこでスタブは、task port を bacon に渡す前に、何も許さない sandbox (Seatbelt の `(deny default)`、`sandbox_init`) に入る。ゲストのスレッドに要るのは、持っているポートへのメッセージ、ulock での待ち、TLS のレジスターの設定だけで、どれも sandbox に止められない。ファイル、ネットワーク、プロセスの操作は `EPERM` になる (`TestStubSandboxed`)。
+  - コンテナのプロセスが閉じ込められているとき (`internal/lockdown`、DESIGN.md の「macOS の閉じ込め」)、スタブは生まれたときからその sandbox の中にいて、sandbox を重ねられない (`sandbox_init` は `EPERM`)。そこでスタブは `sandbox_check` で sandbox の中だと分かれば `sandbox_init` を省き、コンテナのプロファイルがスタブのパス (`process-path`) に、起動に要る読み取りと `sysctl` の読み取りのほかは何も許さない。
   - `sandbox_init` は libSystem の中で launchd への要求 (XPC) を出す。スタブの bootstrap ポートは bacon のポートなので、bacon は挨拶でないメッセージを壊して (`mach_msg_destroy`) すぐに失敗させる。答えないとスタブは止まったままになる。
 - スタブは、起動時にもらった bacon のポートが死ぬと (bacon が終わると) 自分で終わる (dead-name の通知)。bacon が `SIGKILL` で終わっても、スタブは残らない。
 

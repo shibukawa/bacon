@@ -94,6 +94,13 @@ bacon looks for it next to itself or at `BACON_STUB`; `BACON_BACKEND=stub` force
 [docs/macos-without-hvf.md](docs/macos-without-hvf.md), and [docs/image-authors.md](docs/image-authors.md)
 for building images that run at full speed there.
 
+As on Linux, the process that runs a container, and that of each build step, confines itself before
+guest code runs, here with a Seatbelt sandbox: it can read only the image layers, the system's own
+files and what it binds, write only its own files and its read-write binds, and start only
+`bacon-stub` and virglrenderer's render server (`bacon-stub` itself gets next to nothing). Mach
+services, IOKit and the network stay open, as Hypervisor.framework, Core Audio and Metal need them.
+`BACON_LOCKDOWN=off` turns it off.
+
 `bacon run`, `bacon build`, `bacon serve` (with the Docker CLI), `bacon fork`, the shared page cache and
 bind mounts following host changes work, and container processes show up in `ps` and Activity
 Monitor as `IMAGE@container`. Sound plays and records through Core Audio; macOS asks once whether
@@ -580,6 +587,12 @@ container changes that. Owners and modes that the container sets in either are l
 
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 `git config --global --add safe.directory DIR` once.
+
+On Linux (Landlock and seccomp) and macOS (Seatbelt), the host process of each container is confined
+to the files that the container needs, in case a guest takes it over through a bug of bacon's (see
+[Linux](#linux-experimental) and [macOS](#macos-experimental)). On Windows it is not confined yet
+(an AppContainer is the plan): it has your rights, so run only images that you trust, and
+`BACON_LOCKDOWN=require` makes containers fail to start rather than run unconfined.
 
 ## Layout
 
