@@ -334,6 +334,12 @@ func (l *restorer) proc(id int) *Process {
 	if r.Timers != nil {
 		p.timers = l.timerTable(r.Timers, p)
 	}
+	for i, it := range r.CPUItimers {
+		if it[0] > 0 && len(r.Threads) > 0 {
+			which := ITIMER_VIRTUAL + i
+			l.post = append(l.post, func() { p.setItimer(which, it[0], it[1]) })
+		}
+	}
 	if r.ItimerLeft > 0 && len(r.Threads) > 0 {
 		left, ival := r.ItimerLeft, r.ItimerIval
 		l.post = append(l.post, func() {
@@ -397,6 +403,22 @@ func (l *restorer) timerTable(r *ckTimerTab, p *Process) *timerTable {
 			value: ct.Value, interval: ct.Interval, overrun: ct.Overrun, armed: ct.Armed,
 		}
 		t.timers[ct.ID] = pt
+		if ct.CPU {
+			l.post = append(l.post, func() {
+				k := l.k
+				th, q := k.threads[ct.CPUTID], k.procs[ct.CPUPID]
+				if th == nil && q == nil {
+					// What it counted is gone: it never fires again.
+					th = &Thread{TID: ct.CPUTID, P: p}
+					th.exited.Store(true)
+				}
+				pt.onCPU(th, q, ct.CPUUser)
+				if pt.armed {
+					pt.cpu.set(max(ct.Left, 1), pt.interval)
+				}
+			})
+			continue
+		}
 		if pt.armed {
 			left := ct.Left
 			l.post = append(l.post, func() {

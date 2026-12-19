@@ -309,7 +309,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_SETITIMER:
 		return t.sysSetitimer(i(a0), a1, a2)
 	case SYS_GETITIMER:
-		return errno(p.MM.CopyOut(a1, make([]byte, 32)))
+		return t.sysGetitimer(i(a0), a1)
 
 	// --- credentials ---
 	case SYS_GETUID:
@@ -656,35 +656,12 @@ func (t *Thread) sysClockGettime(clock int, ts uint64) uint64 {
 		d = t.P.k.realNow()
 	case 1, 4, 6, 7, 9: // MONOTONIC, RAW, COARSE, BOOTTIME, BOOTTIME_ALARM
 		d = t.P.k.monoNow()
-	case 2: // PROCESS_CPUTIME_ID
-		d = t.P.cpuTimes().total()
-	case 3: // THREAD_CPUTIME_ID
-		d = t.cpu.read().total()
-	default:
-		// The clock of another process or thread: ~pid<<3 | 4 (thread) | kind.
-		if clock >= 0 {
-			return errno(EINVAL)
+	default: // CPU clocks
+		th, p, user, err := t.cpuClockOf(clock)
+		if err != nil {
+			return errno(err)
 		}
-		id := ^(clock >> 3)
-		if clock&4 != 0 {
-			o := t
-			if id != 0 {
-				o = t.P.k.Thread(id)
-			}
-			if o == nil || o.P != t.P {
-				return errno(EINVAL)
-			}
-			d = o.cpu.read().total()
-		} else {
-			o := t.P
-			if id != 0 {
-				o = t.P.k.Process(id)
-			}
-			if o == nil {
-				return errno(EINVAL)
-			}
-			d = o.cpuTimes().total()
-		}
+		d = cpuClockRead(th, p, user)
 	}
 	var b [16]byte
 	binary.LittleEndian.PutUint64(b[0:], uint64(d/time.Second))
@@ -755,31 +732,6 @@ func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
 		rem = 0
 	}
 	return t.sleep(d, rem)
-}
-
-func (t *Thread) sysSetitimer(which int, newv, oldv uint64) uint64 {
-	p := t.P
-	if oldv != 0 {
-		p.MM.CopyOut(oldv, make([]byte, 32))
-	}
-	if which != 0 { // only ITIMER_REAL
-		p.k.Unsupported("setitimer virtual/prof")
-		return 0
-	}
-	if newv == 0 {
-		return 0
-	}
-	var b [32]byte
-	if err := p.MM.CopyIn(newv, b[:]); err != nil {
-		return errno(EFAULT)
-	}
-	le := binary.LittleEndian
-	interval := time.Duration(le.Uint64(b[0:]))*time.Second + time.Duration(le.Uint64(b[8:]))*time.Microsecond
-	value := time.Duration(le.Uint64(b[16:]))*time.Second + time.Duration(le.Uint64(b[24:]))*time.Microsecond
-	p.mu.Lock()
-	p.armItimerLocked(value, interval)
-	p.mu.Unlock()
-	return 0
 }
 
 // armItimerLocked (re)starts ITIMER_REAL: SIGALRM after value, then every

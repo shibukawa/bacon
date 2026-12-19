@@ -220,6 +220,8 @@ type Process struct {
 	itimerGen     uint64        // identifies the current itimer
 	itimerNext    time.Duration // when it fires next
 	itimerIval    time.Duration // its interval
+	itimerVirt    *cpuAlarm     // ITIMER_VIRTUAL, nil until armed; the pointer under mu
+	itimerProf    *cpuAlarm     // ITIMER_PROF, likewise
 	start         time.Time
 	ctty          atomic.Pointer[TTY] // controlling terminal
 	cpuGone       cpuTimes            // of ended threads
@@ -753,6 +755,7 @@ func (p *Process) exit() {
 	if p.itimer != nil {
 		p.itimer.Stop()
 	}
+	p.stopCPUItimers()
 	if p.vforkDone != nil {
 		close(p.vforkDone)
 		p.vforkDone = nil

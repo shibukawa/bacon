@@ -131,7 +131,11 @@ func (t *Thread) signalPending() bool {
 }
 
 // signal sends a process-directed signal.
-func (p *Process) signal(si SigInfo) {
+func (p *Process) signal(si SigInfo) { p.signalTo(si, nil) }
+
+// signalTo sends a process-directed signal that prefer, if it does not block
+// it, is to take.
+func (p *Process) signalTo(si SigInfo, prefer *Thread) {
 	if si.Signo == 0 {
 		return
 	}
@@ -146,7 +150,13 @@ func (p *Process) signal(si SigInfo) {
 	// Find a thread that doesn't block it.
 	p.mu.Lock()
 	var target *Thread
+	if prefer != nil && prefer.P == p && prefer.sigmask.Load()&sigBit(si.Signo) == 0 {
+		target = prefer
+	}
 	for _, t := range p.threads {
+		if target != nil {
+			break
+		}
 		if t.sigmask.Load()&sigBit(si.Signo) == 0 {
 			target = t
 			break

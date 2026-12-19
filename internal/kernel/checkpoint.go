@@ -156,6 +156,7 @@ type ckProc struct {
 	ParentTID        int
 	Subreaper        bool
 	AdoptOff         bool
+	CPUItimers       [2][2]time.Duration // ITIMER_VIRTUAL, ITIMER_PROF: CPU time left (> 0: armed), interval
 }
 
 // ckCreds adds what Creds does not export, which gob would leave out.
@@ -190,6 +191,11 @@ type ckTimer struct {
 	Left                          time.Duration
 	Overrun                       int
 	Armed                         bool
+	// On a CPU clock (Left is CPU time then): of the thread CPUTID, else of
+	// the process CPUPID.
+	CPU            bool
+	CPUTID, CPUPID int
+	CPUUser        bool
 }
 
 type ckFD struct {
@@ -794,7 +800,13 @@ func (s *saver) proc(p *Process) int {
 		r.ItimerLeft = max(p.itimerNext-monotonicNow(), time.Nanosecond)
 		r.ItimerIval = p.itimerIval
 	}
+	cpuAlarms := [2]*cpuAlarm{p.itimerVirt, p.itimerProf}
 	p.mu.Unlock()
+	for i, a := range cpuAlarms {
+		if a != nil {
+			r.CPUItimers[i][0], r.CPUItimers[i][1] = a.get()
+		}
+	}
 	cpu, kids := p.cpuTimes(), p.childTimes()
 	r.CPU, r.KidsCPU = [2]time.Duration{cpu.user, cpu.sys}, [2]time.Duration{kids.user, kids.sys}
 	r.SharedPending = p.sharedPending.save()
@@ -890,7 +902,17 @@ func (s *saver) timerTable(t *timerTable) *ckTimerTab {
 			ID: pt.id, Clock: pt.clock, Signo: pt.signo, Notify: pt.notify, TID: pt.tid,
 			Value: pt.value, Interval: pt.interval, Overrun: pt.overrun, Armed: pt.armed,
 		}
-		if pt.armed {
+		if pt.cpu != nil {
+			ct.CPU, ct.CPUUser = true, pt.cpuUser
+			if pt.cpuThread != nil {
+				ct.CPUTID = pt.cpuThread.TID
+			} else {
+				ct.CPUPID = pt.cpuProc.PID
+			}
+			if pt.armed {
+				ct.Left, _ = pt.cpu.get()
+			}
+		} else if pt.armed {
 			ct.Left = max(pt.next-monotonicNow(), 0)
 		}
 		pt.mu.Unlock()

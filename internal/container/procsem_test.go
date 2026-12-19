@@ -36,3 +36,13 @@ func TestSeccomp(t *testing.T) {
 	}
 	runGuestGo(t, "seccomp")
 }
+
+// TestCPUTimers runs testdata/cputimer: a CPU profile of runtime/pprof, and
+// ITIMER_PROF, ITIMER_VIRTUAL and POSIX timers on CPU clocks, go by CPU
+// time.
+func TestCPUTimers(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("its SIGPROF handler is arm64 code")
+	}
+	runGuestGo(t, "cputimer")
+}
