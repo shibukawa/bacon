@@ -63,7 +63,7 @@ func seLookup(mem *PhysMem, root, va uint64) (uint64, int) {
 	return amd64.OA(d), prot
 }
 
-func newSEMachine(cfg Config) (*Machine, error) {
+func newSEMachine(cfg Config, sys bool) (*Machine, error) {
 	if cfg.RAM == 0 {
 		cfg.RAM = 1 << 30
 	}
@@ -73,7 +73,7 @@ func newSEMachine(cfg Config) (*Machine, error) {
 	// cfg.NoAVX cannot be honoured: CPUID is not ours to change.
 	// Neither the shared page cache nor host windows (GPU memory) are
 	// memfds that a stub could map; cfg.Shared is left out.
-	se, mem, err := newSE(cfg)
+	se, mem, err := newSE(cfg, sys)
 	if err != nil {
 		return nil, err
 	}
@@ -93,8 +93,8 @@ func (m *Machine) seBind(v *VCPU, idx uint32) error {
 }
 
 func (m *Machine) seUnbind(v *VCPU) {
+	m.se.unbind(v, v.Index)
 	v.stub = nil
-	m.se.unbind(v.Index)
 }
 
 // seInitMode gives a newly bound VP an empty user context.
@@ -113,6 +113,9 @@ const seFPSize = 16 << 10
 // seGetFP reads the vector registers: as an XSAVE image if the guest has
 // AVX (the host's CPUID, which it sees, says so), else an FXSAVE image.
 func (v *VCPU) seGetFP(r *Regs) error {
+	if v.stub.sys != nil {
+		return v.stGetFP(r)
+	}
 	b := make([]byte, seFPSize)
 	if !v.m.avx {
 		if err := ptrace(unix.PTRACE_GETFPREGS, v.stub.pid, 0, unsafe.Pointer(&b[0])); err != nil {
@@ -134,6 +137,9 @@ func (v *VCPU) seGetFP(r *Regs) error {
 // seSetFP loads the vector registers. Components that Regs does not hold
 // (AVX-512) keep their contents.
 func (v *VCPU) seSetFP(r *Regs) error {
+	if v.stub.sys != nil {
+		return v.stSetFP(r)
+	}
 	b := make([]byte, seFPSize)
 	if !v.m.avx {
 		r.PutFxsave(b)
@@ -254,5 +260,12 @@ func (v *VCPU) seReturnSyscall(t *Trap, ret uint64) {
 
 func (v *VCPU) seDebugState() string {
 	g := &v.stub.regs
+	if vp := v.stub.sys; vp != nil {
+		pid, mapped := 0, -1
+		if p := vp.proc.Load(); p != nil {
+			pid = p.pid
+		}
+		return fmt.Sprintf("rip=%#x rsp=%#x rflags=%#x root=%#x stub=%d mapped=%d", g.Rip, g.Rsp, g.Eflags, v.wantRoot, pid, mapped)
+	}
 	return fmt.Sprintf("rip=%#x rsp=%#x rflags=%#x root=%#x stub=%d mapped=%d", g.Rip, g.Rsp, g.Eflags, v.stub.root, v.stub.pid, len(v.stub.mapped))
 }

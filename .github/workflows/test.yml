@@ -82,6 +82,10 @@ jobs:
           # open it.
           - os: ubuntu-24.04
             containers: true
+          # The same without KVM, as on machines that have none.
+          - os: ubuntu-24.04
+            containers: true
+            backend: systrap
           # There is no backend for Linux on arm64 yet: the tests that run
           # containers are skipped, the rest has to pass.
           - os: ubuntu-24.04-arm
@@ -91,6 +95,7 @@ jobs:
     env:
       BACON_HOME: ${{ github.workspace }}/.bacon-home
       BACON_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
+      BACON_BACKEND: ${{ matrix.backend }}
       # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
       GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
     steps:
@@ -102,7 +107,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Allow the use of KVM
-        if: matrix.containers
+        if: matrix.containers && !matrix.backend
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
@@ -128,7 +133,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: test-log-${{ matrix.os }}
+          name: test-log-${{ matrix.os }}${{ matrix.backend && format('-{0}', matrix.backend) || '' }}
           path: test.log
           retention-days: 7
           if-no-files-found: ignore

@@ -123,12 +123,14 @@ finding the process behind each connection in `/proc`. Images are stored under `
 The shared page cache is a memfd. The kernel frees it when the last bacon process that uses it ends.
 
 Without KVM (no `/dev/kvm`, or no permission to open it: cloud VMs without nested
-virtualization, WSL2 on arm64 Windows, CI containers), bacon runs guest code in small traced
-processes instead, one per guest thread: ptrace with `PTRACE_SYSEMU` stops them at every system
-call and fault, and their memory is guest RAM (a memfd) mapped as the guest's page tables say. It
-needs ptrace of its own children (`kernel.yama.ptrace_scope` below 3) and no privileges. System
-calls cost about a third more than with KVM on the machine above, and fork-heavy work is slower;
-the shared page cache is not used yet. `BACON_BACKEND=ptrace` or `BACON_BACKEND=kvm` forces one.
+virtualization, WSL2 on arm64 Windows, CI containers), bacon runs guest code in small processes
+instead, whose memory is guest RAM (a memfd) mapped as the guest's page tables say. A seccomp
+filter turns every system call of the guest into a signal, whose handler in that process hands it
+to bacon through shared memory (systrap, as in gVisor). It needs no privileges and no ptrace.
+System calls cost about a quarter of what they cost with KVM on the machine above (which pays for
+every exit from a VM), fork-heavy work is somewhat slower, and the shared page cache is not used
+yet. Where seccomp cannot be used, bacon traces the processes with ptrace (`PTRACE_SYSEMU`)
+instead, which is slower. `BACON_BACKEND=systrap`, `ptrace` or `kvm` forces one.
 See [docs/linux-without-kvm.md](docs/linux-without-kvm.md).
 
 Not yet on Linux: arm64 hosts, sound output (it is discarded), GPUs and video codecs, and an

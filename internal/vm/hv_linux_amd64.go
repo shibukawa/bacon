@@ -112,17 +112,23 @@ const (
 	slotFirst  = 2 // of the windows
 )
 
-// NewMachine uses KVM if it can and runs without it otherwise. The
-// environment variable BACON_BACKEND (kvm or ptrace) makes the choice.
+// NewMachine uses KVM if it can and runs without it otherwise: under
+// systrap, or ptrace if that cannot work. The environment variable
+// BACON_BACKEND (kvm, systrap or ptrace) makes the choice.
 func NewMachine(cfg Config) (*Machine, error) {
 	switch b := os.Getenv("BACON_BACKEND"); b {
 	case "kvm":
 		return newKVMMachine(cfg)
+	case "systrap":
+		return newSEMachine(cfg, true)
 	case "ptrace":
-		return newSEMachine(cfg)
+		return newSEMachine(cfg, false)
 	case "":
 		if kerr := kvm.Open(); kerr != nil {
-			m, err := newSEMachine(cfg)
+			m, err := newSEMachine(cfg, true)
+			if err != nil {
+				m, err = newSEMachine(cfg, false)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("%w; without KVM: %w", kerr, err)
 			}
@@ -130,16 +136,19 @@ func NewMachine(cfg Config) (*Machine, error) {
 		}
 		return newKVMMachine(cfg)
 	default:
-		return nil, fmt.Errorf("BACON_BACKEND=%s: not kvm or ptrace", b)
+		return nil, fmt.Errorf("BACON_BACKEND=%s: not kvm, systrap or ptrace", b)
 	}
 }
 
-// Backend names what runs the guest's code: "kvm" or "ptrace".
+// Backend names what runs the guest's code: "kvm", "systrap" or "ptrace".
 func (m *Machine) Backend() string {
-	if m.se != nil {
-		return "ptrace"
+	switch {
+	case m.se == nil:
+		return "kvm"
+	case m.se.st != nil:
+		return "systrap"
 	}
-	return "kvm"
+	return "ptrace"
 }
 
 func newKVMMachine(cfg Config) (*Machine, error) {

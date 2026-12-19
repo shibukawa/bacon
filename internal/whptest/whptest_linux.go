@@ -14,7 +14,7 @@ func missing() string {
 		return "no hypervisor backend for Linux on " + runtime.GOARCH + " yet"
 	}
 	backend := os.Getenv("BACON_BACKEND")
-	if backend != "ptrace" {
+	if backend != "ptrace" && backend != "systrap" {
 		err := kvmOpen()
 		if err == nil {
 			return ""

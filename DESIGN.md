@@ -149,7 +149,7 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 - **メモリ**: ゲスト RAM 全体を 1 つのメモリスロットにする。まだ割り当てていない部分はホストで PROT_NONE だが、ゲストのページテーブルがそこを指すことはない。返したメモリは mmap で PROT_NONE に戻し、KVM は MMU notifier でそれに従う。共有ページキャッシュは読み取り専用のスロット 1 つにする。
 - **共有ページキャッシュ** (`internal/pcache`): memfd に置き、プロセスが使っている間だけ残る (Windows のセクションと同じ)。名前がないので、使っているプロセスの一覧 (pid、開始時刻、fd) を一時ディレクトリに書き、他のプロセスは `/proc/PID/fd/FD` から同じメモリを開く。
 - **その他の OS 依存部分**: bind mount の監視は inotify (ディレクトリごとに watch)、API への接続元は `/proc/net/tcp{,6}` のソケットの inode を `/proc/*/fd` から探して調べる。プロセスの開始時刻は `/proc/PID/stat`。
-- **KVM なし**: `/dev/kvm` を開けなければ、ゲストのコードを ptrace で追跡するスタブプロセスの中で動かす (`internal/vm/sysemu_linux*.go`)。ゲストのスレッドごとに 1 つのスタブを `PTRACE_SYSEMU` で動かし、システムコールと例外は止まったスタブから読む。ゲスト RAM は memfd に置き、スタブにはページテーブルのとおりにフォルトのたびに写す (TLB の代わり)。フラッシュで消すのは `mm` が記録した変わった範囲だけにする (`mm.AddressSpace.Invalidated`)。`BACON_BACKEND=ptrace|kvm` で選べる。詳しくは [docs/linux-without-kvm.md](docs/linux-without-kvm.md)。
+- **KVM なし**: `/dev/kvm` を開けなければ、ゲストのコードをスタブプロセスの中で動かす (`internal/vm/systrap_linux*`、`sysemu_linux*.go`)。既定は systrap: スタブの seccomp のフィルターがゲストのシステムコールを `SIGSYS` にし、スタブの中の信号ハンドラが共有メモリで bacon に渡して待つ (gVisor と同じ)。ptrace は使わない。スタブはアドレス空間ごとにあり、マッピングを消す変更は、その場ですべてのスタブから消す (`mm.AddressSpace.Watch`)。スタブの言うことはゲストが偽れるからである。seccomp が使えなければ、ゲストのスレッドごとのスタブを `PTRACE_SYSEMU` で動かす。ゲスト RAM は memfd に置き、スタブにはページテーブルのとおりにフォルトのたびに写す (TLB の代わり)。`BACON_BACKEND=systrap|ptrace|kvm` で選べる。詳しくは [docs/linux-without-kvm.md](docs/linux-without-kvm.md)。
 - **未対応**: arm64 の Linux (KVM ではゲストの hvc が PSCI として処理されホストに来ない。Linux 6.4 の SMCCC フィルタか未割り当てアドレスへの書き込みで exit させる必要がある)、音声出力 (捨てる)、GPU とビデオコーデック、イベントログ。
 
 ## macOS (Hypervisor.framework なし)
