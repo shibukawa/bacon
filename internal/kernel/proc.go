@@ -3,6 +3,7 @@ package kernel
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"path"
 	"strings"
@@ -177,13 +178,10 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	}
 	img, err := loader.Load(as, inodeReader{p.k, ino}, open)
 	if err != nil {
-		if err == loader.ErrNotELF {
-			return fail(ENOEXEC)
-		}
-		if e, ok := err.(Errno); ok {
-			return fail(e)
-		}
-		return fail(ENOEXEC)
+		return fail(loadErrno(err))
+	}
+	if img.Interp == "" {
+		p.k.translateLow(as, inodeReader{p.k, ino})
 	}
 	top, err := as.SetupStack()
 	if err != nil {
@@ -328,6 +326,18 @@ func (t *Thread) readStrings(addr uint64) ([]string, error) {
 		out = append(out, s)
 	}
 	return out, nil
+}
+
+// loadErrno is what execve reports for an error of loader.Load. The loader
+// wraps the errors of opening the interpreter, so that a missing one is
+// ENOENT, as on Linux (shells then say "required file not found"). Anything
+// else is ENOEXEC.
+func loadErrno(err error) Errno {
+	var e Errno
+	if errors.As(err, &e) {
+		return e
+	}
+	return ENOEXEC
 }
 
 func (t *Thread) sysExecve(pathname, argvp, envpp uint64) uint64 {

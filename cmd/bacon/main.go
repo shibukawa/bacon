@@ -63,6 +63,8 @@ bacon:
               events (Windows Event Viewer), names (<container>.bacon.local on Windows and macOS)
   uninstall   Take back what install added
   version     Show the version
+  report      Show the system, its hypervisor and which backend bacon uses
+              (also bacon --report), to paste into a bug report
 
 All other commands of docker (compose, network, volume, inspect, ...) go to
 the docker CLI that comes with bacon.
@@ -82,6 +84,7 @@ var commands = map[string]func([]string) int{
 var baconCommands = map[string]func([]string) int{
 	"fork": cmdFork, "ui": cmdUI, "serve": cmdServe, "service": cmdService,
 	"install": cmdInstall, "uninstall": cmdUninstall, "rootfs": cmdRootfs,
+	"report": cmdReport,
 }
 
 func main() {
@@ -116,6 +119,8 @@ func main() {
 			os.Exit(f(args))
 		}
 		switch cmd {
+		case "--report":
+			os.Exit(cmdReport(args))
 		case "version", "--version", "-v":
 			fmt.Printf("bacon %s (%s, %s/%s)\n", api.Version, api.Commit(), runtime.GOOS, runtime.GOARCH)
 			os.Exit(0)
