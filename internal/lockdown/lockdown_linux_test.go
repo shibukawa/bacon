@@ -17,8 +17,9 @@ func TestApply(t *testing.T) {
 	if abi, err := landlockABI(); err != nil || abi < 1 {
 		t.Skip("no Landlock")
 	}
-	// With LANDLOCK_RESTRICT_SELF_TSYNC, and as on a kernel without it.
-	for _, tsync := range []string{"", "no"} {
+	// With LANDLOCK_RESTRICT_SELF_TSYNC, as on a kernel without it, and as
+	// there in a program with cgo or purego.
+	for _, tsync := range []string{"", "no", "nogo"} {
 		dir := t.TempDir()
 		for _, d := range []string{"ro", "rw", "other"} {
 			if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
@@ -54,12 +55,34 @@ func TestApplyChild(t *testing.T) {
 	}()
 	<-ready
 	noTsync = os.Getenv("LOCKDOWN_TEST_NO_TSYNC") != ""
+	noGoThreads = os.Getenv("LOCKDOWN_TEST_NO_TSYNC") == "nogo"
+	// Others that come and go, sleep, and make new ones meanwhile.
+	stop := make(chan struct{})
+	defer close(stop)
+	for range 8 {
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				end := make(chan struct{})
+				go func() {
+					runtime.LockOSThread() // ends the thread
+					unix.Nanosleep(&unix.Timespec{Nsec: 300_000}, nil)
+					close(end)
+				}()
+				<-end
+			}
+		}()
+	}
 	st, err := Apply(Policy{Read: []string{filepath.Join(dir, "ro")}, Write: []string{filepath.Join(dir, "rw")}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("%v", st)
-	if !st.Seccomp && runtime.GOARCH == "amd64" {
+	if !st.Seccomp {
 		t.Error("no seccomp filter")
 	}
 	denied := func(what string, err error) {
@@ -82,10 +105,23 @@ func TestApplyChild(t *testing.T) {
 	denied("write to ro", os.WriteFile(filepath.Join(dir, "ro", "g"), []byte("x"), 0o644))
 	_, err = os.ReadFile("/etc/hostname")
 	denied("read of /etc/hostname", err)
+	for range 50 { // any thread, old or new
+		done := make(chan error)
+		go func() {
+			runtime.LockOSThread()
+			_, err := os.ReadFile(filepath.Join(dir, "other", "f"))
+			done <- err
+		}()
+		denied("read of other from a thread", <-done)
+	}
 	close(check)
 	denied("read of other from an earlier thread", <-done)
-	if runtime.GOARCH == "amd64" {
-		denied("unshare", unix.Unshare(unix.CLONE_NEWUSER))
-		denied("exec", exec.Command("/bin/true").Run())
+	denied("unshare", unix.Unshare(unix.CLONE_NEWUSER))
+	denied("exec", exec.Command("/bin/true").Run())
+	if _, _, e := unix.RawSyscall(unix.SYS_CLONE3, 0, 0, 0); e != unix.ENOSYS {
+		t.Errorf("clone3: %v, want ENOSYS", e)
+	}
+	if _, _, e := unix.RawSyscall6(unix.SYS_CLONE, unix.CLONE_NEWUTS|uintptr(unix.SIGCHLD), 0, 0, 0, 0, 0); e != unix.EPERM {
+		t.Errorf("clone with a namespace: %v, want EPERM", e)
 	}
 }

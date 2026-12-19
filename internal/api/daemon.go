@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,6 +66,8 @@ type Daemon struct {
 	OnCheck    func(c *Ctr, start, end time.Time)
 	forwardTo  atomic.Pointer[string] // see SetForwardTo
 	publishAll atomic.Bool            // see SetPublishAll
+
+	copyUp sync.Mutex // while a new volume gets the files of an image
 
 	lock io.Closer // on the containers on disk; nil: containers end with the daemon
 	// closing is set when the daemon stops all containers to end: restart
@@ -147,6 +150,7 @@ type Ctr struct {
 	shim         *shim.Shim           // from the first start by this daemon until removal
 	proc         *shim.Process        // the main process, once started
 	state        string               // created, running, restarting, exited, removing
+	paused       bool                 // while running
 	pid          int
 	exitCode     int
 	startedAt    time.Time
@@ -205,6 +209,10 @@ func (d *Daemon) byNameLocked(name string) *Ctr {
 func (d *Daemon) Lookup(ref string) (*Ctr, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.lookupLocked(ref)
+}
+
+func (d *Daemon) lookupLocked(ref string) (*Ctr, error) {
 	if c, ok := d.containers[ref]; ok {
 		return c, nil
 	}
@@ -262,6 +270,12 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	if _, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop); err != nil {
 		return nil, badRequest(err.Error())
 	}
+	if err := host.check(); err != nil {
+		return nil, err
+	}
+	if _, ok := host.sharesNetwork(); ok && cfg.Hostname != "" {
+		return nil, badRequest("conflicting options: hostname and the network mode")
+	}
 	if err := d.checkNestedDevices(host); err != nil {
 		return nil, err
 	}
@@ -285,6 +299,13 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
 	mounts, err := d.resolveMountsLocked(host, merged(im.Config.Config.Volumes, cfg.Volumes))
+	defer func() {
+		for _, m := range mounts {
+			if !created && m.fresh {
+				os.RemoveAll(d.volumeDir(m.Volume))
+			}
+		}
+	}()
 	if err != nil {
 		return nil, err
 	}
@@ -302,6 +323,11 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 		name = d.uniqueName()
 	}
 	c := d.newCtr(name, cfg, host, im)
+	if ref, ok := host.sharesNetwork(); ok { // by ID, as it may be renamed
+		if o, err := d.lookupLocked(ref); err == nil {
+			c.Host.NetworkMode = "container:" + o.ID
+		}
+	}
 	c.mounts, c.nets = mounts, d.endpointsLocked(host, netCfg)
 	if cfg.Hostname != "" { // a name of the container like the aliases
 		for i := range c.nets {
@@ -332,17 +358,18 @@ func (d *Daemon) newCtr(name string, cfg ContainerConfig, host HostConfig, im *i
 	}
 }
 
+// DefaultMemory is what a container without a limit gets. Memory is taken from
+// the host only as the container uses it.
+const DefaultMemory = 2 << 30
+
 func (c *Ctr) spec() (container.Spec, error) {
 	cfg, host := c.Config, c.Host
 	spec := container.Spec{
 		Image: c.Image, Name: c.Name, ImageName: cfg.Image, Cmd: cfg.Cmd, Env: cfg.Env, WorkingDir: cfg.WorkingDir,
 		User: cfg.User, Hostname: cfg.Hostname, TTY: cfg.Tty, ExtraHosts: host.ExtraHosts,
-		RAM: 2 << 30, Trace: c.d.Trace, Publish: map[uint16]string{}, PublishUDP: map[uint16]string{},
+		RAM: DefaultMemory, Trace: c.d.Trace, Publish: map[uint16]string{}, PublishUDP: map[uint16]string{},
 		Rows: c.rows, Cols: c.cols,
 	}
-	// --network none: only the loopback device, as in Docker, and so
-	// nothing to publish.
-	spec.NoNetwork = host.NetworkMode == "none"
 	caps, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop)
 	if err != nil {
 		return spec, badRequest(err.Error())
@@ -354,24 +381,15 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.NoNewPrivs = true
 		}
 	}
+	if err := c.applyResources(&spec); err != nil {
+		return spec, err
+	}
+	spec.NoNetwork = host.isolated()
 	if host.Memory > 0 {
 		spec.RAM = uint64(host.Memory)
 		if spec.RAM < 256<<20 {
 			spec.RAM = 256 << 20
 		}
-		spec.Limits.Memory = spec.RAM
-	}
-	switch {
-	case host.NanoCpus > 0 && (host.CpuQuota > 0 || host.CpuPeriod > 0):
-		return spec, badRequest("Conflicting options: Nano CPUs and CPU Period cannot both be set")
-	case host.NanoCpus > 0:
-		spec.Limits.CPUPeriod = 100000
-		spec.Limits.CPUQuota = max(host.NanoCpus*spec.Limits.CPUPeriod/1e9, 1000)
-	case host.CpuQuota > 0:
-		spec.Limits.CPUQuota, spec.Limits.CPUPeriod = host.CpuQuota, host.CpuPeriod
-	}
-	if host.PidsLimit != nil && *host.PidsLimit > 0 {
-		spec.Limits.Pids = *host.PidsLimit
 	}
 	// A tmpfs on / (docker run --tmpfs / or --mount type=tmpfs,target=/)
 	// or the "bacon.memfs" label (-l bacon.memfs) keeps the writable layer in
@@ -401,6 +419,8 @@ func (c *Ctr) spec() (container.Spec, error) {
 			continue
 		}
 		m.OwnerOnly = m.Volume != ""
+		// Docker fills a new volume when the container is created.
+		m.Populate = m.Volume != "" && !m.NoCopy && c.startedAt.IsZero()
 		spec.Binds = append(spec.Binds, m.Bind)
 	}
 	for _, r := range host.DeviceRequests {
@@ -419,10 +439,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 			return spec, badRequest(err.Error())
 		}
 	}
-	for port, binds := range host.PortBindings {
-		if spec.NoNetwork {
-			break
-		}
+	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")
 		publish := spec.Publish
 		switch proto {
@@ -446,7 +463,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 			}
 			hp := b.HostPort
 			if hp == "" {
-				hp = p
+				hp = "0" // a free one, as in Docker (claimPorts)
 			}
 			if c.d.parent != nil {
 				ip = nestedAddr(b.HostIP)
@@ -485,23 +502,27 @@ func parseBind(s string) (container.Bind, error) {
 		rest, opts = rest[:j], rest[j+1:]
 	}
 	b.Guest = rest
-	// A volume is filled from the image unless nocopy says not to (the
-	// caller decides whether it is a volume).
-	b.Populate = true
 	for _, o := range strings.Split(opts, ",") {
-		switch o {
-		case "ro":
+		if o == "ro" {
 			b.ReadOnly = true
-		case "nocopy":
-			b.Populate = false
 		}
 	}
 	return b, nil
 }
 
+// hasBindOption reports whether an entry of Binds ends with the option.
+func hasBindOption(s, option string) bool {
+	_, opts, _ := strings.Cut(s[max(strings.LastIndex(s, ":/"), 0)+1:], ":")
+	return slices.Contains(strings.Split(opts, ","), option)
+}
+
 // Start boots the container.
 func (c *Ctr) Start() error {
 	c.mu.Lock()
+	if c.paused {
+		c.mu.Unlock()
+		return conflict("cannot start a paused container, try unpause instead")
+	}
 	if c.state == "running" {
 		c.mu.Unlock()
 		return nil
@@ -529,7 +550,7 @@ func (c *Ctr) Start() error {
 	err = c.startFailedLocked(err)
 	c.mu.Unlock()
 	if c.Host.AutoRemove { // "docker run --rm" waits for this
-		c.d.Remove(c, true)
+		c.d.RemoveWithVolumes(c, true)
 	}
 	return err
 }
@@ -623,7 +644,10 @@ func (c *Ctr) startLocked(restore bool) error {
 	for p, a := range spec.PublishUDP {
 		c.publish[portKey(int(p), "udp")] = a
 	}
-	if c.d.parent != nil {
+	if err := c.shareNetwork(&spec); err != nil {
+		return err
+	}
+	if c.d.parent != nil { // also the ports of the container that shares its network
 		c.d.hidePorts(spec.Publish, spec.PublishUDP)
 	}
 	if err := c.d.attachNetworks(c); err != nil {
@@ -659,6 +683,14 @@ func (c *Ctr) startLocked(restore bool) error {
 	}
 	c.shim.OnDial(func(what string, conn *duplex.Conn) { c.d.dialed(c, what, conn) })
 	c.out.begin()
+	for _, b := range spec.Binds {
+		if !restore && b.NeedsCopyUp() {
+			// Only one container at a time fills a volume.
+			c.d.copyUp.Lock()
+			defer c.d.copyUp.Unlock()
+			break
+		}
+	}
 	proc, err := c.shim.StartWith(spec, restore, c.ck)
 	if err != nil {
 		if fresh {
@@ -689,6 +721,7 @@ func (c *Ctr) startLocked(restore bool) error {
 		<-proc.Done()
 		code, err := proc.Result()
 		c.mu.Lock()
+		c.paused = false
 		if c.state != "removing" {
 			c.state = "exited"
 		}
@@ -715,10 +748,7 @@ func (c *Ctr) startLocked(restore bool) error {
 		c.mu.Unlock()
 		c.event("die", map[string]string{"exitCode": strconv.Itoa(code)})
 		if c.Host.AutoRemove && !restart {
-			// As docker run --rm: its anonymous volumes go with it.
-			if c.d.Remove(c, true) == nil {
-				c.d.removeAnonymousVolumes(c)
-			}
+			c.d.RemoveWithVolumes(c, true)
 		}
 	}()
 	return nil
@@ -739,7 +769,7 @@ func (c *Ctr) nextExitLocked() chan struct{} {
 // claimPorts reserves the published ports. A container opens them only when
 // its program listens, which is too late to report a conflict. UDP ports are
 // kept apart from TCP ports with the same number by a suffix. A binding to
-// port 0 gets a free port now, in tcp or udp, as in Docker: clients such as
+// port 0, or to none, gets a free port now, in tcp or udp, as in Docker: clients such as
 // Testcontainers ask for it as soon as the container has started.
 func (d *Daemon) claimPorts(c *Ctr, tcp, udp map[uint16]string) error {
 	d.mu.Lock()
@@ -855,6 +885,11 @@ func (c *Ctr) Stop(timeout time.Duration, sig int) {
 		}
 	}
 	sh.Signal(sig)
+	c.mu.Lock()
+	if c.exitCh == exitCh {
+		c.unpauseLocked() // to handle the signal
+	}
+	c.mu.Unlock()
 	select {
 	case <-exitCh:
 		return
@@ -891,6 +926,7 @@ func (c *Ctr) Kill(sig int) error {
 	sh := c.shim
 	if sig == 9 {
 		c.out.release()
+		c.paused = false // the kernel ends the pause
 	}
 	// As in Docker, the signals that end it keep the restart policy from
 	// starting it again; others leave that to how the program ends.
@@ -975,6 +1011,9 @@ func (c *Ctr) statusString() string {
 	switch c.state {
 	case "running":
 		s := "Up " + humanDuration(time.Since(c.startedAt))
+		if c.paused {
+			return s + " (Paused)"
+		}
 		switch st := c.healthStatusLocked(); st {
 		case healthNone:
 		case healthStarting:
@@ -1031,10 +1070,13 @@ type Exec struct {
 
 func (d *Daemon) NewExec(c *Ctr, cfg ExecConfig) (*Exec, error) {
 	c.mu.Lock()
-	running := c.state == "running"
+	running, paused := c.state == "running", c.paused
 	c.mu.Unlock()
 	if !running {
 		return nil, conflict(fmt.Sprintf("container %s is not running", c.ID))
+	}
+	if paused {
+		return nil, c.errPaused("exec")
 	}
 	e := &Exec{ID: container.NewID(), Ctr: c, Config: cfg, done: make(chan struct{})}
 	d.mu.Lock()
@@ -1063,8 +1105,12 @@ func (e *Exec) Start(stdin io.Reader, stdout, stderr io.Writer, rows, cols uint1
 	e.mu.Unlock()
 	c := e.Ctr
 	c.mu.Lock()
-	sh, running := c.shim, c.state == "running"
+	sh, running, paused := c.shim, c.state == "running", c.paused
 	c.mu.Unlock()
+	if paused {
+		close(e.done)
+		return c.errPaused("exec")
+	}
 	if !running {
 		close(e.done)
 		return conflict("container is not running")
@@ -1074,7 +1120,7 @@ func (e *Exec) Start(stdin io.Reader, stdout, stderr io.Writer, rows, cols uint1
 	}
 	p, err := sh.Exec(container.ExecSpec{
 		Argv: e.Config.Cmd, Env: e.Config.Env, WorkingDir: e.Config.WorkingDir, User: e.Config.User,
-		TTY: e.Config.Tty, Stdin: stdin, Stdout: stdout, Stderr: stderr, Rows: rows, Cols: cols,
+		Privileged: e.Config.Privileged, TTY: e.Config.Tty, Stdin: stdin, Stdout: stdout, Stderr: stderr, Rows: rows, Cols: cols,
 	})
 	if err != nil {
 		e.mu.Lock()

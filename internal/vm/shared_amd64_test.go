@@ -24,9 +24,6 @@ func TestSharedExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if m.Backend() != "kvm" {
-		t.Skip("the shared page cache is not used without KVM yet")
-	}
 	pa, ok := m.Mem.SharedGet(pcache.Key{Layer: 1, N: pcache.PageSize}, func(b []byte) {
 		copy(b, []byte{0xB8, 39, 0, 0, 0, 0x0F, 0x05}) // mov eax, 39; syscall
 	})

@@ -13,10 +13,9 @@ import (
 	"github.com/shibukawa/bacon/internal/vm"
 )
 
-// kclock on x86-64 Linux keeps the container's clocks by the TSC, which
-// guest code reads with RDTSC as well: in a stub without KVM it runs on the
-// host, and KVM gives every vCPU TSC offset 0 (vm.Machine.GuestTSC). The
-// vDSO computes
+// kclock on x86-64 keeps the container's clocks by the TSC, which guest code
+// reads with RDTSC as well, as it is on the host or with a fixed offset
+// (guestTSC). The vDSO computes
 //
 //	MONOTONIC = monoBase + (TSC - hBase) * mult >> shift
 //	REALTIME  = MONOTONIC + realOff
@@ -46,8 +45,8 @@ type kclock struct {
 	vdsoPA   uint64
 	sigtramp uint64 // page of the signal return trampoline, at TrampolineVA
 
-	mu       sync.Mutex // publishing
-	guestTSC func() bool
+	mu    sync.Mutex // publishing
+	guest guestTSC
 }
 
 // clockParams turn a reading of the TSC into CLOCK_MONOTONIC.
@@ -97,10 +96,17 @@ func (c *kclock) real() uint64 {
 	return c.mono() + uint64(c.realOff.Load())
 }
 
-// sample and calibrated are for counters that need the guest: the TSC is
-// measured on the host (track).
-func (c *kclock) sample(*vm.VCPU)     {}
-func (c *kclock) calibrated() bool    { return true }
+// sample is called after VM exits while not calibrated, for what can only be
+// measured on the guest.
+func (c *kclock) sample(v *vm.VCPU) {
+	if c.tsc && c.guest.sample(v) {
+		if p := c.p.Load(); p != nil {
+			c.use(p)
+		}
+	}
+}
+
+func (c *kclock) calibrated() bool    { return c.guest.calibrated() }
 func (c *kclock) u32(off int) *uint32 { return (*uint32)(unsafe.Pointer(&c.vvar[off])) }
 func (c *kclock) u64(off int) *uint64 { return (*uint64)(unsafe.Pointer(&c.vvar[off])) }
 
@@ -119,11 +125,12 @@ func (c *kclock) use(p *clockParams) {
 	defer c.mu.Unlock()
 	c.p.Store(p)
 	mode := uint32(1)
-	if c.guestTSC() {
+	off, ok := c.guest.offset()
+	if ok {
 		mode = 0
 	}
 	c.publish(func() {
-		atomic.StoreUint64(c.u64(vdso.VvarCntBase), p.hBase)
+		atomic.StoreUint64(c.u64(vdso.VvarCntBase), p.hBase+off)
 		atomic.StoreUint64(c.u64(vdso.VvarMonoBase), p.monoBase)
 		atomic.StoreUint64(c.u64(vdso.VvarMult), p.mult)
 		atomic.StoreUint32(c.u32(vdso.VvarShift), p.shift)
@@ -226,8 +233,7 @@ func (k *Kernel) allocClockPages() error {
 	}
 	mem := k.M.Mem
 	c := &k.clock
-	c.tsc = vm.TSCStable() && k.M.GuestTSC()
-	c.guestTSC = k.M.GuestTSC
+	c.tsc = c.guest.init(k.M)
 	if c.sigtramp, err = mem.AllocPage(); err != nil {
 		return err
 	}
@@ -288,8 +294,7 @@ func (k *Kernel) restoreClock(r ckClock) {
 	c := &k.clock
 	c.vvarPA, c.vdsoPA, c.sigtramp = r.VvarPA, r.VdsoPA, r.Sigtramp
 	c.vvar = k.M.Mem.Page(c.vvarPA)
-	c.tsc = vm.TSCStable() && k.M.GuestTSC()
-	c.guestTSC = k.M.GuestTSC
+	c.tsc = c.guest.init(k.M)
 	c.realOff.Store(r.RealOff)
 	var start *clockParams
 	if r.Mult != 0 && c.tsc {

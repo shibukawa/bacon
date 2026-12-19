@@ -118,6 +118,9 @@ func mounts() {
 	if err := syscall.Mount("/mnt", "/tmp", "", syscall.MS_BIND, ""); err != syscall.EPERM {
 		fail("bind: %v", err)
 	}
+	if b, _ := os.ReadFile("/proc/mounts"); !strings.Contains(string(b), " /sys/fs/cgroup cgroup2 rw,") {
+		fail("the cgroup is not writable: %s", b)
+	}
 	const group = "/sys/fs/cgroup/init"
 	check(os.Mkdir(group, 0o755))
 	check(os.WriteFile(group+"/cgroup.procs", []byte("1"), 0o644))
@@ -125,7 +128,16 @@ func mounts() {
 	if err := os.Mkdir(group, 0o755); !os.IsExist(err) {
 		fail("same cgroup: %v", err)
 	}
+	if b, err := os.ReadFile(group + "/cgroup.procs"); err != nil || len(b) > 0 {
+		fail("cgroup.procs of the new one: %q %v", b, err)
+	}
+	if b, err := os.ReadFile("/sys/fs/cgroup/cgroup.procs"); err != nil || len(b) == 0 {
+		fail("cgroup.procs: %q %v", b, err)
+	}
 	check(syscall.Rmdir(group))
+	if _, err := os.Stat(group); !os.IsNotExist(err) {
+		fail("removed cgroup: %v", err)
+	}
 	check(syscall.Mount("none", "/tmp", "tmpfs", 0, "")) // stays to the end
 }
 

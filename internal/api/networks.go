@@ -195,7 +195,7 @@ func (d *Daemon) endpointsLocked(host HostConfig, cfg NetworkingConfig) []endpoi
 		}
 		eps = append(eps, ep)
 	}
-	if strings.HasPrefix(host.NetworkMode, "container:") {
+	if _, ok := host.sharesNetwork(); ok {
 		return nil
 	}
 	add(host.NetworkMode, EndpointConfig{Links: host.Links})
@@ -229,7 +229,14 @@ func (d *Daemon) attachNetworks(c *Ctr) error {
 		}
 		c.nets[i].networkID = n.ID
 	}
-	if err := d.assignIPsLocked(c); err != nil {
+	if _, ok := c.Host.sharesNetwork(); ok {
+		o, err := d.netOwnerLocked(c)
+		if err != nil {
+			return err
+		}
+		d.releaseIPsLocked(c)
+		c.ip = o.ip
+	} else if err := d.assignIPsLocked(c); err != nil {
 		return err
 	}
 	c.up.Store(true)
@@ -242,6 +249,9 @@ func (d *Daemon) connect(ref string, c *Ctr, ec EndpointConfig) error {
 	n, err := d.networkLocked(ref)
 	if err != nil {
 		return err
+	}
+	if _, ok := c.Host.sharesNetwork(); ok {
+		return &apiError{403, "container sharing network namespace with another container or host cannot be connected to any other network"}
 	}
 	for _, ep := range c.nets {
 		if ep.networkID == n.ID {

@@ -81,6 +81,9 @@ func main() {
 	} else {
 		tray.SetIcon(icon.Tray(64, false))
 	}
+	if runtime.GOOS == "linux" {
+		tray.SetLabel("bacon") // the item's name; elsewhere it would be text beside the icon
+	}
 	tray.SetTooltip("bacon")
 	menu := app.NewMenu()
 	status := menu.Add("Starting bacon serve…").SetEnabled(false)

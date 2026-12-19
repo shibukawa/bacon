@@ -15,7 +15,7 @@ Docker Engine API を使える者は、利用者のどのファイルでもコ�
 
 - **つなげるのは本人だけ。** `BACON_HOME` の、本人だけが使える `docker.sock` で待ち受ける。Windows では、本人のアカウントだけが
   開ける名前付きパイプ `\\.\pipe\bacon-…` である。どちらかは `BACON_HOME` の `serve.json` に書いてある。
-- **コンテナからはつながらない。** コンテナのネットワークの接続は、それを動かす bacon のプロセスが張り、`host.docker.internal`
+- **コンテナからはつながらない。** ただし、Docker のソケットを渡したコンテナ (下を参照) は別である。コンテナのネットワークの接続は、それを動かす bacon のプロセスが張り、`host.docker.internal`
   はホストのループバックのアドレスに届く。そこで bacon は API への接続ごとに、その向こうのプロセスを調べ、コンテナから来たもの
   (ほかの bacon のプロセスのコンテナからのものも) を断る。コンテナは、ホストのループバックのアドレスのほかのサービスには
   そのまま届く。
@@ -27,6 +27,16 @@ Docker Engine API を使える者は、利用者のどのファイルでもコ�
 `bacon serve -H tcp://127.0.0.1:2375` は TCP で待ち受け、そこには認証がない: つなげる者は誰でも、利用者のどのファイルでも
 コンテナにマウントできる。ループバックのアドレスにとどめること。
 </Callout>
+
+## Docker を使うコンテナ
+
+`-v /var/run/docker.sock:/var/run/docker.sock` は、Docker と同じく、コンテナに Engine API を渡す。そのコンテナは、
+利用者が bacon でできることをすべてできる。たとえば、利用者のどのファイルでも別のコンテナにマウントして書き換えられる。
+コンテナの中のソケットは root とそのグループのもので、使えるのはこのコンテナだけである。
+
+[自分の Docker デーモン](../guide/docker.mdx#コンテナの中の-docker)を動かす特権コンテナには、その力はない。ほかのコンテナは
+見えず、変えられない。渡せるのは自分が持つものだけである: bind mount の元は自分のマウントの中になければならず、読み取り専用の
+ものは読み取り専用のままで、そこから外へ出るリンクは断る。GPU、サウンド、ビデオのデバイスは、先に自分が受け取っている必要がある。
 
 ## モニター
 
@@ -42,7 +52,7 @@ Docker Engine API を使える者は、利用者のどのファイルでもコ�
 
 ## Testcontainers の Ryuk
 
-Ryuk は Docker のソケットのマウントを求めるが、bacon はどのコンテナにも Engine API を渡さない。代わりに、
+Ryuk は Docker のソケットのマウントを求めるが、必要なのは Engine API のごく一部である。そこで、
 `/var/run/docker.sock` をマウントする `testcontainers/ryuk` のイメージのコンテナは、ホストのループバックのアドレスの、
 秘密のパスにある専用の API を得る。その API にできるのは、Testcontainers のラベルを持つコンテナ、ネットワーク、ボリューム、
 イメージの一覧と削除だけで、何も作らず、起動せず、マウントしない。[Go のテスト](./go-testing.mdx)を参照。
@@ -97,5 +107,6 @@ Windows Hypervisor Platform では、ゲストのコードはカーネルのな�
 ## コンテナの中
 
 プロセスは Docker の既定の capability を持ち、ユーザーの変更、set-user-ID のプログラム、ファイルの capability、`chown`、`kill`
-は Linux の規則に従う。`--cap-add`、`--cap-drop`、`--privileged` (capability だけ)、`--security-opt no-new-privileges` が使える。
-bind mount の上の set-user-ID のビットとファイルの capability は効かない。[Docker のコマンド](../guide/docker.mdx)を参照。
+は Linux の規則に従う。`--cap-add`、`--cap-drop`、`--privileged`、`--security-opt no-new-privileges` が使える。
+bind mount の上の set-user-ID のビットとファイルの capability は効かない。`--privileged` では、tmpfs のマウントと
+[Docker デーモン](../guide/docker.mdx#コンテナの中の-docker)の起動もできる。[Docker のコマンド](../guide/docker.mdx)を参照。

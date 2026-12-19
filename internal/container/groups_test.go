@@ -38,8 +38,8 @@ func TestUserGroups(t *testing.T) {
 		{"me", 50, []uint32{50, 63}}, {"5", 50, []uint32{50, 63}}, {"me:50", 50, []uint32{50}},
 		{"", 0, []uint32{0, 10}}, {"77", 0, []uint32{0}},
 	} {
-		if got := c.groups(tc.user, tc.gid); !slices.Equal(got, tc.want) {
-			t.Errorf("%q: %v, want %v", tc.user, got, tc.want)
+		if got, err := c.groups(tc.user, tc.gid); err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%q: %v %v, want %v", tc.user, got, err, tc.want)
 		}
 	}
 }

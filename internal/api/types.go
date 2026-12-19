@@ -37,6 +37,12 @@ type Mount struct {
 	ReadOnly bool   `json:"ReadOnly"`
 
 	VolumeOptions *VolumeOptions `json:"VolumeOptions,omitempty"`
+	TmpfsOptions  *TmpfsOptions  `json:"TmpfsOptions,omitempty"`
+}
+
+type TmpfsOptions struct {
+	SizeBytes int64  `json:"SizeBytes,omitempty"`
+	Mode      uint32 `json:"Mode,omitempty"`
 }
 
 type VolumeOptions struct {
@@ -85,11 +91,6 @@ type HostConfig struct {
 	Devices       []Device                 `json:"Devices"`
 	// DeviceRequests asks for GPUs (docker run --gpus).
 	DeviceRequests []DeviceRequest `json:"DeviceRequests,omitempty"`
-	Memory         int64           `json:"Memory"`
-	NanoCpus       int64           `json:"NanoCpus"`  // docker run --cpus, in 1e-9 CPUs
-	CpuQuota       int64           `json:"CpuQuota"`  // µs per CpuPeriod (--cpu-quota)
-	CpuPeriod      int64           `json:"CpuPeriod"` // µs (--cpu-period)
-	PidsLimit      *int64          `json:"PidsLimit"` // --pids-limit; 0 or -1 for none
 	Init           *bool           `json:"Init,omitempty"`
 	Privileged     bool            `json:"Privileged"`
 	CapAdd         []string        `json:"CapAdd"`
@@ -99,6 +100,8 @@ type HostConfig struct {
 	ConsoleSize    [2]uint         `json:"ConsoleSize"`
 	// Tmpfs maps mount points to options (docker run --tmpfs).
 	Tmpfs map[string]string `json:"Tmpfs,omitempty"`
+
+	HostResources
 }
 
 type CreateRequest struct {

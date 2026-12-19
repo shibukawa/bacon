@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/kernel"
@@ -65,14 +66,24 @@ func TestCgroupLimits(t *testing.T) {
 // runGuestGo builds the Go program in testdata/name for Linux, runs it alone
 // in a container and expects it to print "ok".
 func runGuestGo(t *testing.T, name string) {
-	if out := runGuestGoWith(t, name, nil); out != "ok\n" {
-		t.Fatalf("output %q", out)
-	}
+	runGuest(t, guestImage(t, name), []string{"/" + name}, nil)
 }
 
 // runGuestGoWith runs testdata/name as runGuestGo does, with the spec
 // changed by with, and returns its output if it succeeds.
 func runGuestGoWith(t *testing.T, name string, with func(*Spec)) string {
+	t.Helper()
+	return guestOutput(t, guestImage(t, name), []string{"/" + name}, with)
+}
+
+type guest struct {
+	store *image.Store
+	im    *image.Image
+}
+
+// guestImage builds the Go program in testdata/name for Linux and makes an
+// image of it.
+func guestImage(t *testing.T, name string) guest {
 	t.Helper()
 	whptest.Need(t)
 	exe := filepath.Join(t.TempDir(), name)
@@ -106,12 +117,30 @@ func runGuestGoWith(t *testing.T, name string, with func(*Spec)) string {
 	}
 	im.Config.RootFS.DiffIDs = []string{diff}
 
-	var out syncBuf
-	spec := Spec{Image: im, Cmd: []string{"/" + name}, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out}
-	if with != nil {
-		with(&spec)
+	return guest{store, im}
+}
+
+// runGuest runs cmd in a container of its own, whose options change may
+// change, and expects it to print "ok".
+func runGuest(t *testing.T, g guest, cmd []string, change func(*Spec)) {
+	t.Helper()
+	if out := guestOutput(t, g, cmd, change); out != "ok\n" {
+		t.Fatalf("output %q", out)
 	}
-	c, err := Create(store, testID(), spec)
+}
+
+// guestOutput is the output of cmd, which must succeed.
+func guestOutput(t *testing.T, g guest, cmd []string, change func(*Spec)) string {
+	t.Helper()
+	var out syncBuf
+	spec := Spec{Image: g.im, Cmd: cmd, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out}
+	if os.Getenv("BACON_TEST_TRACE") != "" {
+		spec.Trace = os.Stderr
+	}
+	if change != nil {
+		change(&spec)
+	}
+	c, err := Create(g.store, testID(), spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +149,15 @@ func runGuestGoWith(t *testing.T, name string, with func(*Spec)) string {
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if code := c.Wait(); code != 0 {
-		t.Fatalf("exit code %d, output %q", code, out.String())
+	done := make(chan int, 1)
+	go func() { done <- c.Wait() }()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit code %d, output %q", code, out.String())
+		}
+	case <-time.After(time.Minute):
+		t.Fatalf("still running after a minute, output %q", out.String())
 	}
 	return out.String()
 }

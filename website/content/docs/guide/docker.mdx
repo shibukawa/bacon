@@ -39,10 +39,14 @@ bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `ins
 | `--link` on the default network | ⚠️ | The names work; Docker's environment variables are not added |
 | Fixed addresses (`--subnet`, `--ip`, `ipv4_address`) | ✅ | On networks with an IPv4 subnet |
 | IPv6 subnets, `internal` networks | ❌ | Ignored |
-| `network_mode: service:...` | ❌ | Not supported |
+| `network_mode: service:...`, `--network container:...` | ✅ | See [Networks](#networks) for the differences |
+| `--memory`, `--cpus`, `--cpuset-cpus`, `--pids-limit`, `docker update` | ✅ | See [Limits](#limits) |
+| `--init`, `--read-only`, `--tmpfs`, `--ulimit`, `--group-add`, `--dns`, `--network none`, `-P`, `--volumes-from` | ✅ | |
+| `docker pause`, `commit`, `diff`, `export`, `import`, `search` | ✅ | |
+| `--cpu-shares`, `--memory-swap`, disk I/O limits, `--pid host`, `--ipc host`, other log drivers | ❌ | A warning when the container is created |
 | `host.docker.internal`, `host-gateway` | ✅ | |
-| Named volumes | ✅ | Mode 755: only root can write until the container changes that |
-| Bind mounts | ⚠️ | Files belong to root with mode 777, as with Docker Desktop; owners and modes set in the container are lost when it stops |
+| Named and anonymous volumes | ✅ | A new one gets the files that the image has there. Mode 755: only root can write until the container changes that |
+| Bind mounts | ✅ | Files belong to root with mode 777, as with Docker Desktop, until a container sets something else |
 | Users, `su`, `sudo`, file capabilities, `chown`, `kill` | ✅ | Linux rules; set-user-ID bits and file capabilities on bind mounts have no effect |
 | `--cap-add`, `--cap-drop`, `--security-opt no-new-privileges` | ✅ | |
 | `--privileged` | ⚠️ | Capabilities, mounting a tmpfs, and [a Docker daemon](#docker-in-containers); no devices |
@@ -96,9 +100,21 @@ can have fixed addresses (`ipv4_address`, `docker run --ip`). On all other netwo
 container has one address.
 
 <Callout type="warn">
-  IPv6 subnets and `internal` of networks are ignored, and `network_mode: service:...` is not
-  supported.
+  IPv6 subnets and `internal` of networks are ignored.
 </Callout>
+
+A container can share the network of another that runs (`network_mode: service:...`,
+`--network container:...`): they have the same addresses, host name, loopback interface and ports, and
+what one listens on is reached through the published ports of the other. Different from Docker, files
+like `/proc/net/tcp` list only a container's own sockets, and abstract Unix sockets are not shared.
+
+## Limits
+
+A container has 2 GiB of memory, or what `--memory` (`mem_limit`) gives, at least 256 MB; it takes from
+the host only what its programs use. `--cpus`, `--cpu-quota` and `--cpuset-cpus` limit how many
+processors it keeps busy, and `--pids-limit` its processes and threads. `docker update` changes them,
+the memory from the next start. `/sys/fs/cgroup` in the container shows the limits, so the JVM, Go, .NET
+and Node size themselves by them.
 
 ## Volumes and bind mounts
 
@@ -111,7 +127,11 @@ bacon run -v data:/var/lib/postgresql/data postgres:alpine              # named 
 - Files and directories of a **bind mount** belong to root with mode 777, as with Docker Desktop,
   so every user of the container can write there.
 - In a **named volume** the mode is 755, so only root can write until the container changes that.
-- Owners and modes that the container sets in either are lost when it stops.
+- A new volume gets the files that the image has at its mount point, with their owners and modes,
+  unless it is mounted with `nocopy`.
+- Owners, modes and times that a container sets in either stay with the files, for other containers
+  too. On Windows they are kept as WSL keeps them; on Linux and macOS in the attribute
+  `user.containers.override_stat`, as Podman does.
 
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 this once:

@@ -14,6 +14,8 @@ import (
 
 // The Windows Hypervisor Platform part of an arm64 machine (see vm_arm64.go).
 
+const hasFastCalls = true
+
 type machState struct {
 	Part *whp.Partition
 	ip   *ipMachine   // set for the interpreter (interp_arm64.go), instead of Part
@@ -55,11 +57,18 @@ var fpNames = func() []whp.Reg {
 	return n
 }()
 
+// MayStartProcesses reports whether NewMachine would run guest code in stub
+// processes (which a confined process must be allowed to start: package
+// lockdown).
+func MayStartProcesses() bool {
+	return !UseInterpreter() && (UseStub() || !whp.Present() && os.Getenv("BACON_BACKEND") == "")
+}
+
 func NewMachine(cfg Config) (*Machine, error) {
 	if UseInterpreter() {
 		return newInterpMachine(cfg)
 	}
-	if UseStub() || !whp.Present() && os.Getenv("BACON_BACKEND") == "" {
+	if MayStartProcesses() {
 		// Without WHP (CI runners, Windows in a VM without nested
 		// virtualization), guest code runs in stub processes.
 		return newStubMachine(cfg)
@@ -249,8 +258,13 @@ func (v *VCPU) hvRun(e *vpExit) error {
 	if v.ip != nil {
 		return v.ip.run(v, e)
 	}
-	if err := v.m.Part.Run(v.Index, &v.ctx); err != nil {
-		return err
+	for again := 0; ; again++ {
+		if err := v.m.Part.Run(v.Index, &v.ctx); err != nil {
+			return err
+		}
+		if r := v.ctx.Reason(); r == whp.ExitHypercall || r == whp.ExitCanceled || again > 16 || !v.m.Mem.detached(v.ctx.Gpa()) {
+			break
+		}
 	}
 	switch c := &v.ctx; c.Reason() {
 	case whp.ExitHypercall:

@@ -2,8 +2,8 @@ package a64
 
 import "math"
 
-// Advanced SIMD floating point (single and double; half precision is
-// FEAT_FP16, which the CPU does not claim, except for conversions).
+// Advanced SIMD floating point (single and double; for half precision see
+// fp16.go).
 
 func fpAdd(ft uint32, a, b uint64) uint64 {
 	return fpOp(ft, a, b, func(x, y float64) float64 { return x + y }, func(x, y float32) float32 { return x + y })
@@ -68,9 +68,11 @@ func fpRSqrtStep(ft uint32, a, b uint64) uint64 {
 		return fpOne(ft, false, 1.5)
 	}
 	if ft == ftSingle {
-		// Exact in double, then one rounding.
-		x := math.FMA(float64(f32(a)), float64(f32(b)), 3) / 2
-		return b32(float32(x))
+		x := float64(f32(a)) * float64(f32(b))
+		if !math.IsInf(x, 0) {
+			x = oddSum(x, 3) // as fma32
+		}
+		return b32(float32(x / 2))
 	}
 	// One rounding of (3 + a*b)/2: halve a first (exact unless a is
 	// tiny, when the sum cannot overflow and halving it is exact).
@@ -457,7 +459,7 @@ func (c *CPU) twoMiscFP(insn uint32, scalar bool) bool {
 		if ft == ftSingle { // single to half
 			a := c.get(rn, 32, 4)
 			for i := 0; i < 4; i++ {
-				r[i] = single2half(a[i])
+				r[i] = c.half().toHalf(ftSingle, a[i])
 			}
 			c.putHalf(rd, 16, 4, &r, q)
 		} else {
@@ -487,7 +489,7 @@ func (c *CPU) twoMiscFP(insn uint32, scalar bool) bool {
 				off = 4
 			}
 			for i := 0; i < 4; i++ {
-				r[i] = half2single(all[off+i])
+				r[i] = c.half().fromHalf(ftSingle, all[off+i])
 			}
 			c.put(rd, 32, 4, &r)
 		} else {
@@ -633,7 +635,7 @@ func (c *CPU) byElementFP(insn uint32, scalar bool) bool {
 	q := insn>>30&1 != 0
 	u := insn>>29&1 != 0
 	if insn>>23&1 == 0 {
-		return c.undefined(insn) // half precision
+		return c.byElementHalf(insn, scalar)
 	}
 	ft := insn >> 22 & 1
 	l := insn >> 21 & 1

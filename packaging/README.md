@@ -10,17 +10,17 @@ docker-cli` takes (`internal/dockercli`), so both install the same files. Raisin
 raises it here. No installer takes the name `docker`: that stays Docker's own until `bacon install
 docker`. Removing bacon stops `bacon serve` of the user who removes it, which runs from the
 installed program, and removes that user's name `docker` and `bacon service`. The installers for
-Windows and macOS also have the tray app, bacon-desktop, built from `gui` (a module of its own, for
-[Wails](https://wails.io)); its icon is drawn by `gui/icon` and written by `gui/mkicon`.
+Windows and macOS also have the tray app, bacon-desktop (on Linux a package of its
+own), built from `gui` (a module of its own, for [Wails](https://wails.io)); its icon is drawn by `gui/icon` and written by `gui/mkicon`.
 
-Other files of bacon-contrib go in the same way when bacon uses them (virglrenderer, once bacon
-runs Vulkan on Windows): `tools/package` fetches and checks them, and the installers carry them.
+Other files of bacon-contrib go in the same way when bacon uses them (virglrenderer on Windows and macOS, for
+Vulkan with `--gpus`): `tools/package` fetches and checks them, and the installers carry them.
 
 | System | Script | Tools | Result |
 |---|---|---|---|
 | Windows | `windows/build.ps1 -Arch x64\|arm64 -Version X.Y.Z` | Go, [WiX 5](https://wixtoolset.org) | `dist/bacon-X.Y.Z-windows-ARCH.msi` |
 | macOS | `VERSION=X.Y.Z macos/build.sh` | Go, Xcode command line tools | `dist/bacon-X.Y.Z-macos-arm64.pkg`, `.tar.gz` for Homebrew |
-| Linux | `VERSION=X.Y.Z linux/build.sh` | Go ([nfpm](https://nfpm.goreleaser.com) is run with `go run`) | `dist/bacon_X.Y.Z_amd64.deb`, `dist/bacon-X.Y.Z-1.x86_64.rpm`, `dist/bacon-X.Y.Z-linux-x64.tar.gz` for Homebrew |
+| Linux | `VERSION=X.Y.Z ARCH=amd64\|arm64 linux/build.sh` | Go ([nfpm](https://nfpm.goreleaser.com) is run with `go run`) | `dist/bacon_X.Y.Z_ARCH.deb`, `dist/bacon-X.Y.Z-1.x86_64.rpm` or `.aarch64.rpm`, `dist/bacon-X.Y.Z-linux-x64.tar.gz` or `-arm64.tar.gz` for Homebrew; `bacon-desktop` as `.deb` and `.rpm` |
 
 Each script builds bacon with the version (`-X …/internal/api.Version`), which `bacon version` and
 the Engine API report. The scripts download bacon-docker for the system that they run on, so build
@@ -60,8 +60,8 @@ last is `/Applications/bacon.app`, the tray app (`Contents/MacOS/bacon-desktop`,
 from `Info.plist` here and `bacon.icns` made by `gui/mkicon` and `iconutil`), signed ad hoc and not
 relocatable, so that the installer does not put it where another copy was found. bacon goes to
 `/usr/local/bacon` (`bin/bacon`, `docker-cli/`, `uninstall`) with the link `/usr/local/bin/bacon`.
-`/usr/local/bacon/bin` leaves room for `lib/` and `libexec/` beside it, where bacon looks for
-virglrenderer.
+`lib/` and `libexec/` beside `bin/` have virglrenderer and MoltenVK for `--gpus`, from
+bacon-contrib (`tools/package virglrenderer`).
 
 bacon is signed ad hoc with `tools/darwin/hypervisor.entitlements`; the package is not signed and
 not notarized, since there is no Developer ID.
@@ -69,12 +69,19 @@ not notarized, since there is no Developer ID.
 ## Linux
 
 One package, `bacon`, as `.deb` and `.rpm`: `/usr/bin/bacon`, and bacon-docker in
-`/usr/lib/bacon/docker-cli`. Only x64: there is no package for arm64 yet, though
-bacon runs there. `postinstall.sh` says how to get access to `/dev/kvm` and changes nothing.
+`/usr/lib/bacon/docker-cli`. `/usr/lib/bacon/bacon-gpu` is the helper for `--gpus`; the packages
+that it needs are only suggested. For x64 and arm64. `postinstall.sh` says how to get access to `/dev/kvm` and changes nothing;
+`preremove.sh` runs `bacon serve stop` for every user with a running one, but not on upgrades.
+
+The tray app is the package `bacon-desktop` (`bacon-desktop.yaml`): it needs GTK 4 and WebKitGTK 6.0,
+which do not belong on a server. It is built with Wails' `purego` tag, so without cgo and for any
+architecture; it loads the libraries when it starts, and the package depends on them by name
+(Ubuntu 24.04, Debian 13, Fedora, or later). The `.deb` has an AppArmor profile: WebKit's sandbox
+takes user namespaces, which Ubuntu refuses to programs without one.
 
 ## Homebrew
 
-`brew install shibukawa/tap/bacon-engine`, on macOS (Apple Silicon) and Linux x64. The formula is
+`brew install shibukawa/tap/bacon-engine`, on macOS (Apple Silicon) and Linux. The formula is
 called bacon-engine since Homebrew has a `bacon`, a checker for Rust; the command is `bacon` all the
 same, so the two conflict. It installs the `.tar.gz` that the scripts above make, with the files of
 the packages: `bin` and `docker-cli` go to `libexec`, only `bacon` is linked into Homebrew's `bin`,

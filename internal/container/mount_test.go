@@ -62,16 +62,10 @@ func TestPopulateVolume(t *testing.T) {
 		data.Parent.Child("greeting").Target = "sub/f"
 		return c
 	}
-	// Windows makes symbolic links only with a privilege (or developer
-	// mode), and keeps no Unix permission bits.
-	links := true
-	if dir := t.TempDir(); os.Symlink("x", filepath.Join(dir, "l")) != nil {
-		links = false
-	}
+	// On Windows symbolic links are those of WSL, which Windows programs do
+	// not follow, and there are no Unix permission bits.
+	links := runtime.GOOS != "windows"
 	filled := []string{"greeting", "sub"}
-	if !links {
-		filled = []string{"sub"}
-	}
 	empty, full, nocopy := t.TempDir(), t.TempDir(), t.TempDir()
 	os.WriteFile(filepath.Join(full, "mine"), []byte("x"), 0o644)
 	for _, tc := range []struct {

@@ -204,8 +204,8 @@ Testcontainers が頼むホストのポート 0 への公開は、Docker と同�
 ### Ryuk
 
 Testcontainers は **Ryuk** を起動する。テストが終わったとき (落ちたときも) に残したものを消す
-コンテナである。Ryuk は Docker のソケットのマウントを求めるが、bacon はどのコンテナにも Engine API を
-渡さない。代わりに、`/var/run/docker.sock` をマウントするイメージ `testcontainers/ryuk` (どのレジストリの
+コンテナである。Ryuk は Docker のソケットのマウントを求めるが、必要なのは Engine API の
+ごく一部である。そこで、`/var/run/docker.sock` をマウントするイメージ `testcontainers/ryuk` (どのレジストリの
 ものでもよい) のコンテナには、`DOCKER_HOST` に専用の API を設定する。ホストのループバックアドレスにあり、
 このコンテナだけが知る秘密のパスを持つ。
 

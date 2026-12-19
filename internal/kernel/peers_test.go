@@ -36,7 +36,7 @@ func testSocket(k *Kernel, typ int, state sockState, local string) *socket {
 	if typ == SOCK_STREAM {
 		n.listeners[s.local.ap.Port()] = append(n.listeners[s.local.ap.Port()], s)
 	} else {
-		n.udp[s.local.ap.Port()] = s
+		n.udp[s.local.ap.Port()] = []*socket{s}
 	}
 	return s
 }

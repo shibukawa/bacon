@@ -29,6 +29,7 @@ import (
 //	func (*VCPU) GuestCounter() (uint64, error)
 //	func (*VCPU) hvPastHvc()                          // resume after the stub's hvc (resumeStub)
 //	func (*VCPU) hvRun(*vpExit) error
+//	const hasFastCalls                                // see fast_arm64.go
 //
 // The guest physical memory of PhysMem is the host memory of hostmem_*.go.
 
@@ -134,6 +135,11 @@ func (m *Machine) buildKernel(nvp uint32) error {
 	m.scratchPA = make([]uint64, nvp)
 	m.vecPA = make([]uint64, nvp)
 	vectors := arm64.VCPUVectors()
+	if hasFastCalls {
+		if err := arm64.AddFast(vectors); err != nil {
+			return err
+		}
+	}
 	for i := uint32(0); i < nvp; i++ {
 		vec, err := m.Mem.AllocPage()
 		if err != nil {
@@ -390,6 +396,12 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 				return err
 			}
 			if st[1]&0xF != 0 {
+				if ok, err := v.leaveFast(st[0]); ok || err != nil {
+					if err == nil {
+						err = ErrCanceled
+					}
+					return err
+				}
 				// Stopped inside our EL1 stub (vector entry before its hvc,
 				// or the TLB flush routine). Let it finish: interrupting
 				// here would lose a pending syscall or a TLB flush.

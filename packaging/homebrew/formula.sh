@@ -18,8 +18,10 @@ sum() {
 }
 macos=bacon-$version-macos-arm64.tar.gz
 linux=bacon-$version-linux-x64.tar.gz
+linux_arm=bacon-$version-linux-arm64.tar.gz
 macos_sum=$(sum "$macos")
 linux_sum=$(sum "$linux")
+linux_arm_sum=$(sum "$linux_arm")
 
 cat <<RUBY
 # Written by the release of bacon (packaging/homebrew/formula.sh in
@@ -40,7 +42,10 @@ class BaconEngine < Formula
   end
 
   on_linux do
-    depends_on arch: :x86_64
+    on_arm do
+      url "$url/$linux_arm"
+      sha256 "$linux_arm_sum"
+    end
     on_intel do
       url "$url/$linux"
       sha256 "$linux_sum"
@@ -53,6 +58,7 @@ class BaconEngine < Formula
     # bacon finds what it runs (docker-cli, bacon-stub) from where it is
     # itself; only bacon goes on PATH.
     libexec.install "bin", "docker-cli"
+    libexec.install "lib", "libexec", "licenses" if OS.mac? # for --gpus
     bin.install_symlink libexec/"bin/bacon"
     prefix.install "bacon.app" if OS.mac?
   end

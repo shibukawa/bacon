@@ -109,6 +109,16 @@ func TestLimitedBuffer(t *testing.T) {
 	}
 }
 
+// matches reports whether docker ps shows the container with the filters.
+func matches(t *testing.T, c *Ctr, f map[string][]string) bool {
+	t.Helper()
+	cf, err := (&Daemon{}).containerFilter(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cf.match(c)
+}
+
 func TestHealthFilter(t *testing.T) {
 	c := &Ctr{health: &Health{Status: healthHealthy}}
 	for in, want := range map[string]bool{
@@ -118,11 +128,11 @@ func TestHealthFilter(t *testing.T) {
 		`{"health":["none"]}`:           false,
 	} {
 		f, err := parseFilters(in)
-		if err != nil || matchFilters(c, "running", f) != want {
+		if err != nil || matches(t, c, f) != want {
 			t.Errorf("%s: want %v (err %v)", in, want, err)
 		}
 	}
-	if f, _ := parseFilters(`{"health":{"none":true}}`); !matchFilters(&Ctr{}, "running", f) {
+	if f, _ := parseFilters(`{"health":{"none":true}}`); !matches(t, &Ctr{}, f) {
 		t.Error("a container without a check must match none")
 	}
 	if _, err := parseFilters("x"); err == nil {

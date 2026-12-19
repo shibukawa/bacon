@@ -7,7 +7,7 @@ The [releases](https://github.com/shibukawa/bacon/releases) have installers. Eac
 `bacon` command, which takes the commands of docker, together with the
 [docker CLI](#the-docker-cli) that bacon runs for compose, build and the like. On Windows and
 macOS they also install the [app](./ui/index.mdx#open-it-in-the-app) that keeps bacon in the tray: bacon in the Start
-menu, `/Applications/bacon.app`.
+menu, `/Applications/bacon.app`. On Linux the app is a package of its own, `bacon-desktop`.
 
 ## Installers
 
@@ -15,7 +15,8 @@ menu, `/Applications/bacon.app`.
 |---|---|---|
 | Windows ARM64, x64 | `bacon-VERSION-windows-arm64.msi`, `-x64.msi` | for you (`%LOCALAPPDATA%\Programs\bacon`, no administrator) or for all users (Program Files), as you choose; on `Path` |
 | macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`, as `/usr/local/bin/bacon` |
-| Linux x64 | `bacon_VERSION_amd64.deb`, `bacon-VERSION-1.x86_64.rpm` | `/usr/bin/bacon`, `/usr/lib/bacon` |
+| Linux x64, ARM64 | `bacon_VERSION_amd64.deb`, `_arm64.deb`, `bacon-VERSION-1.x86_64.rpm`, `.aarch64.rpm` | `/usr/bin/bacon`, `/usr/lib/bacon` |
+| Linux, the app | `bacon-desktop_VERSION_amd64.deb`, `_arm64.deb`, `bacon-desktop-VERSION-1.x86_64.rpm`, `.aarch64.rpm` | `/usr/bin/bacon-desktop`, bacon among the applications; needs GTK 4 and WebKitGTK 6.0 |
 
 <Tabs items={['Windows', 'macOS', 'Linux']}>
   <Tab value="Windows">
@@ -61,7 +62,7 @@ menu, `/Applications/bacon.app`.
 
 ## Homebrew
 
-On macOS (Apple Silicon) and Linux x64, [Homebrew](https://brew.sh) will install the same as the
+On macOS (Apple Silicon) and Linux, [Homebrew](https://brew.sh) will install the same as the
 installers, and macOS then has nothing to allow first:
 
 ```
@@ -130,7 +131,7 @@ Containers run in `bacon serve`. You rarely start it yourself:
   back. Use it to have containers with a restart policy back after logging in.
 - A `bacon serve` of another version is replaced when it has no running containers.
 
-On Windows and macOS the [app](./ui/index.mdx#open-it-in-the-app) starts `bacon serve` too, and keeps it while
+The [app](./ui/index.mdx#open-it-in-the-app) starts `bacon serve` too, and keeps it while
 the app runs.
 
 Images and containers are stored under `~/.bacon` (`%USERPROFILE%\.bacon` on Windows); set

@@ -1,6 +1,6 @@
 ---
 title: GPU
-description: --gpus all gives containers the host GPU, for CUDA on Windows and Vulkan on macOS (prototype).
+description: --gpus all gives containers the host GPU, for CUDA on Windows and Vulkan on Windows, macOS and Linux (experimental).
 ---
 
 ```
@@ -10,15 +10,19 @@ bacon run --gpus all IMAGE ...
 | Host | What the container gets | State |
 |---|---|---|
 | Windows | CUDA (and the other user-mode libraries of the Windows driver), as in WSL2 | Prototype, tested on NVIDIA |
+| Windows | Vulkan through Mesa's Venus driver and virglrenderer | Experimental, tested on an Adreno (ARM64) |
 | macOS (Apple Silicon) | Vulkan through Mesa's Venus driver, virglrenderer and MoltenVK | Experimental |
-| Linux | Nothing yet | — |
+| Linux | Vulkan through Mesa's Venus driver and the host's virglrenderer | Experimental, only tried with a software renderer |
 
 <Callout type="warn">
 `--gpus` gives the container access to the host's GPU driver. Use it for trusted images only. A container
 with a GPU cannot be [forked](../memfs-and-fork.mdx).
 </Callout>
 
-`--gpus all` is the only form, and the Docker API does not support it yet: use `bacon run`.
+`--gpus all` is the only form: whichever GPUs are asked for, the container gets all. It works through the
+Docker API too (the docker CLI, and `devices` with the capability `gpu` in a compose file).
+
+For Vulkan the image brings Mesa: `mesa-vulkan-drivers` in Debian and Ubuntu, 25.0 or newer.
 
 ## Windows: CUDA
 
@@ -78,9 +82,6 @@ bacon run --rm --gpus all ubuntu:24.04 sh -c "apt-get update; apt-get install -y
 
 ## macOS: Vulkan
 
-The image brings Mesa (`mesa-vulkan-drivers` in Debian and Ubuntu, 25.0 or newer); bacon brings
-virglrenderer:
-
 ```
 Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
   -> virglrenderer -> virgl_render_server -> Vulkan loader -> MoltenVK -> Metal
@@ -91,7 +92,8 @@ to virglrenderer. There is no virtual GPU device in between.
 
 ### Setup
 
-virglrenderer is not part of bacon; build it once:
+The installer and Homebrew bring virglrenderer, its render server and MoltenVK, so there is nothing to set
+up. Only a bacon [built from source](../../build/index.mdx) needs these steps:
 
 ```
 brew install molten-vk vulkan-loader vulkan-headers meson ninja
@@ -130,7 +132,58 @@ gap comes from MoltenVK, not from bacon.
 - Vulkan 1.2 and the features MoltenVK has. Mesa 25.0 or newer is needed in the image.
 - Only Venus: no OpenGL (virgl), and no DRM syncobjs.
 
+## Windows: Vulkan
+
+Besides `/dev/dxg`, containers get the node `/dev/dri/renderD128`, as on macOS. It works with any GPU whose
+driver has Vulkan, also where `/dev/dxg` leads nowhere, as on the Adreno of Windows on ARM64:
+
+```
+Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
+  -> virglrenderer.dll -> vulkan-1.dll -> the GPU's driver
+```
+
+The installer includes `virglrenderer.dll`. For a bacon built from source, take it from the
+[releases of bacon-contrib](https://github.com/shibukawa/bacon-contrib/releases) and put it beside
+`bacon.exe`, or name it with `BACON_VIRGL_LIB`. Without it there is only `/dev/dxg`. The stub processes that
+run containers without the Windows Hypervisor Platform have no Vulkan.
+
+On an Adreno X2-45 (Snapdragon X2 Plus) with Mesa 25.0.7 in `debian:trixie-slim`, every result of
+`vk_compute.c` was right, also with four at a time:
+
+| `vk_compute.c` | Adreno, Venus in bacon | Windows' CPU renderer, Venus in bacon |
+|---|---|---|
+| compute | 28–32 Gsteps/s | 4.6 Gsteps/s |
+| empty submit + wait | 48–302 µs | 32 µs |
+
+It was not measured on the host itself, and not tried on x64.
+
+- Compute and offscreen rendering only, as on macOS.
+- The driver runs in the container's process: one that crashes takes the container with it, though not
+  `bacon serve` or other containers.
+- Windows also offers its CPU renderer. `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json` keeps
+  Mesa's own out of the list.
+
+## Linux: Vulkan
+
+The host brings virglrenderer and the Vulkan driver of its GPU:
+
+| | |
+|---|---|
+| Debian, Ubuntu | `apt install libvirglrenderer1 virgl-server mesa-vulkan-drivers` |
+| Fedora | `dnf install virglrenderer mesa-vulkan-drivers` |
+| Arch | `pacman -S virglrenderer` and the driver (`vulkan-radeon`, `vulkan-intel`, …) |
+
+virglrenderer must have been built with Venus and its render server, as Ubuntu 26.04's is. You must be
+allowed to open `/dev/dri/renderD*`: at the desktop you are, otherwise join the group `render`. bacon says at
+the start of the container what is missing.
+
+A helper, `bacon-gpu`, loads these libraries, so a driver that crashes does not take the container with it. It
+is confined like the containers: it reaches the GPUs and their drivers, not your files or the network.
+
+No Linux machine with a GPU was available. With Mesa's software renderer on the host (WSL2 on ARM64, without
+KVM), every result of `vk_compute.c` was right. KVM, x86-64 and real GPUs were not tried.
+
 ## Tests
 
 `testdata/gpu` has the programs above: `dxg_generic.py` (any vendor), `cuda_basic.py`, `cuda_bench.py`,
-`torch_train.py` and `vk_compute.c`. `BACON_TRACE_DXG=1` prints the calls that bacon gets on `/dev/dxg`.
+`torch_train.py`, `vk_compute.c` and `vk_freed.c`. `BACON_TRACE_DXG=1` prints the calls that bacon gets on `/dev/dxg`.

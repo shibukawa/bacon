@@ -1,7 +1,7 @@
 package kernel
 
 import (
-	"fmt"
+	"net"
 	"strconv"
 	"strings"
 
@@ -21,6 +21,15 @@ const (
 	msMove        = 0x2000
 	msPropagation = 1<<17 | 1<<18 | 1<<19 | 1<<20 // unbindable, private, slave, shared
 )
+
+// SetPrivileged sets Privileged and HostDial, before SetupMounts or after a
+// restore.
+func (k *Kernel) SetPrivileged(dial func(what string, c net.Conn)) {
+	k.Privileged, k.HostDial = true, dial
+	if k.cgRoot != nil {
+		k.cgRoot.FS.ReadOnly = false
+	}
+}
 
 // dynMount is a mount that a program made.
 type dynMount struct {
@@ -77,6 +86,7 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 		root = k.procDir()
 	case "cgroup2":
 		root = k.cgroupDir()
+		root.FS.ReadOnly = flags&msRdonly != 0
 	case "securityfs", "debugfs", "tracefs", "bpf", "mqueue", "hugetlbfs", "configfs":
 		root = vfs.NewDir(vfs.NewFS(""), 0o755)
 	default:
@@ -167,26 +177,6 @@ func (k *Kernel) dynMounts() []dynMount {
 	return append([]dynMount(nil), k.mounts...)
 }
 
-var mountEscape = strings.NewReplacer(" ", `\040`, "\t", `\011`, "\n", `\012`, `\`, `\134`)
-
-// dynMountsText has the lines of dynMounts for /proc/mounts.
-func (k *Kernel) dynMountsText() string {
-	var sb strings.Builder
-	for _, m := range k.dynMounts() {
-		fmt.Fprintf(&sb, "%s %s %s %s 0 0\n", mountEscape.Replace(m.source), mountEscape.Replace(m.target), m.typ, m.opts)
-	}
-	return sb.String()
-}
-
-// dynMountinfo has them for /proc/PID/mountinfo.
-func (k *Kernel) dynMountinfo() string {
-	var sb strings.Builder
-	for i, m := range k.dynMounts() {
-		fmt.Fprintf(&sb, "%d 1 0:%d / %s %s - %s %s %s\n", 100+i, 100+i, mountEscape.Replace(m.target), m.opts, m.typ, mountEscape.Replace(m.source), m.opts[:2])
-	}
-	return sb.String()
-}
-
 // cgroupMkdir makes a cgroup below dir, which is one itself; ok is false if it
 // is not. The groups only exist: nothing is accounted to them or limited.
 // Systems that run containers want to make some.
@@ -198,10 +188,10 @@ func (t *Thread) cgroupMkdir(dir *vfs.Inode, name string) (err error, ok bool) {
 	if !ok {
 		return nil, false
 	}
-	if !t.capable(capSysAdmin) {
+	if dir.ReadOnly() || !t.capable(capSysAdmin) {
 		return EROFS, true
 	}
-	n := k.cgroupNode(false)
+	n := k.cgroupNode(dir.FS, false)
 	n.Parent = dir
 	kids[name] = n
 	return nil, true
@@ -225,31 +215,4 @@ func (t *Thread) cgroupRmdir(dir *vfs.Inode, name string) (err error, ok bool) {
 	delete(k.cgroups[dir], name)
 	delete(k.cgroups, n)
 	return nil, true
-}
-
-// cgroupNode makes the directory of a cgroup. The caller holds k.cgroupMu.
-func (k *Kernel) cgroupNode(root bool) *vfs.Inode {
-	files := k.cgroupFiles(root)
-	var n *vfs.Inode
-	n = dirNode(func() map[string]*vfs.Inode {
-		m := files()
-		k.cgroupMu.Lock()
-		defer k.cgroupMu.Unlock()
-		for name, c := range k.cgroups[n] {
-			m[name] = c
-		}
-		return m
-	})
-	if k.cgroups == nil {
-		k.cgroups = map[*vfs.Inode]map[string]*vfs.Inode{}
-	}
-	k.cgroups[n] = map[string]*vfs.Inode{}
-	return n
-}
-
-// cgroupDir is /sys/fs/cgroup.
-func (k *Kernel) cgroupDir() *vfs.Inode {
-	k.cgroupMu.Lock()
-	defer k.cgroupMu.Unlock()
-	return k.cgroupNode(true)
 }

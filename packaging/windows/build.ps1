@@ -48,6 +48,9 @@ try {
     Run go run ./tools/package contrib -goarch $goarch -out "$stage\docker-cli"
     Run go run ./tools/package wxs -dir "$stage\docker-cli" -ref DOCKERCLIFOLDER -group DockerCli -out "$stage\docker-cli.wxs"
 
+    # For Vulkan with --gpus: bacon looks for virglrenderer.dll beside itself.
+    Run go run ./tools/package virglrenderer -goarch $goarch -out "$stage\virgl"
+
     $msi = Join-Path (Resolve-Path $Out) "bacon-$Version-windows-$Arch.msi"
     Run wix build -arch $Arch -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
         -d "Version=$Version" -d "Stage=$stage" `

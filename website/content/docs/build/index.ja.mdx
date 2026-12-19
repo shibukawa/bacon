@@ -133,7 +133,8 @@ main への push とプルリクエストのたびに bacon をビルドし、ve
 どのインストーラにも **bacon** と、bacon が compose や build などのために動かす docker CLI の
 **bacon-docker** ([bacon-contrib](https://github.com/shibukawa/bacon-contrib) から) が入る。Windows と macOS の
 インストーラには、トレイのアプリ bacon-desktop も入る。`gui` (独立したモジュール、
-[Wails](https://wails.io) 用) からビルドする。
+[Wails](https://wails.io) 用) からビルドする。Linux では、同じスクリプトが作るパッケージ `bacon-desktop` である。
+`ARCH=arm64` を付けると ARM64 用のパッケージを作る。
 
 | システム | スクリプト | ツール | 結果 |
 |---|---|---|---|

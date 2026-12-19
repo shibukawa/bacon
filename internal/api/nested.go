@@ -14,6 +14,7 @@ import (
 	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/nest"
+	"github.com/shibukawa/bacon/internal/shim"
 )
 
 // Docker-in-docker: when a privileged container starts dockerd, a Daemon of
@@ -307,11 +308,31 @@ func (d *Daemon) forward(addr string, conn *duplex.Conn) {
 	if !running || port < 0 {
 		return
 	}
-	tcp, _, err := sh.Ports()
-	if err != nil || tcp[uint16(port)] == "" {
+	shims := []*shim.Shim{sh}
+	for _, o := range d.list() { // those that share its network may listen there too
+		if _, ok := o.Host.sharesNetwork(); !ok {
+			continue
+		}
+		if own, err := d.netOwner(o); err != nil || own != c {
+			continue
+		}
+		o.mu.Lock()
+		if o.state == "running" {
+			shims = append(shims, o.shim)
+		}
+		o.mu.Unlock()
+	}
+	at := ""
+	for _, sh := range shims {
+		if tcp, _, err := sh.Ports(); err == nil && tcp[uint16(port)] != "" {
+			at = tcp[uint16(port)]
+			break
+		}
+	}
+	if at == "" {
 		return // it does not listen yet
 	}
-	to, err := net.DialTimeout("tcp", tcp[uint16(port)], 5*time.Second)
+	to, err := net.DialTimeout("tcp", at, 5*time.Second)
 	if err != nil {
 		return
 	}

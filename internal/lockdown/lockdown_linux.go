@@ -1,33 +1,13 @@
-// Package lockdown confines the process that runs a container (package
-// shim) before guest code runs, so that a guest that took over the process
-// through a bug of bacon's gets little more than the container had: Landlock
-// limits the files it can reach to the container's own, the image layers and
-// what it binds, and a seccomp filter takes away system calls that bacon
-// never makes (namespaces, mounts, tracing other processes, kernel modules,
-// BPF...). It applies to every thread of the process and to the processes it
-// starts (the stubs of the KVM-less backends).
 package lockdown
 
 import (
 	"errors"
 	"fmt"
-	"os"
 	"runtime"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
-
-// Policy says what the confined process may still do.
-type Policy struct {
-	Read    []string // files, and directories with everything beneath, to read
-	Write   []string // to read, write, create, remove, truncate
-	Devices []string // device files to read, write and ioctl
-	Sockets []string // Unix sockets (or directories of them) to connect to
-	Exec    bool     // may start programs (the stubs of systrap and ptrace, from memfds)
-	Ptrace  bool     // may trace its own children (the ptrace backend)
-}
 
 // Status is what Apply could put in place.
 type Status struct {
@@ -136,6 +116,31 @@ func applyLandlock(abi int, p Policy) error {
 	if abi >= 6 {
 		scoped = scopeAbstractUnix | scopeSignal
 	}
+	// All threads at once where the kernel can. Kernels that can may not
+	// know the flag for no_new_privs yet: the other threads get it from the
+	// calling one then.
+	if abi >= 8 && !noTsync {
+		for _, flags := range []uintptr{restrictSelfTsync | restrictSelfNNP, restrictSelfTsync} {
+			if err := landlock(handled, scoped, p, func(fd int) error { return restrictAll(fd, flags) }); err != unix.EINVAL {
+				return err
+			}
+		}
+	}
+	// Else each thread, and each then has a domain of its own: one could not
+	// signal the stubs that another has started.
+	if p.Exec {
+		scoped &^= scopeSignal
+	}
+	return landlock(handled, scoped, p, func(fd int) error {
+		if err := allThreads(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0); err != nil {
+			return err
+		}
+		return allThreads(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), 0, 0)
+	})
+}
+
+// landlock makes the ruleset for p and has restrict apply it.
+func landlock(handled, scoped uint64, p Policy, restrict func(fd int) error) error {
 	// Connecting to Unix sockets by path is a newer right: tried, and left
 	// out if the kernel does not know it.
 	fd, err := createRuleset(handled|fsResolveUnix, scoped)
@@ -151,40 +156,33 @@ func applyLandlock(abi int, p Policy) error {
 	read := uint64(fsReadFile | fsReadDir)
 	write := read | fsWriteFile | fsRemoveDir | fsRemoveFile | fsMakeDir | fsMakeReg | fsMakeSock |
 		fsMakeFifo | fsMakeSym | fsRefer | fsTruncate
-	dev := uint64(fsReadFile | fsWriteFile | fsIoctlDev)
+	dev := read | fsWriteFile | fsIoctlDev
 	for _, r := range []struct {
 		paths  []string
 		access uint64
-	}{{p.Read, read}, {p.Write, write}, {p.Devices, dev}, {p.Sockets, fsResolveUnix | read}} {
+	}{{p.Read, read}, {p.Write, write}, {p.Devices, dev}, {p.Sockets, fsResolveUnix | read}, {p.Run, fsExecute | read}} {
 		for _, path := range r.paths {
 			if err := addRule(fd, path, r.access&handled); err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}
 		}
 	}
-	// All threads at once where the kernel can; else each thread (which
-	// Go can do only without cgo). The kernel checks no_new_privs of the
-	// calling thread before the flags: without it, a kernel that does not
-	// know them would fail with EPERM rather than EINVAL.
-	e := unix.EINVAL
-	if !noTsync {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-			return err
-		}
-		_, _, e = unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), restrictSelfTsync|restrictSelfNNP, 0)
-	}
-	if e == 0 {
-		return nil
-	}
-	if e != unix.EINVAL {
-		return e
-	}
-	if err := allThreads(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0); err != nil {
+	return restrict(fd)
+}
+
+// restrictAll confines all threads of the process with the ruleset fd.
+func restrictAll(fd int, flags uintptr) error {
+	// The kernel checks no_new_privs of the calling thread before the
+	// flags.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return err
 	}
-	return allThreads(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), 0, 0)
+	if _, _, e := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), flags, 0); e != 0 {
+		return e
+	}
+	return nil
 }
 
 // noTsync makes applyLandlock confine each thread as without
@@ -232,18 +230,3 @@ func addRule(ruleset int, path string, access uint64) error {
 	}
 	return nil
 }
-
-// allThreads makes a system call on every thread of the process.
-func allThreads(nr, a1, a2, a3 uintptr) error {
-	if _, _, e := syscall.AllThreadsSyscall(nr, a1, a2, a3); e != 0 {
-		return e
-	}
-	return nil
-}
-
-// Disabled reports whether BACON_LOCKDOWN=off asks not to confine.
-func Disabled() bool { return os.Getenv("BACON_LOCKDOWN") == "off" }
-
-// Required reports whether BACON_LOCKDOWN=require asks to fail rather than
-// run unconfined.
-func Required() bool { return os.Getenv("BACON_LOCKDOWN") == "require" }

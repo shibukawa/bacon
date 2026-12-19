@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // A bind mount is read from the host once and then kept in memory. The code
@@ -94,6 +96,9 @@ func (n *Inode) Loaded() map[string]*Inode {
 // path handles a notification for rel, a path below the root.
 func (s *hostSync) path(rel string) {
 	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i, p := range parts {
+		parts[i] = guestName(p)
+	}
 	dir := s.root
 	for _, p := range parts[:len(parts)-1] {
 		c, _ := dir.peek(p)
@@ -118,20 +123,22 @@ func (s *hostSync) entry(dir *Inode, name string) {
 		if !loaded || c != nil && c.Host == "" {
 			return // unknown, or exists only in the container (a symlink)
 		}
-		path := filepath.Join(dir.Host, name)
-		fi, err := os.Lstat(path)
+		host := hostName(name)
+		path := filepath.Join(dir.Host, host)
+		e, err := dir.FS.host.stat(path)
 		if err != nil && !os.IsNotExist(err) {
 			return
 		}
-		if err == nil && !isHostName(path, name) {
-			fi = nil // the file exists in another case
+		if err == nil && !isHostName(path, host) {
+			e = nil // the file exists in another case
 		}
-		if s.only != "" && (fi == nil || c == nil || fi.IsDir()) {
+		if s.only != "" && (e == nil || c == nil || e.kind == S_IFDIR) {
 			return // an editor may be about to put a new file there
 		}
 		if c != nil {
-			if fi != nil && sameType(c, fi) && (c.IsDir() || c.sameHostFile(fi)) {
-				if c.IsReg() && c.hostModified(fi) {
+			if e != nil && e.kind == c.Mode&S_IFMT && e.target == c.Target && (!c.IsReg() || c.sameHostFile(e.fi)) {
+				c.setHostMeta(e.meta) // another container may have changed it
+				if c.IsReg() && c.hostModified(e.state) {
 					changes = append(changes, change{c, HostModified})
 				}
 				return
@@ -142,14 +149,13 @@ func (s *hostSync) entry(dir *Inode, name string) {
 			c.detach()
 			dir.RemoveChild(name)
 			c.Nlink--
+			c.gone = true
 			changes = append(changes, change{c, HostRemoved})
 		}
-		if fi == nil {
+		if e == nil {
 			return
 		}
-		if c = hostInode(path, dir.FS); c == nil {
-			return
-		}
+		c = dir.FS.node(e)
 		dir.SetChild(name, c)
 		changes = append(changes, change{c, HostCreated})
 	}()
@@ -163,7 +169,7 @@ func (s *hostSync) all() { s.tree(s.root) }
 
 func (s *hostSync) tree(dir *Inode) {
 	if s.only != "" {
-		s.entry(dir, s.only)
+		s.entry(dir, guestName(s.only))
 		return
 	}
 	names := map[string]bool{}
@@ -173,12 +179,12 @@ func (s *hostSync) tree(dir *Inode) {
 	if _, loaded := dir.peek(""); !loaded {
 		return
 	}
-	ents, err := os.ReadDir(dir.Host)
+	ents, err := dir.FS.host.names(dir.Host)
 	if err != nil && !os.IsNotExist(err) {
 		return
 	}
-	for _, e := range ents {
-		names[e.Name()] = true
+	for _, name := range ents {
+		names[name] = true
 	}
 	for name := range names {
 		s.entry(dir, name)
@@ -188,16 +194,6 @@ func (s *hostSync) tree(dir *Inode) {
 			s.tree(c)
 		}
 	}
-}
-
-func sameType(c *Inode, fi os.FileInfo) bool {
-	switch {
-	case fi.Mode()&os.ModeSymlink != 0:
-		return c.IsSymlink()
-	case fi.IsDir():
-		return c.IsDir()
-	}
-	return c.IsReg()
 }
 
 // sameHostFile reports whether fi can stand for the same file as n. A file
@@ -219,8 +215,7 @@ func (n *Inode) sameHostFile(fi os.FileInfo) bool {
 
 // hostModified notes the state of the host file and reports whether another
 // program than this container's guests wrote to it.
-func (n *Inode) hostModified(fi os.FileInfo) bool {
-	st := stateOf(fi)
+func (n *Inode) hostModified(st hostState) bool {
 	h, ok := n.Data.(*HostData)
 	if !ok || st.size == n.host.size && st.mtime.Equal(n.host.mtime) {
 		return false

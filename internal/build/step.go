@@ -269,7 +269,7 @@ func serveStep(ctx context.Context, line []byte, out *messageWriter) ([]*ref, er
 			return nil, err
 		}
 	}
-	if err := container.Confine(store, req.ID, nil, write); err != nil {
+	if err := container.Confine(store, req.ID, nil, write, container.Uses{}); err != nil {
 		return nil, err
 	}
 	for _, ls := range req.Inputs {

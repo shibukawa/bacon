@@ -28,8 +28,8 @@ BACON_BUILD_MEMORY=8192 bacon serve
 ```
 
 <Callout type="warn" title="Not supported">
-  Other platforms than the host's, `--push`, `--ssh`, `--cache-from` / `--cache-to` with external
-  caches, attestations, git submodules, custom frontends, and prune filters.
+  Other platforms than the host's, `--push`, `--ssh`, `--cache-to` with external caches,
+  attestations, git submodules and custom frontends. `--cache-from` gives a warning and has no effect.
 </Callout>
 
 Build for the host's platform and push the image afterwards with `docker push`.

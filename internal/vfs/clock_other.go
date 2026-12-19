@@ -1,7 +1,12 @@
-//go:build !darwin
+//go:build !darwin && !linux
 
 package vfs
 
-// clockStep is how far file times can be ahead of time.Now. Elsewhere file
-// systems take their times from the same or a coarser clock.
-const clockStep = 0
+import (
+	"os"
+	"time"
+)
+
+// changeTime is the time that f has after a change right now, at most: file
+// times come from the clock of time.Now or a coarser one.
+func changeTime(*os.File) int64 { return time.Now().UnixNano() }

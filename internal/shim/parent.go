@@ -450,6 +450,21 @@ func (f *CheckpointFile) Close() {
 	}
 }
 
+// Pause stops all threads of the running container until Unpause.
+func (s *Shim) Pause() error {
+	_, err := s.call(message{Op: opPause}, nil)
+	return err
+}
+
+// Unpause lets a paused container continue.
+func (s *Shim) Unpause() error {
+	_, err := s.call(message{Op: opUnpause}, nil)
+	return err
+}
+
+// SetLimits changes the limits of the running container.
+func (s *Shim) SetLimits(l kernel.Limits) { s.conn.send(message{Op: opLimits, Limits: &l}) }
+
 // Ports returns the host addresses that the container listens on for its
 // published ports, by container port, for TCP and UDP.
 func (s *Shim) Ports() (tcp, udp map[uint16]string, err error) {

@@ -20,7 +20,7 @@ func cmdNames(args []string) int {
 		usage()
 	}
 	if !localnames.Supported {
-		fmt.Fprintln(os.Stderr, "bacon: names for containers are only available on Windows and macOS so far")
+		fmt.Fprintln(os.Stderr, "bacon: names for containers are only available on Windows, macOS and Linux")
 		return 1
 	}
 	if !localnames.Elevated() {

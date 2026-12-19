@@ -2,10 +2,12 @@ package pcache
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -87,7 +89,12 @@ func mapShared(name string, total uint64) (unsafe.Pointer, error) {
 	}
 	if fd < 0 {
 		var err error
-		if fd, err = unix.MemfdCreate(name, unix.MFD_CLOEXEC); err != nil {
+		// Executable: stubs map guest code from it (MapFile).
+		fd, err = unix.MemfdCreate(name, unix.MFD_CLOEXEC|unix.MFD_EXEC)
+		if errors.Is(err, unix.EINVAL) { // before Linux 6.3
+			fd, err = unix.MemfdCreate(name, unix.MFD_CLOEXEC)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("pcache: memfd_create: %w", err)
 		}
 		if err := unix.Ftruncate(fd, int64(total)); err != nil {
@@ -109,7 +116,24 @@ func mapShared(name string, total uint64) (unsafe.Pointer, error) {
 	pid, start := self()
 	// Without the list, this process still uses the cache, just alone.
 	writeHolders(name, append(live, holder{pid, start, fd}))
+	if f, err := os.Open(fmt.Sprintf("/proc/self/fd/%d", fd)); err == nil {
+		readOnly.Store(unsafe.Pointer(&b[0]), f)
+	}
 	return unsafe.Pointer(&b[0]), nil
+}
+
+// readOnly has a read-only descriptor of each mapped memfd, by its address.
+var readOnly sync.Map
+
+// MapFile returns the file of the cache, open only for reading, and where the
+// data pages (DataHost) are in it, for processes without a hypervisor's
+// mappings (package vm's stubs).
+func (c *Cache) MapFile() (f *os.File, off uint64, ok bool) {
+	v, ok := readOnly.Load(c.base)
+	if !ok {
+		return nil, 0, false
+	}
+	return v.(*os.File), c.u64(hDataOff), true
 }
 
 // recreateShared is not needed: a cache that no process uses is gone.

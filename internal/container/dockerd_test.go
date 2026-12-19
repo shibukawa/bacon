@@ -72,7 +72,7 @@ func TestCheckpointDockerSocket(t *testing.T) {
 	const path = "/var/run/docker.sock"
 	spec := Spec{
 		Image: im, RAM: 256 << 20, MemFS: true, Stdout: io.Discard, Stderr: io.Discard,
-		Cmd: []string{"sleep", "100"}, DockerSockets: []string{path}, Docker: func(c net.Conn) { c.Close() },
+		Cmd: []string{"sleep", "100"}, ReadOnlyRoot: true, DockerSockets: []string{path}, Docker: func(c net.Conn) { c.Close() },
 	}
 	c, err := Create(store, testID(), spec)
 	if err != nil {

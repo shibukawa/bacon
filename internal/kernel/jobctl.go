@@ -11,6 +11,7 @@ import (
 const (
 	CLD_EXITED    = 1
 	CLD_KILLED    = 2
+	CLD_TRAPPED   = 4
 	CLD_STOPPED   = 5
 	CLD_CONTINUED = 6
 )
@@ -54,6 +55,8 @@ func (p *Process) groupStop(sig int) {
 		return
 	}
 	p.stopCh = make(chan struct{})
+	p.stopGen.Add(1)
+	p.stopSig.Store(int32(sig))
 	p.stoppedFlag.Store(true)
 	p.stopReport, p.contReport = sig, false
 	ts := make([]*Thread, 0, len(p.threads))
@@ -82,7 +85,17 @@ func (p *Process) groupContinue() {
 	p.stopCh = nil
 	p.stopReport, p.contReport = 0, true
 	parent := p.parent
+	ts := make([]*Thread, 0, len(p.threads))
+	for _, t := range p.threads {
+		ts = append(ts, t)
+	}
 	p.mu.Unlock()
+	for _, t := range ts {
+		if tr := t.trace.Load(); tr != nil && tr.seized {
+			tr.trap.Store(true) // its tracer hears of it, too
+			t.interrupt()
+		}
+	}
 	p.notifyParent(parent, CLD_CONTINUED, SIGCONT)
 }
 
@@ -115,7 +128,7 @@ func (t *Thread) waitWhileStopped(restart uint64) bool {
 		if t.kill.Load() {
 			return true
 		}
-		if ch == nil {
+		if tr := t.trace.Load(); ch == nil || tr != nil && (!tr.listening.Load() || tr.trap.Load()) {
 			return false
 		}
 		want := p.k.M.VPWanted()
@@ -164,12 +177,12 @@ const (
 )
 
 // takeStopEvent returns (and unless keep, consumes) a pending stop or
-// continue report of child c that options ask for.
-func (c *Process) takeStopEvent(options int, keep bool) (waitEvent, int) {
+// continue report of child c, for its parent by, that options ask for.
+func (c *Process) takeStopEvent(by *Process, options int, keep bool) (waitEvent, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.zombie {
-		return 0, 0
+	if c.zombie || by != nil && c.tracedBy(by) {
+		return 0, 0 // or the tracer hears of it, which is the parent itself
 	}
 	if options&WUNTRACED != 0 && c.stopReport != 0 {
 		sig := c.stopReport

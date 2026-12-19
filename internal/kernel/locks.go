@@ -490,7 +490,7 @@ func (k *Kernel) procLocks() string {
 			end = fmt.Sprint(x.l.end - 1)
 		}
 		dev := x.il.dev
-		fmt.Fprintf(&sb, "%d: %s  ADVISORY  %s %d %02x:%02x:%d %d %s\n",
+		fmt.Fprintf(&sb, "%d: %s ADVISORY  %s %d %02x:%02x:%d %d %s\n",
 			i+1, kind, typ, x.l.pid, dev>>8&0xFFF, dev&0xFF|dev>>12&0xFFF00, x.il.ino, x.l.start, end)
 	}
 	return sb.String()

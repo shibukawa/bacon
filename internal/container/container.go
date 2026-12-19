@@ -36,8 +36,8 @@ type Bind struct {
 	// mode, as in a new Docker volume. Other bind mounts are open to all
 	// users, as with Docker Desktop.
 	OwnerOnly bool `json:",omitempty"`
-	// Populate copies the files of the image at Guest into Host if Host is
-	// an empty directory, as Docker fills a new volume (unless nocopy).
+	// Populate fills an empty directory with the files that the image has at
+	// Guest, as in a new Docker volume.
 	Populate bool `json:",omitempty"`
 }
 
@@ -62,7 +62,6 @@ type Spec struct {
 	// error rather than its own (bacon run --strace through bacon serve).
 	TraceOutput bool
 	RAM         uint64
-	Limits      kernel.Limits       // as the cgroup shows them; Memory is RAM if set
 	GPU         bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
 	Publish     map[uint16]string   // container TCP port -> host listen address
 	PublishUDP  map[uint16]string   // container UDP port -> host address to receive on
@@ -73,6 +72,20 @@ type Spec struct {
 	Network     *kernel.NetworkSpec // other containers; nil = none
 	Caps        *kernel.CapSet      // nil = kernel.DefaultCaps
 	NoNewPrivs  bool
+
+	Limits       kernel.Limits
+	Rlimits      map[int][2]uint64 `json:",omitempty"` // see kernel.RlimitNumber
+	ShmSize      uint64            `json:",omitempty"` // of /dev/shm, as programs see it; 0: 64 MB
+	Sysctls      map[string]string `json:",omitempty"` // only what /proc/sys shows
+	ReadOnlyRoot bool              `json:",omitempty"`
+	Tmpfs        []Tmpfs           `json:",omitempty"`
+	GroupAdd     []string          `json:",omitempty"` // names or IDs
+	Init         bool              `json:",omitempty"` // see kernel.SpawnOptions.Init
+	// DNS are servers for names outside the container network, instead of
+	// kernel.DNSServers. The others go into /etc/resolv.conf.
+	DNS                   []netip.Addr `json:",omitempty"`
+	DNSSearch, DNSOptions []string     `json:",omitempty"`
+
 	// Prepare runs after the file systems are mounted and before the first
 	// process starts (image builds add their mounts here). It is not
 	// passed to a shim process (see package shim).
@@ -241,18 +254,14 @@ func (c *Container) boot() error {
 		}
 	}
 	vcpus := defaultVCPUs()
-	if l := spec.Limits; l.CPUQuota > 0 {
-		// --cpus: as many virtual processors, so that no more threads
-		// compute at once.
-		period := l.CPUPeriod
-		if period <= 0 {
-			period = 100000
-		}
-		vcpus = min(vcpus, uint32(max((l.CPUQuota+period-1)/period, 1)))
-	}
 	if n, err := strconv.Atoi(os.Getenv("BACON_VCPUS")); err == nil && n > 0 {
 		vcpus = uint32(n) // for testing: few VPs force threads to share them
 	}
+	if n := spec.Limits.NanoCPUs(); n > 0 {
+		// As many threads run at once as there are processors.
+		vcpus = min(vcpus, uint32((n+1e9-1)/1e9))
+	}
+	c.setReadOnly(false) // after a run with ReadOnlyRoot
 	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store), XlateCache: xlateCache(c.store)})
 	if err != nil {
 		return err
@@ -273,10 +282,11 @@ func (c *Container) boot() error {
 		k.Hostname = c.ID[:12]
 	}
 	k.GPU = spec.GPU
-	k.Limits = spec.Limits
 	k.Audio = spec.Audio
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
+	k.Limits, k.Conf = spec.Limits, spec.hostConf()
+	k.NetConfig().DNS = spec.DNS
 	c.setPrivileged()
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
@@ -311,13 +321,14 @@ func (c *Container) boot() error {
 			return err
 		}
 	}
+	c.setReadOnly(spec.ReadOnlyRoot)
 	return nil
 }
 
 // setPrivileged lets a privileged container run a Docker daemon of its own.
 func (c *Container) setPrivileged() {
 	if c.Spec.Privileged {
-		c.K.Privileged, c.K.HostDial = true, c.Spec.HostDial
+		c.K.SetPrivileged(c.Spec.HostDial)
 	}
 }
 
@@ -497,8 +508,10 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		return nil, err
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
+	c.K.Conf = spec.hostConf()
+	c.K.SetLimits(spec.Limits)
+	c.K.NetConfig().DNS = spec.DNS
 	c.K.HostPorts, c.K.OnSighting, c.K.OnBurst, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
-	c.K.Limits = spec.Limits
 	c.setPrivileged()
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
@@ -506,9 +519,11 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		}
 		c.writeEtc() // the address is another one
 	}
+	c.setReadOnly(false)
 	if err := c.serveDocker(); err != nil {
 		return nil, err
 	}
+	c.setReadOnly(spec.ReadOnlyRoot)
 	r.Start()
 	for _, b := range spec.Binds {
 		c.rewatch(b)
@@ -549,20 +564,32 @@ func sameWriter(a, b io.Writer) (same bool) {
 }
 
 func (c *Container) mountBinds() error {
-	for _, b := range mountOrder(c.Spec.Binds) {
-		if err := c.bind(b); err != nil {
+	binds, tmpfs := mountOrder(c.Spec.Binds), slices.Clone(c.Spec.Tmpfs)
+	slices.SortStableFunc(tmpfs, func(a, b Tmpfs) int { return depth(a.Guest) - depth(b.Guest) })
+	for len(binds) > 0 || len(tmpfs) > 0 {
+		if len(binds) == 0 || len(tmpfs) > 0 && depth(tmpfs[0].Guest) <= depth(binds[0].Guest) {
+			if err := c.mountTmpfs(tmpfs[0]); err != nil {
+				return err
+			}
+			tmpfs = tmpfs[1:]
+			continue
+		}
+		if err := c.bind(binds[0]); err != nil {
 			return err
 		}
+		binds = binds[1:]
 	}
 	return nil
 }
 
+// depth is how many directories a mount point is below the root.
+func depth(guest string) int { return strings.Count(path.Clean("/"+guest), "/") }
+
 // mountOrder sorts mounts like Docker: a directory comes before what is mounted
 // below it, which it would hide otherwise.
 func mountOrder(binds []Bind) []Bind {
-	depth := func(b Bind) int { return strings.Count(path.Clean("/"+b.Guest), "/") }
 	out := slices.Clone(binds)
-	slices.SortStableFunc(out, func(a, b Bind) int { return depth(a) - depth(b) })
+	slices.SortStableFunc(out, func(a, b Bind) int { return depth(a.Guest) - depth(b.Guest) })
 	return out
 }
 
@@ -587,7 +614,6 @@ func (c *Container) bind(b Bind) error {
 		}
 		return c.bindFile(b)
 	}
-	src.FS.ReadOnly = b.ReadOnly
 	if !b.OwnerOnly {
 		src.ShareHost()
 	}
@@ -595,18 +621,12 @@ func (c *Container) bind(b Bind) error {
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
 	}
-	if b.Populate && !b.ReadOnly && len(src.Names()) == 0 && mp.Mounted == nil {
-		if err := populate(mp, b.Host); err != nil {
-			return fmt.Errorf("fill volume %s from the image: %w", b.Guest, err)
-		}
-		if src, err = vfs.NewHostDir(b.Host); err != nil { // with what is there now
-			return fmt.Errorf("bind %s: %v", b.Host, err)
-		}
-		src.FS.ReadOnly = b.ReadOnly
-		if !b.OwnerOnly {
-			src.ShareHost()
+	if b.NeedsCopyUp() {
+		if err := c.copyUp(mp, src); err != nil {
+			return fmt.Errorf("files of the image for volume %s: %w", b.Guest, err)
 		}
 	}
+	src.FS.ReadOnly = b.ReadOnly
 	vfs.Mount(mp, src)
 	c.mountpoints = append(c.mountpoints, mp)
 	c.watch(src, "")
@@ -687,12 +707,22 @@ func (c *Container) writeEtc() {
 		hosts += extraHost(h, n.Gateway.String())
 	}
 	resolv := ""
-	if c.Spec.Network != nil {
+	if c.Spec.Network != nil && !c.Spec.Network.Loopback {
 		resolv = "nameserver " + kernel.DNSAddr.String() + "\n"
 	} else {
-		for _, a := range kernel.DNSServers {
+		servers := c.Spec.DNS
+		if len(servers) == 0 {
+			servers = kernel.DNSServers
+		}
+		for _, a := range servers {
 			resolv += "nameserver " + a.String() + "\n"
 		}
+	}
+	if l := c.Spec.DNSSearch; len(l) > 0 {
+		resolv += "search " + strings.Join(l, " ") + "\n"
+	}
+	if l := c.Spec.DNSOptions; len(l) > 0 {
+		resolv += "options " + strings.Join(l, " ") + "\n"
 	}
 	for p, text := range map[string]string{"/etc/hosts": hosts, "/etc/hostname": k.Hostname + "\n", "/etc/resolv.conf": resolv} {
 		// A file of the user that is mounted there must not be overwritten.
@@ -821,8 +851,9 @@ func (c *Container) resolveUser(u string) (uint32, uint32, string, error) {
 }
 
 // groups returns the supplementary groups of a user given as for
-// resolveUser: those in /etc/group, unless the user was given with a group.
-func (c *Container) groups(u string, gid uint32) []uint32 {
+// resolveUser: those in /etc/group, unless the user was given with a group,
+// and those of the spec.
+func (c *Container) groups(u string, gid uint32) ([]uint32, error) {
 	user, group, _ := strings.Cut(u, ":")
 	if user == "" {
 		user = "root"
@@ -834,19 +865,33 @@ func (c *Container) groups(u string, gid uint32) []uint32 {
 			}
 		})
 	}
-	out := []uint32{gid}
-	if group != "" {
-		return out
-	}
+	byName, out := map[string]uint32{}, []uint32{gid}
 	c.readEtc("/etc/group", func(f []string) {
-		if len(f) < 4 || !slices.Contains(strings.Split(f[3], ","), user) {
+		if len(f) < 4 {
 			return
 		}
-		if id, err := strconv.ParseUint(f[2], 10, 32); err == nil && !slices.Contains(out, uint32(id)) {
+		id, err := strconv.ParseUint(f[2], 10, 32)
+		if err != nil {
+			return
+		}
+		byName[f[0]] = uint32(id)
+		if group == "" && slices.Contains(strings.Split(f[3], ","), user) && !slices.Contains(out, uint32(id)) {
 			out = append(out, uint32(id))
 		}
 	})
-	return out
+	for _, g := range c.Spec.GroupAdd {
+		id, ok := byName[g]
+		if n, err := strconv.ParseUint(g, 10, 32); err == nil {
+			id, ok = uint32(n), true
+		}
+		if !ok {
+			return nil, fmt.Errorf("unable to find group %s", g)
+		}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 func (c *Container) readEtc(p string, fn func([]string)) {
@@ -877,7 +922,7 @@ func (c *Container) Start() error {
 		wd = c.Spec.Image.Config.Config.WorkingDir
 	}
 	p, tty, err := c.spawn(ExecSpec{
-		Argv: argv, Env: c.Spec.Env, WorkingDir: wd, User: c.defaultUser(), TTY: c.Spec.TTY,
+		init: c.Spec.Init, Argv: argv, Env: c.Spec.Env, WorkingDir: wd, User: c.defaultUser(), TTY: c.Spec.TTY,
 		Stdin: c.Spec.Stdin, Stdout: c.Spec.Stdout, Stderr: c.Spec.Stderr, Rows: c.Spec.Rows, Cols: c.Spec.Cols,
 	})
 	if err != nil {
@@ -899,6 +944,9 @@ type ExecSpec struct {
 	Stdout     io.Writer `json:"-"`
 	Stderr     io.Writer `json:"-"`
 	Rows, Cols uint16
+	Privileged bool // all capabilities, whatever the container has
+
+	init bool
 }
 
 // Exec starts an additional process (docker exec).
@@ -956,9 +1004,18 @@ func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 		exe = c.lookPath(exe, env)
 	}
 	o := kernel.SpawnOptions{Path: exe, Argv: argv, Envp: env, Cwd: wd, UID: uid, GID: gid,
-		Caps: kernel.DefaultCaps, NoNewPrivs: c.Spec.NoNewPrivs, Groups: c.groups(e.User, gid)}
+		Caps: kernel.DefaultCaps, NoNewPrivs: c.Spec.NoNewPrivs}
 	if c.Spec.Caps != nil {
 		o.Caps = *c.Spec.Caps
+	}
+	if e.Privileged {
+		if o.Caps, err = kernel.ContainerCaps(true, nil, nil); err != nil {
+			return nil, nil, err
+		}
+	}
+	o.Rlimits, o.Init = c.Spec.Rlimits, e.init
+	if o.Groups, err = c.groups(e.User, gid); err != nil {
+		return nil, nil, err
 	}
 	var tty *kernel.TTY
 	if e.TTY {
