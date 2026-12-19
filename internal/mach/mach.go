@@ -143,10 +143,13 @@ var (
 	threadTerminate     func(thread Port) int32
 	threadInfo          func(thread Port, flavor int32, info unsafe.Pointer, count *uint32) int32
 	machMsg             func(msg unsafe.Pointer, option int32, sendSize, rcvSize uint32, rcvName Port, timeout uint32, notify Port) int32
+	machMsgDestroy      func(msg unsafe.Pointer)
 	spawnattrInit       func(attr *uintptr) int32
 	spawnattrDestroy    func(attr *uintptr) int32
 	spawnattrSetPort    func(attr *uintptr, port Port, which int32) int32
 	posixSpawn          func(pid *int32, path *byte, actions unsafe.Pointer, attr *uintptr, argv, envp unsafe.Pointer) int32
+	ulockWake           func(op uint32, addr unsafe.Pointer, value uint64) int32
+	icacheInvalidate    func(start unsafe.Pointer, size uintptr)
 )
 
 func load() {
@@ -178,10 +181,13 @@ func load() {
 		reg(&threadTerminate, "thread_terminate")
 		reg(&threadInfo, "thread_info")
 		reg(&machMsg, "mach_msg")
+		reg(&machMsgDestroy, "mach_msg_destroy")
 		reg(&spawnattrInit, "posix_spawnattr_init")
 		reg(&spawnattrDestroy, "posix_spawnattr_destroy")
 		reg(&spawnattrSetPort, "posix_spawnattr_setspecialport_np")
 		reg(&posixSpawn, "posix_spawn")
+		reg(&ulockWake, "__ulock_wake")
+		reg(&icacheInvalidate, "sys_icache_invalidate")
 	})
 }
 
@@ -413,6 +419,13 @@ func Receive(buf []byte, port Port, timeoutMS int) (int, error) {
 	return int(h.Size), nil
 }
 
+// Destroy releases the rights a received message in buf carries. A
+// sender waiting for a reply gets an error at once.
+func Destroy(buf []byte) {
+	load()
+	machMsgDestroy(unsafe.Pointer(&buf[0]))
+}
+
 // Send sends the message in buf (its header's Size bytes).
 func Send(buf []byte) error {
 	load()
@@ -432,3 +445,42 @@ func SendEmpty(port Port, id int32) error {
 
 // ErrTimedOut is MACH_RCV_TIMED_OUT.
 const ErrTimedOut = Error(0x10004003)
+
+// InsertSendRight gives task a send right to port (ours, with a receive
+// right) under name.
+func InsertSendRight(task, name, port Port) error {
+	load()
+	return check(portInsertRight(task, name, port, msgTypeMakeSend))
+}
+
+// ThreadID returns the system-wide ID of a thread (what thread_selfid
+// returns to the thread itself).
+func ThreadID(t Port) (uint64, error) {
+	load()
+	var info [3]uint64 // thread_identifier_info
+	n := uint32(len(info) * 2)
+	const identifierInfo = 4
+	if err := check(threadInfo(t, identifierInfo, unsafe.Pointer(&info[0]), &n)); err != nil {
+		return 0, err
+	}
+	return info[0], nil
+}
+
+// ULockShared is UL_COMPARE_AND_WAIT_SHARED: a wait on a 32-bit word in
+// memory shared between processes.
+const ULockShared = 3
+
+// ULockWake wakes the threads (of any process) that wait on the shared
+// word at addr.
+func ULockWake(addr unsafe.Pointer) {
+	load()
+	const wakeAll = 0x100 // ULF_WAKE_ALL
+	ulockWake(ULockShared|wakeAll, addr, 0)
+}
+
+// ICacheInvalidate makes code written at [p, p+n) visible to instruction
+// fetches, through any mapping.
+func ICacheInvalidate(p unsafe.Pointer, n int) {
+	load()
+	icacheInvalidate(p, uintptr(n))
+}

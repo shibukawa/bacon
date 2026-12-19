@@ -410,10 +410,14 @@ func (l *restorer) mm(id int) *mm.AddressSpace {
 		return as
 	}
 	// Mark it in progress: shared objects do not refer back to it.
-	as := mm.Import(l.mem, l.img.MMs[id-1], l.moved,
+	img := l.img.MMs[id-1]
+	as := mm.Import(l.mem, img, l.moved,
 		func(n int) mm.Backing { return inodeReader{l.k, l.ino(n)} },
 		func(n int) *mm.SharedObject { return l.shared(n) })
 	l.mms[id-1] = as
+	if va, n := img.Native[0], img.Native[1]; n != 0 {
+		l.k.translateAgain(as, va, n)
+	}
 	return as
 }
 
