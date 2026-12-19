@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/shibukawa/hwmediacodec"
 
@@ -421,8 +422,9 @@ type vidSession struct {
 	times  map[int64][16]byte
 	frames int
 	errors int
-	ending bool   // flushing for a STOP command
-	frame  []byte // scratch
+	sent   time.Time // when the codec last took input
+	ending bool      // flushing for a STOP command
+	frame  []byte    // scratch
 	scrap  []byte
 }
 
@@ -497,8 +499,65 @@ func (v *vidM2M) run() {
 				v.broken, v.draining = true, false
 				v.changed()
 			}
+		case s.lingering():
+			var err error
+			unlocked(func() { err = s.collect() })
+			if s.epoch == v.epoch && err != nil {
+				v.logf("video: %v", err)
+				v.broken = true
+				v.changed()
+			}
 		default:
 			v.cond.Wait()
+		}
+	}
+}
+
+// vidLinger is how long the worker keeps looking for results after the last
+// input. VideoToolbox delivers them from a thread of its own, so a result may
+// come after Send has returned; an application that holds back its input
+// until it has the result for an earlier frame (GStreamer's encoder, with
+// two OUTPUT buffers) would wait for it forever.
+const vidLinger = 100 * time.Millisecond
+
+// vidNow is time.Now, for functions whose arguments hide the package.
+var vidNow = time.Now
+
+// lingering reports whether results may still come without more input.
+func (s *vidSession) lingering() bool {
+	if time.Since(s.sent) >= vidLinger {
+		return false
+	}
+	if s.enc != nil {
+		return s.frames < int(s.count) // one packet for each frame
+	}
+	return s.dec != nil
+}
+
+// collect delivers the results that are ready, or waits a moment if there
+// are none.
+func (s *vidSession) collect() error {
+	for got := false; ; got = true {
+		var err error
+		if s.enc != nil {
+			var p hwmediacodec.Packet
+			if p, err = s.enc.Receive(vidCtx); err == nil && !s.emit(p, 0) {
+				return nil
+			}
+		} else {
+			var f *hwmediacodec.Frame
+			if f, err = s.dec.Receive(vidCtx); err == nil && !s.show(f, 0) {
+				return nil
+			}
+		}
+		if errors.Is(err, hwmediacodec.ErrAgain) {
+			if !got {
+				time.Sleep(time.Millisecond)
+			}
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 	}
 }
@@ -604,6 +663,9 @@ func (s *vidSession) decode(data []byte, time [16]byte) error {
 			return err
 		}
 		sent := err == nil
+		if sent {
+			s.sent = vidNow()
+		}
 		for {
 			f, err := s.dec.Receive(vidCtx)
 			if errors.Is(err, hwmediacodec.ErrAgain) {
@@ -748,6 +810,9 @@ func (s *vidSession) encode(data []byte, raw vidFormat, size [2]int, e vidEncodi
 			return err
 		}
 		sent := err == nil
+		if sent {
+			s.sent = vidNow()
+		}
 		for {
 			p, err := s.enc.Receive(vidCtx)
 			if errors.Is(err, hwmediacodec.ErrAgain) {
