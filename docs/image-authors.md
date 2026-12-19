@@ -11,9 +11,9 @@ design is in [macos-without-hvf.md](macos-without-hvf.md) (in Japanese).
   that cannot be PIE, **link them above 1 TB** (`0x100_0000_0000`).
 - Keep `PT_LOAD` segments aligned to **64 KB** (the default for arm64 toolchains).
 
-Executables that do not follow this still run: static Go programs are translated (once, then
-cached) and run somewhat more slowly than native code; other static executables at low
-addresses are interpreted, which is much slower.
+Executables that do not follow this still run: static executables at low addresses (Go, C,
+C++, Rust) are translated (once, then cached) and run somewhat more slowly than native code;
+dynamically linked executables that are not PIE are interpreted, which is much slower.
 
 ## Why
 
@@ -26,7 +26,9 @@ must be loaded at a fixed address below 448 GB cannot run directly:
 |---|---|---|
 | Dynamically linked C/C++ (PIE, the default on Debian, Ubuntu, Alpine, Fedora) | where bacon chooses | yes |
 | Static C with `-static-pie` | where bacon chooses | yes |
-| Static C with `-static` | `0x400000` | no, interpreted |
+| Static C/C++ with `-static` (not PIE) | `0x400000` | no, translated |
+| Rust, `aarch64-unknown-linux-musl` (static, not PIE by default) | `0x400000` | no, translated |
+| Dynamically linked C/C++ with `-no-pie` | `0x400000` | no, interpreted |
 | Go, default build (`CGO_ENABLED=0`) | `0x10000` | no, translated |
 | Go, `-buildmode=pie` | where bacon chooses | yes, but needs glibc's loader (below) |
 | Go or static C linked above 1 TB (below) | `0x100_0000_0000` and up | yes |
@@ -36,9 +38,11 @@ hardly notice either way. In the images we looked at (`alpine`, `redis:alpine`,
 `python:3-alpine`, `postgres:17`, `postgres:17-alpine`), the only executable at a fixed address
 was `gosu`.
 
-A translated Go program runs its computations at native speed; memory accesses below 4 GB and
-calls through function values cost more, and a program that allocates a lot runs a few times
-slower than natively.
+A translated program runs its computations at native speed; memory accesses below 4 GB and
+calls through function values cost more. Translated Go programs that allocate a lot run a few
+times slower than natively. Translated C programs (Lua and SQLite, measured) run within
+10-15% of the same programs built as static PIE, and 1.2 to 2 times slower than with
+Hypervisor.framework, most of which is the stub backend itself.
 
 ## Go
 
@@ -78,10 +82,16 @@ gcc -O2 -static -no-pie -Wl,-Ttext-segment=0x10000000000 -o tool tool.c
 
 Both were checked with musl (Alpine) on bacon, in Alpine and Debian based images.
 
+Static executables that are not PIE are translated, but hand-written assembly in them must
+follow the AAPCS64 in one respect the translation relies on: nothing is passed in `x16` or
+`x17` across a call (`bl`, `blr`) or a return, which veneers and PLTs may change anyway.
+Compiled code and the assembly in musl and glibc do so. Avoid dynamically linked executables
+built with `-no-pie`: they are interpreted.
+
 Rust's `aarch64-unknown-linux-gnu` target builds PIE (and static PIE). Its
 `aarch64-unknown-linux-musl` target links statically and, as of Rust 1.100, not as PIE, so its
-executables are at a fixed low address and are interpreted; link them high as for C (not
-checked yet).
+executables are at a fixed low address and are translated; to run them natively, link them
+high as for C (not checked yet).
 
 ## Page size
 
