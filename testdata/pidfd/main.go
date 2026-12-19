@@ -68,9 +68,13 @@ func pollIn(fd int, ms int) int16 {
 		events, revent int16
 	}
 	pf := pollfd{fd: int32(fd), events: 1}
-	ts := syscall.NsecToTimespec(int64(ms) * 1e6)
-	syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pf)), 1, uintptr(unsafe.Pointer(&ts)), 0, 0, 0)
-	return pf.revent
+	for {
+		ts := syscall.NsecToTimespec(int64(ms) * 1e6)
+		_, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pf)), 1, uintptr(unsafe.Pointer(&ts)), 0, 0, 0)
+		if e != syscall.EINTR {
+			return pf.revent
+		}
+	}
 }
 
 // fork makes a child that sleeps ms and exits with code, with raw system
@@ -153,6 +157,9 @@ func waiting() {
 	evs := make([]syscall.EpollEvent, 1)
 	start := time.Now()
 	n, err := syscall.EpollWait(ep, evs, 5000)
+	for err == syscall.EINTR { // SIGCHLD, or Go's preemption
+		n, err = syscall.EpollWait(ep, evs, 5000)
+	}
 	if err != nil || n != 1 || evs[0].Events&syscall.EPOLLIN == 0 {
 		fail("epoll_wait: %d %v %#x", n, err, evs[0].Events)
 	}
