@@ -449,23 +449,32 @@ func (c *Ctr) ports() []map[string]any {
 
 func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 	all := qbool(r, "all")
-	filters, err := parseFilters(r.URL.Query().Get("filters"))
+	filter, err := s.parseCtrFilter(r)
 	if err != nil {
-		writeErr(w, badRequest("invalid filters: "+err.Error()))
+		writeErr(w, err)
 		return
 	}
+	// limit (docker ps -n, -l) counts the latest containers, whatever
+	// their state.
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit > 0 {
+		all = true
+	}
 	out := []map[string]any{}
-	for _, c := range s.D.list() {
+	for _, c := range s.D.list() { // the latest first
 		c.mu.Lock()
 		state := c.state
 		c.mu.Unlock()
 		if !all && state != "running" && state != "restarting" {
 			continue
 		}
-		if !matchFilters(c, state, filters) {
+		if !filter.match(c, state) {
 			continue
 		}
 		out = append(out, c.summary(state))
+		if len(out) == limit {
+			break
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -513,40 +522,26 @@ func parseFilters(s string) (map[string][]string, error) {
 	return out, nil
 }
 
+// matchFilters applies filters that need nothing looked up (see
+// parseCtrFilter).
 func matchFilters(c *Ctr, state string, f map[string][]string) bool {
-	for k, vals := range f {
-		ok := k == "label" // all labels must match, but one of other values
-		for _, v := range vals {
-			switch k {
-			case "status":
-				ok = ok || v == state
-			case "health":
-				c.mu.Lock()
-				ok = ok || v == c.healthStatusLocked()
-				c.mu.Unlock()
-			case "name":
-				ok = ok || strings.Contains(c.Name, strings.TrimPrefix(v, "/"))
-			case "id":
-				ok = ok || strings.HasPrefix(c.ID, v)
-			case "label":
-				ok = ok && hasLabel(merged(c.Image.Config.Config.Labels, c.Config.Labels), v)
-			default:
-				ok = true
-			}
-		}
-		if !ok {
-			return false
-		}
-	}
-	return true
+	return (&ctrFilter{f: f}).match(c, state)
 }
 
 func (s *Server) containersPrune(w http.ResponseWriter, r *http.Request) {
+	filter, err := parsePruneFilter(r, "until")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var deleted []string
 	for _, c := range s.D.list() {
 		c.mu.Lock()
 		st := c.state
 		c.mu.Unlock()
+		if !filter.match(merged(c.Image.Config.Config.Labels, c.Config.Labels), c.Created) {
+			continue
+		}
 		if st != "running" && st != "restarting" {
 			s.D.Remove(c, false)
 			deleted = append(deleted, c.ID)
@@ -975,6 +970,9 @@ func (s *Server) containerDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.D.Remove(c, qbool(r, "force")); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if qbool(r, "v") {
+		s.D.removeAnonymousVolumes(c)
 	}
 	w.WriteHeader(204)
 }
