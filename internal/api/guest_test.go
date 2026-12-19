@@ -40,7 +40,7 @@ func TestTranslateMounts(t *testing.T) {
 		},
 		Mounts: []Mount{{Type: "bind", Source: "/work/data", Target: "/d"}, {Type: "volume", Source: "v", Target: "/v"}},
 	}
-	if err := c.translateMounts(&h); err != nil {
+	if err := translateMounts(&h, c.translate); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -57,7 +57,7 @@ func TestTranslateMounts(t *testing.T) {
 	}
 	own := HostConfig{Binds: []string{"/workspace-of-nobody/x:/x"}}
 	if _, err := os.Stat("/workspace-of-nobody"); err != nil {
-		if err := c.translateMounts(&own); err == nil || !strings.Contains(err.Error(), "dev") {
+		if err := translateMounts(&own, c.translate); err == nil || !strings.Contains(err.Error(), "dev") {
 			t.Error("files of the container itself:", err)
 		}
 	}

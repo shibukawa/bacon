@@ -43,7 +43,8 @@ func (d *Daemon) isDockerSocket(src string) bool {
 	return filepath.Clean(src) == filepath.Join(d.Store.Root, "docker.sock")
 }
 
-// guestConn is a connection that the container c made.
+// guestConn is a connection that the container c made, or with nil a program in
+// the container whose own daemon this is (see nested.go).
 type guestConn struct {
 	*duplex.Conn
 	c *Ctr
@@ -95,15 +96,21 @@ func (s *Server) serveGuests() *guestListener {
 
 // dialed is called when container c connects to something of bacon serve.
 func (d *Daemon) dialed(c *Ctr, what string, conn *duplex.Conn) {
-	l := d.guests
-	if what != shim.DialDocker || l == nil {
+	if c.dialedNested(what, conn) {
+		return
+	}
+	if what != shim.DialDocker || d.guests == nil {
 		conn.Close()
 		return
 	}
+	d.guests.pass(guestConn{conn, c})
+}
+
+func (l *guestListener) pass(c guestConn) {
 	select {
-	case l.conns <- guestConn{conn, c}:
+	case l.conns <- c:
 	case <-l.done:
-		conn.Close()
+		c.Close()
 	}
 }
 
@@ -122,8 +129,8 @@ func (c *Ctr) dockerSockets() []string {
 // for by those on the host. With Docker they have to be paths of the host,
 // which a program in a container rarely knows: the directory that is
 // /workspaces/app for it is C:\src\app. bacon knows that from the mounts of the
-// container.
-func (c *Ctr) translateMounts(host *HostConfig) error {
+// container. translate does it for one (see translator).
+func translateMounts(host *HostConfig, translate func(string) (string, bool, error)) error {
 	for i, s := range host.Binds {
 		b, err := parseBind(s)
 		if err != nil {
@@ -132,7 +139,7 @@ func (c *Ctr) translateMounts(host *HostConfig) error {
 		if !strings.ContainsAny(b.Host, `/\:`) { // a volume
 			continue
 		}
-		src, ro, err := c.translate(b.Host)
+		src, ro, err := translate(b.Host)
 		if err != nil {
 			return err
 		}
@@ -151,11 +158,23 @@ func (c *Ctr) translateMounts(host *HostConfig) error {
 		if m.Type != "bind" && m.Type != "" {
 			continue
 		}
-		src, ro, err := c.translate(m.Source)
+		src, ro, err := translate(m.Source)
 		if err != nil {
 			return err
 		}
 		m.Source, m.ReadOnly = src, m.ReadOnly || ro
+	}
+	return nil
+}
+
+// translator returns what finds the sources of the bind mounts that by asks for,
+// or nil if they are paths of the host.
+func (d *Daemon) translator(by *Ctr) func(src string) (p string, readOnly bool, err error) {
+	switch {
+	case by != nil:
+		return by.translate
+	case d.parent != nil:
+		return d.parent.translateNested
 	}
 	return nil
 }
@@ -166,13 +185,23 @@ func (c *Ctr) translate(src string) (p string, readOnly bool, err error) {
 	if c.d.isDockerSocket(src) {
 		return src, false, nil
 	}
-	if filepath.IsAbs(src) { // a path that the program got from the host
+	nested := c.d.parent != nil         // and so not to see other files of the host
+	if filepath.IsAbs(src) && !nested { // a path that the program got from the host
 		if _, err := os.Stat(src); err == nil {
 			return src, false, nil
 		}
 	}
 	if m, rest, ok := c.mountOf(src); ok {
-		return filepath.Join(m.Host, filepath.FromSlash(rest)), m.ReadOnly, nil
+		p := filepath.Join(m.Host, filepath.FromSlash(rest))
+		if nested {
+			if err := within(m.Host, p); err != nil {
+				return "", false, badRequest(fmt.Sprintf("invalid mount source %s: %v", src, err))
+			}
+		}
+		return p, m.ReadOnly, nil
+	}
+	if nested { // or a path that its daemon knows
+		return c.d.parent.translateNested(src)
 	}
 	if !path.IsAbs(src) {
 		return src, false, nil

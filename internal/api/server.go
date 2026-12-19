@@ -206,6 +206,10 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	}
 	ims, _ := s.D.Store.Visible()
 	host, _ := os.Hostname()
+	rootDir := s.D.Store.Root
+	if s.D.parent != nil { // as the container sees it
+		host, rootDir = cmp.Or(s.D.parent.Config.Hostname, s.D.parent.ID[:12]), "/var/lib/docker"
+	}
 	writeJSON(w, 200, map[string]any{
 		"ID": "bacon", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": 0,
 		"ContainersStopped": stopped, "Images": len(ims), "Driver": "bacon-layers",
@@ -217,7 +221,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		"KernelVersion": "6.12.0-bacon", "OperatingSystem": "bacon (Linux syscall emulation on Windows Hypervisor Platform)",
 		"OSVersion": "", "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
 		"IndexServerAddress": "https://index.docker.io/v1/", "NCPU": runtime.NumCPU(),
-		"MemTotal": 8 << 30, "DockerRootDir": s.D.Store.Root, "Name": host,
+		"MemTotal": 8 << 30, "DockerRootDir": rootDir, "Name": host,
 		"ServerVersion": Version, "Labels": []string{}, "ExperimentalBuild": false,
 		"SecurityOptions": []string{}, "Runtimes": map[string]any{"bacon": map[string]string{"path": "bacon"}},
 		"DefaultRuntime": "bacon", "Swarm": map[string]any{"LocalNodeState": "inactive"},
@@ -383,8 +387,8 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("bacon only supports linux/"+image.Arch))
 		return
 	}
-	if by := caller(r); by != nil {
-		if err := by.translateMounts(&req.HostConfig); err != nil {
+	if tr := s.D.translator(caller(r)); tr != nil {
+		if err := translateMounts(&req.HostConfig, tr); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -394,7 +398,7 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
+	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": s.D.nestedWarnings(req.HostConfig)})
 }
 
 // containerFork copies a running container (bacon extension).

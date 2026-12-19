@@ -232,7 +232,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"net":          k.procNet(),
 			"mounts":       genText(k.mountsText),
 			"mountinfo": genText(func() string {
-				return "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n3 1 0:3 / /dev rw - tmpfs tmpfs rw\n" + sysMountinfo + cgroupMountinfo
+				return "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n3 1 0:3 / /dev rw - tmpfs tmpfs rw\n" + k.sysMounts(sysMountinfo+cgroupMountinfo) + k.dynMountinfo()
 			}),
 			"cgroup":        genText(func() string { return "0::/\n" }),
 			"limits":        genText(p.limitsText),
@@ -540,7 +540,18 @@ func (p *Process) limitsText() string {
 }
 
 func (k *Kernel) mountsText() string {
-	return "overlay / overlay rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0\nsysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0\n" + cgroupMounts
+	return "overlay / overlay rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0\n" +
+		k.sysMounts("sysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0\n"+cgroupMounts) +
+		"tmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0\n" + k.dynMountsText()
+}
+
+// sysMounts changes lines about /sys, which is writable for privileged
+// containers.
+func (k *Kernel) sysMounts(lines string) string {
+	if !k.Privileged {
+		return lines
+	}
+	return strings.NewReplacer(" ro,", " rw,", " ro\n", " rw\n").Replace(lines)
 }
 
 // SetupMounts populates /proc, /dev, /sys and /dev/shm on the root.

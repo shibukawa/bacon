@@ -15,7 +15,7 @@ Whoever can use the Docker Engine API can mount any of your files into a contain
 
 - **Only you can connect.** It listens on `docker.sock` in `BACON_HOME`, which only you can use, or on Windows
   on a named pipe `\\.\pipe\bacon-…` that only your account may open. `serve.json` in `BACON_HOME` says which.
-- **Containers cannot connect.** A container's network connections are made by the bacon process that runs
+- **Containers cannot connect,** unless you give them the Docker socket (below). A container's network connections are made by the bacon process that runs
   it, and `host.docker.internal` reaches the host's loopback address. So bacon looks at the process behind
   each connection to the API and refuses those that come from containers, also from containers of other bacon
   processes. Containers can still reach other services on the host's loopback address.
@@ -27,6 +27,17 @@ Whoever can use the Docker Engine API can mount any of your files into a contain
 `bacon serve -H tcp://127.0.0.1:2375` listens on TCP, which has no authentication: whoever can connect to it
 can mount any of your files into a container. Keep it on a loopback address.
 </Callout>
+
+## Containers that use Docker
+
+`-v /var/run/docker.sock:/var/run/docker.sock` gives a container the Engine API, as with Docker. It can
+then do what you can do with bacon, such as mount any of your files into another container and change
+them. The socket belongs to root and its group in the container, and only this container can use it.
+
+A privileged container that runs [its own Docker daemon](../guide/docker.mdx#docker-in-containers) does not
+get that. It cannot see or change your other containers, and can pass on only what it has itself: the
+sources of bind mounts must be in its own mounts, read-only ones stay read-only, links that lead out of them
+are refused, and GPUs, sound and video devices need to be given to it first.
 
 ## The monitor
 
@@ -43,7 +54,7 @@ deleted with the log of the container, with the container, or when `bacon serve`
 
 ## Testcontainers' Ryuk
 
-Ryuk wants the Docker socket mounted, and bacon gives no container the Engine API. A container of the image
+Ryuk wants the Docker socket mounted, but it needs little of the Engine API. A container of the image
 `testcontainers/ryuk` that mounts `/var/run/docker.sock` instead gets an API of its own, on the host's
 loopback address with a secret path. That API can only list and remove containers, networks, volumes and
 images with labels of Testcontainers; it creates, starts and mounts nothing. See
@@ -103,6 +114,7 @@ HTTPS off deletes it.
 ## Inside the container
 
 Processes get Docker's default capabilities, and user changes, set-user-ID programs, file capabilities,
-`chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`, `--privileged` (capabilities only) and
+`chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`, `--privileged` and
 `--security-opt no-new-privileges` work. Set-user-ID bits and file capabilities on bind mounts have no effect.
-See [Docker commands](../guide/docker.mdx).
+`--privileged` also allows mounting a tmpfs and running
+[a Docker daemon](../guide/docker.mdx#docker-in-containers). See [Docker commands](../guide/docker.mdx).

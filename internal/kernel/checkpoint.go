@@ -466,6 +466,12 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 	if k.Audio != AudioNone || k.Video {
 		return errors.New("kernel: a container using sound or video devices cannot be checkpointed")
 	}
+	if k.dockerds.Load() > 0 {
+		return errors.New("kernel: a container that runs a Docker daemon cannot be checkpointed")
+	}
+	if len(k.dynMounts()) > 0 {
+		return errors.New("kernel: a container that mounted file systems cannot be checkpointed")
+	}
 	if !k.Running() {
 		return errors.New("kernel: the container is not running")
 	}
@@ -702,7 +708,8 @@ func (s *saver) kernel(mem *vm.MemImage) {
 			if p, ok := x.n.Pipe.(*pipe); ok && p != nil {
 				img.InodePipe[x.id] = s.pipe(p)
 			}
-			if so, ok := x.n.Socket.(*socket); ok && so != nil {
+			// Those that host code answers are made again for the copy.
+			if so, ok := x.n.Socket.(*socket); ok && so != nil && so.hostServe == nil {
 				img.InodeSock[x.id] = s.sock(so)
 			}
 		}

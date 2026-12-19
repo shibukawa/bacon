@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/shibukawa/bacon/internal/guestguard"
 	"github.com/shibukawa/bacon/internal/duplex"
+	"github.com/shibukawa/bacon/internal/guestguard"
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/vfs"
 )
@@ -275,7 +275,7 @@ type socket struct {
 	// listening
 	backlog   []*socket
 	hostLn    net.Listener
-	hostServe func(net.Conn) // answered by the host (ServeUnix)
+	hostServe func(net.Conn) // answered by the host (ServeUnix, ServeTCP)
 	hostPeer  bool           // connected to host code by connectHostTCP: no network traffic
 	incoming  bool           // accepted from outside of the container
 	tap       atomic.Pointer[Tap]
@@ -902,6 +902,10 @@ func (s *socket) acceptLoop(ln net.Listener) {
 // accepted adds a connection from outside to the backlog of a listening
 // socket. It closes c and returns false if s does not listen any more.
 func (s *socket) accepted(c net.Conn, remote netip.AddrPort) bool {
+	if s.hostServe != nil {
+		go s.hostServe(c)
+		return true
+	}
 	ns := &socket{k: s.k, family: s.family, typ: s.typ, proto: s.proto, opts: map[[2]int][]byte{}}
 	ns.rx = &streamBuf{q: &ns.q}
 	ns.cred = s.cred
@@ -1110,6 +1114,9 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 		}
 		if l == nil {
 			return errno(ECONNREFUSED)
+		}
+		if l.hostServe != nil {
+			return t.connectHostTCP(s, l.hostServe, sa)
 		}
 		return t.connectInKernel(s, l, sa)
 	}

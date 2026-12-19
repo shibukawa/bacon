@@ -83,6 +83,10 @@ type Spec struct {
 	// Docker Engine API, which Docker answers.
 	DockerSockets []string       `json:",omitempty"`
 	Docker        func(net.Conn) `json:"-"`
+	// Privileged is docker run --privileged, besides Caps. HostDial is
+	// kernel.Kernel.HostDial for such containers.
+	Privileged bool                             `json:",omitempty"`
+	HostDial   func(what string, conn net.Conn) `json:"-"`
 	// OnSighting is kernel.Kernel.OnSighting.
 	OnSighting func(kernel.Sighting) `json:"-"`
 	// OnBurst is kernel.Kernel.OnBurst.
@@ -273,6 +277,7 @@ func (c *Container) boot() error {
 	k.Audio = spec.Audio
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
+	c.setPrivileged()
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
 		k.NetConfig().Publish[port] = addr
@@ -309,6 +314,13 @@ func (c *Container) boot() error {
 	return nil
 }
 
+// setPrivileged lets a privileged container run a Docker daemon of its own.
+func (c *Container) setPrivileged() {
+	if c.Spec.Privileged {
+		c.K.Privileged, c.K.HostDial = true, c.Spec.HostDial
+	}
+}
+
 // events says how the event log names the container.
 func (c *Container) events() winevent.Container {
 	e := winevent.Container{Name: c.Spec.Name, ID: c.ID[:min(12, len(c.ID))], Image: c.Spec.ImageName}
@@ -335,6 +347,7 @@ func (c *Container) shutdownVM() {
 		if c.K != nil {
 			c.K.CloseAudio()
 			c.K.CloseVideo()
+			c.K.UnmountAll()
 			c.K.NetConfig().CloseNetwork()
 		}
 		c.M.Close()
@@ -486,6 +499,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
 	c.K.HostPorts, c.K.OnSighting, c.K.OnBurst, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	c.K.Limits = spec.Limits
+	c.setPrivileged()
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err
@@ -806,6 +820,35 @@ func (c *Container) resolveUser(u string) (uint32, uint32, string, error) {
 	return uid, gid, home, nil
 }
 
+// groups returns the supplementary groups of a user given as for
+// resolveUser: those in /etc/group, unless the user was given with a group.
+func (c *Container) groups(u string, gid uint32) []uint32 {
+	user, group, _ := strings.Cut(u, ":")
+	if user == "" {
+		user = "root"
+	}
+	if n, err := strconv.ParseUint(user, 10, 32); err == nil {
+		c.readEtc("/etc/passwd", func(f []string) {
+			if id, err := strconv.ParseUint(f[min(2, len(f)-1)], 10, 32); err == nil && id == n {
+				user = f[0]
+			}
+		})
+	}
+	out := []uint32{gid}
+	if group != "" {
+		return out
+	}
+	c.readEtc("/etc/group", func(f []string) {
+		if len(f) < 4 || !slices.Contains(strings.Split(f[3], ","), user) {
+			return
+		}
+		if id, err := strconv.ParseUint(f[2], 10, 32); err == nil && !slices.Contains(out, uint32(id)) {
+			out = append(out, uint32(id))
+		}
+	})
+	return out
+}
+
 func (c *Container) readEtc(p string, fn func([]string)) {
 	w := vfs.Walker{Root: c.Root}
 	n, err := w.Lookup(c.Root, p, true)
@@ -913,7 +956,7 @@ func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 		exe = c.lookPath(exe, env)
 	}
 	o := kernel.SpawnOptions{Path: exe, Argv: argv, Envp: env, Cwd: wd, UID: uid, GID: gid,
-		Caps: kernel.DefaultCaps, NoNewPrivs: c.Spec.NoNewPrivs}
+		Caps: kernel.DefaultCaps, NoNewPrivs: c.Spec.NoNewPrivs, Groups: c.groups(e.User, gid)}
 	if c.Spec.Caps != nil {
 		o.Caps = *c.Spec.Caps
 	}

@@ -567,7 +567,7 @@ func (k *Kernel) Signal(pid int, sig int) {
 		p.Sig.mu.Lock()
 		h := p.Sig.act[sig-1].Handler
 		p.Sig.mu.Unlock()
-		if h == sigDfl {
+		if h == sigDfl && !p.blocksSignal(sig) {
 			return
 		}
 	}
@@ -591,4 +591,14 @@ func SignalNumber(s string) int {
 		return n
 	}
 	return signalNames[strings.TrimPrefix(strings.ToUpper(s), "SIG")]
+}
+
+// blocksSignal reports whether the main thread blocks sig. Such a signal stays
+// pending, also for init, which does not get others without a handler: tini
+// takes its signals with sigtimedwait.
+func (p *Process) blocksSignal(sig int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t := p.threads[p.PID]
+	return t != nil && t.sigmask.Load()&sigBit(sig) != 0
 }

@@ -7,7 +7,8 @@ import (
 	"github.com/shibukawa/bacon/internal/duplex"
 )
 
-// What a container can connect to, see Shim.OnDial.
+// What a container can connect to, see Shim.OnDial. Privileged ones also have
+// the kinds of package nest.
 const (
 	DialDocker = "docker" // the Docker Engine API
 )
