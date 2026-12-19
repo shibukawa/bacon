@@ -21,6 +21,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/build"
 	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/httptap"
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/kernel"
@@ -72,6 +73,8 @@ type Daemon struct {
 	closing atomic.Bool
 
 	reaper reaperAPI // for Ryuk containers of Testcontainers
+
+	guests *guestListener // gets the connections that containers make to the API
 }
 
 // SetForwardTo sets a URL that also gets the traces of containers that start
@@ -105,6 +108,9 @@ func NewDaemon(store *image.Store) (*Daemon, error) {
 // Close lets another daemon use the store. Containers are not stopped.
 func (d *Daemon) Close() error {
 	d.closing.Store(true)
+	if d.guests != nil {
+		d.guests.Close()
+	}
 	if d.lock == nil {
 		return nil
 	}
@@ -374,7 +380,11 @@ func (c *Ctr) spec() (container.Spec, error) {
 		spec.EntrypointSet = true
 		spec.Entrypoint = cfg.Entrypoint
 	}
+	spec.DockerSockets = c.dockerSockets()
 	for _, m := range c.mounts {
+		if m.Socket {
+			continue
+		}
 		m.OwnerOnly = m.Volume != ""
 		spec.Binds = append(spec.Binds, m.Bind)
 	}
@@ -615,6 +625,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	if f := c.d.OnFile; f != nil {
 		c.shim.OnFile(func(x httptap.File) { f(c, x) })
 	}
+	c.shim.OnDial(func(what string, conn *duplex.Conn) { c.d.dialed(c, what, conn) })
 	c.out.begin()
 	proc, err := c.shim.StartWith(spec, restore, c.ck)
 	if err != nil {

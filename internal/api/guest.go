@@ -1,0 +1,205 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/shibukawa/bacon/internal/duplex"
+	"github.com/shibukawa/bacon/internal/shim"
+)
+
+// A container that mounts the Docker socket (-v
+// /var/run/docker.sock:/var/run/docker.sock) gets the Engine API there, as with
+// Docker: tools like Traefik, Portainer and the docker-outside-of-docker feature
+// of dev containers need it. Such a container can do all that the user can do
+// with bacon, such as mount any file of theirs into another container.
+//
+// There is no such file on the host. The socket is made in the container, and
+// the process of the container passes connections on to bacon serve (see
+// shim.OnDial), so they come with the container that made them. Containers that
+// do not mount the socket still cannot connect (see package guestguard).
+
+// isDockerSocket reports whether the source of a bind mount means the Docker
+// socket: the place where Docker has it, or the one of this daemon.
+func (d *Daemon) isDockerSocket(src string) bool {
+	// Clients on Windows may make it C:\var\run\docker.sock, and users of Git
+	// Bash write //var/run/docker.sock.
+	p := strings.ReplaceAll(src[len(filepath.VolumeName(src)):], `\`, "/")
+	if strings.HasPrefix(src, "//") {
+		p = src
+	}
+	p = path.Clean("/" + strings.TrimLeft(p, "/"))
+	if p == "/var/run/docker.sock" || p == "/run/docker.sock" {
+		return true
+	}
+	return filepath.Clean(src) == filepath.Join(d.Store.Root, "docker.sock")
+}
+
+// guestConn is a connection that the container c made.
+type guestConn struct {
+	*duplex.Conn
+	c *Ctr
+}
+
+type callerKey struct{}
+
+// caller returns the container that made the request, or nil if it came from
+// the host.
+func caller(r *http.Request) *Ctr {
+	c, _ := r.Context().Value(callerKey{}).(*Ctr)
+	return c
+}
+
+// guestListener passes connections of containers to an http.Server.
+type guestListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (l *guestListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *guestListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *guestListener) Addr() net.Addr { return &net.UnixAddr{Name: "containers", Net: "unix"} }
+
+// serveGuests answers the connections of containers until the listener that it
+// returns is closed.
+func (s *Server) serveGuests() *guestListener {
+	l := &guestListener{conns: make(chan net.Conn), done: make(chan struct{})}
+	hs := &http.Server{Handler: s, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 5 * time.Minute,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, callerKey{}, c.(guestConn).c)
+		}}
+	go hs.Serve(l)
+	return l
+}
+
+// dialed is called when container c connects to something of bacon serve.
+func (d *Daemon) dialed(c *Ctr, what string, conn *duplex.Conn) {
+	l := d.guests
+	if what != shim.DialDocker || l == nil {
+		conn.Close()
+		return
+	}
+	select {
+	case l.conns <- guestConn{conn, c}:
+	case <-l.done:
+		conn.Close()
+	}
+}
+
+// dockerSockets are the paths where the container finds the Docker socket.
+func (c *Ctr) dockerSockets() []string {
+	var out []string
+	for _, m := range c.mounts {
+		if m.Socket {
+			out = append(out, m.Guest)
+		}
+	}
+	return out
+}
+
+// translateMounts replaces the sources of bind mounts that a container asks
+// for by those on the host. With Docker they have to be paths of the host,
+// which a program in a container rarely knows: the directory that is
+// /workspaces/app for it is C:\src\app. bacon knows that from the mounts of the
+// container.
+func (c *Ctr) translateMounts(host *HostConfig) error {
+	for i, s := range host.Binds {
+		b, err := parseBind(s)
+		if err != nil {
+			return badRequest(err.Error())
+		}
+		if !strings.ContainsAny(b.Host, `/\:`) { // a volume
+			continue
+		}
+		src, ro, err := c.translate(b.Host)
+		if err != nil {
+			return err
+		}
+		rest := s[len(b.Host):] // :GUEST[:OPTIONS]
+		if ro && !b.ReadOnly {
+			if strings.Contains(rest[1:], ":") {
+				rest += ",ro"
+			} else {
+				rest += ":ro"
+			}
+		}
+		host.Binds[i] = src + rest
+	}
+	for i := range host.Mounts {
+		m := &host.Mounts[i]
+		if m.Type != "bind" && m.Type != "" {
+			continue
+		}
+		src, ro, err := c.translate(m.Source)
+		if err != nil {
+			return err
+		}
+		m.Source, m.ReadOnly = src, m.ReadOnly || ro
+	}
+	return nil
+}
+
+// translate returns the path on the host of src, the source of a bind mount
+// that a program in c asked for, and whether c itself may only read it.
+func (c *Ctr) translate(src string) (p string, readOnly bool, err error) {
+	if c.d.isDockerSocket(src) {
+		return src, false, nil
+	}
+	if filepath.IsAbs(src) { // a path that the program got from the host
+		if _, err := os.Stat(src); err == nil {
+			return src, false, nil
+		}
+	}
+	if m, rest, ok := c.mountOf(src); ok {
+		return filepath.Join(m.Host, filepath.FromSlash(rest)), m.ReadOnly, nil
+	}
+	if !path.IsAbs(src) {
+		return src, false, nil
+	}
+	return "", false, badRequest(fmt.Sprintf("invalid mount source %s: it is neither a path of the host nor in a bind mount or volume of container %s, which asked for it. The files that a container has for itself cannot be mounted into another one", src, c.Name))
+}
+
+// mountOf returns the mount of c that has the file p, and where in it.
+func (c *Ctr) mountOf(p string) (m mount, rest string, ok bool) {
+	if !path.IsAbs(p) {
+		return m, "", false
+	}
+	p = path.Clean(p)
+	best := -1
+	for _, x := range c.mounts {
+		g := path.Clean(x.Guest)
+		r, in := strings.CutPrefix(p, strings.TrimSuffix(g, "/")+"/")
+		if p == g {
+			r, in = "", true
+		}
+		if in && !x.Socket && len(g) > best {
+			m, rest, ok, best = x, r, true, len(g)
+		}
+	}
+	return m, rest, ok
+}
+
+// errFromContainer refuses requests that would end bacon serve under the
+// container that makes them.
+var errFromContainer = &apiError{403, "bacon: containers cannot stop bacon serve"}

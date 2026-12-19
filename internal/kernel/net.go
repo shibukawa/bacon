@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shibukawa/bacon/internal/guestguard"
+	"github.com/shibukawa/bacon/internal/duplex"
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/vfs"
 )
@@ -268,6 +269,7 @@ type socket struct {
 	txLen          int
 	connErr        Errno
 	shutRd, shutWr bool
+	allSent        bool // writeLoop ended, and conn is a duplex.Conn
 	soErr          Errno
 
 	// listening
@@ -394,7 +396,7 @@ func (s *socket) Release() {
 	udp := s.udp
 	backlog := s.backlog
 	s.backlog = nil
-	tx, sending := s.tx, s.shutWr
+	tx, sending := s.tx, s.shutWr && !s.allSent
 	s.tx = nil
 	s.mu.Unlock()
 	n := s.k.net()
@@ -544,7 +546,17 @@ func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
 	if t := s.tap.Load(); t != nil {
 		(*t).EndSent()
 	}
-	if tc, ok := c.(*net.TCPConn); ok {
+	if d, ok := c.(*duplex.Conn); ok {
+		// Like a unix socket: the other side may go on until s is closed.
+		d.CloseWrite()
+		s.mu.Lock()
+		s.allSent = true
+		closed := s.state == ssClosed
+		s.mu.Unlock()
+		if closed {
+			d.Close()
+		}
+	} else if tc, ok := c.(*net.TCPConn); ok {
 		tc.CloseWrite()
 		// Give the reader a moment to drain the peer's final data.
 		time.AfterFunc(30*time.Second, func() { c.Close() })

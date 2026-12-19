@@ -79,6 +79,10 @@ type Spec struct {
 	Prepare func(c *Container) error `json:"-"`
 	// HostPorts is kernel.Kernel.HostPorts.
 	HostPorts func(dst netip.AddrPort) func(net.Conn) `json:"-"`
+	// DockerSockets are paths where the container finds a socket of the
+	// Docker Engine API, which Docker answers.
+	DockerSockets []string       `json:",omitempty"`
+	Docker        func(net.Conn) `json:"-"`
 	// OnSighting is kernel.Kernel.OnSighting.
 	OnSighting func(kernel.Sighting) `json:"-"`
 	// OnBurst is kernel.Kernel.OnBurst.
@@ -284,6 +288,10 @@ func (c *Container) boot() error {
 		c.shutdownVM()
 		return fmt.Errorf("audio: %w", err)
 	}
+	if err := c.serveDocker(); err != nil {
+		c.shutdownVM()
+		return err
+	}
 	if spec.Network != nil {
 		if err := k.JoinNetwork(spec.Network); err != nil {
 			c.shutdownVM()
@@ -483,6 +491,9 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 			return nil, err
 		}
 		c.writeEtc() // the address is another one
+	}
+	if err := c.serveDocker(); err != nil {
+		return nil, err
 	}
 	r.Start()
 	for _, b := range spec.Binds {

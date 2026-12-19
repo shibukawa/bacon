@@ -83,6 +83,7 @@ type server struct {
 	burst chan kernel.Burst
 	spans bool // the server wants them
 	files httptap.Store
+	dials tunnels
 }
 
 // receive makes the receivers for traces, for all runs of the container.
@@ -139,6 +140,7 @@ type servedProcess struct {
 // called in between.
 func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights), burst: make(chan kernel.Burst, maxBursts)}
+	s.dials.c = s.conn
 	go pass(s.conn, s.sight, func(l []kernel.Sighting) message { return message{Op: opSeen, Seen: l} })
 	go pass(s.conn, s.burst, func(l []kernel.Burst) message { return message{Op: opFlow, Flow: l} })
 	s.files.Found = func(f httptap.File) { s.conn.send(message{Op: opKept, Kept: &f}) }
@@ -157,6 +159,10 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		m, err := receive(r)
 		if err != nil {
 			break
+		}
+		if m.ID&dialID != 0 {
+			s.dials.handle(m)
+			continue
 		}
 		s.mu.Lock()
 		p := s.procs[m.ID]
@@ -242,6 +248,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		}
 	}
 	closing()
+	s.dials.end()
 	s.stopOutput(false)
 	s.stopFiles()
 	g.end(remove)
@@ -331,6 +338,7 @@ func (s *server) run(m message) {
 			}
 			return nil
 		}
+		sp.Docker = func(c net.Conn) { s.dials.dial(DialDocker, c) }
 		if m.Start.Spans || m.Start.ForwardTo != "" {
 			s.receive(m.Start)
 			sp.HostPorts = s.hostPorts

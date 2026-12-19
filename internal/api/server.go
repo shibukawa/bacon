@@ -59,6 +59,7 @@ type Server struct {
 func NewServer(d *Daemon) *Server {
 	s := &Server{D: d, mux: http.NewServeMux()}
 	s.routes()
+	d.guests = s.serveGuests()
 	return s
 }
 
@@ -381,6 +382,12 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 	if p := r.URL.Query().Get("platform"); p != "" && !strings.Contains(p, image.Arch) {
 		writeErr(w, badRequest("bacon only supports linux/"+image.Arch))
 		return
+	}
+	if by := caller(r); by != nil {
+		if err := by.translateMounts(&req.HostConfig); err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	c, err := s.D.Create(r.URL.Query().Get("name"), req.ContainerConfig, req.HostConfig, req.NetworkingConfig)
 	if err != nil {
