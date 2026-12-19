@@ -500,7 +500,7 @@ func (l *restorer) mm(id int) *mm.AddressSpace {
 		func(n int) *mm.SharedObject { return l.shared(n) })
 	l.mms[id-1] = as
 	if va, n := img.Native[0], img.Native[1]; n != 0 {
-		l.k.translateAgain(as, va, n)
+		l.k.translateAgain(as, va, n, img.NativeGo)
 	}
 	return as
 }

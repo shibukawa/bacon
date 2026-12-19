@@ -72,21 +72,23 @@ type stubMaps struct {
 	pid    int // for traces
 
 	mapped map[uint64]int32  // block -> protection it is mapped with
+	copyAt map[uint64]uint64 // block -> where in shadowCache its copy is, if mapped from one
 	ramOf  map[uint64]uint64 // block -> its RAM, if mapped from it as it is
 	gen    uint64            // the owner's FlushGen the mappings are up to date with
 }
 
 func (s *stubMaps) init(os stubOS, shadow *shadowCache, pid int) {
 	s.os, s.shadow, s.pid = os, shadow, pid
-	s.mapped, s.ramOf = map[uint64]int32{}, map[uint64]uint64{}
+	s.mapped, s.ramOf, s.copyAt = map[uint64]int32{}, map[uint64]uint64{}, map[uint64]uint64{}
 }
 
 // fastSites is where code being mapped is, for its svc to become branches
 // to slots.
 type fastSites struct {
-	fw   slotter
-	wins [2]uint64
-	va   uint64 // of the block
+	fw     slotter
+	wins   [2]uint64
+	va     uint64 // of the block
+	thunks bool   // indirect branches go through the windows' thunks too (darwin's thunkFor)
 }
 
 // slotter makes the slots that svc branch to (fastWin).
@@ -379,6 +381,7 @@ func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) b
 			return false
 		}
 		s.mapped[blk] = protRead | protExec
+		s.copyAt[blk] = off
 		delete(s.ramOf, blk)
 		return true
 	}
@@ -490,6 +493,7 @@ func (s *stubMaps) mapMixed(v *VCPU, p *ipVP, blk uint64, d *[blockSize / a64.Pa
 		return false
 	}
 	s.mapped[blk] = prot
+	s.copyAt[blk] = off
 	delete(s.ramOf, blk)
 	return true
 }
@@ -615,10 +619,11 @@ type shadowCache struct {
 // shadowKey is where the pages of a copy are, and which of them are code
 // (a bit each): one block of RAM all code, for most.
 type shadowKey struct {
-	pas  [blockSize / a64.PageSize]uint64
-	code uint8
-	fast bool  // svc branch to slots (fastWin) ...
-	rel  int64 // ... from a window this far below the block
+	pas    [blockSize / a64.PageSize]uint64
+	code   uint8
+	fast   bool  // svc branch to slots (fastWin) ...
+	thunks bool  // ... indirect branches to thunks (fastSites.thunks) ...
+	rel    int64 // ... from a window this far below the block
 }
 
 type shadowSlot struct {
@@ -673,9 +678,9 @@ func (sc *shadowCache) lookup(mem *PhysMem, k shadowKey, fs *fastSites) (uint64,
 			}
 		}
 	}
-	if svc && fs != nil {
+	if fs != nil && (svc || fs.thunks) {
 		if w, ok := window(fs.wins, fs.va); ok {
-			k.fast, k.rel = true, int64(fs.va-w)
+			k.fast, k.thunks, k.rel = svc, fs.thunks, int64(fs.va-w)
 		}
 	}
 	sum := h.Sum64()
@@ -701,15 +706,28 @@ func (sc *shadowCache) lookup(mem *PhysMem, k shadowKey, fs *fastSites) (uint64,
 		copy(dst, mem.Bytes(pa, a64.PageSize))
 		if k.code&(1<<i) != 0 {
 			var svc func(o int) (uint32, bool)
+			var branch func(o int, w uint32) (uint32, bool)
+			base := k.rel + int64(i)*a64.PageSize
 			if k.fast {
-				base := k.rel + int64(i)*a64.PageSize
 				svc = func(o int) (uint32, bool) {
 					site := base + int64(o)
 					slot, ok := fs.fw.slot(site)
 					return arm64.B(int32(slot - site)), ok
 				}
 			}
-			rewriteCode(dst, svc)
+			if k.thunks {
+				branch = func(o int, w uint32) (uint32, bool) {
+					to, call, ok := thunkFor(w)
+					if !ok {
+						return 0, false
+					}
+					if call {
+						return 0x94000000 | uint32((to-(base+int64(o)))>>2)&0x03FFFFFF, true // bl
+					}
+					return arm64.B(int32(to - (base + int64(o)))), true
+				}
+			}
+			rewriteCode(dst, svc, branch)
 		}
 	}
 	sc.slots[k] = shadowSlot{off, sum}

@@ -75,6 +75,17 @@ type fastWin struct {
 	slots    map[int64]uint32 // site (from the window) -> slot
 	tlsSlots map[int64]uint32 // likewise, for MSR TPIDR_EL0 (tlsSlot)
 	sites    []int64          // slot -> site (below the window: < 0); noSite for one of tlsSlots
+
+	// Slots for loads and stores of code that runs as it is, at
+	// addresses below 4 GB (stub_xlate_darwin_arm64.go): two slots each.
+	accesses map[[2]int64]uint32   // site and instruction -> slot
+	accessAt map[uint32]accessSlot // slot -> what it is for
+}
+
+// accessSlot is a slot of fastWin.accesses.
+type accessSlot struct {
+	site    int64
+	spilled int // the register kept below SP in it, or -1
 }
 
 func (fw *fastWin) init(code []uint32) error {
@@ -276,7 +287,7 @@ func (s *stubProc) sites(va uint64) *fastSites {
 	if !s.winsMapped {
 		return nil
 	}
-	return &fastSites{fw: &s.sm.fast, wins: s.wins, va: va}
+	return &fastSites{fw: &s.sm.fast, wins: s.wins, va: va, thunks: s.wantThunks()}
 }
 
 // stubSlowCalls turns the fast path off (BACON_STUB_SLOWCALLS=1), for

@@ -22,6 +22,9 @@ func statusError(st lockdown.Status) error {
 // own files (libraries, frameworks, /etc) are package lockdown's.
 func Policy(store *image.Store, id string, binds []Bind) lockdown.Policy {
 	root := store.Root
+	// Made now: once confined, the process cannot make it (nor its
+	// parent, cache), and the path must be there to be resolved.
+	os.MkdirAll(xlateCache(root), 0o755)
 	p := lockdown.Policy{
 		Read: []string{filepath.Join(root, "layers"), filepath.Join(root, "images"), filepath.Join(root, "blobs")},
 		// The translations of the stub backend are shared by the

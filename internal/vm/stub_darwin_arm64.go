@@ -445,6 +445,7 @@ func (s *stubProc) unmapAll() {
 	mach.Unmap(s.stub.Task, stubLow, stubHigh-stubLow)
 	clear(s.mapped)
 	clear(s.ramOf)
+	clear(s.copyAt)
 	s.winsMapped = false
 	s.xlMapped = false // mapped again by prepare
 }
@@ -871,11 +872,18 @@ func (s *stubProc) handle(v *VCPU, p *ipVP) (*a64.Exception, error) {
 
 // rewriteCode turns svc and MSR TPIDR_EL0 into breakpoints, and MRS
 // TPIDR_EL0 into MRS TPIDRRO_EL0 (where the stub keeps the guest's TLS).
-// svc, if not nil, gives a branch to the svc's slot instead (fastWin).
-func rewriteCode(b []byte, svc func(off int) (uint32, bool)) {
+// svc, if not nil, gives a branch to the svc's slot instead (fastWin);
+// branch, a branch to a thunk for an indirect branch (thunkFor).
+func rewriteCode(b []byte, svc func(off int) (uint32, bool), branch func(off int, w uint32) (uint32, bool)) {
 	le := binary.LittleEndian
 	for i := 0; i+4 <= len(b); i += 4 {
 		w := le.Uint32(b[i:])
+		if branch != nil && w&0xFF9FFC1F == 0xD61F0000 { // BR, BLR, RET
+			if to, ok := branch(i, w); ok {
+				le.PutUint32(b[i:], to)
+				continue
+			}
+		}
 		if isSVC(w) && svc != nil {
 			if br, ok := svc(i); ok {
 				le.PutUint32(b[i:], br)

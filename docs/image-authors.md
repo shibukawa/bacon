@@ -11,9 +11,9 @@ design is in [macos-without-hvf.md](macos-without-hvf.md) (in Japanese).
   that cannot be PIE, **link them above 1 TB** (`0x100_0000_0000`).
 - Keep `PT_LOAD` segments aligned to **64 KB** (the default for arm64 toolchains).
 
-Executables that do not follow this still run: static executables at low addresses (Go, C,
-C++, Rust) are translated (once, then cached) and run somewhat more slowly than native code;
-dynamically linked executables that are not PIE are interpreted, which is much slower.
+Executables that do not follow this still run: executables at low addresses (Go, C, C++,
+Rust; static, or dynamically linked but not PIE, such as Go programs built with cgo) are
+translated (once, then cached) and run somewhat more slowly than native code.
 
 ## Why
 
@@ -28,15 +28,19 @@ must be loaded at a fixed address below 448 GB cannot run directly:
 | Static C with `-static-pie` | where bacon chooses | yes |
 | Static C/C++ with `-static` (not PIE) | `0x400000` | no, translated |
 | Rust, `aarch64-unknown-linux-musl` (static, not PIE by default) | `0x400000` | no, translated |
-| Dynamically linked C/C++ with `-no-pie` | `0x400000` | no, interpreted |
+| Dynamically linked C/C++ with `-no-pie` | `0x400000` | no, translated (its libraries run directly) |
 | Go, default build (`CGO_ENABLED=0`) | `0x10000` | no, translated |
+| Go with cgo (`CGO_ENABLED=1`, the default where gcc is installed, as in the `golang` images) | `0x10000` or `0x400000`, dynamically linked | no, translated (its libraries run directly) |
 | Go, `-buildmode=pie` | where bacon chooses | yes, but needs glibc's loader (below) |
 | Go or static C linked above 1 TB (below) | `0x100_0000_0000` and up | yes |
 
 Small helpers that `exec` the real program at once (`gosu`, `su-exec`, `tini`, `dumb-init`)
-hardly notice either way. In the images we looked at (`alpine`, `redis:alpine`,
-`python:3-alpine`, `postgres:17`, `postgres:17-alpine`), the only executable at a fixed address
-was `gosu`.
+hardly notice either way. In 26 popular images (Docker Hub's `latest` of postgres, mysql,
+redis, node, python, nginx, grafana, traefik and others; 17,000 arm64 ELF files), 58
+executables are static at a fixed address (Go's, mostly) and 93 are dynamically linked and not
+PIE: Debian's own gcc (`cc1`, `cc1plus`, `collect2`, `lto1`, in every image based on
+`buildpack-deps`, such as `golang`, `node` and `python`), Debian's `python3.13`, and `mysqld`
+and the client tools of `mysql`.
 
 A translated program runs its computations at native speed; memory accesses below 4 GB and
 calls through function values cost more. Translated Go programs that allocate a lot run a few
@@ -64,6 +68,12 @@ loader (`/lib/ld-linux-aarch64.so.1`). It runs on Debian or Ubuntu based images,
 
 Go itself is fine otherwise: it reads the page size at run time and does not use register x18.
 
+With cgo (`CGO_ENABLED=1`; `net` and `os/user` use it, and so do packages such as
+`mattn/go-sqlite3`), the executable is dynamically linked and still at a low address. It is
+translated, and libc and the other shared libraries run directly; calls between them cost
+little. To run it natively, build it as PIE (`-buildmode=pie`), which with cgo works with
+musl and glibc alike.
+
 ## C, C++ and Rust
 
 Dynamically linked executables are PIE by default on current distributions; nothing to do.
@@ -85,8 +95,12 @@ Both were checked with musl (Alpine) on bacon, in Alpine and Debian based images
 Static executables that are not PIE are translated, but hand-written assembly in them must
 follow the AAPCS64 in one respect the translation relies on: nothing is passed in `x16` or
 `x17` across a call (`bl`, `blr`) or a return, which veneers and PLTs may change anyway.
-Compiled code and the assembly in musl and glibc do so. Avoid dynamically linked executables
-built with `-no-pie`: they are interpreted.
+Compiled code and the assembly in musl and glibc do so.
+
+Dynamically linked executables built with `-no-pie` are translated too; their dynamic loader
+and shared libraries run directly. The libraries cannot reach the executable's own memory (its
+data and strings, below 4 GB) directly: each instruction of a library that does pays about
+20 µs the first time, and little after. Prefer PIE all the same.
 
 Rust's `aarch64-unknown-linux-gnu` target builds PIE (and static PIE). Its
 `aarch64-unknown-linux-musl` target links statically and, as of Rust 1.100, not as PIE, so its
