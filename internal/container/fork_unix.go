@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package container
 
 import (
@@ -7,8 +9,8 @@ import (
 	"github.com/shibukawa/bacon/internal/image"
 )
 
-// On Linux the process of a container is confined to its own directories
-// (package lockdown), so a checkpoint for a copy is written where the
+// On Linux and macOS the process of a container is confined to its own
+// directories (package lockdown), so a checkpoint for a copy is written where the
 // source may write, and the server moves it into place (TakeFork).
 
 // checkpointDir is the directory of container id's checkpoint, which only

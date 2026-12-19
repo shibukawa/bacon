@@ -344,7 +344,7 @@ func (c *Container) Remove() {
 }
 
 // Checkpoint writes the running container's state for a copy, container
-// newID, for Restore (forkPaths: on Linux in c's own directories, which
+// newID, for Restore (forkPaths: on Linux and macOS in c's own directories, which
 // TakeFork moves into place). c is paused while it
 // is written, then continues. Its writable layer on disk is copied into the
 // copy's directory meanwhile; an in-memory one goes into the checkpoint.
