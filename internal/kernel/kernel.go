@@ -50,6 +50,12 @@ type Kernel struct {
 	flows      atomic.Uint64 // numbers of the connections in Burst
 	usageLog   usageLog
 
+	// Privileged is docker run --privileged. HostDial, which only such
+	// containers have, connects c to a part of bacon serve (see package nest)
+	// and returns when both directions have ended.
+	Privileged bool
+	HostDial   func(what string, c net.Conn)
+
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts
 	Boot   time.Time
@@ -73,6 +79,11 @@ type Kernel struct {
 	clock       kclock         // CLOCK_MONOTONIC/REALTIME, vDSO data
 	locks       lockTable      // file locks (locks.go)
 	cgroupRoot  *vfs.Inode     // /sys/fs/cgroup (cgroup.go)
+	mountMu     sync.Mutex
+	mounts      []dynMount // under mountMu
+	cgroupMu    sync.Mutex
+	cgroups     map[*vfs.Inode]map[string]*vfs.Inode // the groups in each; under cgroupMu
+	dockerds    atomic.Int32                         // see dockerd.go
 	unsupported sync.Map
 	Net         *NetConfig
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
@@ -189,6 +200,7 @@ func (c *FSContext) clone() *FSContext {
 
 type Process struct {
 	k         *Kernel
+	builtin   func(*Thread) int // runs in place of the program; see builtinFor
 	PID       int
 	mu        sync.Mutex
 	parent    *Process
@@ -378,6 +390,7 @@ type SpawnOptions struct {
 	Stdout     *File
 	Stderr     *File
 	TTY        *TTY
+	Groups     []uint32 // supplementary
 }
 
 // Spawn creates the init process.
@@ -392,7 +405,7 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 	}
 	p.FDs.locks = &k.locks
 	p.Creds = Creds{UID: o.UID, EUID: o.UID, SUID: o.UID, FSUID: o.UID, GID: o.GID, EGID: o.GID, SGID: o.GID, FSGID: o.GID}
-	p.Creds.bounding, p.Creds.noNewPrivs = o.Caps, o.NoNewPrivs
+	p.Creds.bounding, p.Creds.noNewPrivs, p.Creds.Groups = o.Caps, o.NoNewPrivs, o.Groups
 	if o.UID == 0 {
 		p.Creds.permitted, p.Creds.effective = o.Caps, o.Caps
 	}
@@ -500,6 +513,12 @@ func (t *Thread) run() {
 	flush := true
 	for {
 		if t.kill.Load() {
+			t.exitThread(0)
+			return
+		}
+		if b := t.P.builtin; b != nil {
+			code := b(t)
+			t.P.exitGroup(code, false)
 			t.exitThread(0)
 			return
 		}

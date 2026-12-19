@@ -957,6 +957,12 @@ func (t *Thread) sysMkdirat(dirfd int, pathname uint64, mode uint32) uint64 {
 	if child != nil {
 		return errno(EEXIST)
 	}
+	if err, ok := t.cgroupMkdir(dir, name); ok {
+		if err != nil {
+			return errno(err)
+		}
+		return 0
+	}
 	if err := t.mayCreate(dir); err != nil {
 		return errno(err)
 	}
@@ -1031,6 +1037,12 @@ func (t *Thread) sysUnlinkat(dirfd int, pathname uint64, flags int) uint64 {
 		return errno(err)
 	}
 	if flags&AT_REMOVEDIR != 0 {
+		if err, ok := t.cgroupRmdir(dir, name); ok {
+			if err != nil {
+				return errno(err)
+			}
+			return 0
+		}
 		if err := dir.Rmdir(name); err != nil {
 			return errno(err)
 		}
@@ -2031,10 +2043,9 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_FLOCK:
 		return t.sysFlock(i(a0), i(a1)), true
 	case SYS_MOUNT:
-		t.P.k.Unsupported("mount")
-		return errno(EPERM), true
+		return t.sysMount(a0, a1, a2, a3, a4), true
 	case SYS_UMOUNT2:
-		return errno(EPERM), true
+		return t.sysUmount(a0), true
 	case SYS_GETXATTR, SYS_LGETXATTR, SYS_FGETXATTR, SYS_SETXATTR, SYS_LSETXATTR, SYS_FSETXATTR,
 		SYS_LISTXATTR, SYS_LLISTXATTR, SYS_FLISTXATTR, SYS_REMOVEXATTR, SYS_LREMOVEXATTR, SYS_FREMOVEXATTR:
 		return t.sysXattr(nr, a0, a1, a2, a3), true

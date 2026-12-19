@@ -50,8 +50,9 @@ func (l Limits) period() int64 {
 	return 100000
 }
 
-// cgroupDir is /sys/fs/cgroup.
-func (k *Kernel) cgroupDir() *vfs.Inode {
+// cgroupFiles returns what makes the files of a cgroup: of /sys/fs/cgroup
+// (root), which has all processes, or of one below it.
+func (k *Kernel) cgroupFiles(root bool) func() map[string]*vfs.Inode {
 	var peak atomic.Uint64
 	memCurrent := func() uint64 {
 		used := uint64(k.M.Mem.Used()) * 4096
@@ -69,7 +70,13 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 		}
 		return fmt.Sprint(n)
 	}
-	return dirNode(func() map[string]*vfs.Inode {
+	tasks := func(threads bool) string {
+		if !root {
+			return ""
+		}
+		return k.cgroupTasks(threads)
+	}
+	return func() map[string]*vfs.Inode {
 		lim := k.Limits
 		cpus := runtime.NumCPU()
 		return map[string]*vfs.Inode{
@@ -79,8 +86,8 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 			"cgroup.events":          genText(func() string { return "populated 1\nfrozen 0\n" }),
 			"cgroup.max.depth":       val(func() string { return "max" }),
 			"cgroup.max.descendants": val(func() string { return "max" }),
-			"cgroup.procs":           genText(func() string { return k.cgroupTasks(false) }),
-			"cgroup.threads":         genText(func() string { return k.cgroupTasks(true) }),
+			"cgroup.procs":           genText(func() string { return tasks(false) }),
+			"cgroup.threads":         genText(func() string { return tasks(true) }),
 			"cpu.max": val(func() string {
 				if lim.CPUQuota <= 0 {
 					return fmt.Sprintf("max %d", lim.period())
@@ -122,7 +129,7 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 			"io.stat": genText(func() string { return "" }),
 			"io.max":  genText(func() string { return "" }),
 		}
-	})
+	}
 }
 
 // cgroupTasks lists the processes, or with threads the threads, one per

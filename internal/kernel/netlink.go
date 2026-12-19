@@ -62,7 +62,9 @@ func (nl *netlinkSock) Stat(*File) (Stat, error) {
 }
 
 func (t *Thread) newNetlink(typ, proto, flags int) uint64 {
-	if proto != 0 { // NETLINK_ROUTE only
+	// NETLINK_ROUTE. Privileged containers also get NETLINK_NETFILTER, which
+	// refuses all requests: iptables --version needs the socket.
+	if proto != 0 && !(proto == 12 && t.P.k.Privileged) {
 		t.P.k.Unsupported("netlink protocol " + itoa(proto))
 		return errno(EPROTONOSUPPORT)
 	}
@@ -166,7 +168,7 @@ func (nl *netlinkSock) handle(t *Thread, req []byte) {
 			nl.mu.Lock()
 			nl.resp = append(nl.resp, out)
 			nl.mu.Unlock()
-			req = req[(l+3)&^3:]
+			req = req[min((l+3)&^3, len(req)):]
 			continue
 		}
 		var done [4]byte

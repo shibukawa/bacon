@@ -74,7 +74,7 @@ func (k *Kernel) setupAudio(dev *vfs.Inode) {
 
 // ServePulse starts the PulseAudio server on PulseSocket, whose directory
 // must exist.
-func (k *Kernel) ServePulse() error { return k.ServeUnix(PulseSocket, k.snd.pulse.Serve) }
+func (k *Kernel) ServePulse() error { return k.ServeUnix(PulseSocket, 0o777, k.snd.pulse.Serve) }
 
 // CloseAudio ends all streams. It must run before guest memory goes away.
 func (k *Kernel) CloseAudio() {

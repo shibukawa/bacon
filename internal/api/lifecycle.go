@@ -33,6 +33,10 @@ func (d *Daemon) StopAll() {
 // shutdown stops the containers and then ends bacon serve (bacon extension:
 // bacon serve stop, the tray app and installers use it).
 func (s *Server) shutdown(w http.ResponseWriter, r *http.Request) {
+	if caller(r) != nil {
+		writeErr(w, errFromContainer)
+		return
+	}
 	if s.Shutdown == nil {
 		writeErr(w, notFound("this server cannot be shut down"))
 		return
