@@ -287,7 +287,11 @@ func (s *seStub) setup() error {
 func (s *seStub) kill() {
 	if !s.dead {
 		s.dead = true
-		unix.Kill(s.pid, unix.SIGKILL)
+		if err := unix.Kill(s.pid, unix.SIGKILL); err != nil && err != unix.ESRCH {
+			// It ends with the thread that traces it.
+			fmt.Fprintf(os.Stderr, "bacon: stop stub %d: %v\n", s.pid, err)
+			return
+		}
 		// Any thread of the process may reap it.
 		var ws unix.WaitStatus
 		for {

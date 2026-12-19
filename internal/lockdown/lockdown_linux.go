@@ -116,13 +116,31 @@ func applyLandlock(abi int, p Policy) error {
 	if abi >= 6 {
 		scoped = scopeAbstractUnix | scopeSignal
 	}
-	// All threads at once where the kernel can. Else each thread
-	// (allThreads), and each then has a domain of its own: one could not
+	// All threads at once where the kernel can. Kernels that can may not
+	// know the flag for no_new_privs yet: the other threads get it from the
+	// calling one then.
+	if abi >= 8 && !noTsync {
+		for _, flags := range []uintptr{restrictSelfTsync | restrictSelfNNP, restrictSelfTsync} {
+			if err := landlock(handled, scoped, p, func(fd int) error { return restrictAll(fd, flags) }); err != unix.EINVAL {
+				return err
+			}
+		}
+	}
+	// Else each thread, and each then has a domain of its own: one could not
 	// signal the stubs that another has started.
-	tsync := abi >= 8 && !noTsync
-	if !tsync && p.Exec {
+	if p.Exec {
 		scoped &^= scopeSignal
 	}
+	return landlock(handled, scoped, p, func(fd int) error {
+		if err := allThreads(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0); err != nil {
+			return err
+		}
+		return allThreads(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), 0, 0)
+	})
+}
+
+// landlock makes the ruleset for p and has restrict apply it.
+func landlock(handled, scoped uint64, p Policy, restrict func(fd int) error) error {
 	// Connecting to Unix sockets by path is a newer right: tried, and left
 	// out if the kernel does not know it.
 	fd, err := createRuleset(handled|fsResolveUnix, scoped)
@@ -149,27 +167,22 @@ func applyLandlock(abi int, p Policy) error {
 			}
 		}
 	}
+	return restrict(fd)
+}
+
+// restrictAll confines all threads of the process with the ruleset fd.
+func restrictAll(fd int, flags uintptr) error {
 	// The kernel checks no_new_privs of the calling thread before the
 	// flags.
-	e := unix.EINVAL
-	if tsync {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-			return err
-		}
-		_, _, e = unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), restrictSelfTsync|restrictSelfNNP, 0)
-	}
-	if e == 0 {
-		return nil
-	}
-	if e != unix.EINVAL {
-		return e
-	}
-	if err := allThreads(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0); err != nil {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return err
 	}
-	return allThreads(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), 0, 0)
+	if _, _, e := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), flags, 0); e != 0 {
+		return e
+	}
+	return nil
 }
 
 // noTsync makes applyLandlock confine each thread as without
