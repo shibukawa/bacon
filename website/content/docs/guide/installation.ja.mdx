@@ -1,0 +1,199 @@
+---
+title: インストール
+description: bacon をインストールし、必要なら docker という名前を与え、最初のコンテナを動かす。
+---
+
+[リリース](https://github.com/shibukawa/bacon/releases)にインストーラーがある。どれも、docker のコマンドを
+受け付ける `bacon` コマンドと、compose や build などのために bacon が実行する [docker CLI](#docker-cli) を
+入れる。Windows と macOS では、bacon をトレイに置く[アプリ](./ui/index.mdx#アプリで開く)も入る (スタートメニューの bacon、
+`/Applications/bacon.app`)。
+
+## インストーラー
+
+| システム | ファイル | 入る場所 |
+|---|---|---|
+| Windows ARM64、x64 | `bacon-VERSION-windows-arm64.msi`、`-x64.msi` | 自分だけ (`%LOCALAPPDATA%\Programs\bacon`、管理者は不要) か、すべての利用者 (Program Files) かを選べる。`Path` に入る |
+| macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`。コマンドは `/usr/local/bin/bacon` |
+| Linux x64 | `bacon_VERSION_amd64.deb`、`bacon-VERSION-1.x86_64.rpm` | `/usr/bin/bacon`、`/usr/lib/bacon` |
+
+<Tabs items={['Windows', 'macOS', 'Linux']}>
+  <Tab value="Windows">
+    ARM64 の Windows 11、または x64 の Windows 10/11。オプション機能の
+    **Windows Hypervisor Platform** を有効にする。ARM64 でこれがない場合 (GitHub の windows-11-arm の
+    ランナーなど) も bacon は動く。ゲストのコードを、bacon がデバッグするプロセスの中で動かすので、
+    プログラムの起動が遅くなる。[ハイパーバイザーなし](../advanced/without-hypervisor.mdx)を参照。
+
+    ダイアログなしでインストールするには:
+
+    ```
+    msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2
+    ```
+
+    で自分だけに入る。`ALLUSERS=1` (管理者として) ならすべての利用者に入る。
+
+  </Tab>
+  <Tab value="macOS">
+    Apple Silicon、macOS 13 以降。bacon は linux/arm64 のイメージを Hypervisor.framework で動かす。
+    [Homebrew](#homebrew) でも入れられるようになる。
+
+  </Tab>
+  <Tab value="Linux">
+    x86-64 の Linux では、linux/amd64 のイメージを KVM で、普通の利用者として動かす。bacon に必要なのは
+    `/dev/kvm` を開けることだけである。多くのディストリビューションでは `kvm` グループに入る必要がある:
+
+    ```
+    sudo usermod -aG kvm $USER     # then log in again
+    ```
+
+    KVM がないとき、また arm64 のホストでは、ゲストのコードをトレースするプロセスの中で動かす。
+    [ハイパーバイザーなし](../advanced/without-hypervisor.mdx)を参照。
+
+  </Tab>
+</Tabs>
+
+<Callout type="warn" title="インストーラーにはまだ署名がない">
+  Windows の SmartScreen は MSI に警告を出す。「詳細情報」、「実行」の順に選ぶ。macOS は、システム設定の
+  「プライバシーとセキュリティ」で許可する (「このまま開く」) までパッケージを開かない。macOS のパッケージの
+  `bacon` コマンドは、必要なハイパーバイザーの entitlement 付きでアドホック署名してある。
+</Callout>
+
+## Homebrew
+
+macOS (Apple Silicon) と Linux x64 では、[Homebrew](https://brew.sh) でもインストーラーと同じものを
+入れられるようになる。そのときは macOS で先に許可するものはない:
+
+```
+brew install shibukawa/tap/bacon-engine
+```
+
+<Callout title="近日公開">
+  フォーミュラはまだ [shibukawa/tap](https://github.com/shibukawa/homebrew-tap) にない。それまでは上の
+  インストーラーを使う。
+</Callout>
+
+コマンドは `bacon` である。Homebrew 自身の `bacon` は、同じ名前のコマンドを持つ Rust のチェッカーという
+別のプログラムなので、両方は入れられない。Homebrew はアプリを「アプリケーション」に置かない (置き方は表示する)。
+`brew upgrade` で bacon を更新し、[`brew uninstall`](#アンインストール) で外す。
+
+自分でビルドするなら、[ソースからのビルド](../build/index.mdx)を参照。
+
+## docker という名前
+
+`docker` という名前は、bacon に与えない限り Docker のものである:
+
+```
+bacon install docker       # undo with: bacon uninstall docker
+```
+
+[モニター](./ui/settings.mdx)の設定の「docker as a name for bacon」でも同じことができる。`docker` として
+起動された bacon は、docker のコマンドだけを持つ。
+
+- Linux と macOS では、名前はシンボリックリンク `~/.local/bin/docker` である。bacon は `PATH` を変えない。
+- Windows では、`%LOCALAPPDATA%\bacon\alias` にある小さな `docker.exe` である。これを `Path` (利用者の
+  もの、レジストリにある。管理者は不要) の先頭に置き、bacon を docker として起動する。
+
+端末から見つからないとき、または別の `docker` が先に見つかるときは、設定にそう表示される。
+
+## docker CLI
+
+bacon がほかに任せる docker のコマンド (compose、network、volume、inspect など) には、`bacon-docker` を
+実行する。これは `compose` と `buildx` を含む Docker の CLI で、
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib/tree/main/docker) が bacon 用にビルドしたものである。
+bacon が起動した `bacon serve` に対して動く。直接実行する必要はなく、`PATH` にも置かない。swarm のコマンド、
+buildx の kubernetes ドライバー、ビルドのポリシーは除いてある。`login` などそれ以外はある。
+
+インストーラーは bacon の隣に置く。自分でビルドした `bacon` では、次で入れる:
+
+```
+bacon install docker-cli      # undo with: bacon uninstall docker-cli
+```
+
+これはこの機械用のパッケージ (約 35 MB) を `BACON_HOME` の `docker-cli` にダウンロードし、この版の bacon が
+知っている SHA-256 と一致したときだけインストールする。
+
+## bacon serve
+
+コンテナは `bacon serve` の中で動く。自分で起動することはまずない:
+
+- 動いていなければ、bacon がバックグラウンドで起動する。出力は `BACON_HOME` の `serve.log` に行く。
+  コンテナが動かず、クライアントもつながっていない状態が 1 分続くと終わる。
+- `bacon serve` はフォアグラウンドで動かす。`bacon serve stop` はコンテナごと終わらせる。
+- `bacon service install` はログイン時に起動して動かし続ける (macOS は launch agent、Linux は
+  `systemd --user` の unit、Windows は Run キー)。`bacon service uninstall` で元に戻す。再起動ポリシーの
+  あるコンテナを、ログイン後に戻したいときに使う。
+- 別の版の `bacon serve` は、動いているコンテナがなければ入れ替わる。
+
+Windows と macOS では[アプリ](./ui/index.mdx#アプリで開く)も `bacon serve` を起動し、アプリが動いているあいだ保つ。
+
+イメージとコンテナは `~/.bacon` (Windows では `%USERPROFILE%\.bacon`) に置く。別のディレクトリを使うには
+`BACON_HOME` を設定する。
+
+## アンインストール
+
+bacon を外すと (Windows の設定の「アプリ」、macOS の `sudo /usr/local/bacon/uninstall`、Linux の
+`apt remove`)、`bacon serve` をコンテナごと止め、アプリも止める。Windows と macOS では、外した利用者の
+`docker` という名前と `bacon service` も外す。
+
+イメージとコンテナのある `~/.bacon` と、`bacon install events` と `bacon install names` が登録したものは残る。
+それらは先に元に戻しておく。
+
+`brew uninstall` はプログラムだけを外す。その前に次を実行する:
+
+```
+bacon serve stop
+bacon service uninstall
+bacon uninstall docker
+```
+
+## クイックスタート
+
+<Steps>
+<Step>
+
+### シェルを動かす
+
+```
+bacon run --rm -it alpine sh
+```
+
+bacon はイメージを pull し、`bacon serve` が動いていなければ起動し、コンテナの中のシェルを開く。
+
+</Step>
+<Step>
+
+### Web サーバーを動かす
+
+```
+bacon run -d --name web -p 8080:80 nginx:alpine
+bacon ps
+bacon logs -f web
+```
+
+`http://127.0.0.1:8080/` を開く。アドレスを指定しなければ、ポートは `127.0.0.1` で公開される。
+
+</Step>
+<Step>
+
+### 見てみる
+
+```
+bacon ui
+```
+
+でブラウザーに[モニター](./ui/monitor.mdx)が開く。コンテナ、そのログ、プロセス、グラフが見られる。
+
+</Step>
+<Step>
+
+### 片付ける
+
+```
+bacon stop web
+bacon rm web
+```
+
+</Step>
+</Steps>
+
+次は、[Docker のコマンド](./docker.mdx)で Docker と同じように動くものを、[Compose](./compose.mdx)で
+複数のコンテナをまとめて動かす方法を見る。

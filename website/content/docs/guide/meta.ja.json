@@ -1,6 +1,12 @@
 {
   "title": "利用ガイド",
-  "description": "bacon でコンテナを動かす",
-  "root": true,
-  "pages": ["index", "installation", "docker", "building-images", "compose", "monitor", "platforms"]
+  "pages": [
+    "index",
+    "installation",
+    "docker",
+    "building-images",
+    "compose",
+    "ui",
+    "platforms"
+  ]
 }

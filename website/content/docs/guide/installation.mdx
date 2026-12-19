@@ -6,7 +6,7 @@ description: Install bacon, give it the name docker if you like, and run your fi
 The [releases](https://github.com/shibukawa/bacon/releases) have installers. Each installs the
 `bacon` command, which takes the commands of docker, together with the
 [docker CLI](#the-docker-cli) that bacon runs for compose, build and the like. On Windows and
-macOS they also install the [app](./monitor.mdx) that keeps bacon in the tray: bacon in the Start
+macOS they also install the [app](./ui/index.mdx#open-it-in-the-app) that keeps bacon in the tray: bacon in the Start
 menu, `/Applications/bacon.app`.
 
 ## Installers
@@ -35,16 +35,7 @@ menu, `/Applications/bacon.app`.
   </Tab>
   <Tab value="macOS">
     Apple Silicon, macOS 13 or later. bacon runs linux/arm64 images on Hypervisor.framework.
-
-    [Homebrew](https://brew.sh) installs the same, and then macOS has nothing to allow first:
-
-    ```
-    brew install shibukawa/tap/bacon-engine
-    ```
-
-    The command is `bacon`. Homebrew's own `bacon` is another program, a checker for Rust with a
-    command of the same name, so the two cannot be installed together. Homebrew does not put the
-    app into Applications; it says how to.
+    [Homebrew](#homebrew) will install it too.
 
   </Tab>
   <Tab value="Linux">
@@ -58,8 +49,6 @@ menu, `/Applications/bacon.app`.
     Without KVM, and on arm64 hosts, bacon runs guest code in traced processes instead; see
     [Running without a hypervisor](../advanced/without-hypervisor.mdx).
 
-    Homebrew installs bacon on Linux x64 as well: `brew install shibukawa/tap/bacon-engine`.
-
   </Tab>
 </Tabs>
 
@@ -69,6 +58,25 @@ menu, `/Applications/bacon.app`.
   `bacon` command of the macOS package is signed ad hoc with the hypervisor entitlement, which it
   needs.
 </Callout>
+
+## Homebrew
+
+On macOS (Apple Silicon) and Linux x64, [Homebrew](https://brew.sh) will install the same as the
+installers, and macOS then has nothing to allow first:
+
+```
+brew install shibukawa/tap/bacon-engine
+```
+
+<Callout title="Coming soon">
+  The formula is not in [shibukawa/tap](https://github.com/shibukawa/homebrew-tap) yet. Until it
+  is, use the installers above.
+</Callout>
+
+The command is `bacon`. Homebrew's own `bacon` is another program, a checker for Rust with a
+command of the same name, so the two cannot be installed together. Homebrew does not put the app
+into Applications; it says how to. `brew upgrade` updates bacon, and
+[`brew uninstall`](#uninstall) removes it.
 
 To build bacon yourself instead, see [Build from source](../build/index.mdx).
 
@@ -80,7 +88,7 @@ The name `docker` stays Docker's own unless you give it to bacon:
 bacon install docker       # undo with: bacon uninstall docker
 ```
 
-"docker as a name for bacon" in the settings of the [monitor](./monitor.mdx) does the same.
+"docker as a name for bacon" in the settings of the [monitor](./ui/settings.mdx) does the same.
 Started as `docker`, bacon has only the commands of docker.
 
 - On Linux and macOS the name is a symbolic link `~/.local/bin/docker`. bacon does not change
@@ -122,7 +130,7 @@ Containers run in `bacon serve`. You rarely start it yourself:
   back. Use it to have containers with a restart policy back after logging in.
 - A `bacon serve` of another version is replaced when it has no running containers.
 
-On Windows and macOS the [app](./monitor.mdx#the-app) starts `bacon serve` too, and keeps it while
+On Windows and macOS the [app](./ui/index.mdx#open-it-in-the-app) starts `bacon serve` too, and keeps it while
 the app runs.
 
 Images and containers are stored under `~/.bacon` (`%USERPROFILE%\.bacon` on Windows); set
@@ -181,7 +189,7 @@ Open `http://127.0.0.1:8080/`. Ports are published on `127.0.0.1` unless you giv
 bacon ui
 ```
 
-opens the [monitor](./monitor.mdx) in the browser: the containers, their logs, processes and
+opens the [monitor](./ui/monitor.mdx) in the browser: the containers, their logs, processes and
 graphs.
 
 </Step>

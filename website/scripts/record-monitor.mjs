@@ -90,6 +90,16 @@ try {
     fs.writeFileSync(path.join(media, `map-${theme}.gif`), gif.bytes());
     console.log(path.join(media, `map-${theme}.gif`));
 
+    // The settings.
+    await page.goto(`${ui}/#/settings`, { waitUntil: 'networkidle2' });
+    await new Promise((r) => setTimeout(r, 2000));
+    // Not the paths of the machine that records: BACON_HOME as if it were ~/.bacon.
+    await page.evaluate((home) => {
+      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n; (n = walk.nextNode()); ) if (n.nodeValue.includes(home)) n.nodeValue = n.nodeValue.replaceAll(home, '/home/me/.bacon');
+    }, process.env.BACON_HOME || path.join(process.env.HOME ?? '', '.bacon'));
+    await shot('settings');
+
     // The containers.
     await page.goto(`${ui}/#/`, { waitUntil: 'networkidle2' });
     await new Promise((r) => setTimeout(r, 4000));

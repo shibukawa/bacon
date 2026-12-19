@@ -56,6 +56,7 @@ bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `ins
 | Pseudo-terminals, `tmux`, `openpty` | ✅ | |
 | inotify on bind mounts | ✅ | Also for changes made by host programs |
 | `bacon init` | ✅ | Docker Desktop's `docker init`, see [Building images](./building-images.mdx) |
+| Dev Containers (VS Code, Zed) | ✅ | See [Dev Containers](#dev-containers) |
 | GPU, sound, video codecs | ⚠️ | Per platform, see [GPU](../advanced/devices/gpu.mdx), [Sound](../advanced/devices/sound.mdx), [Video](../advanced/devices/video.mdx) |
 
 ## Ports
@@ -70,7 +71,7 @@ container sees datagrams to a published UDP port come from the host (`host.docke
 its answers go back to the sender.
 
 Ports are published on `127.0.0.1` unless an address is given. "Ports on all addresses" in the
-settings of the [monitor](./monitor.mdx) publishes ports without an address on all addresses of the
+settings of the [monitor](./ui/settings.mdx) publishes ports without an address on all addresses of the
 machine, as Docker does, so that a phone or another machine on the network reaches them.
 
 Host port 0 gets a free port when the container starts, as in Docker; `docker port` and `docker ps`
@@ -147,7 +148,7 @@ started in the background does not end while such a container waits to restart; 
 state appears in `docker ps` and `docker inspect`. A check that times out is killed with its
 process group.
 
-The Health tab of a container in the [monitor](./monitor.mdx) says why a check fails: the command,
+The Health tab of a container in the [monitor](./ui/monitor.mdx) says why a check fails: the command,
 its settings and the latest runs with duration, exit code and output.
 
 ## Logs and events
@@ -188,6 +189,16 @@ inotify works, also for changes that host programs make in a bind mount: `node -
 and the like notice a file saved in an editor on Windows. A file or directory renamed on Windows is
 reported as deleted and created. Network drives that cannot report changes are read once, as a
 message at the start says.
+
+## Dev Containers
+
+Editors that open a folder in a container through the Docker CLI, such as VS Code with the Dev
+Containers extension and Zed, work with bacon as with Docker: give bacon the name `docker`
+([Installation](./installation.mdx#the-name-docker)) or set the path of the docker command in the editor to `bacon` (in VS Code, `dev.containers.dockerPath`).
+bacon has what they need: bind mounts that every user of the container can write, the user and
+labels of the image in `docker inspect`, label filters for `docker ps` and `docker events`, and
+`docker cp`. The processes of a dev container are marked in their names, as in
+`devcontainer--base@container`.
 
 ## The Engine API
 

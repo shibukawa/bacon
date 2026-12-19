@@ -1,0 +1,218 @@
+---
+title: ソースからのビルド
+description: Windows、macOS、Linux で bacon をビルドし、テストを動かし、インストーラを作り、ソースの構成を知る。
+---
+
+bacon は 1 つの Go のプログラムで、ビルドする Linux カーネルも VM のイメージもない。必要なのは
+**Go 1.27 以降** (`go.mod` の版) と、macOS で完全なビルドをするなら Xcode のコマンドラインツールである。
+
+```
+git clone https://github.com/shibukawa/bacon
+cd bacon
+```
+
+## ビルド
+
+<Tabs items={['Windows', 'macOS', 'Linux']}>
+<Tab value="Windows">
+
+ARM64 の Windows 11、または x64 の Windows 10/11。コンテナを動かすには、オプション機能の
+**Windows Hypervisor Platform** が要る (ARM64 でこれがなければ、bacon は
+[スタブのプロセス](../advanced/without-hypervisor.mdx) を使う)。
+
+```
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon.exe ./cmd/bacon
+```
+
+</Tab>
+<Tab value="macOS">
+
+Apple Silicon、macOS 13 以降。bacon はハイパーバイザーの entitlement で署名しなければならない:
+
+```
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
+codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/bacon
+```
+
+サウンドと GPU は cgo を使うので、完全なビルドには Xcode のコマンドラインツールが要る。それ以外は cgo
+なしで macOS を呼ぶ。`CGO_ENABLED=0` なら C コンパイラは要らず、ほかの OS からも macOS 用の bacon を
+ビルドできる (署名は Mac で行う)。そのビルドでは、コンテナには無音が聞こえ、再生したものは捨てられ、
+`--gpus` には Vulkan がない:
+
+```
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/bacon ./cmd/bacon
+```
+
+**bacon-stub** は、Hypervisor.framework が VM を作れない Mac (GitHub のランナーなど) のための小さな C の
+プログラムである。bacon は自分の隣か `BACON_STUB` で探す:
+
+```
+cc -O2 -Wl,-platform_version,macos,11.0,12.0 -o bin/bacon-stub tools/darwin/bacon-stub.c
+codesign -f -s - --entitlements tools/darwin/stub.entitlements bin/bacon-stub
+```
+
+**virglrenderer** は、コンテナの Vulkan (`--gpus all`、実験的) のためのもので、別にビルドする:
+
+```
+brew install molten-vk vulkan-loader vulkan-headers meson ninja
+tools/darwin/build-virglrenderer.sh ~/bacon-virgl
+export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ beside bacon's bin/
+```
+
+[GPU](../advanced/devices/gpu.mdx) を参照。
+
+</Tab>
+<Tab value="Linux">
+
+x86-64 か arm64。KVM (x86-64) でコンテナを動かすには `/dev/kvm` に触れれば足りる。たいていの
+ディストリビューションでは `kvm` グループに入る必要がある (`sudo usermod -aG kvm $USER` のあと、ログイン
+し直す)。なければ、bacon は [ハイパーバイザーなし](../advanced/without-hypervisor.mdx) で動く。
+
+```
+go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
+```
+
+</Tab>
+</Tabs>
+
+このタグは [bdf](https://github.com/shibukawa/bdf) のエンコーダーを 2 つ bacon から外し、2 MB 小さくする。
+モニターが表示する文書はこの機械のためだけに変換するので、フォントと画像を圧縮し直す (WOFF2、WebP)
+必要がない。タグなしでも bacon はビルドでき、同じように動く。
+
+bacon が compose や build などのために動かす docker CLI は、ここではビルドしない。`bacon install docker-cli`
+がダウンロードする ([インストール](../guide/installation.mdx) を参照)。
+
+## テスト
+
+```
+go vet ./...
+go test ./...
+```
+
+macOS では、テストのバイナリをそれぞれハイパーバイザーの entitlement で署名しなければならない。
+`tools/darwin/hvexec` がそれを行う:
+
+```
+go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...
+```
+
+コンテナを動かすテストには、ハイパーバイザー (または
+[ハイパーバイザーなしのバックエンド](../advanced/without-hypervisor.mdx)) と、いくつかのイメージ (`alpine`、
+`redis:alpine`、`python:3-alpine`。先に `bacon pull` で取っておく) が要る。なければ SKIP になる。
+
+| 変数 | 働き |
+|---|---|
+| `BACON_TEST_REQUIRE=1` | 機械に足りないものがあって SKIP になるはずのテストを、失敗にする。CI はすべてが揃う場所でこれを設定し、テストが黙って動かなくなるのを防ぐ |
+| `BACON_BACKEND` | テストを 1 つのバックエンドで動かす。`systrap`、`ptrace`、`stub` など |
+| `BACON_STUB` | macOS で `bacon-stub` のある場所 |
+| `BACON_HOME` | イメージとコンテナを置く場所。CI はワークスペースのディレクトリを使う |
+
+`bacontest` のモジュールには独自のテストがある (`cd bacontest && go test ./...`)。Engine API の偽物に対して
+動く。`BACONTEST_E2E=1` で `bacon serve` に対しても動かし、`BACONTEST_PRESETS=1` で大きめのイメージを
+pull するプリセットも加える。[コンテナを使うテスト](../advanced/go-testing.mdx) を参照。
+
+### 継続的インテグレーション
+
+[`.github/workflows/test.yml`](https://github.com/shibukawa/bacon/blob/main/.github/workflows/test.yml) が、
+main への push とプルリクエストのたびに bacon をビルドし、vet し、テストする:
+
+| ランナー | バックエンド | コンテナを動かすか |
+|---|---|---|
+| `windows-2025` (x64) | WHP | 動かす |
+| `windows-11-arm` | スタブ (ランナーに WHP がない) | 動かす |
+| `ubuntu-24.04` | KVM | 動かす |
+| `ubuntu-24.04` | systrap | 動かす |
+| `ubuntu-24.04-arm` | トレースするプロセス | 動かさない |
+| `macos-15` | スタブ (ランナーは VM を作れない) | 動かす |
+
+どれも上のビルドタグ (`GOFLAGS=-tags=bdf_nowebpenc,bdf_nowoff2enc`) を使う。コンテナを動かす Linux の
+ジョブは、bacontest のテストも `bacon serve` に対して動かす。
+
+## インストーラ
+
+どのインストーラにも **bacon** と、bacon が compose や build などのために動かす docker CLI の
+**bacon-docker** ([bacon-contrib](https://github.com/shibukawa/bacon-contrib) から) が入る。Windows と macOS の
+インストーラには、トレイのアプリ bacon-desktop も入る。`gui` (独立したモジュール、
+[Wails](https://wails.io) 用) からビルドする。
+
+| システム | スクリプト | ツール | 結果 |
+|---|---|---|---|
+| Windows | `packaging/windows/build.ps1 -Arch x64\|arm64 -Version X.Y.Z` | Go、[WiX 5](https://wixtoolset.org) | `dist/bacon-X.Y.Z-windows-ARCH.msi` |
+| macOS | `VERSION=X.Y.Z packaging/macos/build.sh` | Go、Xcode のコマンドラインツール | `dist/bacon-X.Y.Z-macos-arm64.pkg`、Homebrew 用の `.tar.gz` |
+| Linux | `VERSION=X.Y.Z packaging/linux/build.sh` | Go ([nfpm](https://nfpm.goreleaser.com) は `go run` で動かす) | `dist/bacon_X.Y.Z_amd64.deb`、`dist/bacon-X.Y.Z-1.x86_64.rpm`、Homebrew 用の `dist/bacon-X.Y.Z-linux-x64.tar.gz` |
+
+どのスクリプトも bacon を版付きでビルドし (`-X github.com/shibukawa/bacon/internal/api.Version=…`)、
+`bacon version` と Engine API がそれを返す。スクリプトは動いているシステム用の bacon-docker を
+ダウンロードするので、MSI は Windows で、macOS のパッケージは Mac でビルドする。Linux のパッケージは
+どこでもビルドできる。
+
+`.github/workflows/release.yml` がこれらを動かし、できたものをそれぞれ入れられる方法すべてで入れて、
+また外す。タグ `vX.Y.Z` で、インストーラと `SHA256SUMS` の付いたドラフトのリリースを作る。公開すると
+Homebrew のフォーミュラ (`shibukawa/tap/bacon-engine`) を更新する。
+
+システムごとの詳細:
+[packaging/README.md](https://github.com/shibukawa/bacon/blob/main/packaging/README.md)。
+
+## ソースの構成
+
+| パス | 内容 |
+|---|---|
+| `cmd/bacon` | CLI (run、build、pull、images、init、serve、fork、rootfs) |
+| `cmd/baconw` | 隣の `bacon.exe` をコンソールの窓なしで起動する (Windows) |
+| `cmd/bacon-alias` | `bacon install docker` が作る `docker.exe` (Windows) |
+| `gui` | トレイのアプリ bacon-desktop (Wails、独立したモジュール) |
+| `bacontest` | Go のテスト用の、ひな形から fork するコンテナ (独立したモジュール) |
+| `internal/api` | Docker Engine API のサーバー |
+| `internal/apisock` | `bacon serve` が Engine API の要求を受ける場所 |
+| `internal/guestguard` | コンテナからの Engine API の接続を断る |
+| `internal/shim` | API サーバーのコンテナを動かす子プロセス |
+| `internal/container` | コンテナの組み立て (rootfs、マウント、`/etc`) |
+| `internal/lockdown` | コンテナを動かすプロセスを閉じ込める (Linux: Landlock、seccomp) |
+| `internal/image` | OCI レジストリのクライアントとイメージのストア |
+| `internal/build` | イメージのビルド。BuildKit の LLB を bacon のコンテナで実行する |
+| `internal/scaffold` | `bacon init` のファイル。プラットフォームごとの Dockerfile と compose.yaml |
+| `internal/dockercli` | bacon 用の docker CLI を入れる (`bacon install docker-cli`) |
+| `internal/alias` | bacon に `docker` の名前を与える (`bacon install docker`) |
+| `internal/brewpath` | アップグレードを越えて残る Homebrew のパス |
+| `internal/kernel` | Linux のシステムコール、プロセス、シグナル、ファイル、ソケット、procfs |
+| `internal/mm` | アドレス空間: VMA、デマンドページング、コピーオンライト、mmap |
+| `internal/loader` | ELF ローダー、初期スタック |
+| `internal/vdso` | bacon がどのプロセスにも写す vDSO |
+| `internal/vfs` | イメージのレイヤの tar の上のコンテナのファイルシステム |
+| `internal/pcache` | すべての bacon のプロセスが共有するページキャッシュ |
+| `internal/linux` | Linux の ABI の定数 (アーキテクチャごとのシステムコール番号と open のフラグ) |
+| `internal/vm` | パーティション、ゲスト RAM、vCPU、トラップの解読。ハイパーバイザーごとに `hv_OS_ARCH.go` が 1 つと、ハイパーバイザーなしのバックエンド |
+| `internal/whp` | WinHvPlatform.dll のバインディング (Windows) |
+| `internal/hvf` | Hypervisor.framework のバインディング (macOS) |
+| `internal/kvm` | `/dev/kvm` のバインディング (Linux、x86-64) |
+| `internal/cfunc` | cgo なしで macOS のライブラリを呼ぶ (purego) |
+| `internal/mach` | cgo なしの Mach の呼び出し: スタブのプロセス、そのメモリと例外 (macOS) |
+| `internal/winstub` | スタブのプロセスのための NT の呼び出し: プレースホルダー、ビュー、デバッグオブジェクト (ARM64 の Windows) |
+| `internal/a64` | AArch64 のインタープリター (Hypervisor.framework や WHP なしのとき) |
+| `internal/xlate` | 低いアドレスの Go のプログラムの翻訳 (macOS のスタブ) |
+| `internal/arm64` | ARM64 のステージ 1 のページテーブル、命令のエンコーダー |
+| `internal/amd64` | x86-64 の 4 段のページテーブル、KVM 用の ring 0 のスタブ |
+| `internal/pt` | ビルドに使うページテーブルの実装を選ぶ |
+| `internal/hostos` | OS に依存する小さな補助 (プロセスグループ、ロック、非公開のファイル) |
+| `internal/procname` | コンテナのプロセスにイメージの名前を付ける |
+| `internal/winevent` | コンテナのプロセスを Windows のイベントログに報告する |
+| `internal/monitor` | `bacon ui` の組み込みの Web ページ |
+| `internal/httptap` | モニターのためにコンテナの HTTP の接続を読む |
+| `internal/otlp` | コンテナのプログラムが OpenTelemetry で送るトレースを受ける |
+| `internal/localnames` | この機械の `bacon serve` のコンテナの名前 (`.bacon.local`) |
+| `internal/audio` | Windows のサウンドデバイス (WASAPI) |
+| `internal/pulse` | コンテナ用の PulseAudio のサーバー |
+| `internal/video` | V4L2 のコーデックのデバイスの補助 |
+| `internal/virgl` | virglrenderer の Venus (Vulkan) レンダラーを動かす |
+| `internal/whptest` | コンテナや仮想プロセッサを動かすテストの補助 |
+| `tools/darwin` | `hvexec`、entitlement、`bacon-stub.c`、`build-virglrenderer.sh` |
+| `tools/package` | インストーラのために bacon-contrib のファイルを取ってきて確かめる |
+| `packaging` | Windows、macOS、Linux のインストーラのスクリプト |
+
+設計のメモは、主に日本語で、[DESIGN.md](https://github.com/shibukawa/bacon/blob/main/DESIGN.md) と
+[docs/](https://github.com/shibukawa/bacon/tree/main/docs) にある。
+
+## ライセンス
+
+Apache License 2.0。[LICENSE](https://github.com/shibukawa/bacon/blob/main/LICENSE) と
+[NOTICE](https://github.com/shibukawa/bacon/blob/main/NOTICE) を参照。

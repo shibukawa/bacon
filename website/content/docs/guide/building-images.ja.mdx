@@ -1,0 +1,70 @@
+---
+title: イメージのビルド
+description: Dockerfile を BuildKit 自身のフロントエンドでビルドし、手順は bacon のコンテナで実行する。bacon init でプロジェクトを始める。
+---
+
+```
+bacon build -t myapp .
+```
+
+`bacon build` は、buildx を通して `bacon serve` の中で Dockerfile をビルドする。`bacon compose build` と、
+ほかのクライアントの従来のビルダーも同じである。Dockerfile のフロントエンドは BuildKit 自身のもので、bacon に
+組み込んである。各手順は bacon のコンテナで実行する。
+
+## 動くもの
+
+- マルチステージビルドとビルドキャッシュ。`docker builder prune` でキャッシュを空にする。
+- `bind`、`cache`、`tmpfs`、`secret` の `RUN --mount`。
+- `COPY --link` とヒアドキュメント。
+- URL、アーカイブ、git リポジトリの `ADD` (`git` が要る)。
+- ディレクトリかアーカイブへの出力: `-o type=local|tar`。
+
+`RUN` の各手順は 4 GB のメモリを使える。変えるには `BACON_BUILD_MEMORY` (MB 単位) を設定する。ビルドは
+`bacon serve` の中で動くので、効くのは `bacon serve` の環境である:
+
+```
+bacon serve stop
+BACON_BUILD_MEMORY=8192 bacon serve
+```
+
+<Callout type="warn" title="対応していないもの">
+  ホスト以外のプラットフォーム、`--push`、`--ssh`、外部のキャッシュを使う `--cache-from` / `--cache-to`、
+  attestation、git のサブモジュール、独自のフロントエンド、prune のフィルター。
+</Callout>
+
+ホストのプラットフォーム向けにビルドし、あとで `docker push` でイメージを push する。
+
+## 手順のデバッグ
+
+```
+bacon build --strace -t myapp .
+```
+
+は buildx を使わずにビルドし、`RUN` の手順のシステムコールをトレースする。コンテナに対する
+`bacon run --strace` と同じである。
+
+## プロジェクトを始める: bacon init
+
+Docker Desktop にしか付いていない `init` を、bacon も持っている:
+
+```
+bacon init
+```
+
+今のディレクトリのプロジェクトについていくつか質問し、`Dockerfile`、`compose.yaml`、`.dockerignore`、
+`README.Docker.md` を書く。プロジェクトの種類はファイルから判断する: Go、Python、Node、Rust、Java、PHP、
+ASP.NET、その他。既存のファイルは、了承したときだけ置き換える。
+
+続けて:
+
+```
+bacon compose up --build
+```
+
+[Compose](./compose.mdx) を参照。
+
+## ハイパーバイザーなしのモード向けのイメージ
+
+bacon がハイパーバイザーなしで動くところ (たとえば GitHub の macOS と Windows on ARM のランナー) でも、
+イメージはそのまま動くが、一部の実行ファイルは起動が遅くなる。ビルドの仕方を少し選べば、そこでも全速で動く。
+[ハイパーバイザーなし](../advanced/without-hypervisor.mdx)を参照。

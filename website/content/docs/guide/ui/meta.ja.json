@@ -1,0 +1,8 @@
+{
+  "title": "bacon UI",
+  "pages": [
+    "monitor",
+    "settings"
+  ],
+  "defaultOpen": true
+}

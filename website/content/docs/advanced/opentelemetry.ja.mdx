@@ -1,0 +1,101 @@
+---
+title: OpenTelemetry
+description: コンテナのプログラムが送るトレースを、コレクターなしで bacon が受け、モニターに出し、ほかのツールに渡すこともできる。
+---
+
+プログラムが [OpenTelemetry](https://opentelemetry.io/) でトレースを送れば、bacon が自分で受ける。コレクターを動かす必要はない。
+受けたトレースをどうするかは、`bacon serve` の動かし方で決まる:
+
+| モード | 有効にする方法 | トレースの扱い |
+|---|---|---|
+| **モニター** | 既定で有効。`bacon serve --ui off` で無効 | [モニター](../guide/ui/monitor.mdx)の Traces と地図に出す。最新の 50,000 span をメモリにだけ置く。 |
+| **転送** | `bacon serve -otlp URL`、またはモニターの設定 **Send traces also to** | OTLP over HTTP で、この機械の Jaeger や OpenTelemetry Collector などのほかのツールに渡す。モニターが無効でも働く。 |
+| **両方** | モニターを有効にし、転送先も指定する | モニターに出し、ほかのツールにも渡す。 |
+
+モニターが無効で転送先もないとき、bacon はプログラムが送るものを受け取りはするが (SDK がエラーを出さないように)、捨てる。
+
+<Callout title="トレースだけ">
+  bacon が使うのは OpenTelemetry のトレースだけである。メトリクスとログも受け付けるが (それらを送る SDK が失敗しないように)、
+  捨てる。表示も転送もしない。モニターが見せるログは、`docker logs` と同じく、プログラムが stdout と stderr に書いたものである。
+</Callout>
+
+## モニターでは
+
+リクエストごとに 1 つのトレースになる: 通ったサービス、それぞれにかかった時間、その下に各サービスの span である。
+
+<Media name="traces" alt="bacon ui のトレース。visitor のサービスから web へのリクエストと、各 span の時間、web が行った呼び出し" still />
+
+地図では、リクエストが起きたとおりにサービスの間を動く:
+
+<Media name="map" alt="bacon ui のサービスの地図。コンテナの間をリクエストが動いている" />
+
+## トレースが bacon に届くまで
+
+bacon は、SDK がコンテナの中の既定のアドレスに送るものを受ける:
+
+| プロトコル | コンテナの中のアドレス |
+|---|---|
+| OTLP over HTTP | `localhost:4318` |
+| OTLP over gRPC | `localhost:4317` |
+
+コンテナのプログラムが自分でこれらのポートで待ち受けていれば、そのプログラムのものになる。bacon は取らない。
+
+接続は、ローカルのコレクターと同じく平文である。Go のエクスポーターは、プログラムが `WithInsecure()` を求めるか
+`OTEL_EXPORTER_OTLP_INSECURE=true` を設定しない限り TLS を使う。
+
+`OTEL_EXPORTER_OTLP_ENDPOINT` がほかのアドレスになっていれば、トレースはそちらへ行き、モニターには届かない。
+それがコンテナの中のコレクターなら、bacon の `http://otel.bacon.internal:4318` (gRPC なら `:4317`) にも出力させる。
+
+## ラベル `bacon.otel`
+
+SDK は入っているが何も送らないプログラムのために、ラベル `bacon.otel=1` は普通の環境変数を設定する。イメージや利用者が
+設定したものは除く。設定するのは、トレースの行き先があるとき、つまりモニターが有効か転送先があるときだけである。
+
+```
+OTEL_SERVICE_NAME=<the container's service or name>
+OTEL_TRACES_EXPORTER=otlp
+OTEL_METRICS_EXPORTER=none
+OTEL_LOGS_EXPORTER=none
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_BSP_SCHEDULE_DELAY=1000
+```
+
+```yaml title="compose.yaml"
+services:
+  web:
+    build: .
+    labels:
+      bacon.otel: "1"
+```
+
+`OTEL_BSP_SCHEDULE_DELAY` で、SDK は span を 5 秒ごとではなく 1 秒ごとに送る。そのぶん早く表示される。
+
+## span が見せるもの
+
+- ページが開いているあいだに動いた 10 ms 以上の span は、その間の**コンテナ全体**の CPU 時間とファイル I/O も見せる。
+  計算か、ファイルの読み込みか、待ちかを見分けられる。同時に動いたほかのリクエストの分も含まれ、その数も示す。
+- リクエストの span は、プログラムが受け渡すトレース ID でつながる。そのため、OpenTelemetry のないサービスはトレースから抜ける。
+  それでも地図は、そうしたサービスに届く HTTP のリクエストを 1 ホップずつ見せる
+  ([モニター](../guide/ui/monitor.mdx#opentelemetry-のないプログラム)を参照)。
+- コンテナからコンテナへ、HTTP か gRPC で `traceparent` ヘッダー付きで送られたリクエストは、span が届く前にすぐ地図に現れる。
+
+## ほかのツールへの転送
+
+この機械の Jaeger のようなほかのツールでトレースを見るには、その OTLP over HTTP の受信先のアドレスを `bacon serve` に渡す:
+
+```
+bacon serve -otlp http://127.0.0.1:4318
+```
+
+モニターの設定 **Send traces also to** も同じことをし、次の `bacon serve` のために残る。`-otlp` を指定すればそちらが優先である。
+どちらも、それ以後に起動するコンテナから効く。しばらく届けられなかったものは捨てる。
+
+モニターなしで転送だけするには:
+
+```
+bacon serve --ui off -otlp http://127.0.0.1:4318
+```
+
+コンテナの中の自前のコレクターが `otel.bacon.internal` に送ったトレースは、モニターには出るが、再転送はしない。
+ほかから来たもので、bacon の転送先から来たものでさえありうるからである。

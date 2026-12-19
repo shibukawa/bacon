@@ -1,0 +1,101 @@
+---
+title: コンテナの名前と HTTPS
+description: コンテナを NAME.bacon.local の名前で、HTTP か、bacon が署名した証明書の HTTPS で開く。Windows と macOS。
+---
+
+TCP のポートを公開して動いているコンテナは、ポートを覚えなくても名前で開ける:
+
+| 名前 | 対象 |
+|---|---|
+| `http://NAME.bacon.local/` | コンテナ `NAME` |
+| `http://SERVICE.PROJECT.bacon.local/` | docker compose のプロジェクトのサービス |
+| `http://SERVICE.bacon.local/` | 同じもの。ほかに同じ名前がなければ |
+| `http://bacon.local/` | 名前の一覧 (macOS にはない。下を参照) |
+
+リクエストは、Web サーバーがよく使う公開ポート (80、8080、3000 …)、なければいちばん小さいものに送る。
+ラベル `bacon.port` で使うコンテナのポートを指定できる:
+
+```
+bacon run -d --name api -p 0:9000 -p 0:9090 -l bacon.port=9000 my-api
+curl http://api.bacon.local/
+```
+
+<Callout type="warn">
+名前は実験的な機能で、Windows と macOS にしかない。Linux ではまだ実装していない。
+</Callout>
+
+## 有効にする
+
+[モニター](../guide/ui/settings.mdx)の Settings で有効にする。選んだものは `BACON_HOME` の `settings.json` に残る。
+無効にすると、登録したものを消す。
+
+<Tabs items={['Windows', 'macOS']}>
+<Tab value="Windows">
+Windows は一度だけ管理者を求める。名前解決 (NRPT) に、`.bacon.local` で終わる名前を `bacon serve` に送る規則を加えるためである。
+bacon は `127.0.0.2` で答える (名前は 53 番、HTTP は 80 番)。`127.0.0.1` のほかのプログラムの邪魔をしないためである。
+無効にすると規則を消す。
+
+管理者として開いた端末では、次も同じことをする:
+
+```
+bacon install names
+bacon uninstall names
+```
+
+Windows の `nslookup` は NRPT の規則を見ない。名前を確かめるには `Resolve-DnsName NAME.bacon.local` を使う。
+</Tab>
+<Tab value="macOS">
+macOS は一度だけ管理者のパスワードを求める。これらの名前を `127.0.0.1:15353` の `bacon serve` に送るファイル
+`/etc/resolver/bacon.local` を置くためである。無効にするとファイルを消す。次も同じことをする:
+
+```
+sudo bacon install names
+sudo bacon uninstall names
+```
+
+- 管理者でないプログラムが 80 番と 443 番で待ち受けられるのは、すべてのアドレスでだけである。そこで bacon はそうして、
+  ほかの機械からの接続を断る。これらのポートを使うほかのプログラムとは同時に動かせない。ポートがふさがっていれば、
+  設定のページがそのプログラムとプロセス ID を示す。
+- `http://bacon.local/` そのものは開かない。macOS はこうした名前を mDNS にしか問い合わせないからである。コンテナの名前は開く。
+- Go 自身のリゾルバー (`netgo`) でビルドしたプログラム、`dig`、`nslookup` は `/etc/resolver` を読まない。
+  名前を確かめるには `dscacheutil -q host -a name NAME.bacon.local` を使う。
+</Tab>
+</Tabs>
+
+## HTTPS
+
+同じ場所の **HTTPS for the names** (名前で HTTPS) で、`https://NAME.bacon.local/` が加わる。bacon は自分の認証局を
+`BACON_HOME` の `names` に作り、名前ごとに、最初に求められたときに証明書に署名する。
+
+認証局は `.bacon.local` の下の名前にしか署名できない。そのため、自分のどのプログラムからも読めるその鍵は、ほかのサイトに対しては
+役に立たない。HTTPS を無効にすると認証局も消す。
+
+<Tabs items={['Windows', 'macOS']}>
+<Tab value="Windows">
+HTTPS は `127.0.0.2` の 443 番で待ち受ける。Windows は、認証局を信頼するかを自分のアカウントについてだけ尋ね
+(管理者はいらない)、HTTPS を無効にするときにも尋ねる。
+
+Windows の `curl.exe` は証明書が失効していないかを確かめる。そこで証明書には失効の一覧 `http://bacon.local/ca.crl` を書き、
+bacon がそれを空のまま配る。
+</Tab>
+<Tab value="macOS">
+認証局はログインキーチェーンに入り、自分だけが SSL のために信頼する。加えるときと外すときに、macOS がパスワードか
+Touch ID を求める。
+</Tab>
+</Tabs>
+
+システムの証明書を使わないプログラムには、認証局をファイルで渡す必要がある。`BACON_HOME` の `names/bacon-ca.crt` である。
+Node.js は `NODE_EXTRA_CA_CERTS` で受け取る:
+
+```
+NODE_EXTRA_CA_CERTS=~/.bacon/names/bacon-ca.crt node app.js
+```
+
+## 試したもの
+
+| | 試したもの |
+|---|---|
+| Windows 11 (ARM64) | 設定のページからの名前と HTTPS のオンとオフ。`curl.exe`、Go、PowerShell、Chrome、Edge で HTTP と HTTPS |
+| macOS 27 (Apple Silicon) | 同じこと。`curl`、Go、Node.js (認証局をファイルで) で HTTP と HTTPS |
+
+まだ試していないもの: Windows の Firefox と、`--use-system-ca` を付けた Node.js。macOS の Safari、Chrome、Firefox での HTTPS。

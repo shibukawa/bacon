@@ -1,4 +1,9 @@
 {
   "title": "デバイス",
-  "pages": ["gpu", "sound", "video"]
+  "pages": [
+    "gpu",
+    "sound",
+    "video"
+  ],
+  "defaultOpen": true
 }

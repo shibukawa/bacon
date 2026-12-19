@@ -1,25 +1,12 @@
 ---
 title: Monitor
-description: A web page built into bacon serve that shows containers, logs, graphs, a map of requests, traces, and the HTTP traffic between services.
+description: Containers, logs and graphs, a map of the requests between services, traces, and the HTTP requests and files they exchange.
 ---
 
 <Media name="map" alt="The service map of bacon ui with requests moving between containers" />
 
-`bacon serve` has a built-in web page. It shows the containers and their logs, process trees, settings and
-graphs, the images, volumes and networks, and what the services say to each other: a map of the requests,
-traces, and the HTTP requests and files they exchange. Nothing has to be installed in the containers, and
-no container gets access to the Docker API for it.
-
-```
-bacon ui
-```
-
-`bacon ui` opens the page in the browser. It starts `bacon serve` if none runs, which then stays while the
-page is open.
-
-The page listens on `127.0.0.1:2370`. `bacon serve --ui HOST:PORT` changes that (only addresses of this
-machine are allowed), and `--ui off` turns it off. On this machine it needs no token, like the Docker API:
-containers cannot connect to it, and pages of other sites cannot use it.
+The monitor is the main part of the [bacon UI](./index.mdx): the containers, and what the services
+say to each other.
 
 ## Containers
 
@@ -33,7 +20,7 @@ The page can start, stop, restart and remove containers, pull and remove images,
 networks. It asks before it removes something. It cannot create containers or run programs in them: that
 takes the docker CLI. Images that need a login also come with `docker pull`.
 
-A [docker compose](./compose.mdx) project has buttons for all its containers:
+A [docker compose](../compose.mdx) project has buttons for all its containers:
 
 - start, stop and restart them in the order of `depends_on` (those that others depend on start first and
   stop last);
@@ -83,7 +70,7 @@ database, show as roads. At most 100 such requests a second become traces.
 
 Programs that use OpenTelemetry appear under Traces: each request with the services it went through and the
 time spent in each. No collector is needed: bacon receives what the SDKs send to their default address
-inside the container. [OpenTelemetry](../advanced/opentelemetry.mdx) tells how to set the programs up, how
+inside the container. [OpenTelemetry](../../advanced/opentelemetry.mdx) tells how to set the programs up, how
 to send the traces to another tool as well, and what the spans show beside the time.
 
 ## HTTP and files
@@ -125,43 +112,3 @@ trace and ask for a path like `/healthz`, `/livez`, `/readyz`, `/health` or `/ac
 `grpc.health.v1.Health`, and those that the container's own check sends to a URL in its command, such as
 `curl -f http://localhost:8080/up`, if the span has the address of the client. Others, like `/ping`, are
 shown as usual.
-
-## Settings
-
-The Settings page has settings of `bacon serve`, kept in `settings.json` in `BACON_HOME` for the next one:
-
-| Setting | What it does | Takes effect |
-|---|---|---|
-| Ports on all addresses | Published ports without an address (`-p 8080:80`) listen on all addresses of the machine, as with Docker, so that a phone or another machine on the network reaches them. The monitor shows the addresses that others use: of the local network and, on [Tailscale](https://tailscale.com), the Tailscale address. Off (the default): only `127.0.0.1` | For containers that start from then on |
-| Send traces also to | Like `bacon serve -otlp`, which comes first if it is given | For containers that start from then on |
-| Shared page cache | Its size in MB, 0 for none; `BACON_PAGECACHE_MB` comes first | When `bacon serve` starts again |
-
-It also turns on [names and HTTPS for containers](../advanced/local-names.mdx) (Windows and macOS), and
-makes `docker` a [name for bacon](./installation.mdx).
-
-## The app
-
-On Windows and macOS the installers also have an app, bacon, which stays in the tray (the menu bar on
-macOS) as Docker Desktop does. It starts `bacon serve`, which then stays while the app runs, and shows the
-monitor in a window; closing the window leaves it in the tray.
-
-- **Quit bacon** in its menu stops `bacon serve` with its containers.
-- **Open at Login** starts it when you log in.
-
-Without the app everything works as well: it is only a window on what `bacon ui` shows.
-
-## From another machine
-
-```
-bacon serve --ui-remote 100.64.1.2:2371     # an address of Tailscale, or 0.0.0.0:2371
-bacon ui --remote                           # prints its addresses with the token
-```
-
-`--ui-remote HOST:PORT` also serves the page there, with a token of its own. That page has the map, traces,
-logs, processes, graphs, health, and the HTTP requests and files that were kept, but not the values of
-environment variables. It cannot change containers, images, volumes, networks or settings.
-
-<Callout type="warn">
-The page for other machines is plain HTTP and must be opened with an IP address. Use it on networks that you
-trust, such as a VPN.
-</Callout>
