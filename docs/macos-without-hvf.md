@@ -25,6 +25,7 @@ GitHub の macOS のランナーは、それ自体が仮想マシンである。
 | `dd` で 512 バイトずつ 20 万回 | | 1.0 秒 (例外のシステムコールなら 4.1 秒) | |
 | Go の静的なプログラム (翻訳する) の hello world | 0.08 秒 | 0.11 秒 | 5.5 秒 |
 | 1 回のシステムコール | 約 2 µs | 1.5〜2.5 µs | |
+| `openssl speed -evp aes-128-gcm` (16 KB ずつ) | 4.8 GB/秒 | 6.1 GB/秒 | 5.9 MB/秒 (AES の命令なしでは 1.3 MB/秒) |
 
 計算だけならスタブは Hypervisor.framework と同じか速い (仮想化の二段のアドレス変換がない)。遅いのはプロセスの起動 (`exec` ごとに数百回のフォルト) とフォルトの多い処理で、1 回のフォルトが Mach の例外 (約 9〜16 µs) と `mach_vm_map` (約 4 µs) になるためである。postgres の `exec` 1 回は、Hypervisor.framework の 14 ms に対して 30 ms ほどかかる。
 
@@ -150,7 +151,7 @@ Go だけを翻訳するのは、x18 を借りるためである。Go は x18 �
 
 ### インタープリター
 
-`internal/a64` は、ARMv8.0 の整数、浮動小数点、Advanced SIMD に、LSE、CRC32、LRCPC を足したものを解釈する。`BACON_BACKEND=interp` ですべてのプロセスをインタープリターで動かせる (スタブの不具合を切り分けるため)。正しさは、arm64 のホストで同じ命令を本物の CPU で実行して比べて確かめた (`internal/a64/diff_test.go`)。速さは単純なループで約 90 MIPS (M1)、Hypervisor.framework の 15〜90 分の 1 である。
+`internal/a64` は、ARMv8.0 の整数、浮動小数点、Advanced SIMD に、LSE、CRC32、LRCPC、暗号 (AES、PMULL、SHA1、SHA256、SHA512、SHA3)、半精度 (FP16、FHM)、RDM (`SQRDMLAH`)、内積 (`SDOT`、`UDOT`) を足したものを解釈する。ゲストに見せる CPU の機能 (HWCAP) は、インタープリターとスタブでも Hypervisor.framework と同じである (スタブが動かせない命令をインタープリターで実行することがあるので、HWCAP は `vm.InterpFeatures` から作り、インタープリターにない機能は見せない)。半精度は、FPCR (丸めの向き、FZ16、DN、変換の AHP) にしたがい、FPSR の例外のフラグも立てる。単精度と倍精度は Go の演算を使うので、最近接への丸めだけである。`BACON_BACKEND=interp` ですべてのプロセスをインタープリターで動かせる (スタブの不具合を切り分けるため)。正しさは、arm64 のホストで同じ命令を本物の CPU で実行して比べて確かめた (`internal/a64/diff_test.go`)。速さは単純なループで約 90 MIPS (M1)、Hypervisor.framework の 15〜90 分の 1 である。
 
 ## Apple の互換レイヤー向けの機能 (未確認)
 
