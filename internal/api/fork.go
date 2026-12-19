@@ -111,13 +111,13 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 // for its published ports, by container port.
 func (c *Ctr) publishedAddrs() map[string]string {
 	c.mu.Lock()
-	sh, running := c.shim, c.state == "running"
+	sh, running, out := c.shim, c.state == "running", map[string]string{}
+	maps.Copy(out, c.publish)
 	c.mu.Unlock()
 	if !running || len(c.Host.PortBindings) == 0 {
 		return nil
 	}
 	tcp, udp, _ := sh.Ports()
-	out := map[string]string{}
 	for p, a := range tcp {
 		out[portKey(int(p), "tcp")] = a
 	}
@@ -131,8 +131,8 @@ func (c *Ctr) publishedAddrs() map[string]string {
 func portKey(port int, proto string) string { return strconv.Itoa(port) + "/" + proto }
 
 // hostPort resolves a port binding to the host address in use: the one
-// listened on if the container listens on the port (a binding to port 0
-// gets one from the system), else the configured one.
+// listened on if the container listens on the port, else the one claimed when
+// it started (a binding to port 0 gets one then), else the configured one.
 func hostPort(addrs map[string]string, port int, proto string, b PortBinding) (string, int) {
 	ip, hp := b.HostIP, b.HostPort
 	if a, ok := addrs[portKey(port, proto)]; ok {
