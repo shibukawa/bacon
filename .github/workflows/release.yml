@@ -1,13 +1,15 @@
 name: release
 
 # Builds the installers and installs them to check them. A tag vX.Y.Z also
-# makes a draft release with them, to be looked at and published by hand.
+# makes a draft release with them, to be looked at and published by hand; then
+# homebrew.yml writes the formula to the tap.
 on:
   push:
     tags: ['v*']
   pull_request:
     paths:
       - packaging/**
+      - internal/brewpath/**
       - tools/package/**
       - tools/darwin/bacon-stub.c
       - internal/dockercli/**
@@ -124,6 +126,12 @@ jobs:
             bacon serve stop
             dnf remove -y bacon
             ! test -e /usr/bin/bacon'
+      - name: Install with Homebrew
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          sh packaging/homebrew/test-install.sh dist
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v7
         with:
           name: linux
@@ -164,10 +172,14 @@ jobs:
           ! test -e /usr/local/bin/bacon
           ! test -e /usr/local/bacon
           ! test -e /Applications/bacon.app
+      - name: Install with Homebrew
+        run: sh packaging/homebrew/test-install.sh dist
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v7
         with:
           name: macos
-          path: dist/*.pkg
+          path: dist/*
           retention-days: 7
 
   release:
@@ -186,6 +198,6 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           mkdir dist
-          find artifacts -type f \( -name '*.msi' -o -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} dist/ \;
+          find artifacts -type f \( -name '*.msi' -o -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' \) -exec cp {} dist/ \;
           (cd dist && sha256sum * >SHA256SUMS && cat SHA256SUMS)
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "bacon ${TAG#v}" --generate-notes

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds bacon-$VERSION-macos-arm64.pkg into $OUT, on a Mac with the Xcode
+# Builds bacon-$VERSION-macos-arm64.pkg, and .tar.gz for Homebrew, into $OUT, on a Mac with the Xcode
 # command line tools (sound and the GPU need cgo).
 #
 #   VERSION=1.2.3 packaging/macos/build.sh
@@ -70,3 +70,10 @@ go run ./tools/package rtf -font Menlo -in LICENSE -out "$stage/resources/licens
 sed "s/@VERSION@/$VERSION/g" packaging/macos/Distribution.xml >"$stage/Distribution.xml"
 productbuild --distribution "$stage/Distribution.xml" --package-path "$stage" \
 	--resources "$stage/resources" "$OUT/bacon-$VERSION-macos-arm64.pkg"
+
+# The archive for Homebrew (packaging/homebrew): the same files, without the
+# uninstaller. Without COPYFILE_DISABLE tar adds ._ files.
+name=bacon-$VERSION
+mkdir -p "$stage/brew/$name"
+cp -R "$stage/bacon/$prefix/bin" "$stage/docker/$prefix/docker-cli" "$app" LICENSE NOTICE "$stage/brew/$name/"
+COPYFILE_DISABLE=1 tar -C "$stage/brew" -czf "$OUT/bacon-$VERSION-macos-arm64.tar.gz" "$name"

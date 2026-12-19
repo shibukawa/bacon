@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the package bacon, with bacon-docker, as .deb and .rpm, into $OUT.
+# Builds the package bacon, with bacon-docker, as .deb and .rpm, and as .tar.gz
+# for Homebrew, into $OUT.
 #
 #   VERSION=1.2.3 packaging/linux/build.sh
 #
@@ -25,3 +26,14 @@ go run ./tools/package contrib -goos linux -goarch "$ARCH" -out "$stage/docker-c
 for f in deb rpm; do
 	go run "$NFPM" package -f packaging/linux/bacon.yaml -p "$f" -t "$OUT"
 done
+
+# The archive for Homebrew (packaging/homebrew).
+case $ARCH in
+amd64) arch=x64 ;;
+*) arch=$ARCH ;;
+esac
+name=bacon-$VERSION
+mkdir -p "$stage/brew/$name/bin"
+cp "$stage/bacon" "$stage/brew/$name/bin/"
+cp -R "$stage/docker-cli" LICENSE NOTICE "$stage/brew/$name/"
+tar -C "$stage/brew" -czf "$OUT/bacon-$VERSION-linux-$arch.tar.gz" "$name"
