@@ -2,8 +2,9 @@
 // child that asked for a parent-death signal gets it when the thread that
 // created it ends, though its process lives on. Orphans go to the nearest
 // subreaper, which can wait for them, zombies included, and their
-// parent-death signal comes as their parent exits. It prints "ok" or what
-// went wrong.
+// parent-death signal comes as their parent exits. A change of the
+// effective user ID clears the parent-death signal of every thread. It
+// prints "ok" or what went wrong.
 package main
 
 import (
@@ -39,6 +40,8 @@ func main() {
 			orphan()
 		case "exit7":
 			os.Exit(7)
+		case "creds":
+			creds()
 		}
 		return
 	}
@@ -47,6 +50,47 @@ func main() {
 	out, err := cmd.CombinedOutput()
 	if err != nil || string(out) != "ok\n" {
 		fail("subreaper: %v: %s", err, out)
+	}
+	if out, err := exec.Command("/proc/self/exe", "creds").CombinedOutput(); err != nil || string(out) != "ok\n" {
+		fail("creds: %v: %s", err, out)
+	}
+	fmt.Println("ok")
+}
+
+func pdeathsig() int {
+	var got [4]byte
+	syscall.RawSyscall6(syscall.SYS_PRCTL, prGetPdeathsig, uintptr(unsafe.Pointer(&got)), 0, 0, 0, 0)
+	return int(got[0])
+}
+
+// creds sets a parent-death signal on two threads and changes the
+// effective user ID on one of them only, with a raw system call.
+func creds() {
+	setresuid := func(r, e, s int) {
+		if _, _, e := syscall.RawSyscall(syscall.SYS_SETRESUID, uintptr(r), uintptr(e), uintptr(s)); e != 0 {
+			fail("setresuid: %v", e)
+		}
+	}
+	syscall.RawSyscall6(syscall.SYS_PRCTL, prSetPdeathsig, uintptr(syscall.SIGUSR2), 0, 0, 0, 0)
+	ready, check, done := make(chan bool), make(chan bool), make(chan int)
+	go func() {
+		runtime.LockOSThread()
+		syscall.RawSyscall6(syscall.SYS_PRCTL, prSetPdeathsig, uintptr(syscall.SIGUSR2), 0, 0, 0, 0)
+		ready <- true
+		for range check {
+			done <- pdeathsig()
+		}
+	}()
+	<-ready
+	setresuid(-1, -1, -1) // no change
+	check <- true
+	if a, b := pdeathsig(), <-done; a != int(syscall.SIGUSR2) || b != int(syscall.SIGUSR2) {
+		fail("after no change: %d %d", a, b)
+	}
+	setresuid(-1, 1000, -1)
+	check <- true
+	if a, b := pdeathsig(), <-done; a != 0 || b != 0 {
+		fail("after a new effective user ID: %d %d", a, b)
 	}
 	fmt.Println("ok")
 }
