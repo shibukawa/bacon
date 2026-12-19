@@ -72,6 +72,7 @@ type FSImage struct {
 	Dev      uint64
 	ReadOnly bool
 	HostPerm uint32
+	Limit    int64 `json:",omitempty"`
 }
 
 // Saver saves trees. The source must not change meanwhile.
@@ -139,7 +140,7 @@ func (s *Saver) FS(fs *FS) int {
 	if u, ok := s.Upper[fs.Upper]; ok {
 		upper = s.as(u)
 	}
-	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm})
+	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm, Limit: fs.Limit})
 	id := len(s.img.FSs)
 	s.fss[fs] = id
 	return id
@@ -406,7 +407,7 @@ func (l *Loader) FS(id int) *FS {
 		return fs
 	}
 	r := l.Img.FSs[id-1]
-	fs := &FS{Upper: r.Upper, Dev: r.Dev, ReadOnly: r.ReadOnly, HostPerm: r.HostPerm}
+	fs := &FS{Upper: r.Upper, Dev: r.Dev, ReadOnly: r.ReadOnly, HostPerm: r.HostPerm, Limit: r.Limit}
 	fs.seq.Store(r.Seq)
 	l.fss[id-1] = fs
 	return fs

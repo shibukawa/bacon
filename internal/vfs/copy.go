@@ -202,13 +202,17 @@ func importEntry(w Walker, dir, at *Inode, base string, h *tar.Header, r io.Read
 		o.Notify(at, base, n, HostCreated)
 		return n, nil
 	}
-	n, err := at.Create(base, mode, uid, gid)
+	var n *Inode
+	var err error
+	if h.Typeflag == tar.TypeSymlink {
+		n, err = at.Symlink(base, h.Linkname, uid, gid)
+	} else {
+		n, err = at.Create(base, mode, uid, gid)
+	}
 	if err != nil {
 		return nil, err
 	}
 	switch h.Typeflag {
-	case tar.TypeSymlink:
-		n.Target = h.Linkname
 	case tar.TypeChar, tar.TypeBlock:
 		n.Rdev = Mkdev(uint32(h.Devmajor), uint32(h.Devminor))
 	case tar.TypeReg, tar.TypeRegA:
