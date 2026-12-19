@@ -387,6 +387,24 @@ func (c *Container) mountTmpfs() error {
 	return nil
 }
 
+// findTmpfs fills kernel.Kernel.Tmpfs of a restored copy, whose tmpfs
+// mounts came with the checkpoint, sizes included.
+func (c *Container) findTmpfs() {
+	w := vfs.Walker{Root: c.Root}
+	for _, t := range c.Spec.Tmpfs {
+		p := path.Clean("/" + t.Path)
+		if p == "/" {
+			continue
+		}
+		if d, err := w.Lookup(c.Root, p, true); err == nil && d.FS != c.Root.FS {
+			if c.K.Tmpfs == nil {
+				c.K.Tmpfs = map[string]*vfs.FS{}
+			}
+			c.K.Tmpfs[p] = d.FS
+		}
+	}
+}
+
 // events says how the event log names the container.
 func (c *Container) events() winevent.Container {
 	e := winevent.Container{Name: c.Spec.Name, ID: c.ID[:min(12, len(c.ID))], Image: c.Spec.ImageName}
@@ -570,6 +588,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 	c.K.HostPorts, c.K.OnSighting, c.K.OnBurst, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	c.K.ShmSize = spec.shmSize()
 	c.configure()
+	c.findTmpfs()
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err
