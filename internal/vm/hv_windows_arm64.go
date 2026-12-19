@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -15,10 +16,13 @@ import (
 
 type machState struct {
 	Part *whp.Partition
+	ip   *ipMachine   // set for the interpreter (interp_arm64.go), instead of Part
+	st   *stubMachine // and for the stub backend (stub_windows_arm64.go)
 }
 
 type vpState struct {
 	ctx whp.ExitContext
+	ip  *ipVP
 }
 
 var whpRegs = [numRegs]whp.Reg{
@@ -52,6 +56,14 @@ var fpNames = func() []whp.Reg {
 }()
 
 func NewMachine(cfg Config) (*Machine, error) {
+	if UseInterpreter() {
+		return newInterpMachine(cfg)
+	}
+	if UseStub() || !whp.Present() && os.Getenv("BACON_BACKEND") == "" {
+		// Without WHP (CI runners, Windows in a VM without nested
+		// virtualization), guest code runs in stub processes.
+		return newStubMachine(cfg)
+	}
 	if !whp.Present() {
 		return nil, errors.New("Windows Hypervisor Platform is not available (enable the \"Windows Hypervisor Platform\" optional feature)")
 	}
@@ -94,12 +106,69 @@ func NewMachine(cfg Config) (*Machine, error) {
 
 func (m *Machine) Close() {
 	m.Mem.StopRelease()
-	m.Part.Close()
+	if m.Part != nil {
+		m.Part.Close()
+	}
+	if m.st != nil {
+		m.st.close()
+	}
 	m.Mem.Close()
+	if m.st != nil {
+		m.st.closeRAM()
+	}
+}
+
+// A WHP partition has all its VPs from the start (see whp.NewPartition), and
+// any thread may run any of them.
+
+// bindVP makes VP idx usable by v's thread.
+func (m *Machine) bindVP(v *VCPU, idx uint32) error {
+	if m.ip != nil {
+		m.ipBind(v, idx)
+		if m.st != nil {
+			p, err := m.st.proc(idx)
+			if err != nil {
+				m.ipUnbind(v)
+				return err
+			}
+			v.ip.native = p
+			// The stubs' threads may hold another guest thread's vector
+			// registers: the first run writes this one's.
+			v.ip.vDirty = true
+		}
+	}
+	return nil
+}
+
+// unbindVP is called before v's VP goes back to the pool.
+func (m *Machine) unbindVP(v *VCPU) {
+	if m.ip != nil {
+		m.ipUnbind(v)
+	}
+}
+
+// cancelVP makes VP i leave the guest.
+func (m *Machine) cancelVP(i uint32) error {
+	if m.ip != nil {
+		m.ipCancel(i)
+		if m.st != nil {
+			m.st.mu.Lock()
+			p := m.st.procs[i]
+			m.st.mu.Unlock()
+			if p != nil {
+				p.cancel()
+			}
+		}
+		return nil
+	}
+	return m.Part.Cancel(i)
 }
 
 // hvInit prepares the VP for initMode.
 func (v *VCPU) hvInit() error {
+	if v.ip != nil {
+		return nil
+	}
 	// Secondary VPs start parked (waiting for PSCI CPU_ON); wake it.
 	m := v.m
 	var act [1]uint64
@@ -112,23 +181,48 @@ func (v *VCPU) hvInit() error {
 }
 
 func (v *VCPU) getRegs(names []reg, vals []uint64) error {
+	if v.ip != nil {
+		v.ip.getRegs(names, vals)
+		return nil
+	}
 	return v.m.Part.GetRegs(v.Index, whpNames(names), vals)
 }
 
 func (v *VCPU) setRegs(names []reg, vals []uint64) error {
+	if v.ip != nil {
+		v.ip.setRegs(names, vals)
+		return nil
+	}
 	return v.m.Part.SetRegs(v.Index, whpNames(names), vals)
 }
 
-func (v *VCPU) getQ(q *[32][2]uint64) error { return v.m.Part.GetRegs128(v.Index, fpNames, q[:]) }
-func (v *VCPU) setQ(q *[32][2]uint64) error { return v.m.Part.SetRegs128(v.Index, fpNames, q[:]) }
+func (v *VCPU) getQ(q *[32][2]uint64) error {
+	if v.ip != nil {
+		v.ip.getQ(q)
+		return nil
+	}
+	return v.m.Part.GetRegs128(v.Index, fpNames, q[:])
+}
+
+func (v *VCPU) setQ(q *[32][2]uint64) error {
+	if v.ip != nil {
+		v.ip.setQ(q)
+		return nil
+	}
+	return v.m.Part.SetRegs128(v.Index, fpNames, q[:])
+}
 
 // HostCounter returns the host counter that the guest's virtual counter
 // follows (at a fixed offset).
 func HostCounter() uint64 { return arm64.HostCounter() }
 
 // GuestCounter returns the partition's virtual counter (CNTVCT_EL0) as of
-// the vCPU's last exit. The vCPU must be stopped.
+// the vCPU's last exit. The vCPU must be stopped. The interpreter's counter
+// is the host's.
 func (v *VCPU) GuestCounter() (uint64, error) {
+	if v.ip != nil {
+		return HostCounter(), nil
+	}
 	var c [1]uint64
 	err := v.m.Part.GetRegs(v.Index, []whp.Reg{whp.CntvctEl0}, c[:])
 	return c[0], err
@@ -140,6 +234,10 @@ var procFlushInstructionCache = syscall.NewLazyDLL("kernel32.dll").NewProc("Flus
 // the hvc, so it is replaced by a branch to the instruction after it, which
 // the stub puts back.
 func (v *VCPU) hvPastHvc() {
+	if v.ip != nil {
+		v.ip.pastHvc(v.scratch)
+		return
+	}
 	site := unsafe.Pointer(&v.vec[arm64.VCPUSiteOff])
 	atomic.StoreUint32((*uint32)(site), arm64.VCPUSiteJmp)
 	// Clean and invalidate to the point of unification for all cores (the
@@ -148,6 +246,9 @@ func (v *VCPU) hvPastHvc() {
 }
 
 func (v *VCPU) hvRun(e *vpExit) error {
+	if v.ip != nil {
+		return v.ip.run(v, e)
+	}
 	if err := v.m.Part.Run(v.Index, &v.ctx); err != nil {
 		return err
 	}
@@ -166,6 +267,3 @@ func (v *VCPU) hvRun(e *vpExit) error {
 	}
 	return nil
 }
-
-// Interpreted reports whether guest code is interpreted: never with WHP.
-func (m *Machine) Interpreted() bool { return false }

@@ -119,6 +119,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"unsafe"
 )
@@ -145,6 +146,18 @@ func libraryPaths() []string {
 		l = append(l, filepath.Join(filepath.Dir(exe), "..", "lib", "libvirglrenderer.1.dylib"))
 	}
 	return append(l, "/opt/homebrew/lib/libvirglrenderer.1.dylib", "/usr/local/lib/libvirglrenderer.1.dylib")
+}
+
+// Locate returns the first library of libraryPaths that exists, without
+// loading it.
+func Locate() (string, error) {
+	l := libraryPaths()
+	for _, p := range l {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("%w: none of %s", ErrUnavailable, strings.Join(l, ", "))
 }
 
 // Init loads virglrenderer and starts the Venus renderer. The render server

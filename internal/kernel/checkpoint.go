@@ -896,6 +896,10 @@ func (s *saver) mm(as *mm.AddressSpace) int {
 	if err != nil {
 		s.fail("cannot save %v", err)
 	}
+	if r, ok := as.Native().(interface{ TextRange() (uint64, uint64) }); ok {
+		va, n := r.TextRange()
+		img.Native = [2]uint64{va, n}
+	}
 	s.img.MMs[id-1] = img
 	return id
 }

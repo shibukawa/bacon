@@ -52,6 +52,9 @@ type Config struct {
 	Shared *pcache.Cache
 	// NoAVX hides AVX from an x86-64 guest, as on a host without it.
 	NoAVX bool
+	// XlateCache is a directory to keep translations of programs in (the
+	// stub backend's; "": none).
+	XlateCache string
 }
 
 const RAMBase = 0x4000_0000
