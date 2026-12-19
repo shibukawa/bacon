@@ -163,6 +163,8 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 			switch id {
 			case 2:
 				return l.k.mqRoot
+			case 3:
+				return l.k.cgroupRoot
 			}
 			return l.k.procRoot
 		},
@@ -199,7 +201,8 @@ func (l *restorer) kernel() {
 	k.fz.cond.L = &k.fz.mu
 	l.k = k
 	k.procRoot = k.procDir()
-	k.mqRoot = k.mqueueDir()
+	k.mqRoot, k.cgroupRoot = k.mqueueDir(), k.cgroupDir()
+	k.CPU = img.CPU
 	l.post = append(l.post, func() { k.restoreClock(img.Clock) })
 	k.Net = l.net(img.Net)
 	k.Root = l.ino(img.Root)

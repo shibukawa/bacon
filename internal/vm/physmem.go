@@ -335,6 +335,13 @@ func (m *PhysMem) Used() int {
 	return m.chunks.used
 }
 
+// Peak returns the most pages allocated at once.
+func (m *PhysMem) Peak() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return max(m.chunks.peak, m.chunks.used)
+}
+
 // imageFile holds the cached pages of one file.
 type imageFile struct {
 	pages   map[uint64]uint64 // offset -> page; the cache holds one reference

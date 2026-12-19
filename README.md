@@ -232,6 +232,12 @@ free goes back to Windows after about 3 to 10 seconds, so that a program that ne
 is not slowed down. It is returned in pieces of 2 MB that are entirely free, so somewhat more
 than the container uses stays with the process.
 
+A container has the memory given with `-m` (2 GiB by default) and sees it as the limit of its
+cgroup: `/sys/fs/cgroup` is a read-only cgroup v2 view with `memory.max`, `memory.current`,
+`cpu.max` (from `--cpus` or `--cpu-quota`/`--cpu-period`), `cpu.stat`, `pids.current` and the
+like, by which JVMs, Go, Node and .NET size themselves. bacon does not hold a container's CPU use
+to `--cpus`; `--cpuset-cpus` is what `sched_getaffinity` and so `nproc` report.
+
 ### Several containers
 
 `bacon serve` runs each container in a process of its own, so any number can run together, for
