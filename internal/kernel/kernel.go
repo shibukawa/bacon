@@ -212,6 +212,7 @@ type Process struct {
 	status        int // wait status
 	reaped        bool
 	childEv       WaitQueue // children changed state
+	exitQ         WaitQueue // it or one of its threads exited, or it was reaped (pidfds)
 	sharedPending sigQueue
 	vforkDone     chan struct{}
 	rlimits       map[int][2]uint64
@@ -702,6 +703,7 @@ func (t *Thread) exitThread(code int) {
 		p.exit()
 	} else {
 		p.orphanThreadKids(t)
+		p.exitQ.Notify()
 	}
 }
 
@@ -767,6 +769,7 @@ func (p *Process) exit() {
 		winevent.ProcessExited(&k.Events, p.PID, p.Exe, status>>8&0xff, status&0x7f)
 	}
 	close(p.Done)
+	p.exitQ.Notify()
 	if p == initp {
 		// Container ends: kill everything else.
 		k.mu.Lock()
@@ -833,6 +836,7 @@ func (p *Process) reap() {
 		k.cpuGone = k.cpuGone.add(cpu)
 	}
 	k.mu.Unlock()
+	p.exitQ.Notify()
 }
 
 // interrupt wakes the thread from a blocking syscall or kicks it out of the guest.

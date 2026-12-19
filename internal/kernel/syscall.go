@@ -108,6 +108,12 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		return t.sysWait4(i(a0), a1, i(a2), a3)
 	case SYS_WAITID:
 		return t.sysWaitid(i(a0), i(a1), a2, i(a3), a4)
+	case SYS_PIDFD_OPEN:
+		return t.sysPidfdOpen(i(a0), i(a1))
+	case SYS_PIDFD_SEND_SIGNAL:
+		return t.sysPidfdSendSignal(i(a0), i(a1), a2, uint32(a3))
+	case SYS_PIDFD_GETFD:
+		return t.sysPidfdGetfd(i(a0), i(a1), uint32(a2))
 	case SYS_FUTEX:
 		return t.sysFutex(a0, i(a1), uint32(a2), a3, a4, uint32(a5))
 	case SYS_SCHED_YIELD:

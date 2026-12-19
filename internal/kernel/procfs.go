@@ -272,7 +272,11 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			for fd, f := range p.FDs.List() {
 				f := f
 				fm[itoa(fd)] = genText(func() string {
-					return fmt.Sprintf("pos:\t%d\nflags:\t0%o\nmnt_id:\t1\n", f.Off, f.Flags())
+					s := fmt.Sprintf("pos:\t%d\nflags:\t0%o\nmnt_id:\t1\n", f.Off, f.Flags())
+					if x, ok := f.Ops.(interface{ fdinfo() string }); ok {
+						s += x.fdinfo()
+					}
+					return s
 				})
 			}
 			return own(fm)

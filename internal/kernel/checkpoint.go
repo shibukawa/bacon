@@ -246,6 +246,7 @@ const (
 	okInput
 	okOutput
 	okPtmx
+	okPidfd
 )
 
 type ckOps struct {
@@ -268,6 +269,13 @@ type ckOps struct {
 	EOF     bool
 	Output  int
 	Inotify *ckInotify
+	Pidfd   *ckPidfd
+}
+
+// ckPidfd is a pidfd. P is 0 for a process that was reaped, which the copy
+// only knows by its ID.
+type ckPidfd struct {
+	P, PID, TID int // TID: of a thread's pidfd (PIDFD_THREAD), else 0
 }
 
 type ckInotify struct {
@@ -1085,6 +1093,15 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 		return ckOps{Kind: okInput, Data: append([]byte(nil), o.buf...), EOF: o.eof}
 	case *hostOutput:
 		return ckOps{Kind: okOutput, Output: s.output(o.w)}
+	case *pidFD:
+		r := &ckPidfd{PID: o.p.PID}
+		if o.t != nil {
+			r.TID = o.t.TID
+		}
+		if _, reaped := o.exited(); !reaped {
+			r.P = s.proc(o.p)
+		}
+		return ckOps{Kind: okPidfd, Pidfd: r}
 	}
 	s.fail("cannot save an open %T (%s)", ops, f.Path)
 	return ckOps{}

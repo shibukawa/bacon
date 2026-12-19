@@ -620,9 +620,30 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 		return o
 	case okOutput:
 		return &hostOutput{w: l.out(r.Output)}
+	case okPidfd:
+		return l.pidfd(r.Pidfd)
 	}
 	l.fail("unknown file kind %d (%s)", r.Kind, f.Path)
 	return nil
+}
+
+func (l *restorer) pidfd(r *ckPidfd) *pidFD {
+	o := &pidFD{p: l.proc(r.P)}
+	if o.p == nil {
+		o.p = &Process{k: l.k, PID: r.PID, zombie: true, reaped: true, Done: make(chan struct{})}
+		close(o.p.Done)
+	}
+	if r.TID != 0 {
+		// The thread, if it is still there, else one that has exited.
+		o.t = &Thread{TID: r.TID, P: o.p}
+		o.t.exited.Store(true)
+		l.post = append(l.post, func() { // once the process has its threads
+			if t := o.p.threads[r.TID]; t != nil {
+				o.t = t
+			}
+		})
+	}
+	return o
 }
 
 // doneReader blocks until the kernel is done, then reports EOF.

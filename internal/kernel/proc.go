@@ -392,9 +392,12 @@ type cloneArgs struct {
 }
 
 func (t *Thread) sysClone(flags, newsp, ptid, tls, ctid uint64) uint64 {
+	if flags&CLONE_PIDFD != 0 && flags&CLONE_PARENT_SETTID != 0 {
+		return errno(EINVAL) // both go to ptid
+	}
 	return t.doClone(cloneArgs{
 		flags: flags &^ CSIGNAL, exitSignal: flags & CSIGNAL,
-		stack: newsp, parentTID: ptid, tls: tls, childTID: ctid,
+		stack: newsp, parentTID: ptid, tls: tls, childTID: ctid, pidfd: ptid,
 	})
 }
 
@@ -424,6 +427,9 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	if a.flags&0x7E020000 != 0 {
 		k.Unsupported("clone namespaces")
 		return errno(EPERM)
+	}
+	if a.flags&CLONE_PIDFD != 0 && a.flags&CLONE_DETACHED != 0 {
+		return errno(EINVAL)
 	}
 	var regs vm.Regs
 	if err := t.vcpu.GetRegs(&regs); err != nil {
@@ -532,7 +538,14 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		nt.P.MM.CopyOut(a.childTID, tb[:])
 	}
 	if a.flags&CLONE_PIDFD != 0 {
-		k.Unsupported("CLONE_PIDFD")
+		// Before the child runs: it may share the memory or the descriptors.
+		var th *Thread
+		if a.flags&CLONE_THREAD != 0 {
+			th = nt
+		}
+		fd := t.newFD(newPidFD(nt.P, th, 0), true)
+		binary.LittleEndian.PutUint32(tb[:], uint32(fd))
+		p.MM.CopyOut(a.pidfd, tb[:])
 	}
 	vforkDone := nt.P.vforkDone
 	k.startThread(nt)
@@ -652,17 +665,40 @@ func (t *Thread) sysWait4(pid int, wstatus uint64, options int, rusage uint64) u
 
 func (t *Thread) sysWaitid(idtype, id int, infop uint64, options int, rusage uint64) uint64 {
 	p := t.P
+	var target *Process
+	nonblock := false
+	switch idtype {
+	case P_ALL, P_PID:
+	case P_PGID:
+		if id == 0 {
+			id = p.PGID
+		}
+	case P_PIDFD:
+		c, nb, err := t.pidfdWaitMatch(id)
+		if err != nil {
+			return errno(err)
+		}
+		target, nonblock = c, nb
+	default:
+		return errno(EINVAL)
+	}
 	match := func(c *Process) bool {
 		switch idtype {
 		case P_PID:
 			return c.PID == id
 		case P_PGID:
 			return c.PGID == id
+		case P_PIDFD:
+			return c == target
 		}
 		return true
 	}
 	if options&(WEXITED|WSTOPPED|WCONTINUED) == 0 {
 		return errno(EINVAL)
+	}
+	again := nonblock && options&WNOHANG == 0
+	if nonblock {
+		options |= WNOHANG
 	}
 	c, ev, sig, err := t.waitChild(match, options, options&WEXITED != 0)
 	if err != nil {
@@ -671,6 +707,9 @@ func (t *Thread) sysWaitid(idtype, id int, infop uint64, options int, rusage uin
 	if c == nil {
 		if infop != 0 {
 			p.MM.CopyOut(infop, make([]byte, 128))
+		}
+		if again { // a pidfd with PIDFD_NONBLOCK
+			return errno(EAGAIN)
 		}
 		return 0
 	}

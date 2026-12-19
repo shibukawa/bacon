@@ -214,6 +214,7 @@ var sysNames = map[uint64]string{
 	435: "clone3",
 	436: "close_range",
 	437: "openat2",
+	438: "pidfd_getfd",
 	439: "faccessat2",
 	441: "epoll_pwait2",
 }

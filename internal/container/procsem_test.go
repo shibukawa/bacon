@@ -18,3 +18,9 @@ func TestRobustFutex(t *testing.T) {
 func TestPdeathsigSubreaper(t *testing.T) {
 	runGuestGo(t, "pdeathsig")
 }
+
+// TestPidfd runs testdata/pidfd: pidfd_open, poll, waitid(P_PIDFD),
+// pidfd_send_signal, pidfd_getfd and CLONE_PIDFD.
+func TestPidfd(t *testing.T) {
+	runGuestGo(t, "pidfd")
+}
