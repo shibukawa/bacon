@@ -55,6 +55,16 @@ const (
 	fastDone = 2
 )
 
+// inWindows reports whether va is in one of the windows wins.
+func inWindows(wins [2]uint64, va uint64) bool {
+	for _, w := range wins {
+		if w != 0 && va >= w && va < w+winSize {
+			return true
+		}
+	}
+	return false
+}
+
 // fastWin is the code of the windows, which every stub of a machine maps
 // twice in each address space.
 type fastWin struct {

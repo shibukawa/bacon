@@ -1,4 +1,4 @@
-//go:build darwin || windows
+//go:build darwin || windows || linux
 
 package vm
 
@@ -19,11 +19,15 @@ import (
 // guest memory a stub process can map and how, the rewritten copies of
 // guest code, and the instructions that are interpreted instead (see
 // docs/macos-without-hvf.md and docs/windows-without-whp.md). The OS's part
-// (stub_darwin_arm64.go, stub_windows_arm64.go) maps memory into the stub
-// and drives its thread.
+// (stub_darwin_arm64.go, stub_windows_arm64.go, stub_linux_arm64.go) maps
+// memory into the stub and drives its thread.
 //
-// Memory is mapped in blocks of blockSize: the host's page (16 KB on
-// macOS, 4 KB on Windows). Guest pages are 4 KB.
+// Memory is mapped in blocks of blockSize: 16 KB on macOS (its page) and
+// Windows, 4 KB on Linux. Guest pages are 4 KB.
+//
+// On Linux, the stub runs guest code as it is: ptrace takes its system
+// calls, and Linux lets it have TPIDR_EL0 and pages both writable and
+// executable. There is no shadowCache (stubMaps.shadow is nil).
 
 // Protections, as the stub maps memory.
 const (
@@ -104,15 +108,6 @@ func window(wins [2]uint64, va uint64) (uint64, bool) {
 		}
 	}
 	return 0, false
-}
-
-func inWindows(wins [2]uint64, va uint64) bool {
-	for _, w := range wins {
-		if w != 0 && va >= w && va < w+winSize {
-			return true
-		}
-	}
-	return false
 }
 
 // stubFlushRanges is how many changed ranges a flush removes one by one.
@@ -364,7 +359,15 @@ func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) b
 		return false
 	}
 	var prot int32 = protRead
-	if perm&a64.PermWrite != 0 {
+	if s.shadow == nil {
+		// The guest's code as it is (Linux), writable or not.
+		if perm&a64.PermExec != 0 {
+			prot |= protExec
+		}
+		if perm&a64.PermWrite != 0 {
+			prot |= protWrite
+		}
+	} else if perm&a64.PermWrite != 0 {
 		prot |= protWrite
 	} else if perm&a64.PermExec != 0 {
 		// Executable and not writable: the rewritten copy.
@@ -379,9 +382,9 @@ func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) b
 		delete(s.ramOf, blk)
 		return true
 	}
-	// Writable and executable blocks are mapped without execute: their
-	// code is interpreted (a JIT's, which changes).
-	whole := perm&a64.PermExec == 0
+	// Elsewhere, writable and executable blocks are mapped without
+	// execute: their code is interpreted (a JIT's, which changes).
+	whole := perm&a64.PermExec == 0 || s.shadow == nil
 	for _, di := range d {
 		whole = whole && di != 0
 	}
