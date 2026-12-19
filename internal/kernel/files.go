@@ -112,6 +112,9 @@ func (r *regFile) Pwrite(t *Thread, f *File, p []byte, off int64) (int, error) {
 		t.P.fileWrote(n)
 	}
 	if err != nil {
+		if e, ok := err.(Errno); ok && e == ENOSPC { // a full tmpfs
+			return n, e
+		}
 		return n, EIO
 	}
 	r.ino.Mtime = time.Now()

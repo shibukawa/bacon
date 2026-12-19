@@ -37,10 +37,26 @@ type Mount struct {
 	ReadOnly bool   `json:"ReadOnly"`
 
 	VolumeOptions *VolumeOptions `json:"VolumeOptions,omitempty"`
+	TmpfsOptions  *TmpfsOptions  `json:"TmpfsOptions,omitempty"`
+}
+
+type TmpfsOptions struct {
+	SizeBytes int64  `json:"SizeBytes,omitempty"`
+	Mode      uint32 `json:"Mode,omitempty"` // os.FileMode
 }
 
 type VolumeOptions struct {
+	// NoCopy keeps a new volume empty instead of filling it with what the
+	// image has at the mount point.
+	NoCopy bool              `json:"NoCopy,omitempty"`
 	Labels map[string]string `json:"Labels,omitempty"`
+}
+
+// Ulimit is an initial resource limit of the container's processes.
+type Ulimit struct {
+	Name string `json:"Name"`
+	Soft int64  `json:"Soft"`
+	Hard int64  `json:"Hard"`
 }
 
 type NetworkingConfig struct {
@@ -97,10 +113,28 @@ type HostConfig struct {
 
 	// CPU limits (docker run --cpus, --cpu-quota, --cpu-period,
 	// --cpuset-cpus), which the container's cgroup shows.
-	NanoCpus   int64  `json:"NanoCpus"`
-	CpuQuota   int64  `json:"CpuQuota"`
-	CpuPeriod  int64  `json:"CpuPeriod"`
-	CpusetCpus string `json:"CpusetCpus"`
+	NanoCpus        int64             `json:"NanoCpus"`
+	CpuQuota        int64             `json:"CpuQuota"`
+	CpuPeriod       int64             `json:"CpuPeriod"`
+	CpusetCpus      string            `json:"CpusetCpus"`
+	PublishAllPorts bool              `json:"PublishAllPorts"`
+	ReadonlyRootfs  bool              `json:"ReadonlyRootfs"`
+	ShmSize         int64             `json:"ShmSize"`
+	Sysctls         map[string]string `json:"Sysctls,omitempty"`
+	DNS             []string          `json:"Dns"`
+	DNSSearch       []string          `json:"DnsSearch"`
+	DNSOptions      []string          `json:"DnsOptions"`
+	// VolumesFrom names containers whose mounts this one gets too:
+	// CONTAINER[:ro|:rw].
+	VolumesFrom []string `json:"VolumesFrom"`
+	PidsLimit   *int64   `json:"PidsLimit,omitempty"`
+	Ulimits     []Ulimit `json:"Ulimits"`
+	GroupAdd    []string `json:"GroupAdd"`
+	PidMode     string   `json:"PidMode"`
+	IpcMode     string   `json:"IpcMode"`
+	UTSMode     string   `json:"UTSMode"`
+	UsernsMode  string   `json:"UsernsMode"`
+	Runtime     string   `json:"Runtime,omitempty"`
 }
 
 type CreateRequest struct {

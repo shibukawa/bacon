@@ -1805,6 +1805,14 @@ func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
 	le.PutUint64(b[16:], 1<<26)
 	le.PutUint64(b[24:], 1<<25)
 	le.PutUint64(b[32:], 1<<25)
+	if n != nil && n.FS != nil && n.FS.Limit > 0 { // a tmpfs with a size
+		blocks, used := uint64(n.FS.Limit)/4096, uint64(n.FS.Usage()+4095)/4096
+		free := blocks - min(used, blocks)
+		le.PutUint64(b[0:], 0x01021994) // TMPFS_MAGIC
+		le.PutUint64(b[16:], blocks)
+		le.PutUint64(b[24:], free)
+		le.PutUint64(b[32:], free)
+	}
 	le.PutUint64(b[40:], 1<<20)
 	le.PutUint64(b[48:], 1<<19)
 	le.PutUint64(b[64:], 255)

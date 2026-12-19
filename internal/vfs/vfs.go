@@ -140,6 +140,14 @@ type FS struct {
 	// HostPerm is the mode that files and directories of the host appear with
 	// until the container changes it; 0 means 0755. See ShareHost.
 	HostPerm uint32
+	// Limit is how many bytes the files of a file system in memory may hold
+	// (the size of a tmpfs), 0 for no limit. Writes beyond it fail with
+	// ENOSPC. Root is the top directory, by which the bytes are counted. Set
+	// both before the file system is used.
+	Limit int64
+	Root  *Inode
+
+	used atomic.Int64 // an estimate; see reserve
 
 	mu   sync.Mutex
 	open map[*HostData]struct{} // open files in Upper
@@ -193,6 +201,9 @@ func NewFS(upper string) *FS {
 // newData allocates storage for a new regular file.
 func (fs *FS) newData() (WritableData, error) {
 	if fs == nil || fs.Upper == "" {
+		if fs != nil && fs.Limit > 0 {
+			return &MemData{fs: fs}, nil
+		}
 		return &MemData{}, nil
 	}
 	id := fs.seq.Add(1)
@@ -712,6 +723,56 @@ func hostErr(err error) error {
 type MemData struct {
 	mu  sync.RWMutex
 	buf []byte
+	fs  *FS // for its Limit; nil without one
+}
+
+// Usage counts the bytes of the files of fs below its Root.
+func (fs *FS) Usage() int64 {
+	if fs.Root == nil {
+		return fs.used.Load()
+	}
+	var n int64
+	var walk func(d *Inode)
+	walk = func(d *Inode) {
+		for _, c := range d.Entries() {
+			switch {
+			case c.FS != fs:
+			case c.IsDir():
+				walk(c)
+			case c.IsReg():
+				n += c.Size()
+			}
+		}
+	}
+	walk(fs.Root)
+	return n
+}
+
+// reserve accounts for n more bytes, or fails if they would exceed the limit.
+// Files that were removed are only noticed by counting again, which is done
+// when the estimate is over the limit.
+func (fs *FS) reserve(n int64) error {
+	if fs.used.Add(n) <= fs.Limit {
+		return nil
+	}
+	used := fs.Usage()
+	if used+n > fs.Limit {
+		fs.used.Store(used)
+		return ENOSPC
+	}
+	fs.used.Store(used + n)
+	return nil
+}
+
+// grow reserves the bytes that a write or truncation to size end adds.
+func (m *MemData) grow(end int64) error {
+	if m.fs == nil {
+		return nil
+	}
+	if d := end - m.Size(); d > 0 {
+		return m.fs.reserve(d)
+	}
+	return nil
 }
 
 func (m *MemData) ReadAt(p []byte, off int64) (int, error) {
@@ -725,6 +786,9 @@ func (m *MemData) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func (m *MemData) WriteAt(p []byte, off int64) (int, error) {
+	if err := m.grow(off + int64(len(p))); err != nil {
+		return 0, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if end := off + int64(len(p)); end > int64(len(m.buf)) {
@@ -747,6 +811,14 @@ func (m *MemData) Size() int64 {
 }
 
 func (m *MemData) Truncate(size int64) error {
+	if err := m.grow(size); err != nil {
+		return err
+	}
+	if m.fs != nil {
+		if d := m.Size() - size; d > 0 {
+			m.fs.used.Add(-d)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if size <= int64(len(m.buf)) {

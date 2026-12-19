@@ -213,18 +213,12 @@ func (s *Server) imagePush(w http.ResponseWriter, r *http.Request, name string) 
 // imagesPrune implements POST /images/prune: removes untagged images (all
 // unused ones with dangling=false) and then layers no image needs.
 func (s *Server) imagesPrune(w http.ResponseWriter, r *http.Request) {
-	all := false
-	filters, err := parseFilters(r.URL.Query().Get("filters"))
+	f, err := parsePruneFilter(r, "until", "dangling")
 	if err != nil {
-		writeErr(w, badRequest("invalid filters: "+err.Error()))
+		writeErr(w, err)
 		return
 	}
-	for _, v := range filters["dangling"] {
-		if v == "false" || v == "0" {
-			all = true
-		}
-	}
-	deleted, freed, err := s.D.PruneImages(all)
+	deleted, freed, err := s.D.pruneImages(f)
 	if err != nil {
 		writeErr(w, err)
 		return

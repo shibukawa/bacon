@@ -102,6 +102,17 @@ func (d *Daemon) RemoveImage(ref string, force bool) ([]map[string]string, error
 // from, with all also the named ones, and then the layers that no image
 // needs. It returns what was removed and the bytes that this freed.
 func (d *Daemon) PruneImages(all bool) ([]map[string]string, int64, error) {
+	var f pruneFilter
+	if all {
+		f.dangling = new(false)
+	}
+	return d.pruneImages(f)
+}
+
+// pruneImages is PruneImages with the filters of POST /images/prune:
+// dangling=false for all unused images, labels and until.
+func (d *Daemon) pruneImages(f pruneFilter) ([]map[string]string, int64, error) {
+	all := f.dangling != nil && !*f.dangling
 	inUse := map[string]bool{}
 	for _, c := range d.list() {
 		inUse[c.Image.ID] = true
@@ -112,7 +123,7 @@ func (d *Daemon) PruneImages(all bool) ([]map[string]string, int64, error) {
 	}
 	deleted := []map[string]string{}
 	for _, im := range ims {
-		if inUse[im.ID] || len(im.Names) > 0 && !all {
+		if inUse[im.ID] || len(im.Names) > 0 && !all || !f.match(im.Config.Config.Labels, imageCreated(im)) {
 			continue
 		}
 		if d.Store.Remove(im.ID) == nil {

@@ -114,7 +114,7 @@ func (c *Ctr) publishedAddrs() map[string]string {
 	sh, running, out := c.shim, c.state == "running", map[string]string{}
 	maps.Copy(out, c.publish)
 	c.mu.Unlock()
-	if !running || len(c.Host.PortBindings) == 0 {
+	if !running || len(c.portBindings()) == 0 {
 		return nil
 	}
 	tcp, udp, _ := sh.Ports()

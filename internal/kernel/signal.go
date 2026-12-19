@@ -535,7 +535,7 @@ func (t *Thread) sysKill(pid int, sig int) uint64 {
 		p.mu.Unlock()
 		if !z && sig != 0 {
 			// The container's init ignores signals it has no handler for.
-			if p.PID == 1 && p == k.init {
+			if p.PID == 1 && p == k.init && !k.InitReaps {
 				p.Sig.mu.Lock()
 				h := p.Sig.act[sig-1].Handler
 				p.Sig.mu.Unlock()
@@ -581,7 +581,7 @@ func (k *Kernel) Signal(pid int, sig int) {
 		p.exitGroup(SIGKILL, true)
 		return
 	}
-	if p == k.init {
+	if p == k.init && !k.InitReaps {
 		p.Sig.mu.Lock()
 		h := p.Sig.act[sig-1].Handler
 		p.Sig.mu.Unlock()

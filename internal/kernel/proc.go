@@ -444,6 +444,9 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	if a.flags&CLONE_SETTLS != 0 {
 		regs.SetTLS(a.tls)
 	}
+	if !k.mayAddTask() {
+		return errno(EAGAIN) // as from the pids controller of cgroups
+	}
 	tid := k.allocID()
 	nt := &Thread{TID: tid, wake: make(chan struct{}, 1), start: regs}
 	nt.sigmask.Store(t.sigmask.Load())

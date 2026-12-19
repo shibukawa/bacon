@@ -387,7 +387,11 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
+	warnings := c.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": warnings})
 }
 
 // containerFork copies a running container (bacon extension).
@@ -433,7 +437,7 @@ func (c *Ctr) argv() []string {
 func (c *Ctr) ports() []map[string]any {
 	out := []map[string]any{}
 	addrs := c.publishedAddrs()
-	for port, binds := range c.Host.PortBindings {
+	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")
 		if proto == "" {
 			proto = "tcp"
@@ -454,15 +458,21 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("invalid filters: "+err.Error()))
 		return
 	}
+	pf, err := s.D.parsePsFilter(filters)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	out := []map[string]any{}
 	for _, c := range s.D.list() {
 		c.mu.Lock()
 		state := c.state
 		c.mu.Unlock()
-		if !all && state != "running" && state != "restarting" {
+		// As in Docker, a status filter lists stopped containers without all.
+		if !all && state != "running" && state != "restarting" && len(filters["status"]) == 0 {
 			continue
 		}
-		if !matchFilters(c, state, filters) {
+		if !pf.match(c, state) {
 			continue
 		}
 		out = append(out, c.summary(state))
@@ -513,42 +523,21 @@ func parseFilters(s string) (map[string][]string, error) {
 	return out, nil
 }
 
-func matchFilters(c *Ctr, state string, f map[string][]string) bool {
-	for k, vals := range f {
-		ok := k == "label" // all labels must match, but one of other values
-		for _, v := range vals {
-			switch k {
-			case "status":
-				ok = ok || v == state
-			case "health":
-				c.mu.Lock()
-				ok = ok || v == c.healthStatusLocked()
-				c.mu.Unlock()
-			case "name":
-				ok = ok || strings.Contains(c.Name, strings.TrimPrefix(v, "/"))
-			case "id":
-				ok = ok || strings.HasPrefix(c.ID, v)
-			case "label":
-				ok = ok && hasLabel(merged(c.Image.Config.Config.Labels, c.Config.Labels), v)
-			default:
-				ok = true
-			}
-		}
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Server) containersPrune(w http.ResponseWriter, r *http.Request) {
+	f, err := parsePruneFilter(r, "until")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	var deleted []string
 	for _, c := range s.D.list() {
 		c.mu.Lock()
 		st := c.state
 		c.mu.Unlock()
-		if st != "running" && st != "restarting" {
-			s.D.Remove(c, false)
+		if st == "running" || st == "restarting" || !f.match(merged(c.Image.Config.Config.Labels, c.Config.Labels), c.Created) {
+			continue
+		}
+		if s.D.Remove(c, false) == nil {
 			deleted = append(deleted, c.ID)
 		}
 	}
@@ -597,7 +586,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	portsOut := map[string]any{}
 	addrs := c.publishedAddrs()
-	for port, binds := range c.Host.PortBindings {
+	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")
 		pn, _ := strconv.Atoi(p)
 		out := make([]PortBinding, 0, len(binds))
@@ -975,6 +964,9 @@ func (s *Server) containerDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.D.Remove(c, qbool(r, "force")); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if qbool(r, "v") { // docker rm -v
+		s.D.removeAnonymousVolumes(c)
 	}
 	w.WriteHeader(204)
 }
