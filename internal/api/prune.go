@@ -20,6 +20,7 @@ type pruneFilter struct {
 	labels, notLabels []string
 	until             time.Time // zero for none
 	all               bool
+	dangling          *bool // nil for none
 }
 
 // parsePruneFilter reads the filters of a prune request; known are label,
@@ -46,6 +47,17 @@ func parsePruneFilter(r *http.Request, extra ...string) (pruneFilter, error) {
 		case k == "all" && slices.Contains(extra, k):
 			for _, v := range vals {
 				f.all = f.all || isTrue(v)
+			}
+		case k == "dangling" && slices.Contains(extra, k):
+			for _, v := range vals {
+				switch v {
+				case "true", "1":
+					f.dangling = new(true)
+				case "false", "0":
+					f.dangling = new(false)
+				default:
+					return f, badRequest("invalid filter 'dangling=" + v + "'")
+				}
 			}
 		default:
 			return f, badRequest("invalid filter '" + k + "'")

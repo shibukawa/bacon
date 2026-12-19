@@ -75,7 +75,7 @@ func TestClaimPorts(t *testing.T) {
 }
 
 func TestContainerLabelFilter(t *testing.T) {
-	c := &Ctr{Name: "web", Image: &image.Image{}, Config: ContainerConfig{Labels: map[string]string{"project": "a", "service": "web"}}}
+	c := &Ctr{d: &Daemon{}, Name: "web", Image: &image.Image{}, Config: ContainerConfig{Labels: map[string]string{"project": "a", "service": "web"}}}
 	for _, tc := range []struct {
 		f    map[string][]string
 		want bool
@@ -85,8 +85,18 @@ func TestContainerLabelFilter(t *testing.T) {
 		{map[string][]string{"status": {"exited", "running"}}, true},       // one must match
 		{map[string][]string{"status": {"exited"}}, false},
 	} {
-		if got := matchFilters(c, "running", tc.f); got != tc.want {
+		pf, err := (&Daemon{}).parsePsFilter(tc.f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := pf.match(c, "running"); got != tc.want {
 			t.Errorf("%v: %v", tc.f, got)
 		}
 	}
+}
+
+// matchFilters applies the filters of docker ps to one container.
+func matchFilters(c *Ctr, state string, f map[string][]string) bool {
+	pf, err := (&Daemon{}).parsePsFilter(f)
+	return err == nil && pf.match(c, state)
 }

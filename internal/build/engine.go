@@ -429,7 +429,11 @@ func (e *Engine) DiskUsage() ([]Usage, error) {
 
 // Prune deletes the build cache and returns what was removed and the bytes
 // freed. Cache mounts are kept unless all is set.
-func (e *Engine) Prune(all bool) ([]Usage, int64, error) {
+func (e *Engine) Prune(all bool) ([]Usage, int64, error) { return e.PruneMatching(all, nil) }
+
+// PruneMatching is Prune for only the entries for which match, if not nil,
+// returns true (the filters of docker builder prune).
+func (e *Engine) PruneMatching(all bool, match func(Usage) bool) ([]Usage, int64, error) {
 	if !e.active.TryLock() {
 		return nil, 0, errors.New("a build is running")
 	}
@@ -443,6 +447,9 @@ func (e *Engine) Prune(all bool) ([]Usage, int64, error) {
 	var removed []Usage
 	var freed int64
 	for _, u := range usage {
+		if match != nil && !match(u) {
+			continue
+		}
 		var err error
 		switch u.Kind {
 		case "step":

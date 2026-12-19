@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shibukawa/bacon/internal/build"
 	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/image"
 )
@@ -53,6 +56,150 @@ func compatDaemon(t *testing.T) *Server {
 func create(t *testing.T, s *Server, name, body string) string {
 	t.Helper()
 	return call(t, s, "POST", "/containers/create?name="+name, body, 201)["Id"].(string)
+}
+
+func psNames(t *testing.T, s *Server, f string, code int) []string {
+	t.Helper()
+	r := call(t, s, "GET", "/containers/json?all=1&filters="+url.QueryEscape(f), "", code)
+	if code != 200 {
+		return nil
+	}
+	out := []string{}
+	for _, c := range r["list"].([]any) {
+		out = append(out, strings.TrimPrefix(c.(map[string]any)["Names"].([]any)[0].(string), "/"))
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestPsFilters(t *testing.T) {
+	s := compatDaemon(t)
+	call(t, s, "POST", "/networks/create", `{"Name":"backend"}`, 201)
+	create(t, s, "web", `{"Image":"base","Labels":{"tier":"front"},"ExposedPorts":{"443/tcp":{}},"HostConfig":{"PortBindings":{"8080/tcp":[{"HostPort":"18080"}]}}}`)
+	time.Sleep(10 * time.Millisecond) // created in order
+	create(t, s, "db", `{"Image":"child","HostConfig":{"NetworkMode":"backend","Binds":["dbdata:/var/lib/db"]}}`)
+	time.Sleep(10 * time.Millisecond)
+	create(t, s, "job", `{"Image":"base"}`)
+	job, _ := s.D.Lookup("job")
+	job.mu.Lock()
+	job.state, job.exitCode = "exited", 3
+	job.mu.Unlock()
+
+	for _, tc := range []struct {
+		f    string
+		want []string
+	}{
+		{`{"name":["^/w"]}`, []string{"web"}},
+		{`{"name":["o"]}`, []string{"job"}},
+		{`{"label":["tier=front"]}`, []string{"web"}},
+		{`{"label":["from=base"]}`, []string{"job", "web"}},     // also of the image
+		{`{"ancestor":["base"]}`, []string{"db", "job", "web"}}, // child was built from base
+		{`{"ancestor":["child:latest"]}`, []string{"db"}},
+		{`{"ancestor":["nothing"]}`, []string{}},
+		{`{"exited":["3"]}`, []string{"job"}},
+		{`{"exited":["0"]}`, []string{}},
+		{`{"status":["exited"]}`, []string{"job"}},
+		{`{"status":["created","exited"]}`, []string{"db", "job", "web"}},
+		{`{"before":["job"]}`, []string{"db", "web"}},
+		{`{"since":["web"]}`, []string{"db", "job"}},
+		{`{"volume":["dbdata"]}`, []string{"db"}},
+		{`{"volume":["/var/lib/db"]}`, []string{"db"}},
+		{`{"volume":["/data"]}`, []string{"db", "job", "web"}}, // anonymous volumes of the image
+		{`{"network":["backend"]}`, []string{"db"}},
+		{`{"network":["bridge"]}`, []string{"job", "web"}},
+		{`{"publish":["8080"]}`, []string{"web"}},
+		{`{"publish":["8000-8090/tcp"]}`, []string{"web"}},
+		{`{"publish":["8080/udp"]}`, []string{}},
+		{`{"expose":["443"]}`, []string{"web"}},
+		{`{"expose":["80"]}`, []string{"db", "job", "web"}},
+		{`{"health":["none"]}`, []string{"db", "job", "web"}},
+		{`{"is-task":["true"]}`, []string{}},
+		{`{"isolation":["default"]}`, []string{"db", "job", "web"}},
+	} {
+		if got := psNames(t, s, tc.f, 200); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.f, got, tc.want)
+		}
+	}
+	for _, f := range []string{`{"nope":["x"]}`, `{"status":["sleeping"]}`, `{"exited":["x"]}`, `{"publish":["http"]}`} {
+		psNames(t, s, f, 400)
+	}
+	psNames(t, s, `{"before":["missing"]}`, 404)
+	// A status filter shows stopped containers without all, as in Docker.
+	r := call(t, s, "GET", "/containers/json?filters="+url.QueryEscape(`{"status":["exited"]}`), "", 200)
+	if len(r["list"].([]any)) != 1 {
+		t.Errorf("status without all: %v", r["list"])
+	}
+}
+
+func TestContainersPruneFilters(t *testing.T) {
+	s := compatDaemon(t)
+	create(t, s, "old", `{"Image":"base","Labels":{"keep":"no"}}`)
+	create(t, s, "kept", `{"Image":"base","Labels":{"keep":"yes"}}`)
+	create(t, s, "new", `{"Image":"base"}`)
+	for _, n := range []string{"old", "kept"} {
+		c, _ := s.D.Lookup(n)
+		c.Created = c.Created.Add(-48 * time.Hour)
+	}
+	call(t, s, "POST", "/containers/prune"+filters(`{"nope":["x"]}`), "", 400)
+	r := call(t, s, "POST", "/containers/prune"+filters(`{"until":["24h"],"label!":["keep=yes"]}`), "", 200)
+	if got := r["ContainersDeleted"].([]any); len(got) != 1 {
+		t.Errorf("deleted: %v", got)
+	}
+	if _, err := s.D.Lookup("old"); err == nil {
+		t.Error("old is left")
+	}
+	r = call(t, s, "POST", "/containers/prune"+filters(`{"label":["keep"]}`), "", 200)
+	if got := r["ContainersDeleted"].([]any); len(got) != 1 {
+		t.Errorf("deleted by label: %v", got)
+	}
+	if _, err := s.D.Lookup("new"); err != nil {
+		t.Error("new is gone")
+	}
+}
+
+func TestImagesPruneFilters(t *testing.T) {
+	s := compatDaemon(t)
+	call(t, s, "POST", "/images/prune"+filters(`{"nope":["x"]}`), "", 400)
+	call(t, s, "POST", "/images/prune"+filters(`{"dangling":["maybe"]}`), "", 400)
+	// Only the images labelled so, and only those made before.
+	r := call(t, s, "POST", "/images/prune"+filters(`{"dangling":["false"],"label":["from=base"],"until":["1h"]}`), "", 200)
+	if got := r["ImagesDeleted"].([]any); len(got) != 0 {
+		t.Errorf("deleted with until: %v", got)
+	}
+	r = call(t, s, "POST", "/images/prune"+filters(`{"dangling":["false"],"label":["from=base"]}`), "", 200)
+	if got := r["ImagesDeleted"].([]any); len(got) != 2 { // Untagged and Deleted
+		t.Errorf("deleted: %v", got)
+	}
+	if _, err := s.D.Store.Lookup("child"); err != nil {
+		t.Error("child is gone")
+	}
+}
+
+func TestBuildPruneFilter(t *testing.T) {
+	req := func(f string) (func(build.Usage) bool, error) {
+		return buildPruneFilter(httptest.NewRequest("POST", "/build/prune"+filters(f), nil))
+	}
+	if _, err := req(`{"nope":["x"]}`); err == nil {
+		t.Error("unknown filter accepted")
+	}
+	old := build.Usage{ID: "abc", Kind: "mount", Created: time.Now().Add(-48 * time.Hour)}
+	young := build.Usage{ID: "def", Kind: "step", Created: time.Now()}
+	for f, want := range map[string][2]bool{
+		`{"until":["24h"]}`:             {true, false},
+		`{"type":["exec.cachemount"]}`:  {true, false},
+		`{"id":["de"]}`:                 {false, true},
+		`{"inuse":["true"]}`:            {false, false},
+		`{"private":["true"]}`:          {true, true},
+		`{"until":["1h"],"id":["abc"]}`: {true, false},
+	} {
+		m, err := req(f)
+		if err != nil {
+			t.Fatal(f, err)
+		}
+		if got := [2]bool{m(old), m(young)}; got != want {
+			t.Errorf("%s: %v, want %v", f, got, want)
+		}
+	}
 }
 
 func TestVolumesOfContainers(t *testing.T) {
