@@ -153,9 +153,12 @@ func TestX64CPUIDTellsTheTruth(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			s, m := newSnippets(t, noAVX)
-			if m.Backend() != "kvm" {
-				t.Skip("without KVM, CPUID runs on the host and cannot be changed")
+			if !vm.CPUIDAnswered(m) {
+				t.Skip("CPUID runs on the host and cannot be changed (no CPUID faulting, or ptrace)")
 			}
+			// A stub without KVM has the host's XCR0, and XSAVE leaves
+			// that say so.
+			ownXCR0 := m.Backend() != "systrap"
 			if noAVX && m.HasAVX() {
 				t.Fatal("NoAVX has no effect")
 			}
@@ -167,12 +170,12 @@ func TestX64CPUIDTellsTheTruth(t *testing.T) {
 				t.Errorf("CPUID offers AVX: %v, HasAVX = %v", got, m.HasAVX())
 			}
 			r := vm.NewUserRegs(codeBase, 0)
-			if ok := s.run(&r, 0x0F, 0x01, 0xD0); ok != m.HasAVX() { // xgetbv
+			if ok := s.run(&r, 0x0F, 0x01, 0xD0); ownXCR0 && ok != m.HasAVX() { // xgetbv
 				t.Errorf("XGETBV runs: %v, HasAVX = %v", ok, m.HasAVX())
-			} else if ok && uint32(r.GPR[vm.RAX]) != 7 {
+			} else if ownXCR0 && ok && uint32(r.GPR[vm.RAX]) != 7 {
 				t.Errorf("XCR0 = %#x, want 7", uint32(r.GPR[vm.RAX]))
 			}
-			if m.HasAVX() {
+			if m.HasAVX() && ownXCR0 {
 				if d := s.cpuid(0xD, 0); d[eax]&7 != 7 || d[ebx] != vm.XsaveSize || d[ecx] < vm.XsaveSize {
 					t.Errorf("CPUID leaf 0xD = %#x, want at least 7 for XCR0, size = %#x", d, vm.XsaveSize)
 				}

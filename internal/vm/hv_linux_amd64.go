@@ -239,9 +239,14 @@ func physBits(cpuid []kvm.CPUIDEntry) uint {
 // HasAVX reports whether the guest can use AVX.
 func (m *Machine) HasAVX() bool { return m.avx }
 
+// HostCPUID reports whether the guest's CPUID is the host's, unfiltered: a
+// stub without KVM where CPUID cannot fault, or the ptrace backend.
+func (m *Machine) HostCPUID() bool { return m.se != nil && !m.se.cpuid }
+
 // vectorCPUID removes from the CPUID leaves the vector extensions whose
 // registers the guest cannot use: all but SSE, and AVX if the CPU has it and
-// want is set, which it reports.
+// want is set, which it reports. XCR0 of the guest enables only what is
+// left, so the leaves of XSAVE say so too.
 func vectorCPUID(cpuid []kvm.CPUIDEntry, want bool) ([]kvm.CPUIDEntry, bool) {
 	avx := false
 	for _, e := range cpuid {
@@ -249,40 +254,9 @@ func vectorCPUID(cpuid []kvm.CPUIDEntry, want bool) ([]kvm.CPUIDEntry, bool) {
 			avx = want && e.EAX&xcr0AVX == xcr0AVX
 		}
 	}
-	bit := func(n ...uint) (m uint32) {
-		for _, i := range n {
-			m |= 1 << i
-		}
-		return m
-	}
-	// hide clears bits that need more than AVX, and others without AVX.
-	hide := func(reg *uint32, more, needAVX uint32) {
-		*reg &^= more
-		if !avx {
-			*reg &^= needAVX
-		}
-	}
 	out := make([]kvm.CPUIDEntry, 0, len(cpuid))
 	for _, e := range cpuid {
-		switch e.Function {
-		case 1:
-			hide(&e.ECX, 0, bit(12, 26, 27, 28, 29)) // FMA XSAVE OSXSAVE AVX F16C
-		case 7:
-			switch e.Index {
-			case 0:
-				// MPX; AVX512 F DQ IFMA PF ER CD BW VL
-				hide(&e.EBX, bit(14, 16, 17, 21, 26, 27, 28, 30, 31), bit(5)) // AVX2
-				// AVX512 VBMI VBMI2 VNNI BITALG VPOPCNTDQ
-				hide(&e.ECX, bit(1, 6, 11, 12, 14), bit(9, 10)) // VAES VPCLMULQDQ
-				// AVX512 4VNNIW 4FMAPS VP2INTERSECT FP16; AMX BF16 TILE INT8
-				hide(&e.EDX, bit(2, 3, 8, 22, 23, 24, 25), 0)
-			case 1:
-				// AVX512-BF16, AMX-FP16
-				hide(&e.EAX, bit(5, 21), bit(0, 1, 2, 4, 23)) // SHA512 SM3 SM4 AVX-VNNI AVX-IFMA
-				// AMX-COMPLEX, AVX10, APX
-				hide(&e.EDX, bit(8, 19, 21), bit(4, 5, 10)) // AVX-VNNI-INT8 NE-CONVERT VNNI-INT16
-			}
-		case 0xD: // XSAVE: the components and their sizes
+		if e.Function == 0xD { // XSAVE: the components and their sizes
 			switch {
 			case !avx || e.Index > 2:
 				continue
@@ -292,14 +266,58 @@ func vectorCPUID(cpuid []kvm.CPUIDEntry, want bool) ([]kvm.CPUIDEntry, bool) {
 				e.EAX &^= bit(3, 4) // XSAVES, XFD
 				e.EBX, e.ECX, e.EDX = 0, 0, 0
 			}
-		case 0x1D, 0x1E, 0x24: // AMX, AVX10
-			continue
-		case 0x8000_0001:
-			hide(&e.ECX, 0, bit(11, 16)) // XOP FMA4
 		}
-		out = append(out, e)
+		if hideVector(&e, avx) {
+			out = append(out, e)
+		}
 	}
 	return out, avx
+}
+
+func bit(n ...uint) (m uint32) {
+	for _, i := range n {
+		m |= 1 << i
+	}
+	return m
+}
+
+// hideVector clears in a CPUID leaf the features that need more vector
+// registers than SSE and AVX (AVX-512, AMX, AVX10, APX), and those that
+// need AVX if avx is false. It reports false for a leaf that only describes
+// such features, which the guest must not see at all. Leaf 0xD is left as
+// it is.
+func hideVector(e *kvm.CPUIDEntry, avx bool) bool {
+	// hide clears bits that need more than AVX, and others without AVX.
+	hide := func(reg *uint32, more, needAVX uint32) {
+		*reg &^= more
+		if !avx {
+			*reg &^= needAVX
+		}
+	}
+	switch e.Function {
+	case 1:
+		hide(&e.ECX, 0, bit(12, 26, 27, 28, 29)) // FMA XSAVE OSXSAVE AVX F16C
+	case 7:
+		switch e.Index {
+		case 0:
+			// MPX; AVX512 F DQ IFMA PF ER CD BW VL
+			hide(&e.EBX, bit(14, 16, 17, 21, 26, 27, 28, 30, 31), bit(5)) // AVX2
+			// AVX512 VBMI VBMI2 VNNI BITALG VPOPCNTDQ
+			hide(&e.ECX, bit(1, 6, 11, 12, 14), bit(9, 10)) // VAES VPCLMULQDQ
+			// AVX512 4VNNIW 4FMAPS VP2INTERSECT FP16; AMX BF16 TILE INT8
+			hide(&e.EDX, bit(2, 3, 8, 22, 23, 24, 25), 0)
+		case 1:
+			// AVX512-BF16, AMX-FP16
+			hide(&e.EAX, bit(5, 21), bit(0, 1, 2, 4, 23)) // SHA512 SM3 SM4 AVX-VNNI AVX-IFMA
+			// AMX-COMPLEX, AVX10, APX
+			hide(&e.EDX, bit(8, 19, 21), bit(4, 5, 10)) // AVX-VNNI-INT8 NE-CONVERT VNNI-INT16
+		}
+	case 0x1D, 0x1E, 0x24: // AMX, AVX10
+		return false
+	case 0x8000_0001:
+		hide(&e.ECX, 0, bit(11, 16)) // XOP FMA4
+	}
+	return true
 }
 
 // buildKernel puts the stub into guest memory and makes its page tables the

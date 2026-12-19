@@ -1035,11 +1035,36 @@ func (v *VCPU) stTrap(p *stProc) (st seStop, err error, again bool) {
 				return st, nil, true
 			}
 		}
+		if st.code == siKernel && v.m.se.cpuid && v.stCPUID(p) {
+			if vp.cancel.Swap(0) != 0 {
+				return st, ErrCanceled, false
+			}
+			return st, nil, true
+		}
 	case unix.SIGBUS, unix.SIGILL, unix.SIGFPE, unix.SIGTRAP:
 	default:
 		return st, nil, true // not the guest's
 	}
 	return st, nil, false
+}
+
+// stCPUID answers a CPUID that faulted (cpuid_linux_amd64.go) and steps
+// over it. A general protection fault that is not at a CPUID goes to the
+// guest as it is.
+func (v *VCPU) stCPUID(p *stProc) bool {
+	g := &v.stub.regs
+	sp := p.space
+	sp.mu.Lock()
+	ok := insnAt(v.m.Mem, v.wantRoot, g.Rip, 0x0F, 0xA2)
+	sp.mu.Unlock()
+	if !ok {
+		return false
+	}
+	a, b, c, d := guestCPUID(uint32(g.Rax), uint32(g.Rcx), v.m.avx)
+	g.Rax, g.Rbx, g.Rcx, g.Rdx = uint64(a), uint64(b), uint64(c), uint64(d)
+	g.Rip += 2
+	v.stub.dirty = true
+	return true
 }
 
 // stFault maps the page of a fault if the page tables allow the access. The
