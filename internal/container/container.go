@@ -36,6 +36,9 @@ type Bind struct {
 	// mode, as in a new Docker volume. Other bind mounts are open to all
 	// users, as with Docker Desktop.
 	OwnerOnly bool `json:",omitempty"`
+	// Populate copies the files of the image at Guest into Host if Host is
+	// an empty directory, as Docker fills a new volume (unless nocopy).
+	Populate bool `json:",omitempty"`
 }
 
 // Spec and ExecSpec are also sent to the process that runs the container
@@ -554,6 +557,18 @@ func (c *Container) bind(b Bind) error {
 	mp, err := c.MkdirAll(b.Guest)
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
+	}
+	if b.Populate && !b.ReadOnly && len(src.Names()) == 0 && mp.Mounted == nil {
+		if err := populate(mp, b.Host); err != nil {
+			return fmt.Errorf("fill volume %s from the image: %w", b.Guest, err)
+		}
+		if src, err = vfs.NewHostDir(b.Host); err != nil { // with what is there now
+			return fmt.Errorf("bind %s: %v", b.Host, err)
+		}
+		src.FS.ReadOnly = b.ReadOnly
+		if !b.OwnerOnly {
+			src.ShareHost()
+		}
 	}
 	vfs.Mount(mp, src)
 	c.mountpoints = append(c.mountpoints, mp)

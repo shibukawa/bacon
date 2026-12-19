@@ -40,6 +40,7 @@ type Mount struct {
 }
 
 type VolumeOptions struct {
+	NoCopy bool              `json:"NoCopy,omitempty"`
 	Labels map[string]string `json:"Labels,omitempty"`
 }
 

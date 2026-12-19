@@ -333,6 +333,14 @@ func (o *runOptions) createRequest(ref string, cmd []string) (*api.CreateRequest
 		h.PortBindings[cp] = append(h.PortBindings[cp], api.PortBinding{HostIP: ip, HostPort: hp})
 	}
 	for _, v := range o.volume {
+		if strings.HasPrefix(v, "/") && !strings.Contains(v, ":") {
+			// -v /path: an anonymous volume, as docker sends it.
+			if c.Volumes == nil {
+				c.Volumes = map[string]struct{}{}
+			}
+			c.Volumes[v] = struct{}{}
+			continue
+		}
 		b, err := bindFlag(v)
 		if err != nil {
 			return nil, err

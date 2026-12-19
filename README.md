@@ -244,7 +244,8 @@ host is `host.docker.internal`, or `host-gateway` in `extra_hosts`.
 A network can have an IPv4 subnet (`ipam`, `docker network create --subnet`), on which containers
 can have fixed addresses (`ipv4_address`, `docker run --ip`). On all other networks together a
 container has one address. IPv6 subnets and `internal` of networks are ignored, and
-`network_mode: service:...` is not supported.
+`network_mode: service:...` is not supported. With `--network none` a container has only its
+loopback device: it reaches nothing outside, and publishes no ports.
 
 Published ports (`-p`, `ports:`) can be TCP or UDP, also with the same number
 (`-p 5353:5353/tcp -p 5353:5353/udp`). As with TCP, the container sees datagrams to a published
@@ -271,6 +272,11 @@ stopped are lost.
 `--filter`. A container's latest 32 MB of output and the latest 1000 events are kept in memory.
 
 `docker cp` works with running and stopped containers, and with ones that were never started.
+
+Volumes are filled as in Docker: one that is empty when a container mounts it gets the files of
+the image at that path (`nocopy`, `volume-nocopy` keep it empty), so `- /app/node_modules` in a
+compose file keeps what the image installed. A `VOLUME` of the image and `-v /path` make
+anonymous volumes, which `docker rm -v` and `--rm` remove with the container.
 
 `docker login` checks the login at the registry through `bacon serve`, as Docker does, and the
 docker CLI keeps it; `docker pull` and `docker push` then send it along. `bacon serve` keeps no
