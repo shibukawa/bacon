@@ -90,9 +90,29 @@ func (c *com) release() {
 	}
 }
 
-func (c *com) out() uintptr { return uintptr(unsafe.Pointer(&c.p)) }
+func (c *com) out() uintptr { return ptr(&c.p) }
 
-func ptr[T any](p *T) uintptr { return uintptr(unsafe.Pointer(p)) }
+// ptr returns the address of *p for a call into Windows. It makes *p live on
+// the heap, where it stays in place: a stack moves as it grows, which it may
+// do on the way into the call. The caller keeps *p alive until after that.
+func ptr[T any](p *T) uintptr {
+	escape(unsafe.Pointer(p))
+	return uintptr(unsafe.Pointer(p))
+}
+
+// escape does nothing, but the compiler must assume that it keeps p.
+//
+//go:noinline
+func escape(p unsafe.Pointer) {
+	if escapes {
+		escaped = p
+	}
+}
+
+var (
+	escapes bool // never
+	escaped unsafe.Pointer
+)
 
 type waveFormat struct { // WAVEFORMATEXTENSIBLE, packed layout
 	b [40]byte
@@ -223,7 +243,10 @@ func (s *stream) run() {
 	if procAvSet.Find() == nil {
 		var index uint32
 		name, _ := syscall.UTF16PtrFromString("Pro Audio")
-		if h, _, _ := procAvSet.Call(ptr(name), ptr(&index)); h != 0 {
+		h, _, _ := procAvSet.Call(ptr(name), ptr(&index))
+		runtime.KeepAlive(name)
+		runtime.KeepAlive(&index)
+		if h != 0 {
 			defer procAvRevert.Call(h)
 		}
 	}
@@ -298,7 +321,9 @@ func (s *stream) openDevice() (_ *device, err error) {
 		flags |= flagLoopback
 	}
 	wf := newWaveFormat(s.format.Rate, s.format.Channels, s.mask)
-	if err := hr(d.client.call(3, 0, flags, uintptr(bufferTime/100), 0, ptr(wf), 0)); err != nil {
+	err = hr(d.client.call(3, 0, flags, uintptr(bufferTime/100), 0, ptr(wf), 0))
+	runtime.KeepAlive(wf)
+	if err != nil {
 		if uint32(err.(hresult)) == 0x80070005 {
 			return nil, fmt.Errorf("Windows denies access to the device (Settings > Privacy & security > Microphone)")
 		}

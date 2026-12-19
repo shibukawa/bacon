@@ -109,15 +109,10 @@ func stubToken() (windows.Token, error) {
 // with the SIDs of deny for denying only, and the restricting SIDs of
 // restrict.
 func restrictedToken(t windows.Token, deny, restrict []windows.SIDAndAttributes) (windows.Token, error) {
-	ptr := func(a []windows.SIDAndAttributes) uintptr {
-		if len(a) == 0 {
-			return 0
-		}
-		return uintptr(unsafe.Pointer(&a[0]))
-	}
 	var r windows.Token
 	ok, _, e := procCreateRestrictedToken.Call(uintptr(t), disableMaxPrivilege|luaToken,
-		uintptr(len(deny)), ptr(deny), 0, 0, uintptr(len(restrict)), ptr(restrict),
+		uintptr(len(deny)), uintptr(unsafe.Pointer(unsafe.SliceData(deny))), 0, 0,
+		uintptr(len(restrict)), uintptr(unsafe.Pointer(unsafe.SliceData(restrict))),
 		uintptr(unsafe.Pointer(&r)))
 	if ok == 0 {
 		return 0, fmt.Errorf("winstub: CreateRestrictedToken: %w", e)

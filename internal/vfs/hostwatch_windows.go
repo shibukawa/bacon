@@ -70,10 +70,14 @@ func (s *hostSync) watch(dir, changed, quit windows.Handle, started chan<- error
 	buf := make([]uint32, size/4)
 	base := (*byte)(unsafe.Pointer(&buf[0]))
 	ov := &windows.Overlapped{HEvent: changed}
+	// WaitForMultipleObjects hands its address on as a uintptr: on the
+	// stack, which moves as it grows, it would not be safe.
+	events := []windows.Handle{quit, changed}
 	// Windows writes to buf and ov while a request is pending.
 	var pin runtime.Pinner
 	pin.Pin(base)
 	pin.Pin(ov)
+	pin.Pin(&events[0])
 	defer pin.Unpin()
 	request := func() error {
 		return windows.ReadDirectoryChanges(dir, base, size, s.only == "",
@@ -87,7 +91,7 @@ func (s *hostSync) watch(dir, changed, quit windows.Handle, started chan<- error
 		s.all() // a tree from a checkpoint may be out of date
 	}
 	for err == nil {
-		if i, e := windows.WaitForMultipleObjects([]windows.Handle{quit, changed}, false, windows.INFINITE); e != nil || i == windows.WAIT_OBJECT_0 {
+		if i, e := windows.WaitForMultipleObjects(events, false, windows.INFINITE); e != nil || i == windows.WAIT_OBJECT_0 {
 			var n uint32
 			windows.CancelIoEx(dir, ov)
 			windows.GetOverlappedResult(dir, ov, &n, true)
