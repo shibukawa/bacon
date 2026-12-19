@@ -196,6 +196,7 @@ var sysNames = map[uint64]string{
 	260: "wait4",
 	261: "prlimit64",
 	267: "syncfs",
+	243: "recvmmsg",
 	269: "sendmmsg",
 	276: "renameat2",
 	277: "seccomp",
