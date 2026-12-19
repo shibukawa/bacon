@@ -100,7 +100,7 @@ func checkpointRestore(t *testing.T, memfs bool) {
 	}
 	time.Sleep(time.Second)
 	nid := testID()
-	ck, err := c.Checkpoint(store, nid)
+	ck, err := checkpointCopy(c, store, nid)
 	if err != nil {
 		c.Close()
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestCheckpointZombie(t *testing.T) {
 	}
 	waitFor(t, c, "1", "sh", "-c", zombies)
 	nid := testID()
-	ck, err := c.Checkpoint(store, nid)
+	ck, err := checkpointCopy(c, store, nid)
 	c.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +232,7 @@ func TestCheckpointRedis(t *testing.T) {
 	}
 	nid := testID()
 	start := time.Now()
-	ck, err := c.Checkpoint(store, nid)
+	ck, err := checkpointCopy(c, store, nid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func TestCheckpointTerminalsAndWatches(t *testing.T) {
 	waitFor(t, c, "first", "cat", "/tmp/events")
 	creds := run(t, c, status...)
 	nid := testID()
-	ck, err := c.Checkpoint(store, nid)
+	ck, err := checkpointCopy(c, store, nid)
 	if err != nil {
 		c.Close()
 		t.Fatal(err)
@@ -390,4 +390,15 @@ func ckFile(store *image.Store, id string, h uintptr) *os.File {
 		return nil
 	}
 	return os.NewFile(h, CheckpointPath(store, id))
+}
+
+// checkpointCopy checkpoints c for a copy, nid, and moves the copy into
+// place as the server does (TakeFork: on Linux it is written within c's
+// own directories).
+func checkpointCopy(c *Container, store *image.Store, nid string) (uintptr, error) {
+	ck, err := c.Checkpoint(store, nid)
+	if err == nil {
+		err = TakeFork(store, c.ID, nid)
+	}
+	return ck, err
 }
