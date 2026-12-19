@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/shibukawa/bacon/internal/kernel"
+
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // TestCgroup runs testdata/cgroup: the cgroup of a container shows its
@@ -51,7 +53,9 @@ func TestCPUMax(t *testing.T) {
 		hostLo, hostHi float64
 	}{
 		{"half", 50000, []string{"WANT_MIN=0.4", "WANT_MAX=0.6", "WANT_THROTTLED=1"}, 0.3, 0.75},
-		{"none", 0, []string{"WANT_MIN=0.85", "WANT_MAX=1.2", "WANT_THROTTLED=0"}, 0.8, 10},
+		// Without a quota the guest checks that it got a CPU; what this
+		// process gets depends on the load of the machine.
+		{"none", 0, []string{"WANT_MIN=0.85", "WANT_MAX=1.2", "WANT_THROTTLED=0"}, 0, 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var start time.Time
@@ -63,6 +67,10 @@ func TestCPUMax(t *testing.T) {
 			})
 			share := float64(hostCPU()-before) / float64(time.Since(start))
 			t.Logf("host CPU: %.2f of a CPU", share)
+			if b, _ := vm.Selected(); b == "stub" || b == "ptrace" || b == "systrap" {
+				t.Logf("guest code runs in another process (%s): its CPU time is not this one's", b)
+				return
+			}
 			if share < tc.hostLo || share > tc.hostHi {
 				t.Errorf("the host process used %.2f of a CPU, want %.2f to %.2f", share, tc.hostLo, tc.hostHi)
 			}
