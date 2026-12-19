@@ -1056,7 +1056,7 @@ func (t *Thread) sysAccept(fd int, addr, lenp uint64, flags int) uint64 {
 			return errno(EAGAIN)
 		}
 		if err := t.Block(ch, sockTimeout(s.rcvTimeo.Load())); err == EINTR {
-			return errno(ERESTARTSYS)
+			return errno(sockInterrupted(s.rcvTimeo.Load()))
 		} else if err == ETIMEDOUT {
 			return errno(EAGAIN)
 		}
@@ -1331,7 +1331,11 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			return 0
 		default:
 		}
-		if err := t.Block(ch, 50*time.Millisecond); err == EINTR {
+		wait := 50 * time.Millisecond
+		if r := dl.remaining(); r > 0 {
+			wait = min(wait, r) // SO_SNDTIMEO ends the wait on time
+		}
+		if err := t.Block(ch, wait); err == EINTR {
 			return errno(EINTR)
 		}
 	}
@@ -1490,7 +1494,7 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 				return 0, EAGAIN
 			}
 			if err := t.Block(ch, sockTimeout(s.sndTimeo.Load())); err == EINTR {
-				return 0, ERESTARTSYS
+				return 0, sockInterrupted(s.sndTimeo.Load())
 			} else if err == ETIMEDOUT {
 				return 0, EAGAIN
 			}
@@ -1563,7 +1567,7 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 			if err == ETIMEDOUT {
 				return 0, EAGAIN
 			}
-			return 0, ERESTARTSYS
+			return 0, sockInterrupted(s.sndTimeo.Load())
 		}
 	}
 	return sent, nil
@@ -1843,7 +1847,7 @@ func (t *Thread) sockRecvSome(s *socket, f *File, p []byte, flags int) (received
 			if err == ETIMEDOUT {
 				return received{}, EAGAIN
 			}
-			return received{}, ERESTARTSYS
+			return received{}, sockInterrupted(s.rcvTimeo.Load())
 		}
 	}
 }
@@ -2144,6 +2148,16 @@ func (t *Thread) sysRecvmmsg(fd int, vec, vlen uint64, flags int, timeout uint64
 		}
 		if d >= 0 && dl.remaining() == 0 {
 			break
+		}
+	}
+	if timeout != 0 && d >= 0 {
+		// The time that is left, as Linux's __sys_recvmmsg writes back.
+		left := max(dl.remaining(), 0)
+		var b [16]byte
+		binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
+		binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
+		if t.P.MM.CopyOut(timeout, b[:]) != nil {
+			return errno(EFAULT)
 		}
 	}
 	return cnt
