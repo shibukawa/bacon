@@ -32,6 +32,13 @@ type WritableData interface {
 	Truncate(size int64) error
 }
 
+// Zeroer is WritableData that can make a range read as zeros (and free its
+// blocks) faster than by writing zeros: fallocate's FALLOC_FL_PUNCH_HOLE and
+// FALLOC_FL_ZERO_RANGE. The range lies within the file; the size stays.
+type Zeroer interface {
+	Zero(off, n int64) error
+}
+
 // Device is a character device implementation.
 type Device interface {
 	Open(flags int) (any, error) // returns a kernel file implementation
@@ -732,6 +739,15 @@ func (m *MemData) Truncate(size int64) error {
 		nb := make([]byte, size)
 		copy(nb, m.buf)
 		m.buf = nb
+	}
+	return nil
+}
+
+func (m *MemData) Zero(off, n int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if off < int64(len(m.buf)) {
+		clear(m.buf[off:min(off+n, int64(len(m.buf)))])
 	}
 	return nil
 }
