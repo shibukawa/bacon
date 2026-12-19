@@ -15,14 +15,12 @@ import (
 	"github.com/shibukawa/bacon/internal/whptest"
 )
 
-// TestCheckpointGoProgram checkpoints a static Go program, which is fixed
-// at a low address (the stub backend translates its code), and restores
-// it.
+// TestCheckpointGoProgram checkpoints a static Go program, with its threads,
+// signals and thread-local storage, and restores it. On arm64 the program
+// is fixed at a low address, so the stub backend translates its code, and
+// translates it again on restore.
 func TestCheckpointGoProgram(t *testing.T) {
 	whptest.Need(t)
-	if runtime.GOARCH != "arm64" {
-		t.Skip("an arm64 program")
-	}
 	store, err := image.Open(image.DefaultRoot())
 	if err != nil {
 		whptest.Skip(t, err)
@@ -53,7 +51,7 @@ func main() {
 	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module c\ngo 1.24\n"), 0o644)
 	cmd := exec.Command("go", "build", "-o", "count", ".")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Skipf("cannot build a Go program: %v: %s", err, out)
 	}
