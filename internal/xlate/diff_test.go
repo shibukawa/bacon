@@ -158,6 +158,19 @@ func testEachInstruction(t *testing.T, text []byte, va uint64, inText [2]uint64,
 		}
 		seen[key] = true
 		pc := va + uint64(i)
+		// The register the translation may change: x18 for Go, or with
+		// AllRegs one that the code after overwrites (Image.dead).
+		free := 18
+		if opts.AllRegs {
+			free = -1
+			if rn, _, ok := loadStore(w); ok && rn != 31 {
+				if _, _, ok := loadInto(w); !ok {
+					if d, ok := im.dead(i/4, w); ok {
+						free = d
+					}
+				}
+			}
+		}
 		for _, base := range []uint64{low, high} {
 			init := func(c *a64.CPU) {
 				for r := range 31 {
@@ -235,7 +248,7 @@ func testEachInstruction(t *testing.T, text []byte, va uint64, inText [2]uint64,
 			}
 			bad := gpc != want.PC || got.SP != want.SP || got.NZCV != want.NZCV || got.V != want.V
 			for r := range 31 {
-				if (r != 18 || opts.AllRegs) && got.X[r] != want.X[r] {
+				if r != free && got.X[r] != want.X[r] {
 					bad = true
 				}
 			}
@@ -255,7 +268,7 @@ func testEachInstruction(t *testing.T, text []byte, va uint64, inText [2]uint64,
 				if differ <= 20 {
 					t.Errorf("%#x %08x base %#x: pc %#x sp %#x nzcv %#x; want %#x %#x %#x", pc, w, base, gpc, got.SP, got.NZCV, want.PC, want.SP, want.NZCV)
 					for r := range 31 {
-						if (r != 18 || opts.AllRegs) && got.X[r] != want.X[r] {
+						if r != free && got.X[r] != want.X[r] {
 							t.Errorf("   x%d = %#x, want %#x", r, got.X[r], want.X[r])
 						}
 					}

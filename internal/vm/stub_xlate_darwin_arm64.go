@@ -305,9 +305,10 @@ func (s *stubProc) handleXlate(v *VCPU, p *ipVP) (x *a64.Exception, done bool, e
 		}
 		x, err := s.emulate(v, p, false) // the one instruction, as the program has it
 		return x, true, err
-	case addr >= 1<<47 && s.xl.im.InCode(s.npc):
-		// Beyond any address: a register offset that held the pointer, its
-		// base the alias of a small number. As the program has it.
+	case s.xl.im.Opts.AllRegs && addr >= aliasEnd && addr < 1<<47 && s.xl.im.InCode(s.npc) &&
+		!guestMapped(p, addr) && guestMapped(p, addr-xlate.AliasBase):
+		// Memory between 4 GB and the alias (mapped there by the program
+		// itself), which the translation took for memory below 4 GB.
 		return s.emulateXlate(v, p)
 	case s.xl.im.InCode(s.npc):
 		// An indirect branch whose target has no translation: there as
@@ -320,6 +321,12 @@ func (s *stubProc) handleXlate(v *VCPU, p *ipVP) (x *a64.Exception, done bool, e
 			c.PC = target
 			return nil, true, nil
 		}
+		if addr >= 1<<47 {
+			// Beyond any address: a register offset that held the pointer,
+			// its base the alias of a small number; or a null pointer. As
+			// the program has it.
+			return s.emulateXlate(v, p)
+		}
 	case addr == s.npc && addr == xlate.SyscallVA && s.backToSVC(p):
 		// A system call where the windows are not mapped (too many
 		// VPs): the slow way.
@@ -330,6 +337,11 @@ func (s *stubProc) handleXlate(v *VCPU, p *ipVP) (x *a64.Exception, done bool, e
 		return nil, true, nil
 	}
 	return nil, false, nil
+}
+
+func guestMapped(p *ipVP, va uint64) bool {
+	_, _, ok := walkPA(p.bus.mem, p.bus.root, va)
+	return ok
 }
 
 func (s *stubProc) emulateXlate(v *VCPU, p *ipVP) (*a64.Exception, bool, error) {

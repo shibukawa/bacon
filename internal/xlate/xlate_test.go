@@ -98,7 +98,7 @@ func TestTranslateRunsAllRegs(t *testing.T) {
 	adr x17, sub3
 	blr x17
 	mov x18, x0
-	str x17, [x18, #8]
+	str x15, [x18, #8]
 	adr x18, sub3
 	blr x18
 	ldaxr x18, [x0]
@@ -111,7 +111,7 @@ func TestTranslateRunsAllRegs(t *testing.T) {
 	b l2
 sub3:
 	add x18, x30, #4
-	mov x17, #77
+	mov x15, #77
 	ret
 l2:
 `)
@@ -137,6 +137,7 @@ func testTranslateRuns(t *testing.T, opts Options, more string) {
 	bl sub1
 	adr x15, sub2
 	blr x15
+	mov x17, #0 // x16 and x17 do not live across calls (AAPCS64)
 	mov x16, #5
 loop:
 	subs x16, x16, #1
