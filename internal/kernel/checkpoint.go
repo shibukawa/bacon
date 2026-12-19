@@ -140,6 +140,7 @@ type ckThread struct {
 	VforkChild         int
 	Name               string
 	PdeathSig          int
+	Affinity           []int // nil: all CPUs
 	SeccompMode        int
 	Seccomp            int // filter
 }
@@ -833,6 +834,9 @@ func (s *saver) thread(t *Thread) int {
 		Pending: t.pending.save(), AltSP: t.altSP, AltSize: t.altSize, AltFlags: t.altFlags,
 		ClearTID: t.clearTID, Robust: t.robust, Regs: snap.regs, Kind: snap.kind,
 		Name: t.name, PdeathSig: int(t.pdeathSig.Load()),
+	}
+	if a := t.affinity.Load(); a != nil {
+		r.Affinity = append([]int{}, *a...)
 	}
 	if sc := t.seccomp.Load(); sc != nil {
 		r.SeccompMode, r.Seccomp = sc.mode, s.seccomp(sc.filter)

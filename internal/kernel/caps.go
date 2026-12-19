@@ -31,6 +31,7 @@ const (
 	capSysChroot     = 18
 	capSysPtrace     = 19
 	capSysAdmin      = 21
+	capSysNice       = 23
 	capMknod         = 27
 	capSetFCap       = 31
 	capLast          = 40

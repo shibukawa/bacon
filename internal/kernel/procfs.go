@@ -492,6 +492,9 @@ func (p *Process) statusText(t *Thread) string {
 	line("Seccomp", "%d", mode)
 	line("Seccomp_filters", "%d", filters)
 	cpus := p.k.allowedCPUs()
+	if t != nil {
+		cpus = t.cpus()
+	}
 	line("Cpus_allowed", "%s", cpusAllowed(cpus))
 	line("Cpus_allowed_list", "%s", cpuList(cpus))
 	line("voluntary_ctxt_switches", "%d", switches)

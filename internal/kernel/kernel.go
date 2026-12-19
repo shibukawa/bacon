@@ -68,8 +68,8 @@ type Kernel struct {
 	// /proc/mounts.
 	Tmpfs map[string]*vfs.FS
 
-	Audio  AudioMode // provide /dev/snd; set before SetupMounts
-	Video  bool      // provide the codec devices; set before SetupMounts
+	Audio AudioMode // provide /dev/snd; set before SetupMounts
+	Video bool      // provide the codec devices; set before SetupMounts
 	// CPU are the CPU limits (cgroup.go, cpumax.go). Set it before the
 	// first process starts; SetCPULimits changes it later.
 	CPU    CPULimits
@@ -293,6 +293,7 @@ type Thread struct {
 	clearTID       uint64
 	robust         uint64
 	pdeathSig      atomic.Int32                 // PR_SET_PDEATHSIG
+	affinity       atomic.Pointer[[]int]        // sched_setaffinity, ascending; nil: all (cgroup.go)
 	seccomp        atomic.Pointer[seccompState] // nil: no filter (seccomp.go)
 
 	// wake is signalled when a signal arrives so blocking syscalls return.

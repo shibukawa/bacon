@@ -32,6 +32,15 @@ func TestCgroup(t *testing.T) {
 	})
 }
 
+// TestAffinity runs testdata/affinity: sched_setaffinity keeps a mask per
+// thread within the cpuset.
+func TestAffinity(t *testing.T) {
+	if runtime.NumCPU() < 3 {
+		t.Skip("needs 3 CPUs")
+	}
+	runGuestGo(t, "affinity", func(s *Spec) { s.CpusetCpus = "0-1" })
+}
+
 // TestCPUMax runs testdata/cpumax: a container with --cpus 0.5 that spins
 // gets half of a CPU, by its own cpu.stat and by the CPU time of the host
 // process, and is throttled; without a limit it gets a whole one.

@@ -305,6 +305,10 @@ func (l *restorer) thread(id int) *Thread {
 	}
 	t.sigmask.Store(r.Sigmask)
 	t.pdeathSig.Store(int32(r.PdeathSig))
+	if r.Affinity != nil {
+		a := r.Affinity
+		t.affinity.Store(&a)
+	}
 	if r.SeccompMode != 0 {
 		t.seccomp.Store(&seccompState{mode: r.SeccompMode, filter: l.seccomp(r.Seccomp)})
 	}

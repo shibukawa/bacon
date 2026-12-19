@@ -95,21 +95,115 @@ func (k *Kernel) allowedCPUs() []int {
 	return all
 }
 
-// sysSchedGetaffinity returns the cpuset as a mask of size bytes at most.
-func (t *Thread) sysSchedGetaffinity(size, mask uint64) uint64 {
-	cpus := t.P.k.allowedCPUs()
-	need := uint64((cpus[len(cpus)-1]/64 + 1) * 8)
-	if size < need || size%8 != 0 {
+// Affinity: each thread has the CPUs that sched_setaffinity asked for
+// (Thread.affinity, nil: all), inherited by its clones and kept in
+// checkpoints. It may run on those that are also in the cpuset; like Linux
+// since 6.2 (user_cpus_ptr), a change of the cpuset keeps the request, and
+// if none of it is left the thread gets the whole cpuset. Nothing pins the
+// threads to host CPUs: the mask is what the programs see.
+
+// cpuMaskBytes is cpumask_size(): enough longs for every CPU.
+func cpuMaskBytes() int { return (runtime.NumCPU() + 63) / 64 * 8 }
+
+// cpus returns the CPUs that the thread may run on.
+func (t *Thread) cpus() []int {
+	all := t.P.k.allowedCPUs()
+	want := t.affinity.Load()
+	if want == nil {
+		return all
+	}
+	in := intersectCPUs(*want, all)
+	if len(in) == 0 {
+		return all
+	}
+	return in
+}
+
+// intersectCPUs returns the CPUs in both a and b, which are ascending.
+func intersectCPUs(a, b []int) []int {
+	var out []int
+	for i, j := 0, 0; i < len(a) && j < len(b); {
+		switch {
+		case a[i] < b[j]:
+			i++
+		case a[i] > b[j]:
+			j++
+		default:
+			out = append(out, a[i])
+			i, j = i+1, j+1
+		}
+	}
+	return out
+}
+
+// affinityTarget is the thread that sched_[gs]etaffinity is about: the
+// caller for pid 0, else the thread with that ID.
+func (t *Thread) affinityTarget(pid int) (*Thread, Errno) {
+	switch {
+	case pid < 0:
+		return nil, ESRCH
+	case pid == 0:
+		return t, 0
+	}
+	if th := t.P.k.Thread(pid); th != nil && !th.exited.Load() {
+		return th, 0
+	}
+	return nil, ESRCH
+}
+
+// sysSchedGetaffinity returns the thread's CPUs as a mask of size bytes at
+// most, as long as one of cpuMaskBytes.
+func (t *Thread) sysSchedGetaffinity(pid int, size, mask uint64) uint64 {
+	if size*8 < uint64(runtime.NumCPU()) || size%8 != 0 {
 		return errno(EINVAL)
 	}
-	b := make([]byte, need)
-	for _, c := range cpus {
-		b[c/8] |= 1 << (c % 8)
+	th, e := t.affinityTarget(pid)
+	if e != 0 {
+		return errno(e)
+	}
+	n := min(size, uint64(cpuMaskBytes()))
+	b := make([]byte, n)
+	for _, c := range th.cpus() {
+		if uint64(c/8) < n {
+			b[c/8] |= 1 << (c % 8)
+		}
 	}
 	if err := t.P.MM.CopyOut(mask, b); err != nil {
 		return errno(EFAULT)
 	}
-	return need
+	return n
+}
+
+// sysSchedSetaffinity sets the CPUs that a thread may run on. Like Linux,
+// it reads at most cpuMaskBytes of the mask (less is padded with zeros),
+// drops CPUs that do not exist and fails with EINVAL if none of the cpuset
+// is left. Another user's thread needs CAP_SYS_NICE.
+func (t *Thread) sysSchedSetaffinity(pid int, size, mask uint64) uint64 {
+	th, e := t.affinityTarget(pid)
+	if e != 0 {
+		return errno(e)
+	}
+	b := make([]byte, min(size, uint64(cpuMaskBytes())))
+	if err := t.P.MM.CopyIn(mask, b); err != nil {
+		return errno(EFAULT)
+	}
+	if th.P != t.P && !t.capable(capSysNice) {
+		me, them := t.P.creds(), th.P.creds()
+		if me.EUID != them.EUID && me.EUID != them.UID {
+			return errno(EPERM)
+		}
+	}
+	var want []int
+	for c := 0; c < runtime.NumCPU() && c/8 < len(b); c++ {
+		if b[c/8]&(1<<(c%8)) != 0 {
+			want = append(want, c)
+		}
+	}
+	if len(intersectCPUs(want, t.P.k.allowedCPUs())) == 0 {
+		return errno(EINVAL)
+	}
+	th.affinity.Store(&want)
+	return 0
 }
 
 // cpusAllowed is the Cpus_allowed line of /proc/PID/status: a mask in hex,
