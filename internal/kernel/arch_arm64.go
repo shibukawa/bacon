@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/shibukawa/bacon/internal/a64"
 	"github.com/shibukawa/bacon/internal/vm"
 )
 
@@ -49,10 +50,16 @@ func encodeStat(s Stat) []byte {
 }
 
 func cpuinfo(m *vm.Machine) string {
-	features := "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp"
-	if m != nil && m.Interpreted() {
-		features = "fp asimd evtstrm crc32 atomics cpuid lrcpc dcpop"
+	// /proc/cpuinfo also shows evtstrm and cpuid (MRS of the ID registers
+	// is emulated), which are not in AT_HWCAP.
+	hw := hwcapFor(m) | hwcapEVTSTRM | hwcapCPUID
+	var names []string
+	for i, name := range hwcapNames {
+		if name != "" && hw&(1<<i) != 0 {
+			names = append(names, name)
+		}
 	}
+	features := strings.Join(names, " ")
 	var sb strings.Builder
 	for i := 0; i < runtime.NumCPU(); i++ {
 		fmt.Fprintf(&sb, "processor\t: %d\nBogoMIPS\t: 38.40\nFeatures\t: %s\nCPU implementer\t: 0x51\nCPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x001\nCPU revision\t: 0\n\n", i, features)
@@ -88,14 +95,45 @@ const (
 const defaultHWCap = hwcapFP | hwcapASIMD | hwcapAES | hwcapPMULL | hwcapSHA1 | hwcapSHA2 |
 	hwcapCRC32 | hwcapATOMICS | hwcapFPHP | hwcapASIMDHP | hwcapASIMDRDM | hwcapLRCPC | hwcapDCPOP | hwcapASIMDDP
 
-// interpHWCap is what the interpreter (vm.Machine.Interpreted) executes:
-// no cryptography, half precision, rounding doubling or dot products.
-const interpHWCap = hwcapFP | hwcapASIMD | hwcapCRC32 | hwcapATOMICS | hwcapLRCPC | hwcapDCPOP
+// hwcapNames are the names of the bits in /proc/cpuinfo.
+var hwcapNames = [...]string{"fp", "asimd", "evtstrm", "aes", "pmull", "sha1", "sha2", "crc32", "atomics",
+	"fphp", "asimdhp", "cpuid", "asimdrdm", "jscvt", "fcma", "lrcpc", "dcpop", "sha3", "sm3", "sm4", "asimddp"}
 
-// hwcap is AT_HWCAP for programs of this kernel.
-func (k *Kernel) hwcap() uint64 {
-	if k.M != nil && k.M.Interpreted() {
+// interpHWCap is defaultHWCap less what the interpreter does not execute
+// (vm.InterpFeatures), for machines that are vm.Machine.Interpreted: the
+// interpreter backend, and the stub backends, which send it the code they
+// cannot run natively.
+var interpHWCap = interpHWCapOf(vm.InterpFeatures)
+
+func interpHWCapOf(f a64.Features) uint64 {
+	h := uint64(defaultHWCap)
+	for _, d := range []struct {
+		have bool
+		bits uint64
+	}{
+		{f.AES, hwcapAES | hwcapPMULL},
+		{f.SHA1, hwcapSHA1},
+		{f.SHA2, hwcapSHA2},
+		{f.CRC32, hwcapCRC32},
+		{f.LSE, hwcapATOMICS},
+		{f.FP16, hwcapFPHP | hwcapASIMDHP},
+		{f.RDM, hwcapASIMDRDM},
+		{f.RCPC, hwcapLRCPC},
+		{f.DotProd, hwcapASIMDDP},
+	} {
+		if !d.have {
+			h &^= d.bits
+		}
+	}
+	return h
+}
+
+func hwcapFor(m *vm.Machine) uint64 {
+	if m != nil && m.Interpreted() {
 		return interpHWCap
 	}
 	return defaultHWCap
 }
+
+// hwcap is AT_HWCAP for programs of this kernel.
+func (k *Kernel) hwcap() uint64 { return hwcapFor(k.M) }

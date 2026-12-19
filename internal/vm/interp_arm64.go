@@ -178,9 +178,10 @@ func (b *ipBus) Walk(va uint64) (unsafe.Pointer, a64.Perm, uint32) {
 	panic("unreachable")
 }
 
-// interpFeatures are the optional instructions the interpreter executes;
-// the kernel's HWCAP must not claim more (see Machine.Interpreted).
-var interpFeatures = a64.Features{LSE: true, CRC32: true, RCPC: true}
+// InterpFeatures are the optional instructions the interpreter executes;
+// the kernel's HWCAP claims no more on a machine that is Interpreted.
+var InterpFeatures = a64.Features{LSE: true, CRC32: true, RCPC: true, AES: true, SHA1: true, SHA2: true,
+	SHA512: true, SHA3: true, FP16: true, FHM: true, RDM: true, DotProd: true}
 
 // newInterpMachine makes a machine whose vCPUs are interpreted.
 func newInterpMachine(cfg Config) (*Machine, error) {
@@ -212,15 +213,16 @@ func newInterpMachine(cfg Config) (*Machine, error) {
 	return m, nil
 }
 
-// Interpreted reports whether guest code is interpreted, which supports
-// fewer optional instructions (see InterpHWCap).
+// Interpreted reports whether guest code is interpreted (in part, for the
+// stub backends), which supports only the optional instructions of
+// InterpFeatures.
 func (m *Machine) Interpreted() bool { return m.ip != nil }
 
 func (m *Machine) ipBind(v *VCPU, idx uint32) {
 	p := &ipVP{}
 	p.bus.mem = m.Mem
 	p.cpu.Bus = &p.bus
-	p.cpu.Feat = interpFeatures
+	p.cpu.Feat = InterpFeatures
 	p.cpu.Counter = HostCounter
 	p.cpu.Freq = arm64.CounterFreq()
 	p.cpu.MIDR = 0x410FD4F0
