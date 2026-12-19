@@ -852,11 +852,14 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	// Verify the whole range is mapped.
+	const access = PROT_READ | PROT_WRITE | PROT_EXEC
+	opened := false // some of it could not be accessed, and now can
 	for va := addr; va < end; {
 		v := as.find(va)
 		if v == nil {
 			return ErrNoMem
 		}
+		opened = opened || v.Prot&access == 0 && prot&access != 0
 		va = v.End
 	}
 	var out []*VMA
@@ -901,7 +904,13 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 		restricted = restricted || pt.Restricts(d, nd)
 		as.tables.Set(va, nd)
 	})
-	if restricted {
+	if opened && as.align > PageSize {
+		// Memory mapped in blocks: a backend may have mapped a block with
+		// pages that could not be accessed, as unused ones (see Covered).
+		// What the program stored there now would be lost when the page is
+		// filled in (glibc's malloc grows its arenas like this).
+		as.invalidate(addr&^(as.align-1), (end+as.align-1)&^(as.align-1))
+	} else if restricted {
 		as.invalidate(addr, end)
 	}
 	return nil
