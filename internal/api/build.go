@@ -112,6 +112,12 @@ func (s *Server) classicBuild(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if v := q.Get("cachefrom"); v != "" {
+		if err := json.Unmarshal([]byte(v), &o.CacheFrom); err != nil {
+			writeErr(w, badRequest("invalid cachefrom: "+err.Error()))
+			return
+		}
+	}
 	if v := q.Get("labels"); v != "" {
 		if err := json.Unmarshal([]byte(v), &o.Labels); err != nil {
 			writeErr(w, badRequest("invalid labels: "+err.Error()))

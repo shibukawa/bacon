@@ -50,6 +50,7 @@ type job struct {
 	resErr   error
 
 	progress progressLog
+	cache    buildCache
 }
 
 func newID() string {
@@ -445,6 +446,14 @@ func (j *job) runOp(v *vertex, ins []*ref, t *task) (outs []*ref, cached bool, e
 	}
 	if !v.meta.GetIgnoreCache() {
 		if outs := j.e.loadRecord(key); outs != nil {
+			j.cache.ranStep(key, outs)
+			return outs, true, nil
+		}
+		if outs := j.cache.fromImages(key); outs != nil {
+			if err := j.e.saveRecord("records", key, v.name, outs); err != nil {
+				return nil, false, err
+			}
+			j.cache.ranStep(key, outs)
 			return outs, true, nil
 		}
 	}
@@ -459,6 +468,7 @@ func (j *job) runOp(v *vertex, ins []*ref, t *task) (outs []*ref, cached bool, e
 	if err := j.e.saveRecord("records", key, v.name, outs); err != nil {
 		return nil, false, err
 	}
+	j.cache.ranStep(key, outs)
 	return outs, false, nil
 }
 

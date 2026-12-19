@@ -196,7 +196,12 @@ func (j *job) solve(ctx context.Context, req gwclient.SolveRequest) (*buildResul
 		// served by the one compiled in.
 		src := image.ParseRef(opts["source"])
 		if src.Registry != image.ParseRef("docker/dockerfile").Registry || src.Repo != "docker/dockerfile" && src.Repo != "docker/dockerfile-upstream" {
-			return nil, fmt.Errorf("the frontend %q is not supported (only docker/dockerfile)", opts["source"])
+			return nil, fmt.Errorf("the frontend %q is not supported: bacon cannot run frontend images and only has the Dockerfile frontend of BuildKit %s compiled in (# syntax=docker/dockerfile:1)", opts["source"], version().Version)
+		}
+		// Any version of it is served by the one compiled in, which has the
+		// features of the stable channel: not those of labs.
+		if strings.Contains(src.Tag, "labs") {
+			j.warn(&controlapi.VertexWarning{Short: []byte(fmt.Sprintf("%s: the Dockerfile frontend compiled into bacon (BuildKit %s) is used, without the labs features", opts["source"], version().Version))})
 		}
 		if _, ok := opts["cmdline"]; !ok {
 			opts["cmdline"] = opts["source"] // keeps the frontend from looking at "# syntax=" again
