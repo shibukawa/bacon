@@ -56,6 +56,7 @@ bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `ins
 | Pseudo-terminals, `tmux`, `openpty` | ✅ | |
 | inotify on bind mounts | ✅ | Also for changes made by host programs |
 | `bacon init` | ✅ | Docker Desktop's `docker init`, see [Building images](./building-images.mdx) |
+| Dev Containers (VS Code, Zed) | ⚠️ | Worked when last tested, before the architecture changed a lot; not tested again since. See [Dev Containers](#dev-containers) |
 | GPU, sound, video codecs | ⚠️ | Per platform, see [GPU](../advanced/devices/gpu.mdx), [Sound](../advanced/devices/sound.mdx), [Video](../advanced/devices/video.mdx) |
 
 ## Ports
@@ -188,6 +189,22 @@ inotify works, also for changes that host programs make in a bind mount: `node -
 and the like notice a file saved in an editor on Windows. A file or directory renamed on Windows is
 reported as deleted and created. Network drives that cannot report changes are read once, as a
 message at the start says.
+
+## Dev Containers
+
+Editors that open a folder in a container through the Docker CLI, such as VS Code with the Dev
+Containers extension and Zed, work with bacon as with Docker: give bacon the name `docker`
+([Installation](./installation.mdx#the-name-docker)) or set the path of the docker command in the editor to `bacon` (in VS Code, `dev.containers.dockerPath`).
+bacon has what they need: bind mounts that every user of the container can write, the user and
+labels of the image in `docker inspect`, label filters for `docker ps` and `docker events`, and
+`docker cp`. The processes of a dev container are marked in their names, as in
+`devcontainer--base@container`.
+
+<Callout type="warn" title="Not tested again yet">
+  Dev Containers worked when they were last tested. bacon's architecture has changed a lot since
+  then, and they have not been tested again. If something fails, please
+  [report it](../advanced/reference.mdx#reporting-a-problem).
+</Callout>
 
 ## The Engine API
 

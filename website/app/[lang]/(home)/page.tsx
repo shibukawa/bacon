@@ -10,7 +10,7 @@ const features = [
   },
   {
     title: 'Docker-compatible',
-    body: 'bacon takes the commands of docker and serves the Docker Engine API: run, build, compose, volumes, networks, health checks, Testcontainers.',
+    body: 'bacon takes the commands of docker and serves the Docker Engine API: run, build, compose, volumes, networks, health checks, Dev Containers, Testcontainers.',
   },
   {
     title: 'Also without a hypervisor',
