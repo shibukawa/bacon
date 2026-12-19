@@ -423,6 +423,9 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		k.Unsupported("clone namespaces")
 		return errno(EPERM)
 	}
+	if k.pidsFull() {
+		return errno(EAGAIN) // pids.max of the cgroup
+	}
 	var regs vm.Regs
 	if err := t.vcpu.GetRegs(&regs); err != nil {
 		return errno(EIO)

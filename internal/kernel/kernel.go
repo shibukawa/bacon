@@ -31,6 +31,7 @@ type Kernel struct {
 	TraceFaults bool
 	Events      winevent.Container // who the events of processes are about
 	GPU         bool               // provide the GPU (/dev/dxg or /dev/dri); set before SetupMounts
+	Limits      Limits             // of resources, as the cgroup shows them; set before Spawn
 	// HostPorts returns host code for an address of the loopback network on
 	// which no program of the container listens, or nil.
 	HostPorts func(dst netip.AddrPort) func(net.Conn)
@@ -71,6 +72,7 @@ type Kernel struct {
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page (amd64)
 	clock       kclock         // CLOCK_MONOTONIC/REALTIME, vDSO data
 	locks       lockTable      // file locks (locks.go)
+	cgroupRoot  *vfs.Inode     // /sys/fs/cgroup (cgroup.go)
 	unsupported sync.Map
 	Net         *NetConfig
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs

@@ -587,6 +587,16 @@ container changes that. Owners and modes that the container sets in either are l
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 `git config --global --add safe.directory DIR` once.
 
+## Resources
+
+Each container has a VM of its own with 2 GB of memory, or what `-m` gives (at least 256 MB);
+`/proc/meminfo` shows that. As with Docker, the container's processes are in a cgroup v2 at
+`/sys/fs/cgroup` (read-only), whose `memory.max`, `cpu.max` and `pids.max` show the limits of
+`-m`, `--cpus` (or `--cpu-quota`/`--cpu-period`) and `--pids-limit`, so the JVM, Go, .NET and Node
+size themselves by them. `--cpus` gives the container as many virtual processors (rounded up), so
+no more of its threads compute at once; `--pids-limit` makes `fork` and thread creation fail with
+`EAGAIN` beyond it. CPU shares and weights, cpusets, I/O limits and swap are not supported.
+
 ## Layout
 
 ```

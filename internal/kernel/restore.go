@@ -157,7 +157,12 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 			_, err := c.r.ReadAt(b, c.blobOff+off)
 			return b, err
 		},
-		Ext: func(int) *vfs.Inode { return l.k.procRoot },
+		Ext: func(id int) *vfs.Inode {
+			if id == 2 {
+				return l.k.cgroupRoot
+			}
+			return l.k.procRoot
+		},
 	}
 	return l
 }
@@ -191,6 +196,7 @@ func (l *restorer) kernel() {
 	k.fz.cond.L = &k.fz.mu
 	l.k = k
 	k.procRoot = k.procDir()
+	k.cgroupRoot = k.cgroupDir()
 	l.post = append(l.post, func() { k.restoreClock(img.Clock) })
 	k.Net = l.net(img.Net)
 	k.Root = l.ino(img.Root)

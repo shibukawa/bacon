@@ -62,6 +62,7 @@ type Spec struct {
 	// error rather than its own (bacon run --strace through bacon serve).
 	TraceOutput bool
 	RAM         uint64
+	Limits      kernel.Limits       // as the cgroup shows them; Memory is RAM if set
 	GPU         bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
 	Publish     map[uint16]string   // container TCP port -> host listen address
 	PublishUDP  map[uint16]string   // container UDP port -> host address to receive on
@@ -232,6 +233,15 @@ func (c *Container) boot() error {
 		}
 	}
 	vcpus := defaultVCPUs()
+	if l := spec.Limits; l.CPUQuota > 0 {
+		// --cpus: as many virtual processors, so that no more threads
+		// compute at once.
+		period := l.CPUPeriod
+		if period <= 0 {
+			period = 100000
+		}
+		vcpus = min(vcpus, uint32(max((l.CPUQuota+period-1)/period, 1)))
+	}
 	if n, err := strconv.Atoi(os.Getenv("BACON_VCPUS")); err == nil && n > 0 {
 		vcpus = uint32(n) // for testing: few VPs force threads to share them
 	}
@@ -255,6 +265,7 @@ func (c *Container) boot() error {
 		k.Hostname = c.ID[:12]
 	}
 	k.GPU = spec.GPU
+	k.Limits = spec.Limits
 	k.Audio = spec.Audio
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
@@ -466,6 +477,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
 	c.K.HostPorts, c.K.OnSighting, c.K.OnBurst, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
+	c.K.Limits = spec.Limits
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err

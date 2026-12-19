@@ -338,6 +338,19 @@ func (c *Ctr) spec() (container.Spec, error) {
 		if spec.RAM < 256<<20 {
 			spec.RAM = 256 << 20
 		}
+		spec.Limits.Memory = spec.RAM
+	}
+	switch {
+	case host.NanoCpus > 0 && (host.CpuQuota > 0 || host.CpuPeriod > 0):
+		return spec, badRequest("Conflicting options: Nano CPUs and CPU Period cannot both be set")
+	case host.NanoCpus > 0:
+		spec.Limits.CPUPeriod = 100000
+		spec.Limits.CPUQuota = max(host.NanoCpus*spec.Limits.CPUPeriod/1e9, 1000)
+	case host.CpuQuota > 0:
+		spec.Limits.CPUQuota, spec.Limits.CPUPeriod = host.CpuQuota, host.CpuPeriod
+	}
+	if host.PidsLimit != nil && *host.PidsLimit > 0 {
+		spec.Limits.Pids = *host.PidsLimit
 	}
 	// A tmpfs on / (docker run --tmpfs / or --mount type=tmpfs,target=/)
 	// or the "bacon.memfs" label (-l bacon.memfs) keeps the writable layer in
