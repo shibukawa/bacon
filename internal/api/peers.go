@@ -47,6 +47,21 @@ func (c *Ctr) networkSpec(token string) *kernel.NetworkSpec {
 	return nil
 }
 
+// dnsDirect reports whether /etc/resolv.conf has the --dns servers
+// themselves, as on Docker's default network, which has no DNS server: the
+// container is only on built-in networks and has no links, which bacon
+// resolves by the DNS server of the network.
+func (c *Ctr) dnsDirect() bool {
+	c.d.mu.Lock()
+	defer c.d.mu.Unlock()
+	for _, ep := range c.nets {
+		if n := c.d.networks[ep.networkID]; n == nil || !n.builtin || len(ep.Links) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // connects reports whether containers on the network reach each other.
 func (n *network) connects() bool { return n.Driver != "host" && n.Driver != "null" }
 

@@ -5,6 +5,8 @@
 //	keepfs list       print /img and /new with all metadata
 //	keepfs wait FILE  create FILE, then wait forever
 //	keepfs tick       print a counter every 5 ms, forever
+//	keepfs cat FILE   print FILE
+//	keepfs spawn N    start N processes that sleep, until one fails
 package main
 
 import (
@@ -44,6 +46,22 @@ func main() {
 			fmt.Println(i)
 			time.Sleep(5 * time.Millisecond)
 		}
+	case "cat":
+		b, err := os.ReadFile(os.Args[2])
+		check(err)
+		os.Stdout.Write(b)
+	case "spawn":
+		var n int
+		fmt.Sscan(os.Args[2], &n)
+		for i := 0; i < n; i++ {
+			if _, err := syscall.ForkExec("/keepfs", []string{"/keepfs", "sleep"}, nil); err != nil {
+				fmt.Printf("started %d: %v\n", i, err)
+				return
+			}
+		}
+		fmt.Printf("started %d\n", n)
+	case "sleep":
+		time.Sleep(time.Hour)
 	}
 }
 

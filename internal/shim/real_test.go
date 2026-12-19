@@ -702,3 +702,67 @@ func TestRealPause(t *testing.T) {
 		t.Errorf("exit code %d, want 143", code)
 	}
 }
+
+// TestRealLimits changes the CPU limits and the limit of processes of a
+// running container (docker update): its cgroup shows them at once, and
+// processes beyond the new limit fail to start.
+func TestRealLimits(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "keepfs")
+	t.Setenv(roleEnv, "real")
+	s, err := Launch(store.Root, strings.Repeat("l", 64), false, Label{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var out lockedBuffer
+	p, err := s.Start(container.Spec{Image: im, Cmd: []string{"/keepfs", "wait", "/ready"}, RAM: 256 << 20, Stdout: &out, Stderr: &out}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); out.Len() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no output")
+		}
+	}
+	exec := func(argv ...string) string {
+		t.Helper()
+		var out lockedBuffer
+		p, err := s.Exec(container.ExecSpec{Argv: argv, Stdout: &out, Stderr: &out})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result(t, p)
+		out.mu.Lock()
+		defer out.mu.Unlock()
+		return strings.TrimSpace(out.b.String())
+	}
+	if got := exec("/keepfs", "cat", "/sys/fs/cgroup/cpu.max"); got != "max 100000" {
+		t.Errorf("cpu.max before: %q", got)
+	}
+	if got := exec("/keepfs", "spawn", "3"); got != "started 3" {
+		t.Errorf("without a limit: %q", got)
+	}
+	if err := s.SetLimits(container.Limits{CPUQuota: 50000, CPUPeriod: 100000, CpusetCpus: "0", PidsLimit: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{"cpu.max": "50000 100000", "cpuset.cpus": "0", "pids.max": "1000"} {
+		if got := exec("/keepfs", "cat", "/sys/fs/cgroup/"+file); got != want {
+			t.Errorf("%s after the update: %q, want %q", file, got, want)
+		}
+	}
+	// Room for the exec and a few more: each Go program has some threads.
+	var n int
+	fmt.Sscan(exec("/keepfs", "cat", "/sys/fs/cgroup/pids.current"), &n)
+	if err := s.SetLimits(container.Limits{PidsLimit: n + 20}); err != nil {
+		t.Fatal(err)
+	}
+	if got := exec("/keepfs", "spawn", "30"); !strings.Contains(got, "resource temporarily unavailable") {
+		t.Errorf("30 processes with a limit of %d: %q", n+20, got)
+	}
+	if err := s.SetLimits(container.Limits{CpusetCpus: "9999"}); err == nil {
+		t.Error("a cpuset of CPUs that do not exist")
+	}
+	s.Kill()
+	result(t, p)
+}

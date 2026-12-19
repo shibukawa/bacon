@@ -19,10 +19,37 @@ func RlimitByName(name string) (int, bool) {
 // mayAddTask reports whether another thread or process stays within
 // PidsLimit.
 func (k *Kernel) mayAddTask() bool {
-	if k.PidsLimit <= 0 {
-		return true
-	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return len(k.threads) < k.PidsLimit
+	return k.PidsLimit <= 0 || len(k.threads) < k.PidsLimit
+}
+
+// pidsLimit is PidsLimit, which SetPidsLimit may change at any time.
+func (k *Kernel) pidsLimit() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.PidsLimit
+}
+
+// SetPidsLimit changes PidsLimit of a running container (docker update
+// --pids-limit). Tasks beyond a lower limit stay; only new ones fail.
+func (k *Kernel) SetPidsLimit(n int) {
+	k.mu.Lock()
+	k.PidsLimit = n
+	k.mu.Unlock()
+}
+
+// SetCPULimits changes CPU of a running container (docker update --cpus,
+// --cpu-quota, --cpu-period, --cpuset-cpus).
+func (k *Kernel) SetCPULimits(l CPULimits) {
+	k.cpuMu.Lock()
+	k.CPU = l
+	k.cpuMu.Unlock()
+}
+
+// cpuLimits is CPU, which SetCPULimits may change at any time.
+func (k *Kernel) cpuLimits() CPULimits {
+	k.cpuMu.Lock()
+	defer k.cpuMu.Unlock()
+	return k.CPU
 }

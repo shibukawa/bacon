@@ -72,6 +72,10 @@ func TestPeers(t *testing.T) {
 	if none.networkSpec("") != nil || web.networkSpec("") == nil {
 		t.Error("networkSpec")
 	}
+	// --dns servers go into resolv.conf on the default network, without links.
+	if !b1.dnsDirect() || b2.dnsDirect() || web.dnsDirect() {
+		t.Errorf("dnsDirect: %v %v %v", b1.dnsDirect(), b2.dnsDirect(), web.dnsDirect())
+	}
 
 	// Changes reach the running containers.
 	call(t, s, "POST", "/networks/back/connect", `{"Container":"p-web-1"}`, 200)

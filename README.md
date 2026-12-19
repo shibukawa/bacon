@@ -249,7 +249,7 @@ than the container uses stays with the process.
 
 A container has the memory given with `-m` (2 GiB by default) and sees it as the limit of its
 cgroup: `/sys/fs/cgroup` is a read-only cgroup v2 view with `memory.max`, `memory.current`,
-`cpu.max` (from `--cpus` or `--cpu-quota`/`--cpu-period`), `cpu.stat`, `pids.current` and the
+`cpu.max` (from `--cpus` or `--cpu-quota`/`--cpu-period`), `cpu.stat`, `pids.max`, `pids.current` and the
 like, by which JVMs, Go, Node and .NET size themselves. bacon does not hold a container's CPU use
 to `--cpus`; `--cpuset-cpus` is what `sched_getaffinity` and so `nproc` report.
 
@@ -316,11 +316,13 @@ containers. As with the bind mounts of Docker, `/etc/hosts`, `/etc/hostname` and
 file, standard input or an `http(s)` URL, with `--change`, `--message` and `--platform`; a path on
 the machine of `bacon serve` is refused.
 
-`docker update` changes the restart policy at once. Memory and CPU values (`--memory`, `--cpus`,
-`--cpu-shares`, `--cpuset-cpus`, …) are kept and shown by `docker inspect`; a container gets its
-limits when it starts, so for a running one they take effect at its next start, as a warning
-says. What bacon does not keep, like `--pids-limit` or limits of single block devices, is named in
-a warning.
+`docker update` changes the restart policy, the CPU limits (`--cpus`, `--cpu-quota`,
+`--cpu-period`, `--cpuset-cpus`) and `--pids-limit` of a running container at once: its
+`cpu.max`, `cpuset.cpus` and `pids.max` show the new values, and new processes beyond the limit
+fail. `--memory` is the RAM of the container's machine, which cannot change while it runs: it is
+kept and takes effect at the next start, as a warning says. Other values (`--cpu-shares`, …) are
+kept and shown by `docker inspect`. What bacon does not keep, like limits of single block
+devices, is named in a warning; as in Docker, ulimits cannot be updated.
 
 `docker search` asks Docker Hub (through the registry mirrors, if there are any), or the registry
 that the term starts with, with `--limit` and `--filter` (`stars`, `is-official`,
@@ -331,12 +333,15 @@ docker CLI keeps it; `docker pull` and `docker push` then send it along. `bacon 
 logins itself.
 
 Registries with a certificate of their own, without TLS, and mirrors of Docker Hub are set up as
-for dockerd, in `BACON_HOME`, and read when `bacon serve` starts:
+for dockerd, in `BACON_HOME`, and read when `bacon serve` starts. As with dockerd, `SIGHUP`
+(`kill -HUP`) makes `bacon serve` read them again: if `daemon.json` is not valid, the settings
+stay as they were and the log says why; `docker info` shows the new ones, and `docker events`
+a `daemon reload`. Windows has no `SIGHUP`: there, restart `bacon serve`.
 
 - `daemon.json` takes Docker's `insecure-registries` (`host:port` or a CIDR) and
   `registry-mirrors` (`https://…` URLs, tried in order for pulls from Docker Hub; what a mirror
   does not have comes from Docker Hub). Other keys are ignored with a warning; invalid entries
-  keep `bacon serve` from starting.
+  keep `bacon serve` from starting (or, on `SIGHUP`, the old settings).
 - `certs.d/<host:port>/` takes CA certificates to trust (`*.crt`) and a client certificate
   (`client.cert` with `client.key`), as `/etc/docker/certs.d` (on Windows with `_` for `:`).
 
@@ -370,15 +375,19 @@ These options of `docker run` work as in Docker:
 - `--read-only` makes the root file system read-only (`EROFS`); volumes, bind mounts and tmpfs
   mounts stay writable.
 - `--tmpfs PATH[:size=...,mode=...]` and `--mount type=tmpfs` are file systems in memory that are
-  empty at each start; `size` and `--shm-size` (for `/dev/shm`) limit them (`ENOSPC`). Without
-  `--shm-size`, `/dev/shm` has no limit.
+  empty at each start; `size` and `--shm-size` (for `/dev/shm`) limit them (`ENOSPC`). As in
+  Docker, `/dev/shm` has 64 MiB without `--shm-size`, also in the containers of a build.
 - `--ulimit` sets the initial limits of all processes; `--pids-limit` makes `fork` and `clone`
   fail with `EAGAIN` beyond that many threads.
 - `--sysctl` takes the names of namespaces a container has of its own (`net.*`, `kernel.shm*`,
   `kernel.msg*`, `kernel.sem`, `fs.mqueue.*`, `kernel.domainname`), which show in `/proc/sys`; it
   refuses others.
-- `--dns`, `--dns-search` and `--dns-option` go into `/etc/resolv.conf`. On a network the
-  container asks the DNS server at `127.0.0.11`, which forwards to the `--dns` servers.
+- `--dns`, `--dns-search` and `--dns-option` go into `/etc/resolv.conf`. As in Docker, on the
+  default network the `--dns` servers are there themselves, and on a network of your own the
+  container asks the DNS server at `127.0.0.11`, which forwards to them. A container with
+  `--link` asks `127.0.0.11` on the default network too, which knows the names of the links (in
+  Docker they are in `/etc/hosts`). Without `--dns` it is always `127.0.0.11`, which forwards to
+  8.8.8.8 and 1.1.1.1, where Docker on its default network copies the servers of the host.
 - `--group-add`, `-P` (`--publish-all`, each exposed port on a free host port) and
   `--volumes-from`.
 - `docker exec --privileged` gives the process all capabilities.
@@ -690,9 +699,13 @@ API. Set-user-ID bits and file capabilities on bind mounts have no effect.
 
 Files follow their owner, group and mode, and so do directories on the way to them. Files and
 directories of a bind mount belong to root with mode 777, as with Docker Desktop, so every user of
-the container can write there. In a named volume the mode is 755, so only root can write until the
-container changes that. Owners that the container sets in either are lost when it stops, and the
-next start sees the mode of the mount again. Modes do reach the host files, though (the host user
+the container can write there. In a new volume (named or anonymous) the mode is 755, so only root
+can write until the container changes that. A volume keeps the owners, modes and extended
+attributes that containers give its files, in `meta.json` next to its `_data`, so a database that
+wants its directory 0700 and of its own user (`postgres` with `--user postgres`) starts again; it is
+written when the container stops. In a bind mount of your own, owners that the container sets are
+lost when it stops, and the next start sees the mode of the mount again. Modes do reach the host
+files, though (the host user
 keeps read and write, and set-user-ID, set-group-ID and sticky stay in the container), so do times
 (`touch`, `utimensat`), and symbolic links and FIFOs are made on the host: Python virtual
 environments and `node_modules/.bin` in a bind mount keep working. On Windows modes, links and

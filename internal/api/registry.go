@@ -16,7 +16,8 @@ import (
 
 // The registry settings of the daemon: daemon.json in BACON_HOME takes the
 // keys of Docker's daemon.json for them, and certs.d in BACON_HOME is what
-// /etc/docker/certs.d is for dockerd. Both are read when bacon serve starts.
+// /etc/docker/certs.d is for dockerd. Both are read when bacon serve starts
+// and again by Daemon.ReloadConfig (SIGHUP, as for dockerd).
 
 // daemonConfigFile is Docker's daemon.json.
 func daemonConfigFile(root string) string { return filepath.Join(root, "daemon.json") }
@@ -62,6 +63,21 @@ func loadDaemonConfig(root string) error {
 		return fmt.Errorf("%s: %w", p, err)
 	}
 	image.SetRegistryConfig(cfg)
+	return nil
+}
+
+// ReloadConfig reads daemon.json and certs.d again. If daemon.json is not
+// valid, the settings stay as they were and the error says why. As dockerd
+// does, it reports a daemon reload event.
+func (d *Daemon) ReloadConfig() error {
+	if err := loadDaemonConfig(d.Store.Root); err != nil {
+		return err
+	}
+	c := image.CurrentRegistryConfig()
+	d.event("daemon", "reload", "bacon", map[string]string{
+		"insecure-registries": "[" + strings.Join(c.Insecure, " ") + "]",
+		"registry-mirrors":    "[" + strings.Join(c.Mirrors, " ") + "]",
+	})
 	return nil
 }
 
