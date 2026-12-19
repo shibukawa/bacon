@@ -218,6 +218,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 			time.Sleep(time.Millisecond)
 		}
 	}
+	t.exitRobustList() // in the old address space
 	old := p.MM
 	sharedOld := p.mmShared
 	p.setMM(as)

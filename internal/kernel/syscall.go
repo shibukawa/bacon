@@ -93,10 +93,9 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		t.clearTID = a0
 		return uint64(t.TID)
 	case SYS_SET_ROBUST_LIST:
-		t.robust = a0
-		return 0
+		return t.sysSetRobustList(a0, a1)
 	case SYS_GET_ROBUST_LIST:
-		return errno(ENOSYS)
+		return t.sysGetRobustList(i(a0), a1, a2)
 	case SYS_CLONE:
 		return t.archClone(a0, a1, a2, a3, a4)
 	case SYS_CLONE3:

@@ -676,6 +676,7 @@ func (t *Thread) exitThread(code int) {
 	t.stopStream()
 	p := t.P
 	k := p.k
+	t.exitRobustList()
 	if t.clearTID != 0 {
 		var z [4]byte
 		if p.MM.CopyOut(t.clearTID, z[:]) == nil {
