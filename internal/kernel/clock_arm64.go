@@ -180,6 +180,12 @@ func (k *Kernel) vvarVA(as *mm.AddressSpace) uint64 {
 }
 
 func (k *Kernel) vdsoVA(as *mm.AddressSpace) uint64 {
+	if k.M.Mem.Blocks() && as.Native() != nil {
+		// A translated program (kernel's translateLow): near the shared
+		// libraries, where the stub's thunks reach the vDSO's returns to
+		// the program (vm's thunkFor). Nothing else goes there.
+		return (as.MmapTop() + vdsoAboveMmap + vdsoBlock - 1) &^ (vdsoBlock - 1)
+	}
 	if k.M.Mem.Blocks() {
 		return (as.TrampolineVA() + vdso.PageSize + vdsoBlock - 1) &^ (vdsoBlock - 1)
 	}
@@ -187,6 +193,10 @@ func (k *Kernel) vdsoVA(as *mm.AddressSpace) uint64 {
 }
 
 const vdsoBlock = 4 * vdso.PageSize
+
+// vdsoAboveMmap is how far above the mmap area the vDSO of a translated
+// program goes: past the stub's window there, within its reach (128 MB).
+const vdsoAboveMmap = 64 << 20
 
 // sigreturnVA is the restorer for handlers installed without SA_RESTORER:
 // __kernel_rt_sigreturn in the vDSO.

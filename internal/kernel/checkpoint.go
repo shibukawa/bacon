@@ -1043,6 +1043,9 @@ func (s *saver) mm(as *mm.AddressSpace) int {
 		va, n := r.TextRange()
 		img.Native = [2]uint64{va, n}
 	}
+	if r, ok := as.Native().(interface{ GoRanges() [][2]uint64 }); ok {
+		img.NativeGo = r.GoRanges()
+	}
 	s.img.MMs[id-1] = img
 	return id
 }

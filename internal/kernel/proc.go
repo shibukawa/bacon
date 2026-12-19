@@ -180,9 +180,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return fail(loadErrno(err))
 	}
-	if img.Interp == "" {
-		p.k.translateLow(as, inodeReader{p.k, ino})
-	}
+	phdrs := p.k.translateLow(as, inodeReader{p.k, ino})
 	top, err := as.SetupStack()
 	if err != nil {
 		return fail(ENOMEM)
@@ -194,7 +192,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	sp, auxv, err := loader.BuildStackAuxv(as, top, img, argv, envp, loader.StackOptions{
 		UID: creds.UID, EUID: creds.EUID, GID: creds.GID, EGID: creds.EGID, Secure: secure,
 		HWCap: p.k.hwcap(), Platform: elfPlatform, ExecFn: execPath,
-		VDSO: vdsoBase,
+		VDSO: vdsoBase, Phdrs: phdrs,
 	})
 	if err != nil {
 		return fail(E2BIG)
