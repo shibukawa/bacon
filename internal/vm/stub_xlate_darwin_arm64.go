@@ -407,7 +407,9 @@ func (s *stubProc) mapAlias(v *VCPU, p *ipVP, addr uint64) (ok bool, fault uint6
 	var perm a64.Perm
 	const n = blockSize / a64.PageSize
 	var absent [n]bool
+	var pas [n]uint64
 	cov, _ := v.TLB.(covered)
+	simple, readOnly := true, true
 	for i := uint64(0); i < n; i++ {
 		q := g + i*a64.PageSize
 		d := walkDesc(mem, p.bus.root, q)
@@ -427,23 +429,46 @@ func (s *stubProc) mapAlias(v *VCPU, p *ipVP, addr uint64) (ok bool, fault uint6
 		}
 		pm &^= a64.PermExec // never run from here
 		pa := d & descOA
+		pas[i] = pa
+		if pm&a64.PermWrite != 0 || d&arm64.SwShared != 0 {
+			readOnly = false
+		}
 		if pa0 == ^uint64(0) {
 			pa0, perm = pa-i*a64.PageSize, pm
 		} else if pm != perm || pa != pa0+i*a64.PageSize {
-			return false, 0
+			simple = false
 		}
 	}
-	if pa0 == ^uint64(0) || pa0&blockMask != 0 || pa0 < mem.Base || pa0+blockSize > mem.Base+mem.Size {
+	if pa0 == ^uint64(0) {
 		return false, 0
+	}
+	if simple && (pa0&blockMask != 0 || pa0 < mem.Base || pa0+blockSize > mem.Base+mem.Size) {
+		simple = false
 	}
 	whole := true
 	for i := range absent {
 		if absent[i] {
 			whole = false
-			if !mem.Reserved(pa0 + uint64(i)*a64.PageSize) {
-				return false, 0
+			if simple && !mem.Reserved(pa0+uint64(i)*a64.PageSize) {
+				simple = false
 			}
 		}
+	}
+	if !simple {
+		if !readOnly {
+			return false, 0
+		}
+		// Read-only pages that are not one block of RAM (the program's
+		// .rodata and .eh_frame in a memory file system): a copy, as for
+		// blocks of mixed pages (mapMixed). The unwinder of a C++ program
+		// reads .eh_frame at every throw.
+		off, ok := s.sm.shadow.getMixed(mem, pas, 0, nil)
+		if !ok || s.mapShadow(at, off, mach.ProtRead) != nil {
+			return false, 0
+		}
+		s.mapped[at] = mach.ProtRead
+		delete(s.ramOf, at)
+		return true, 0
 	}
 	prot := int32(mach.ProtRead)
 	if perm&a64.PermWrite != 0 {
