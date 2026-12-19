@@ -85,6 +85,7 @@ type HostConfig struct {
 	// DeviceRequests asks for GPUs (docker run --gpus).
 	DeviceRequests []DeviceRequest `json:"DeviceRequests,omitempty"`
 	Memory         int64           `json:"Memory"`
+	Resources                      // see docker update
 	Init           *bool           `json:"Init,omitempty"`
 	Privileged     bool            `json:"Privileged"`
 	CapAdd         []string        `json:"CapAdd"`

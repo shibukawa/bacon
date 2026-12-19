@@ -140,6 +140,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /containers/{id}/unpause", s.containerUnpause)
 	m.HandleFunc("GET /containers/{id}/changes", s.containerChanges)
 	m.HandleFunc("GET /containers/{id}/export", s.containerExport)
+	m.HandleFunc("POST /containers/{id}/update", s.containerUpdate)
 	m.HandleFunc("POST /commit", s.commit)
 	m.HandleFunc("POST /exec/{id}/start", s.execStart)
 	m.HandleFunc("POST /exec/{id}/resize", s.execResize)
