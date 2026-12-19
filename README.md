@@ -117,11 +117,12 @@ yet. Where seccomp cannot be used, bacon traces the processes with ptrace (`PTRA
 instead, which is slower. `BACON_BACKEND=systrap`, `ptrace` or `kvm` forces one.
 See [docs/linux-without-kvm.md](docs/linux-without-kvm.md).
 
-The process that runs a container confines itself before guest code runs: Landlock lets it reach
-only the image layers, its own files and what it binds, and a seccomp filter takes away system
-calls that it never makes (namespaces, mounts, tracing other processes, BPF, kernel modules). A
-kernel without Landlock gets a warning; `BACON_LOCKDOWN=require` makes such a start fail and
-`BACON_LOCKDOWN=off` turns the confinement off.
+The process that runs a container, and that of each build step, confines itself before guest code
+runs: Landlock lets it reach only the image layers, its own files and what it binds (a build step
+hands its new layers to bacon, which checks them before they go into the store), and a seccomp
+filter takes away system calls that it never makes (namespaces, mounts, tracing other processes,
+BPF, kernel modules). A kernel without Landlock gets a warning; `BACON_LOCKDOWN=require` makes such
+a start fail and `BACON_LOCKDOWN=off` turns the confinement off.
 
 Not yet on Linux: arm64 hosts, sound output (it is discarded), GPUs and video codecs, and an
 event log. Each exit from the guest costs what the host's CPU and mitigations make it cost: a

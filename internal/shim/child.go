@@ -424,7 +424,7 @@ func (g *realGuest) open(r *startRequest) error {
 	}
 	g.store = store
 	if !g.confined {
-		if err := confine(r, store); err != nil {
+		if err := container.Confine(store, r.ID, r.Spec.Binds, nil); err != nil {
 			return err
 		}
 		g.confined = true
