@@ -32,6 +32,13 @@ type WritableData interface {
 	Truncate(size int64) error
 }
 
+// Zeroer is WritableData that can make a range read as zeros (and free its
+// blocks) faster than by writing zeros: fallocate's FALLOC_FL_PUNCH_HOLE and
+// FALLOC_FL_ZERO_RANGE. The range lies within the file; the size stays.
+type Zeroer interface {
+	Zero(off, n int64) error
+}
+
 // Device is a character device implementation.
 type Device interface {
 	Open(flags int) (any, error) // returns a kernel file implementation
@@ -72,6 +79,7 @@ type Inode struct {
 	GenDir  func() map[string]*Inode
 	GenLink func() string
 	Pipe    any // FIFO state, owned by the kernel
+	Locks   any // flock and record locks, owned by the kernel
 	Socket  any // bound unix socket
 
 	// SelfLink makes a symlink point at the calling process (/proc/self), or
@@ -275,6 +283,8 @@ func hostInode(path string, fs *FS) *Inode {
 	case fi.IsDir():
 		n = NewInode(fs, S_IFDIR|perm)
 		n.loaded = false
+	case fi.Mode()&os.ModeNamedPipe != 0:
+		n = NewInode(fs, S_IFIFO|perm)
 	default:
 		n = NewInode(fs, S_IFREG|perm)
 		n.Data = &HostData{Path: path, size: fi.Size()}
@@ -491,6 +501,17 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 			}
 			c.Host = p
 		}
+	default:
+		if n.Host != "" {
+			p := filepath.Join(n.Host, name)
+			ok, err := createHostSpecial(c, p, mode)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				c.Host = p
+			}
+		}
 	}
 	n.SetChild(name, c)
 	return c, nil
@@ -602,8 +623,12 @@ func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
 				return hostErr(err)
 			}
 		}
-		if err := moveHost(c, np); err != nil {
-			return hostErr(err)
+		// A node only in the tree (a socket, or a symbolic link on Windows)
+		// has nothing to move.
+		if c.Host != "" {
+			if err := moveHost(c, np); err != nil {
+				return hostErr(err)
+			}
 		}
 	}
 	src.RemoveChild(oldName)
@@ -731,6 +756,15 @@ func (m *MemData) Truncate(size int64) error {
 		nb := make([]byte, size)
 		copy(nb, m.buf)
 		m.buf = nb
+	}
+	return nil
+}
+
+func (m *MemData) Zero(off, n int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if off < int64(len(m.buf)) {
+		clear(m.buf[off:min(off+n, int64(len(m.buf)))])
 	}
 	return nil
 }

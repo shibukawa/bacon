@@ -1067,13 +1067,10 @@ func (t *Thread) sysSymlinkat(target uint64, dirfd int, linkpath uint64) uint64 
 		return errno(err)
 	}
 	uid, gid := t.creds()
-	if dir.Host != "" {
-		t.P.k.Unsupported("symlink on bind mount")
+	n, err := dir.Symlink(name, tg, uid, gid)
+	if err != nil {
+		return errno(err)
 	}
-	n := vfs.NewInode(dir.FS, S_IFLNK|0o777)
-	n.Target = tg
-	n.UID, n.GID = uid, gid
-	dir.SetChild(name, n)
 	t.P.k.entryEvent(dir, name, n, IN_CREATE)
 	return 0
 }
@@ -1285,6 +1282,7 @@ func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 	}
 	n.Mode = n.Mode&S_IFMT | mode&0o7777
 	n.Ctime = time.Now()
+	n.SetHostMode(n.Mode) // bind mounts
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
@@ -1369,9 +1367,7 @@ func (t *Thread) sysUtimensat(dirfd int, pathname, times uint64, flags int) uint
 		return errno(err)
 	}
 	n.Atime, n.Mtime, n.Ctime = at, mt, now
-	if h, ok := n.Data.(*vfs.HostData); ok && n.Host != "" {
-		_ = h
-	}
+	n.SetHostTimes(at, mt) // bind mounts
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
@@ -1399,6 +1395,125 @@ func (t *Thread) truncate(n *vfs.Inode, size int64) uint64 {
 	n.Ctime = n.Mtime
 	t.P.k.fileEvent(n, t.at, IN_MODIFY)
 	return 0
+}
+
+// fallocate(2) modes.
+const (
+	FALLOC_FL_KEEP_SIZE      = 0x01
+	FALLOC_FL_PUNCH_HOLE     = 0x02
+	FALLOC_FL_NO_HIDE_STALE  = 0x04
+	FALLOC_FL_COLLAPSE_RANGE = 0x08
+	FALLOC_FL_ZERO_RANGE     = 0x10
+	FALLOC_FL_INSERT_RANGE   = 0x20
+	FALLOC_FL_UNSHARE_RANGE  = 0x40
+	FALLOC_FL_WRITE_ZEROES   = 0x80
+)
+
+// sysFallocate implements fallocate: allocating (which only grows the file:
+// blocks are not reserved), punching holes and zeroing ranges. Collapsing,
+// inserting, unsharing ranges and FALLOC_FL_WRITE_ZEROES fail with
+// EOPNOTSUPP, as on file systems without them.
+func (t *Thread) sysFallocate(fd, mode int, off, length int64) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	// The checks of vfs_fallocate, in its order.
+	const supported = FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_COLLAPSE_RANGE |
+		FALLOC_FL_ZERO_RANGE | FALLOC_FL_INSERT_RANGE | FALLOC_FL_UNSHARE_RANGE | FALLOC_FL_WRITE_ZEROES
+	if off < 0 || length <= 0 {
+		return errno(EINVAL)
+	}
+	if mode&^supported != 0 {
+		return errno(EOPNOTSUPP)
+	}
+	switch op := mode &^ FALLOC_FL_KEEP_SIZE; op {
+	case 0, FALLOC_FL_UNSHARE_RANGE, FALLOC_FL_ZERO_RANGE:
+	case FALLOC_FL_PUNCH_HOLE:
+		if mode&FALLOC_FL_KEEP_SIZE == 0 {
+			return errno(EOPNOTSUPP)
+		}
+	case FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_WRITE_ZEROES:
+		if mode&FALLOC_FL_KEEP_SIZE != 0 {
+			return errno(EINVAL)
+		}
+	default:
+		return errno(EINVAL)
+	}
+	if !f.Writable() || f.Flags()&O_PATH != 0 {
+		return errno(EBADF)
+	}
+	n := f.Inode
+	switch {
+	case n == nil:
+		if _, ok := f.Ops.(*pipeEnd); ok {
+			return errno(ESPIPE)
+		}
+		return errno(ENODEV)
+	case n.Mode&S_IFMT == S_IFIFO:
+		return errno(ESPIPE)
+	case n.IsDir():
+		return errno(EISDIR)
+	case !n.IsReg():
+		return errno(ENODEV)
+	}
+	if off > offsetMax-length {
+		return errno(EFBIG)
+	}
+	t.at = f.at
+	end := off + length
+	switch mode &^ FALLOC_FL_KEEP_SIZE {
+	case 0:
+		if mode&FALLOC_FL_KEEP_SIZE == 0 && end > n.Size() {
+			return t.truncate(n, end)
+		}
+		_, err := n.Writable()
+		return errno(err)
+	case FALLOC_FL_PUNCH_HOLE, FALLOC_FL_ZERO_RANGE:
+		w, err := n.Writable()
+		if err != nil {
+			return errno(err)
+		}
+		if o := t.P.k.sharedObject(n); o != nil {
+			o.WriteBack() // mapped pages outside the range must not be lost
+		}
+		size := n.Size()
+		if zend := min(end, size); off < zend {
+			if err := zeroData(w, off, zend-off); err != nil {
+				return errno(err)
+			}
+			zeros := make([]byte, min(zend-off, 1<<20))
+			for o := off; o < zend; o += int64(len(zeros)) {
+				t.P.k.fileWritten(n, zeros[:min(int64(len(zeros)), zend-o)], o)
+			}
+		}
+		if mode&FALLOC_FL_KEEP_SIZE == 0 && end > size {
+			return t.truncate(n, end) // ZERO_RANGE may grow the file
+		}
+		t.written(n)
+		n.Mtime = time.Now()
+		n.Ctime = n.Mtime
+		t.P.k.fileEvent(n, t.at, IN_MODIFY)
+		return 0
+	}
+	return errno(EOPNOTSUPP)
+}
+
+// zeroData makes n bytes at off of w read as zeros.
+func zeroData(w vfs.WritableData, off, n int64) error {
+	if z, ok := w.(vfs.Zeroer); ok {
+		return z.Zero(off, n)
+	}
+	zeros := make([]byte, min(n, 1<<20))
+	for n > 0 {
+		k := min(int64(len(zeros)), n)
+		if _, err := w.WriteAt(zeros[:k], off); err != nil {
+			return EIO
+		}
+		off, n = off+k, n-k
+	}
+	return nil
 }
 
 func (t *Thread) sysDup3(oldfd, newfd int, flags int) uint64 {
@@ -1484,19 +1599,8 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 			s.SetNonblock(int(arg)&O_NONBLOCK != 0)
 		}
 		return 0
-	case F_GETLK, F_OFD_GETLK:
-		// Report "no conflicting lock": l_type = F_UNLCK (2).
-		b := make([]byte, 32)
-		if err := p.MM.CopyIn(arg, b); err != nil {
-			return errno(EFAULT)
-		}
-		binary.LittleEndian.PutUint16(b[0:], 2)
-		return errno(p.MM.CopyOut(arg, b))
-	case F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW:
-		if _, err := p.FDs.CloExec(fd); err != nil {
-			return errno(err)
-		}
-		return 0 // advisory locks always succeed (single-container scope)
+	case F_GETLK, F_SETLK, F_SETLKW, F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW:
+		return t.fcntlLock(fd, cmd, arg)
 	case F_SETOWN, F_SETSIG:
 		return 0
 	case F_GETOWN, F_GETSIG:
@@ -1992,20 +2096,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		t.at = f.at
 		return t.truncate(f.Inode, int64(a1)), true
 	case SYS_FALLOCATE:
-		f, err := t.getFile(i(a0))
-		if err != nil {
-			return errno(err), true
-		}
-		defer f.DecRef()
-		if f.Inode == nil || !f.Inode.IsReg() {
-			return errno(ENODEV), true
-		}
-		end := int64(a2 + a3)
-		if a1&1 == 0 && end > f.Inode.Size() { // not KEEP_SIZE
-			t.at = f.at
-			return t.truncate(f.Inode, end), true
-		}
-		return 0, true
+		return t.sysFallocate(i(a0), i(a1), int64(a2), int64(a3)), true
 	case SYS_FSYNC, SYS_FDATASYNC:
 		return errno(t.sysFsync(i(a0))), true
 	case SYS_SYNC:
@@ -2037,7 +2128,11 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_COPY_FILE_RANGE:
 		return t.sysCopyFileRange(i(a0), a1, i(a2), a3, a4), true
 	case SYS_SPLICE:
-		return errno(EINVAL), true
+		return t.sysSplice(i(a0), a1, i(a2), a3, a4, i(a5)), true
+	case SYS_TEE:
+		return t.sysTee(i(a0), i(a1), a2, i(a3)), true
+	case SYS_VMSPLICE:
+		return t.sysVmsplice(i(a0), a1, i(a2), i(a3)), true
 	case SYS_STATFS:
 		p, err := t.str(a0)
 		if err != nil {
@@ -2053,7 +2148,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		defer f.DecRef()
 		return t.sysStatfs(f.Inode, nil, a1), true
 	case SYS_FLOCK:
-		return 0, true
+		return t.sysFlock(i(a0), i(a1)), true
 	case SYS_MOUNT:
 		t.P.k.Unsupported("mount")
 		return errno(EPERM), true

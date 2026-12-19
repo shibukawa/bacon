@@ -228,6 +228,9 @@ func (l *restorer) kernel() {
 	for n, s := range img.InodeSock {
 		l.ino(n).Socket = l.sock(s)
 	}
+	for _, r := range img.Locks {
+		l.lock(r)
+	}
 	for i, f := range l.files {
 		if f != nil {
 			f.refs.Store(img.Files[i].Refs)
@@ -241,6 +244,32 @@ func (l *restorer) kernel() {
 			}
 		}
 	}
+}
+
+func (l *restorer) lock(r ckLock) {
+	n := l.ino(r.Inode)
+	il, _ := n.Locks.(*inodeLocks)
+	if il == nil {
+		il = &inodeLocks{}
+		n.Locks = il
+	}
+	if r.Flock {
+		f := l.file(r.File)
+		f.locked.Store(true)
+		il.flocks = append(il.flocks, flockHold{f, r.Write})
+		return
+	}
+	rl := rangeLock{write: r.Write, start: r.Start, end: r.End, pid: r.PID}
+	if r.File != 0 {
+		f := l.file(r.File)
+		f.locked.Store(true)
+		rl.owner = f
+	} else {
+		t := l.fdTable(r.FDs, false)
+		t.locked.Store(true)
+		rl.owner = t
+	}
+	il.ranges = append(il.ranges, rl)
 }
 
 func (q *sigQueue) load(r ckSigQ) {

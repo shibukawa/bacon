@@ -212,6 +212,44 @@ func (h *HostData) Truncate(size int64) error {
 	return nil
 }
 
+// Zero makes off..off+n read as zeros, freeing the blocks where the host can,
+// without changing the size. The range lies within the file.
+func (h *HostData) Zero(off, n int64) error {
+	f, err := h.acquire(true)
+	if err != nil {
+		return err
+	}
+	defer h.mu.RUnlock()
+	h.dirty.Store(true)
+	defer h.touch()
+	end := off + n
+	a := (off + punchBlock - 1) / punchBlock * punchBlock
+	b := end / punchBlock * punchBlock
+	if b > a && punchHole(f, a, b-a) == nil {
+		if err := writeZeros(f, off, a); err != nil {
+			return err
+		}
+		return writeZeros(f, b, end)
+	}
+	return writeZeros(f, off, end)
+}
+
+// writeZeros writes zeros to off..end of f.
+func writeZeros(f *os.File, off, end int64) error {
+	if off >= end {
+		return nil
+	}
+	buf := make([]byte, min(end-off, 1<<20))
+	for off < end {
+		k := min(int64(len(buf)), end-off)
+		if _, err := f.WriteAt(buf[:k], off); err != nil {
+			return EIO
+		}
+		off += k
+	}
+	return nil
+}
+
 func (h *HostData) Size() int64 {
 	h.mu.RLock()
 	defer h.mu.RUnlock()

@@ -65,7 +65,9 @@ const (
 	SYS_PSELECT6               = 72
 	SYS_PPOLL                  = 73
 	SYS_SIGNALFD4              = 74
+	SYS_VMSPLICE               = 75
 	SYS_SPLICE                 = 76
+	SYS_TEE                    = 77
 	SYS_READLINKAT             = 78
 	SYS_NEWFSTATAT             = 79
 	SYS_FSTAT                  = 80

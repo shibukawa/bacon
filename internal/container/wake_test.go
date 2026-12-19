@@ -29,7 +29,10 @@ func TestFutexCOW(t *testing.T) {
 
 // runGuestGo builds the Go program in testdata/name for Linux, runs it alone
 // in a container and expects it to print "ok".
-func runGuestGo(t *testing.T, name string) {
+func runGuestGo(t *testing.T, name string) { runGuestGoWith(t, name, nil) }
+
+// runGuestGoWith is runGuestGo with changes to the container's spec.
+func runGuestGoWith(t *testing.T, name string, edit func(*Spec)) {
 	whptest.Need(t)
 	exe := filepath.Join(t.TempDir(), name)
 	cmd := exec.Command("go", "build", "-o", exe, ".")
@@ -63,7 +66,11 @@ func runGuestGo(t *testing.T, name string) {
 	im.Config.RootFS.DiffIDs = []string{diff}
 
 	var out syncBuf
-	c, err := Create(store, testID(), Spec{Image: im, Cmd: []string{"/" + name}, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out})
+	spec := Spec{Image: im, Cmd: []string{"/" + name}, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out}
+	if edit != nil {
+		edit(&spec)
+	}
+	c, err := Create(store, testID(), spec)
 	if err != nil {
 		t.Fatal(err)
 	}

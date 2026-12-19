@@ -576,7 +576,12 @@ API. Set-user-ID bits and file capabilities on bind mounts have no effect.
 Files follow their owner, group and mode, and so do directories on the way to them. Files and
 directories of a bind mount belong to root with mode 777, as with Docker Desktop, so every user of
 the container can write there. In a named volume the mode is 755, so only root can write until the
-container changes that. Owners and modes that the container sets in either are lost when it stops.
+container changes that. Owners that the container sets in either are lost when it stops, and the
+next start sees the mode of the mount again. Modes do reach the host files, though (the host user
+keeps read and write, and set-user-ID, set-group-ID and sticky stay in the container), so do times
+(`touch`, `utimensat`), and symbolic links and FIFOs are made on the host: Python virtual
+environments and `node_modules/.bin` in a bind mount keep working. On Windows modes, links and
+FIFOs stay in the container.
 
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 `git config --global --add safe.directory DIR` once.

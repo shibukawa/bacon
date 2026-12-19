@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // A bind mount is read from the host once and then kept in memory. The code
@@ -196,6 +198,8 @@ func sameType(c *Inode, fi os.FileInfo) bool {
 		return c.IsSymlink()
 	case fi.IsDir():
 		return c.IsDir()
+	case fi.Mode()&os.ModeNamedPipe != 0:
+		return c.Mode&S_IFMT == S_IFIFO
 	}
 	return c.IsReg()
 }
