@@ -27,3 +27,7 @@ distributed under their own licenses:
 
 The web page of the monitor contains @bdfkit/{core,render,viewer} (MIT, see
 internal/monitor/web/bdf/LICENSE).
+
+The macOS package also contains virglrenderer (MIT) and MoltenVK (Apache-2.0),
+built by tools/darwin/build-virglrenderer.sh; their licenses are installed in
+share/licenses.
