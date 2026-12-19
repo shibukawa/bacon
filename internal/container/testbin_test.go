@@ -79,23 +79,11 @@ func TestTestbin(t *testing.T) {
 			took := time.Since(start)
 			t.Logf("%.2fs (%.2fs on Linux, with docker run)", took.Seconds(), tb.Seconds)
 			if code != tb.Exit || stdout.String() != string(want) {
-				if knownTestbinFailure(tb.Name) {
-					t.Skipf("known to fail on %s/%s: exit code %d\nstderr:\n%s", runtime.GOOS, runtime.GOARCH, code, clip(stderr.String()))
-				}
 				t.Errorf("exit code %d, want %d\nstdout:\n%s\nwant:\n%s\nstderr:\n%s", code, tb.Exit,
 					clip(stdout.String()), clip(string(want)), clip(stderr.String()))
 			}
 		})
 	}
-}
-
-// knownTestbinFailure reports whether the test program name fails here for a
-// reason not found yet, so that it does not fail the run while it is looked
-// into. With the stub on Windows ARM64, SQLite through cgo with glibc
-// (cgosqlite-debian) says "database disk image is malformed"; the same
-// program with musl, and both on macOS (Hypervisor.framework and stub), pass.
-func knownTestbinFailure(name string) bool {
-	return runtime.GOOS == "windows" && name == "cgosqlite-debian"
 }
 
 // clip shortens what a program printed for a failure's message.
