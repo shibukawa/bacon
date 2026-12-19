@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/shibukawa/bacon/internal/hostos"
 )
 
 // A container on a network has a DNS server at 127.0.0.11, like in Docker. It
@@ -18,7 +20,8 @@ import (
 // DNSAddr is the address of the DNS server inside a container on a network.
 var DNSAddr = netip.MustParseAddr("127.0.0.11")
 
-// DNSServers answer queries for names outside the container network.
+// DNSServers answer queries for names outside the container network when
+// the host has none (HostDNS).
 var DNSServers = []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}
 
 const (
@@ -56,7 +59,7 @@ func (n *NetConfig) queryDNS(s *socket, query []byte) {
 	}
 	go func() {
 		defer func() { <-dnsForwards }()
-		if r := forwardDNS(query, n.upstreamDNS()); r != nil {
+		if r := forwardDNS(query, n.upstreamDNS(queryName(query))); r != nil {
 			s.deliver(from, r)
 		}
 	}()
@@ -103,22 +106,49 @@ func (n *NetConfig) answerDNS(query []byte) []byte {
 	return b
 }
 
-// upstreamDNS returns the servers that answer for names outside the
-// container network: DNSServers unless the container has its own.
-func (n *NetConfig) upstreamDNS() []netip.Addr {
-	if len(n.DNSServers) > 0 {
-		return n.DNSServers
+// HostDNS returns the servers of the host for name ("" if not known): those
+// of its domain if the host has servers for it (a VPN, Tailscale), else the
+// general ones. A variable for tests.
+var HostDNS = func(name string) []netip.AddrPort { return hostos.HostDNS().For(name) }
+
+// upstreamDNS returns the servers that answer for name, outside the
+// container network: those of the container (docker run --dns), else those
+// of the host, as a program on the host would ask, else DNSServers.
+func (n *NetConfig) upstreamDNS(name string) []netip.AddrPort {
+	servers := n.DNSServers
+	if len(servers) == 0 {
+		if h := HostDNS(name); len(h) > 0 {
+			return h
+		}
+		servers = DNSServers
 	}
-	return DNSServers
+	out := make([]netip.AddrPort, len(servers))
+	for i, a := range servers {
+		out[i] = netip.AddrPortFrom(a, dnsPort)
+	}
+	return out
+}
+
+// queryName is the name that query asks for, or "".
+func queryName(query []byte) string {
+	var p dnsmessage.Parser
+	if _, err := p.Start(query); err != nil {
+		return ""
+	}
+	q, err := p.Question()
+	if err != nil {
+		return ""
+	}
+	return q.Name.String()
 }
 
 // forwardDNS asks the servers one after the other.
-func forwardDNS(query []byte, servers []netip.Addr) []byte {
+func forwardDNS(query []byte, servers []netip.AddrPort) []byte {
 	if len(query) < 12 {
 		return nil
 	}
 	for _, server := range servers {
-		if r := askDNS(netip.AddrPortFrom(server, dnsPort), query); r != nil {
+		if r := askDNS(server, query); r != nil {
 			return r
 		}
 	}

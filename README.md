@@ -390,7 +390,13 @@ These options of `docker run` work as in Docker:
   container asks the DNS server at `127.0.0.11`, which forwards to them. A container with
   `--link` asks `127.0.0.11` on the default network too, which knows the names of the links (in
   Docker they are in `/etc/hosts`). Without `--dns` it is always `127.0.0.11`, which forwards to
-  8.8.8.8 and 1.1.1.1, where Docker on its default network copies the servers of the host.
+  the DNS servers of the host, as programs on the host would ask: for a domain that has servers
+  of its own (a VPN, Tailscale's MagicDNS, `/etc/resolver/*` on macOS, the NRPT on Windows) to
+  those, on their port, otherwise to the general ones. The settings are read again as the host's
+  network changes. On Linux these are the servers of `/etc/resolv.conf`, such as
+  systemd-resolved's `127.0.0.53`, which bacon asks from the host. Only if the host has none it
+  forwards to 8.8.8.8 and 1.1.1.1. Without `--dns-search`, the search domains are the host's, as
+  in Docker.
 - `--group-add`, `-P` (`--publish-all`, each exposed port on a free host port) and
   `--volumes-from`.
 - `docker exec --privileged` gives the process all capabilities.

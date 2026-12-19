@@ -1161,7 +1161,7 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	}
 	hostDst := dst
 	if dns { // large answers; the names of containers never need it
-		hostDst = netip.AddrPortFrom(n.upstreamDNS()[0], dnsPort)
+		hostDst = n.upstreamDNS("")[0] // the name is not known yet
 	} else if n.isHost(dst.Addr()) {
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), dst.Port())
 	}

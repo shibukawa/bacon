@@ -129,7 +129,7 @@ Chrome と Edge は独自の DNS を持っているが、NRPT の規則には従
 **調査したときの bacon の実装**
 
 - ホストの側の DNS サーバー、Host ヘッダで振り分けるルーター、設定画面、管理者として実行する補助の手順は、どれもまだない。
-- コンテナの中の DNS サーバー（`internal/kernel/dns.go`、`127.0.0.11`）は、コンテナの名前に答え、それ以外を外の DNS サーバー（既定は `8.8.8.8` と `1.1.1.1`）に回す。今は `*.bacon.local` を引けない。メッセージの組み立てには `golang.org/x/net/dns/dnsmessage` を使っている。ホストの側の DNS サーバーにも同じものを使える。
+- コンテナの中の DNS サーバー（`internal/kernel/dns.go`、`127.0.0.11`）は、コンテナの名前に答え、それ以外をホストの DNS サーバー（ドメインごとの送り先も含めてホストの設定に従う。`internal/hostos/dns*.go`）に回す。今は `*.bacon.local` を引けない。メッセージの組み立てには `golang.org/x/net/dns/dnsmessage` を使っている。ホストの側の DNS サーバーにも同じものを使える。
 - ポートの公開（`-p 80:80`）は、アドレスの指定がなければ `127.0.0.1` で待ち受ける（`internal/api/daemon.go`）。kiri が動いている機械では、`127.0.0.1:80` が kiri とぶつかる。
 - `hostos.OpenURL` は `ShellExecute` を呼んでいる。同じ API に `runas` を渡せば、UAC の確認を出して補助の手順を起動できる。
 
