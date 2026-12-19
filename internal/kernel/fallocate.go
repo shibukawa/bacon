@@ -1,0 +1,155 @@
+package kernel
+
+import (
+	"math"
+
+	. "github.com/shibukawa/bacon/internal/linux"
+)
+
+// fallocate(2) modes.
+const (
+	FALLOC_FL_KEEP_SIZE      = 0x01
+	FALLOC_FL_PUNCH_HOLE     = 0x02
+	FALLOC_FL_COLLAPSE_RANGE = 0x08
+	FALLOC_FL_ZERO_RANGE     = 0x10
+	FALLOC_FL_INSERT_RANGE   = 0x20
+)
+
+// fallocBlock is the block size that collapsing and inserting ranges need
+// offsets and lengths to be multiples of.
+const fallocBlock = 4096
+
+// sysFallocate is fallocate(2). File systems here keep no record of which
+// blocks are allocated, so a punched hole or a zeroed range is written with
+// zeros, through the file's own writes (which keep mappings of the file and
+// inotify up to date). Collapsing and inserting a range move the data after
+// it.
+func (t *Thread) sysFallocate(fd, mode int, off, n int64) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	if off < 0 || n <= 0 {
+		return errno(EINVAL)
+	}
+	const known = FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_COLLAPSE_RANGE | FALLOC_FL_ZERO_RANGE | FALLOC_FL_INSERT_RANGE
+	if mode&^known != 0 {
+		return errno(EOPNOTSUPP)
+	}
+	switch {
+	case mode&FALLOC_FL_PUNCH_HOLE != 0 && mode&FALLOC_FL_KEEP_SIZE == 0,
+		mode&FALLOC_FL_PUNCH_HOLE != 0 && mode&FALLOC_FL_ZERO_RANGE != 0:
+		return errno(EOPNOTSUPP)
+	case mode&FALLOC_FL_COLLAPSE_RANGE != 0 && mode != FALLOC_FL_COLLAPSE_RANGE,
+		mode&FALLOC_FL_INSERT_RANGE != 0 && mode != FALLOC_FL_INSERT_RANGE:
+		return errno(EINVAL)
+	}
+	if !f.Writable() {
+		return errno(EBADF)
+	}
+	ino := f.Inode
+	switch {
+	case ino == nil:
+		return errno(ENODEV)
+	case ino.IsDir():
+		return errno(EISDIR)
+	case ino.Mode&S_IFMT == S_IFIFO:
+		return errno(ESPIPE)
+	case !ino.IsReg():
+		return errno(ENODEV)
+	}
+	if off > math.MaxInt64-n {
+		return errno(EFBIG)
+	}
+	end := off + n
+	size := ino.Size()
+	t.at = f.at
+	switch {
+	case mode&FALLOC_FL_PUNCH_HOLE != 0:
+		return errno(t.zeroRange(f, off, min(end, size)))
+	case mode&FALLOC_FL_ZERO_RANGE != 0:
+		if mode&FALLOC_FL_KEEP_SIZE != 0 {
+			end = min(end, size)
+		}
+		return errno(t.zeroRange(f, off, end))
+	case mode == FALLOC_FL_COLLAPSE_RANGE:
+		if off%fallocBlock != 0 || n%fallocBlock != 0 || end >= size {
+			return errno(EINVAL)
+		}
+		if err := t.moveRange(f, end, off, size-end); err != nil {
+			return errno(err)
+		}
+		return t.truncate(ino, size-n)
+	case mode == FALLOC_FL_INSERT_RANGE:
+		if off%fallocBlock != 0 || n%fallocBlock != 0 || off >= size {
+			return errno(EINVAL)
+		}
+		if size > math.MaxInt64-n {
+			return errno(EFBIG)
+		}
+		if r := t.truncate(ino, size+n); r != 0 {
+			return r
+		}
+		if err := t.moveRange(f, off, end, size-off); err != nil {
+			return errno(err)
+		}
+		return errno(t.zeroRange(f, off, end))
+	}
+	// Allocate: only the size can show it.
+	if mode&FALLOC_FL_KEEP_SIZE == 0 && end > size {
+		return t.truncate(ino, end)
+	}
+	return 0
+}
+
+// zeroRange writes zeros to [off, end) of f.
+func (t *Thread) zeroRange(f *File, off, end int64) error {
+	if off >= end {
+		return nil
+	}
+	zero := make([]byte, min(end-off, 1<<16))
+	for off < end {
+		k := min(int64(len(zero)), end-off)
+		w, err := f.Ops.Pwrite(t, f, zero[:k], off)
+		if err != nil {
+			return err
+		}
+		if w == 0 {
+			return EIO
+		}
+		off += int64(w)
+	}
+	return nil
+}
+
+// moveRange copies n bytes of f from src to dst, which may overlap.
+func (t *Thread) moveRange(f *File, src, dst, n int64) error {
+	const chunk = 1 << 16
+	buf := make([]byte, min(n, chunk))
+	copyAt := func(at, k int64) error {
+		r, err := f.Ops.Pread(t, f, buf[:k], src+at)
+		if err != nil && r < int(k) {
+			return err
+		}
+		clear(buf[r:k]) // past the end of the file reads as zeros
+		_, err = f.Ops.Pwrite(t, f, buf[:k], dst+at)
+		return err
+	}
+	if dst < src {
+		for at := int64(0); at < n; at += chunk {
+			if err := copyAt(at, min(chunk, n-at)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for left := n; left > 0; {
+		k := min(chunk, left)
+		left -= k
+		if err := copyAt(left, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}

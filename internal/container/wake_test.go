@@ -33,6 +33,11 @@ func TestFileLocks(t *testing.T) {
 	runGuestGo(t, "locks")
 }
 
+// TestFallocate runs testdata/falloc: the modes of fallocate.
+func TestFallocate(t *testing.T) {
+	runGuestGo(t, "falloc")
+}
+
 // runGuestGo builds the Go program in testdata/name for Linux, runs it alone
 // in a container and expects it to print "ok".
 func runGuestGo(t *testing.T, name string) {

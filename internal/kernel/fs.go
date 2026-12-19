@@ -1981,20 +1981,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		t.at = f.at
 		return t.truncate(f.Inode, int64(a1)), true
 	case SYS_FALLOCATE:
-		f, err := t.getFile(i(a0))
-		if err != nil {
-			return errno(err), true
-		}
-		defer f.DecRef()
-		if f.Inode == nil || !f.Inode.IsReg() {
-			return errno(ENODEV), true
-		}
-		end := int64(a2 + a3)
-		if a1&1 == 0 && end > f.Inode.Size() { // not KEEP_SIZE
-			t.at = f.at
-			return t.truncate(f.Inode, end), true
-		}
-		return 0, true
+		return t.sysFallocate(i(a0), i(a1), int64(a2), int64(a3)), true
 	case SYS_FSYNC, SYS_FDATASYNC:
 		return errno(t.sysFsync(i(a0))), true
 	case SYS_SYNC:
