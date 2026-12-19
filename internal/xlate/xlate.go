@@ -91,11 +91,12 @@ type Image struct {
 	Code   []uint32 // at CodeVA; with AllRegs, the pads after the translations
 	Starts []uint32 // per instruction of Text: where its translation starts in Code
 	Opts   Options
+	// Direct has a bit per instruction (AllRegs): the table leads straight
+	// to its translation, which does not read x17, rather than to its pad.
+	Direct []uint32
 
-	// Per instruction, the registers live after it and before it (AllRegs;
-	// nil if not known).
-	live, liveIn []uint32
-	short        []bool // per instruction: a conditional branch to the translation (Translate)
+	live  []uint32 // per instruction: the registers live after it (AllRegs, Translate; nil if not known)
+	short []bool   // per instruction: a conditional branch to the translation (Translate)
 }
 
 // pads is where the pads start in Code (AllRegs): padWords per instruction.
@@ -109,7 +110,14 @@ func Translate(text []byte, textVA uint64, opts Options) (*Image, error) {
 	im := &Image{TextVA: textVA, Text: text, Starts: make([]uint32, len(text)/4+1), Opts: opts}
 	n := len(text) / 4
 	if opts.AllRegs {
-		im.live, im.liveIn = liveness(text)
+		var liveIn []uint32
+		im.live, liveIn = liveness(text)
+		im.Direct = make([]uint32, (n+31)/32)
+		for i := range liveIn {
+			if liveIn[i]&(1<<17) == 0 {
+				im.Direct[i/32] |= 1 << (i % 32)
+			}
+		}
 	}
 	sizes := func() uint32 {
 		var size uint32
@@ -157,15 +165,15 @@ func Translate(text []byte, textVA uint64, opts Options) (*Image, error) {
 	return im, nil
 }
 
-// Load makes the Image that Translate made of text, from its Code and
-// Starts (kept in a cache), after checking that they fit.
-func Load(text []byte, textVA uint64, opts Options, code, starts []uint32) (*Image, error) {
+// Load makes the Image that Translate made of text, from its Code, Starts
+// and Direct (kept in a cache), after checking that they fit.
+func Load(text []byte, textVA uint64, opts Options, code, starts, direct []uint32) (*Image, error) {
 	n := len(text) / 4
-	pads := uint64(0)
+	pads, nd := uint64(0), 0
 	if opts.AllRegs {
-		pads = padWords * uint64(n)
+		pads, nd = padWords*uint64(n), (n+31)/32
 	}
-	if len(starts) != n+1 || uint64(starts[n])+pads != uint64(len(code)) {
+	if len(starts) != n+1 || uint64(starts[n])+pads != uint64(len(code)) || len(direct) != nd {
 		return nil, errors.New("xlate: translation does not fit the code")
 	}
 	for i := range n {
@@ -173,21 +181,20 @@ func Load(text []byte, textVA uint64, opts Options, code, starts []uint32) (*Ima
 			return nil, errors.New("xlate: translation out of order")
 		}
 	}
-	im := &Image{TextVA: textVA, Text: text, Code: code, Starts: starts, Opts: opts}
-	if opts.AllRegs {
-		im.live, im.liveIn = liveness(text) // for Table
+	if !opts.AllRegs {
+		direct = nil
 	}
-	return im, nil
+	return &Image{TextVA: textVA, Text: text, Code: code, Starts: starts, Opts: opts, Direct: direct}, nil
 }
 
 // Table returns the table of translations, for TableBase + 2*TextVA on.
 // With AllRegs, it leads to the pads, which load x17 back, but for
-// instructions that do not need it.
+// instructions that do not need it (Direct).
 func (im *Image) Table() []byte {
 	b := make([]byte, 8*(len(im.Starts)-1))
 	for i := range len(im.Starts) - 1 {
 		at := uint64(im.Starts[i])
-		if im.Opts.AllRegs && (im.liveIn == nil || im.liveIn[i]&(1<<17) != 0) {
+		if im.Opts.AllRegs && im.Direct[i/32]&(1<<(i%32)) == 0 {
 			at = uint64(im.pads()) + padWords*uint64(i)
 		}
 		binary.LittleEndian.PutUint64(b[8*i:], CodeVA+4*at)

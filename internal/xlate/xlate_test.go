@@ -326,3 +326,25 @@ func TestTranslateBCCond(t *testing.T) {
 		t.Errorf("exception %d (#%d) at %#x, want brk #2", x.Kind, x.Imm, c.PC)
 	}
 }
+
+// What Load makes of a translation's Code, Starts and Direct (as cached) has
+// the same table.
+func TestLoad(t *testing.T) {
+	text, va, _ := goProgram(t)
+	for _, opts := range []Options{{}, {AllRegs: true}} {
+		im, err := Translate(text, va, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lo, err := Load(text, va, opts, im.Code, im.Starts, im.Direct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(lo.Table(), im.Table()) {
+			t.Errorf("%+v: the tables differ", opts)
+		}
+		if _, err := Load(text, va, opts, im.Code[:len(im.Code)-1], im.Starts, im.Direct); err == nil {
+			t.Errorf("%+v: loaded a translation that does not fit", opts)
+		}
+	}
+}

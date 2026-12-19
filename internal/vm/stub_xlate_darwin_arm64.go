@@ -106,9 +106,9 @@ func (x *stubXlate) TextRange() (va, n uint64) {
 	return va, uint64(len(x.im.Text))
 }
 
-// The cache of translations on disk: by key, the translated code and where
-// each instruction's translation starts.
-const xlateMagic = "BACONXL1"
+// The cache of translations on disk: by key, the translated code, where
+// each instruction's translation starts, and xlate.Image.Direct.
+const xlateMagic = "BACONXL2"
 
 func (sm *stubMachine) cachePath(key [32]byte) string {
 	return filepath.Join(sm.xlateDir, hex.EncodeToString(key[:]))
@@ -119,12 +119,12 @@ func (sm *stubMachine) cached(key [32]byte, text []byte, textVA uint64, opts xla
 		return nil
 	}
 	b, err := os.ReadFile(sm.cachePath(key))
-	if err != nil || len(b) < 16 || string(b[:8]) != xlateMagic {
+	if err != nil || len(b) < 20 || string(b[:8]) != xlateMagic {
 		return nil
 	}
 	le := binary.LittleEndian
-	nc, ns := uint64(le.Uint32(b[8:])), uint64(le.Uint32(b[12:]))
-	if uint64(len(b)) != 16+4*(nc+ns) {
+	nc, ns, nd := uint64(le.Uint32(b[8:])), uint64(le.Uint32(b[12:])), uint64(le.Uint32(b[16:]))
+	if uint64(len(b)) != 20+4*(nc+ns+nd) {
 		return nil
 	}
 	words := func(b []byte) []uint32 {
@@ -134,7 +134,8 @@ func (sm *stubMachine) cached(key [32]byte, text []byte, textVA uint64, opts xla
 		}
 		return w
 	}
-	im, err := xlate.Load(text, textVA, opts, words(b[16:16+4*nc]), words(b[16+4*nc:]))
+	b = b[20:]
+	im, err := xlate.Load(text, textVA, opts, words(b[:4*nc]), words(b[4*nc:4*(nc+ns)]), words(b[4*(nc+ns):]))
 	if err != nil {
 		return nil
 	}
@@ -146,15 +147,15 @@ func (sm *stubMachine) cache(key [32]byte, im *xlate.Image) {
 		return
 	}
 	le := binary.LittleEndian
-	b := make([]byte, 16, 16+4*(len(im.Code)+len(im.Starts)))
+	b := make([]byte, 20, 20+4*(len(im.Code)+len(im.Starts)+len(im.Direct)))
 	copy(b, xlateMagic)
 	le.PutUint32(b[8:], uint32(len(im.Code)))
 	le.PutUint32(b[12:], uint32(len(im.Starts)))
-	for _, w := range im.Code {
-		b = le.AppendUint32(b, w)
-	}
-	for _, w := range im.Starts {
-		b = le.AppendUint32(b, w)
+	le.PutUint32(b[16:], uint32(len(im.Direct)))
+	for _, s := range [][]uint32{im.Code, im.Starts, im.Direct} {
+		for _, w := range s {
+			b = le.AppendUint32(b, w)
+		}
 	}
 	f, err := os.CreateTemp(sm.xlateDir, "tmp-*")
 	if err != nil {
