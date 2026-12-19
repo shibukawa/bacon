@@ -107,6 +107,7 @@ type NetConfig struct {
 	names  map[string][]netip.Addr  // for the DNS server
 	links  map[*peerLink]struct{}   // open for datagrams
 	routes map[netip.Addr]*peerLink // those to send to a peer
+	groups map[netip.Addr]*peerLink // likewise, for datagrams to groups (peerGroup)
 
 	mcast map[netip.Addr]int // multicast groups joined, by how many sockets
 }
@@ -277,6 +278,7 @@ type socket struct {
 	conn           net.Conn   // host connection
 	tx             chan []byte
 	txLen          int
+	txDone         chan struct{} // closed when writeLoop has written all and ended
 	connErr        Errno
 	shutRd, shutWr bool
 	soErr          Errno
@@ -485,10 +487,11 @@ func (s *socket) Release() {
 func (s *socket) attachConn(c net.Conn) {
 	s.conn = c
 	s.tx = make(chan []byte, 64)
+	s.txDone = make(chan struct{})
 	s.state = ssConnected
 	s.applyConnOpts(c)
 	go s.readLoop(c)
-	go s.writeLoop(c, s.tx)
+	go s.writeLoop(c, s.tx, s.txDone)
 }
 
 func (s *socket) readLoop(c net.Conn) {
@@ -560,7 +563,8 @@ func (s *socket) readLoop(c net.Conn) {
 	}
 }
 
-func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
+func (s *socket) writeLoop(c net.Conn, tx chan []byte, done chan struct{}) {
+	defer close(done)
 	for b := range tx {
 		s.tapSent(b)
 		start := preciseNow()
@@ -2181,7 +2185,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendto(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_RECVFROM:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
-			return nl.recvfrom(t, a1, a2, a4, a5), true
+			return nl.recvfrom(t, t.fdNonBlock(i(a0)), i(a3), a1, a2, a4, a5), true
 		}
 		return t.sysRecvfrom(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_SENDMSG:
@@ -2191,7 +2195,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendmsg(i(a0), a1, i(a2)), true
 	case SYS_RECVMSG:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
-			return nl.recvmsg(t, a1), true
+			return nl.recvmsg(t, t.fdNonBlock(i(a0)), i(a2), a1), true
 		}
 		return t.sysRecvmsg(i(a0), a1, i(a2)), true
 	case SYS_SENDMMSG:

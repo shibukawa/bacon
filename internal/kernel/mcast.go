@@ -19,9 +19,10 @@ import (
 // listens on the group and port with a socket of its own, which shares the
 // port with other programs of the host. Datagrams that the container sends
 // to a group go to the host's network with the sender's IP_MULTICAST_TTL;
-// the host's own programs do not see them. Other containers of a network
-// are not reached: links between containers carry datagrams to one
-// address.
+// the host's own programs do not see them. With a TTL of 1 or more, IPv4
+// ones also go to the other containers of the sender's network, over the
+// links between containers (peers.go), and reach the sockets of those that
+// joined the group.
 const (
 	IP_MULTICAST_IF    = 32
 	IP_MULTICAST_TTL   = 33
@@ -242,8 +243,19 @@ func (t *Thread) sendMulticast(s *socket, data []byte, dst netip.AddrPort) (int,
 		loop, ttl = s.optInt(IPPROTO_IPV6, IPV6_MULTICAST_LOOP, 1), s.optInt(IPPROTO_IPV6, IPV6_MULTICAST_HOPS, 1)
 	}
 	src := netip.AddrPortFrom(n.IP, s.local.ap.Port())
+	if ifa := s.opts[[2]int{IPPROTO_IP, IP_MULTICAST_IF}]; group.Is4() && len(ifa) >= 4 {
+		if len(ifa) >= 8 {
+			ifa = ifa[4:] // struct ip_mreqn: imr_address
+		}
+		if a := netip.AddrFrom4([4]byte(ifa[:4])); n.isOwn(a) {
+			src = netip.AddrPortFrom(a, src.Port())
+		}
+	}
 	udp := s.udp
 	s.mu.Unlock()
+	if !n.Isolated && ttl > 0 {
+		t.P.k.sendPeerGroup(src, netip.AddrPortFrom(group, dst.Port()), data)
+	}
 	if loop != 0 {
 		n.mu.Lock()
 		target := n.udp[dst.Port()]

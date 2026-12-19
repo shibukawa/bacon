@@ -1,6 +1,7 @@
 // Command ckproc sets up process state that a checkpoint must keep: a
 // seccomp filter, a pidfd of a child, ITIMER_VIRTUAL, a POSIX timer on the
-// process's CPU clock, a parent-death signal and the subreaper flag. Then
+// process's CPU clock, a parent-death signal, the subreaper flag and the
+// CPU affinity of its main thread (only CPU 1). Then
 // it counts in /tmp/n and on its output, checking all of them each time,
 // and prints "bad: ..." and exits if one is lost.
 package main
@@ -71,6 +72,10 @@ func main() {
 		_   [6]byte
 		ptr *insn
 	}{n: uint16(len(prog)), ptr: &prog[0]}
+	one := uint64(1 << 1)
+	if _, _, e := syscall.RawSyscall(syscall.SYS_SCHED_SETAFFINITY, 0, 8, uintptr(unsafe.Pointer(&one))); e != 0 {
+		bad("sched_setaffinity: %v", e)
+	}
 	syscall.RawSyscall6(syscall.SYS_PRCTL, 38, 1, 0, 0, 0, 0) // PR_SET_NO_NEW_PRIVS
 	if _, _, e := syscall.RawSyscall(277, 1, 1, uintptr(unsafe.Pointer(&fprog))); e != 0 {
 		bad("seccomp: %v", e)
@@ -114,6 +119,10 @@ func check(pid, pidfd, tid int) {
 	syscall.Syscall(syscall.SYS_TIMER_GETTIME, uintptr(tid), uintptr(unsafe.Pointer(&cur)), 0)
 	if left := time.Duration(cur[2])*time.Second + time.Duration(cur[3]); left <= 0 || left > 100*time.Second {
 		bad("the CPU timer: %v", left)
+	}
+	var mask [16]uint64
+	if n, _, e := syscall.RawSyscall(syscall.SYS_SCHED_GETAFFINITY, 0, 128, uintptr(unsafe.Pointer(&mask))); e != 0 || n == 0 || mask != [16]uint64{2} {
+		bad("sched_getaffinity: %v %#x", e, mask)
 	}
 	st, _ := os.ReadFile("/proc/self/status")
 	if !strings.Contains(string(st), "Seccomp:\t2\n") {

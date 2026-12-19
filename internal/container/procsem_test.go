@@ -46,3 +46,8 @@ func TestCPUTimers(t *testing.T) {
 	}
 	runGuestGo(t, "cputimer")
 }
+
+// TestCPUSleep runs testdata/cpusleep: clock_nanosleep on CPU clocks.
+func TestCPUSleep(t *testing.T) {
+	runGuestGo(t, "cpusleep")
+}

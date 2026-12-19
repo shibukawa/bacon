@@ -45,6 +45,7 @@ func (k *Kernel) SetCPULimits(l CPULimits) {
 	k.cpuMu.Lock()
 	k.CPU = l
 	k.cpuMu.Unlock()
+	k.cpuLimitsChanged() // the throttle (cpumax.go)
 }
 
 // cpuLimits is CPU, which SetCPULimits may change at any time.

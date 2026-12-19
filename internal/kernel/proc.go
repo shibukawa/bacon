@@ -451,6 +451,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	nt := &Thread{TID: tid, wake: make(chan struct{}, 1), start: regs}
 	nt.sigmask.Store(t.sigmask.Load())
 	nt.seccomp.Store(t.seccomp.Load())
+	nt.affinity.Store(t.affinity.Load())
 	if a.flags&CLONE_CHILD_CLEARTID != 0 {
 		nt.clearTID = a.childTID
 	}

@@ -17,8 +17,8 @@ import (
 
 // TestCheckpointProcessState checkpoints testdata/ckproc, which keeps a
 // seccomp filter, a pidfd, ITIMER_VIRTUAL, a CPU-clock timer, a
-// parent-death signal and the subreaper flag, and checks them all the time:
-// the copy must go on counting with all of them.
+// parent-death signal, the subreaper flag and a CPU affinity, and checks
+// them all the time: the copy must go on counting with all of them.
 func TestCheckpointProcessState(t *testing.T) {
 	whptest.Need(t)
 	if runtime.GOARCH != "arm64" {

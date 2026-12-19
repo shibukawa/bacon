@@ -143,6 +143,14 @@ func main() {
 		fail("socket to pipe: %d %v", n, err)
 	}
 	expect(r, "to socket")
+	// SPLICE_F_NONBLOCK: an empty blocking socket does not block either.
+	t = time.Now()
+	if _, err := syscall.Splice(sp[1], nil, w, nil, 100, fNonblock); err != syscall.EAGAIN {
+		fail("nonblocking splice of an empty socket: %v", err)
+	}
+	if time.Since(t) > time.Second {
+		fail("nonblocking splice of an empty socket waited")
+	}
 
 	// vmsplice both ways.
 	b1, b2 := []byte("vm"), []byte("splice")

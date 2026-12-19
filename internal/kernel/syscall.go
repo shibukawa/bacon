@@ -120,8 +120,10 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		runtime.Gosched()
 		return 0
 	case SYS_SCHED_GETAFFINITY:
-		return t.sysSchedGetaffinity(a1, a2)
-	case SYS_SCHED_SETAFFINITY, SYS_SCHED_SETPARAM, SYS_SCHED_SETSCHEDULER, SYS_SETPRIORITY:
+		return t.sysSchedGetaffinity(i(a0), a1, a2)
+	case SYS_SCHED_SETAFFINITY:
+		return t.sysSchedSetaffinity(i(a0), a1, a2)
+	case SYS_SCHED_SETPARAM, SYS_SCHED_SETSCHEDULER, SYS_SETPRIORITY:
 		return 0
 	case SYS_SCHED_GETSCHEDULER, SYS_SCHED_GET_PRIORITY_MIN, SYS_SCHED_GET_PRIORITY_MAX:
 		return 0
@@ -709,6 +711,9 @@ func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
 	d, err := t.readTimeout(req)
 	if err != nil {
 		return errno(err)
+	}
+	if clock < 0 || clock == 2 || clock == 3 {
+		return t.cpuSleep(clock, flags&1 != 0, d, rem)
 	}
 	if flags&1 != 0 { // TIMER_ABSTIME
 		now := t.P.k.clockNow(clock)

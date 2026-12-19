@@ -204,6 +204,7 @@ func (l *restorer) kernel() {
 	k.procRoot = k.procDir()
 	k.mqRoot, k.cgroupRoot = k.mqueueDir(), k.cgroupDir()
 	k.CPU = img.CPU
+	k.gov.periods, k.gov.throttled, k.gov.throttledTime = img.CPUStat.Periods, img.CPUStat.Throttled, img.CPUStat.ThrottledTime
 	l.post = append(l.post, func() { k.restoreClock(img.Clock) })
 	k.Net = l.net(img.Net)
 	k.Root = l.ino(img.Root)
@@ -304,6 +305,10 @@ func (l *restorer) thread(id int) *Thread {
 	}
 	t.sigmask.Store(r.Sigmask)
 	t.pdeathSig.Store(int32(r.PdeathSig))
+	if r.Affinity != nil {
+		a := r.Affinity
+		t.affinity.Store(&a)
+	}
 	if r.SeccompMode != 0 {
 		t.seccomp.Store(&seccompState{mode: r.SeccompMode, filter: l.seccomp(r.Seccomp)})
 	}
@@ -581,6 +586,9 @@ func (l *restorer) mqueue(id int) *mqueue {
 	}
 	if r.NotifyP != 0 {
 		q.notifyP = l.proc(r.NotifyP)
+	}
+	if r.NotifySock != 0 {
+		q.notifySock, q.notifyKey = l.file(r.NotifySock), r.NotifyKey
 	}
 	return q
 }

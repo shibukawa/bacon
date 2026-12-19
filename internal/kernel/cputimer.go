@@ -225,6 +225,55 @@ func cpuClockRead(th *Thread, p *Process, user bool) time.Duration {
 	return c.total()
 }
 
+// cpuSleep is clock_nanosleep on a CPU clock: it waits until the clock
+// reaches d (abs) or has advanced by d. As on Linux, the caller's own
+// thread clock is EINVAL (it would never advance while the thread sleeps),
+// and a clock that stops for good (its thread or process ended) leaves the
+// sleeper waiting until a signal.
+func (t *Thread) cpuSleep(clock int, abs bool, d time.Duration, rem uint64) uint64 {
+	th, p, user, err := t.cpuClockOf(clock)
+	if err != nil || th == t {
+		return errno(EINVAL)
+	}
+	now := cpuClockRead(th, p, user)
+	end := d
+	if !abs {
+		end = now + d
+	}
+	if end <= now {
+		return 0
+	}
+	fired := make(chan struct{})
+	var once sync.Once
+	fire := func(int) { once.Do(func() { close(fired) }) }
+	var a *cpuAlarm
+	if th != nil {
+		a = th.threadCPUAlarm(user, fire)
+	} else {
+		a = p.processCPUAlarm(user, fire)
+	}
+	a.set(end-now, 0)
+	defer a.stop()
+	for {
+		if err := t.Block(fired, -1); err == EINTR {
+			break
+		}
+		select {
+		case <-fired:
+			return 0
+		default: // spurious, see Block
+		}
+	}
+	if rem != 0 && !abs {
+		var b [16]byte
+		left := max(end-cpuClockRead(th, p, user), 0)
+		binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
+		binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
+		t.P.MM.CopyOut(rem, b[:])
+	}
+	return errno(EINTR)
+}
+
 // ---- ITIMER_VIRTUAL and ITIMER_PROF ----
 
 const (

@@ -70,7 +70,7 @@ type Kernel struct {
 
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts
-	CPU    CPULimits // what the cgroup shows (cgroup.go); set before the first process starts, then SetCPULimits
+	CPU    CPULimits // the cgroup's limits, enforced by cpumax.go; set before the first process starts, then SetCPULimits
 	cpuMu  sync.Mutex
 	Boot   time.Time
 	bootID string // /proc/sys/kernel/random/boot_id, fixed for this kernel
@@ -106,6 +106,7 @@ type Kernel struct {
 	traffic     traffic
 	io          ioCount // only files
 	fz          freezer
+	gov         cpuGovernor
 	snd         *sndCard              // nil without audio
 	video       map[*vidFile]struct{} // open codec devices; nil without video
 }
@@ -290,6 +291,7 @@ type Thread struct {
 	clearTID       uint64
 	robust         uint64
 	pdeathSig      atomic.Int32                 // PR_SET_PDEATHSIG
+	affinity       atomic.Pointer[[]int]        // sched_setaffinity, ascending; nil: all (cgroup.go)
 	seccomp        atomic.Pointer[seccompState] // nil: no filter (seccomp.go)
 
 	// wake is signalled when a signal arrives so blocking syscalls return.
@@ -490,6 +492,7 @@ func (k *Kernel) startThread(t *Thread) {
 	k.fz.mu.Lock()
 	k.fz.active++
 	k.fz.mu.Unlock()
+	k.startGovernor()
 	go t.run()
 }
 
@@ -565,6 +568,14 @@ func (t *Thread) run() {
 			}
 			continue
 		}
+		if t.P.k.gov.on.Load() {
+			// cpu.max: the container used its quota for this period.
+			t.throttleWait()
+			if t.unpark(nil) != nil {
+				return
+			}
+			continue
+		}
 		// Publish inGuest before sampling the TLB generation: a thread that
 		// changes mappings bumps the generation and then checks inGuest, so
 		// either it sees us (and kicks us) or we see its new generation.
@@ -575,7 +586,7 @@ func (t *Thread) run() {
 			flush = true
 			v.FlushGen = gen
 		}
-		if t.kill.Load() || t.signalPending() || t.P.stoppedFlag.Load() || t.P.k.fz.requested() {
+		if t.kill.Load() || t.signalPending() || t.P.stoppedFlag.Load() || t.P.k.fz.requested() || t.P.k.gov.on.Load() {
 			t.inGuest.Store(false)
 			continue
 		}

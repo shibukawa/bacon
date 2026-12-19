@@ -20,8 +20,10 @@ import (
 // Containers that share a network reach each other without published ports.
 // Each runs in a process of its own (see package shim), which listens on a
 // loopback port for the others. A connection starts with a header that names
-// the port in the container, and then carries either one TCP connection or
-// the UDP datagrams between the two containers.
+// the port in the container, and then carries either one TCP connection, the
+// UDP datagrams between the two containers, or the UDP datagrams that one
+// sends to multicast groups (on a link of their own, so that a container
+// of an older bacon, which refuses the kind, keeps its link of datagrams).
 //
 // Guests can connect to loopback ports of the host as well, so the header
 // also has the token of the container. Only processes whose container shares a
@@ -121,8 +123,9 @@ const PeerTokenLen = 32
 const (
 	peerHeaderLen = PeerTokenLen + 1 + 4 + 2 + 2 // token, kind, source IP and port, destination port
 
-	peerTCP = 't'
-	peerUDP = 'u'
+	peerTCP   = 't'
+	peerUDP   = 'u'
+	peerGroup = 'g' // datagrams to IPv4 multicast groups
 
 	peerOK      = 0
 	peerRefused = 1 // nothing listens on the port
@@ -151,7 +154,7 @@ func (k *Kernel) JoinNetwork(spec *NetworkSpec) error {
 	n := k.net()
 	n.mu.Lock()
 	n.IP, n.peerLn, n.joined = spec.IP, ln, true
-	n.links, n.routes = map[*peerLink]struct{}{}, map[netip.Addr]*peerLink{}
+	n.links, n.routes, n.groups = map[*peerLink]struct{}{}, map[netip.Addr]*peerLink{}, map[netip.Addr]*peerLink{}
 	n.mu.Unlock()
 	n.SetPeers(spec.Peers)
 	go func() {
@@ -279,7 +282,7 @@ func (k *Kernel) acceptPeer(c net.Conn, token []byte) {
 		if l = n.findListener(netip.AddrPortFrom(n.sourceFor(src.Addr()), port)); l == nil {
 			status = peerRefused
 		}
-	case peerUDP:
+	case peerUDP, peerGroup:
 	default:
 		status = peerRefused
 	}
@@ -298,7 +301,7 @@ func (k *Kernel) acceptPeer(c net.Conn, token []byte) {
 		c.Close()
 		return
 	}
-	pl := n.addLinkLocked(src.Addr())
+	pl := n.addLinkLocked(src.Addr(), kind == peerGroup)
 	n.mu.Unlock()
 	k.serveLink(pl, c)
 }
@@ -308,6 +311,7 @@ func (k *Kernel) acceptPeer(c net.Conn, token []byte) {
 // peerLink carries datagrams to and from one container, whoever opened it.
 type peerLink struct {
 	ip     netip.Addr
+	group  bool // carries datagrams to groups (peerGroup)
 	out    chan []byte
 	done   chan struct{}
 	closed sync.Once
@@ -315,20 +319,32 @@ type peerLink struct {
 
 // addLinkLocked adds a link. The first one to a container is used for sending;
 // when both open one at the same time, the other only receives.
-func (n *NetConfig) addLinkLocked(ip netip.Addr) *peerLink {
-	l := &peerLink{ip: ip, out: make(chan []byte, peerQueue), done: make(chan struct{})}
+func (n *NetConfig) addLinkLocked(ip netip.Addr, group bool) *peerLink {
+	l := &peerLink{ip: ip, group: group, out: make(chan []byte, peerQueue), done: make(chan struct{})}
 	n.links[l] = struct{}{}
-	if n.routes[ip] == nil {
-		n.routes[ip] = l
+	if routes := n.routesLocked(group); routes[ip] == nil {
+		routes[ip] = l
 	}
 	return l
+}
+
+// routesLocked returns the links to send on, for datagrams to groups if
+// group is set.
+func (n *NetConfig) routesLocked(group bool) map[netip.Addr]*peerLink {
+	if group {
+		if n.groups == nil {
+			n.groups = map[netip.Addr]*peerLink{}
+		}
+		return n.groups
+	}
+	return n.routes
 }
 
 func (n *NetConfig) dropLinkLocked(l *peerLink) {
 	l.closed.Do(func() { close(l.done) })
 	delete(n.links, l)
-	if n.routes[l.ip] == l {
-		delete(n.routes, l.ip)
+	if routes := n.routesLocked(l.group); routes[l.ip] == l {
+		delete(routes, l.ip)
 	}
 }
 
@@ -339,8 +355,12 @@ func (n *NetConfig) dropLink(l *peerLink) {
 }
 
 // On a link a datagram is the source port, the destination port, the length
-// (uint16, big endian) and the data.
-const dgramHeaderLen = 6
+// (uint16, big endian) and the data. On a link of datagrams to groups, the
+// group (IPv4) comes before the data.
+const (
+	dgramHeaderLen = 6
+	groupHeaderLen = dgramHeaderLen + 4
+)
 
 // sendPeer sends a datagram to the container with address dst. Like on any
 // network it may get lost.
@@ -351,36 +371,93 @@ func (k *Kernel) sendPeer(srcPort uint16, dst netip.AddrPort, data []byte) error
 	n := k.net()
 	ip := dst.Addr().Unmap()
 	n.mu.Lock()
-	// A container that just started may have opened a link before it is known.
-	l := n.routes[ip]
-	if l == nil {
-		p, ok := n.peers[ip]
-		if !ok {
-			n.mu.Unlock()
-			return EHOSTUNREACH
-		}
-		l = n.addLinkLocked(ip)
-		src := netip.AddrPortFrom(n.sourceForLocked(ip), 0)
-		go func() {
-			c, err := dialPeer(p, peerUDP, src, 0)
-			if err != nil {
-				n.dropLink(l)
-				return
-			}
-			k.serveLink(l, c)
-		}()
-	}
+	l := n.linkLocked(k, ip, false)
 	n.mu.Unlock()
+	if l == nil {
+		return EHOSTUNREACH
+	}
 	b := make([]byte, dgramHeaderLen, dgramHeaderLen+len(data))
 	binary.BigEndian.PutUint16(b[0:], srcPort)
 	binary.BigEndian.PutUint16(b[2:], dst.Port())
 	binary.BigEndian.PutUint16(b[4:], uint16(len(data)))
+	l.send(k, append(b, data...), len(data))
+	return nil
+}
+
+// linkLocked returns the link to send to the container with address ip on,
+// opening one if there is none; nil if no container has the address.
+func (n *NetConfig) linkLocked(k *Kernel, ip netip.Addr, group bool) *peerLink {
+	// A container that just started may have opened a link before it is known.
+	if l := n.routesLocked(group)[ip]; l != nil {
+		return l
+	}
+	p, ok := n.peers[ip]
+	if !ok {
+		return nil
+	}
+	l := n.addLinkLocked(ip, group)
+	src := netip.AddrPortFrom(n.sourceForLocked(ip), 0)
+	kind := byte(peerUDP)
+	if group {
+		kind = peerGroup
+	}
+	go func() {
+		c, err := dialPeer(p, kind, src, 0)
+		if err != nil {
+			n.dropLink(l)
+			return
+		}
+		k.serveLink(l, c)
+	}()
+	return l
+}
+
+// send queues b, a datagram with its header; a full queue drops it.
+func (l *peerLink) send(k *Kernel, b []byte, n int) {
 	select {
-	case l.out <- append(b, data...):
-		k.traffic.tx(len(data))
+	case l.out <- b:
+		k.traffic.tx(n)
 	default:
 	}
-	return nil
+}
+
+// sendPeerGroup sends a datagram to an IPv4 group to the other containers
+// on the network of the container's address src: links between containers
+// are like a bridge that floods multicast, as Docker's does without a
+// multicast querier. Each one gives it to its members (receiveGroup).
+func (k *Kernel) sendPeerGroup(src netip.AddrPort, group netip.AddrPort, data []byte) {
+	if len(data) > 65507 || !group.Addr().Is4() {
+		return
+	}
+	n := k.net()
+	b := make([]byte, groupHeaderLen, groupHeaderLen+len(data))
+	binary.BigEndian.PutUint16(b[0:], src.Port())
+	binary.BigEndian.PutUint16(b[2:], group.Port())
+	binary.BigEndian.PutUint16(b[4:], uint16(len(data)))
+	g := group.Addr().As4()
+	copy(b[dgramHeaderLen:], g[:])
+	b = append(b, data...)
+	n.mu.Lock()
+	if !n.joined {
+		n.mu.Unlock()
+		return
+	}
+	var links []*peerLink
+	seen := map[string]bool{}
+	for ip, p := range n.peers {
+		// One copy for each container, on the sender's network.
+		if seen[p.Addr] || n.sourceForLocked(ip) != src.Addr() {
+			continue
+		}
+		seen[p.Addr] = true
+		if l := n.linkLocked(k, ip, true); l != nil {
+			links = append(links, l)
+		}
+	}
+	n.mu.Unlock()
+	for _, l := range links {
+		l.send(k, b, len(data))
+	}
 }
 
 // serveLink transfers datagrams until either side closes the connection.
@@ -402,9 +479,13 @@ func (k *Kernel) serveLink(l *peerLink, c net.Conn) {
 	}()
 	defer n.dropLink(l)
 	r := bufio.NewReaderSize(c, 64<<10)
+	hlen := dgramHeaderLen
+	if l.group {
+		hlen = groupHeaderLen
+	}
 	for {
-		var h [dgramHeaderLen]byte
-		if _, err := io.ReadFull(r, h[:]); err != nil {
+		var h [groupHeaderLen]byte
+		if _, err := io.ReadFull(r, h[:hlen]); err != nil {
 			return
 		}
 		data := make([]byte, binary.BigEndian.Uint16(h[4:]))
@@ -412,8 +493,39 @@ func (k *Kernel) serveLink(l *peerLink, c net.Conn) {
 			return
 		}
 		k.traffic.rx(len(data))
-		k.receivePeer(netip.AddrPortFrom(l.ip, binary.BigEndian.Uint16(h[0:])), binary.BigEndian.Uint16(h[2:]), data)
+		from, port := netip.AddrPortFrom(l.ip, binary.BigEndian.Uint16(h[0:])), binary.BigEndian.Uint16(h[2:])
+		if l.group {
+			k.receiveGroup(from, netip.AddrFrom4([4]byte(h[dgramHeaderLen:])), port, data)
+		} else {
+			k.receivePeer(from, port, data)
+		}
 	}
+}
+
+// receiveGroup gives a datagram to a group from another container to the
+// socket bound to port, if the container is a member of the group (as with
+// IP_MULTICAST_ALL, which is on by default) and the socket is bound to no
+// address or to the group.
+func (k *Kernel) receiveGroup(from netip.AddrPort, group netip.Addr, port uint16, data []byte) {
+	if !group.IsMulticast() {
+		return
+	}
+	n := k.net()
+	n.mu.Lock()
+	s := n.udp[port]
+	member := n.mcast[group] > 0
+	n.mu.Unlock()
+	if s == nil || !member {
+		return
+	}
+	s.mu.Lock()
+	la := s.local.ap.Addr().Unmap()
+	other := s.state == ssConnected && netip.AddrPortFrom(s.remote.ap.Addr().Unmap(), s.remote.ap.Port()) != from
+	s.mu.Unlock()
+	if other || la.IsValid() && !la.IsUnspecified() && la != group {
+		return
+	}
+	s.deliver(from, data)
 }
 
 // receivePeer gives a datagram to the socket bound to port, if any.

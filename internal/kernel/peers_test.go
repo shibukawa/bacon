@@ -151,6 +151,47 @@ func TestPeerUDP(t *testing.T) {
 	}
 }
 
+// TestPeerGroup sends a datagram to a multicast group: the containers of
+// the network that joined the group get it on the port, others do not.
+func TestPeerGroup(t *testing.T) {
+	ka, a := joined(t, "10.89.0.2", "a")
+	kb, b := joined(t, "10.89.0.3", "b")
+	kc, c := joined(t, "10.89.0.4", "c")
+	group := netip.MustParseAddr("239.1.2.3")
+	sb := testSocket(kb, SOCK_DGRAM, ssBound, "0.0.0.0:5000")
+	sb2 := testSocket(kb, SOCK_DGRAM, ssBound, "10.89.0.3:5001") // bound to its address, not the group
+	sc := testSocket(kc, SOCK_DGRAM, ssBound, "0.0.0.0:5000")
+	kb.net().mcast = map[netip.Addr]int{group: 1}
+	kc.net().mcast = map[netip.Addr]int{netip.MustParseAddr("239.9.9.9"): 1} // another group
+	ka.net().SetPeers([]Peer{a, b, c})
+	src := netip.MustParseAddrPort("10.89.0.2:1000")
+	ka.sendPeerGroup(src, netip.AddrPortFrom(group, 5000), []byte("hello"))
+	ka.sendPeerGroup(src, netip.AddrPortFrom(group, 5001), []byte("not for sb2"))
+	waitFor(t, "datagram", func() bool { sb.mu.Lock(); defer sb.mu.Unlock(); return len(sb.dgrams) > 0 })
+	sb.mu.Lock()
+	if d := sb.dgrams[0]; string(d.data) != "hello" || d.from.ap != src {
+		t.Errorf("%q from %v", d.data, d.from.ap)
+	}
+	sb.mu.Unlock()
+	// The same link carries what follows; give the others time.
+	ka.sendPeerGroup(src, netip.AddrPortFrom(group, 5000), []byte("again"))
+	waitFor(t, "second datagram", func() bool { sb.mu.Lock(); defer sb.mu.Unlock(); return len(sb.dgrams) > 1 })
+	time.Sleep(50 * time.Millisecond)
+	for name, s := range map[string]*socket{"not a member": sc, "bound to its address": sb2} {
+		s.mu.Lock()
+		if len(s.dgrams) > 0 {
+			t.Errorf("%s got %q", name, s.dgrams[0].data)
+		}
+		s.mu.Unlock()
+	}
+	// A unicast link to b is separate.
+	sbu := testSocket(kb, SOCK_DGRAM, ssBound, "0.0.0.0:53")
+	if err := ka.sendPeer(1000, netip.AddrPortFrom(b.IP, 53), []byte("unicast")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "unicast datagram", func() bool { sbu.mu.Lock(); defer sbu.mu.Unlock(); return len(sbu.dgrams) > 0 })
+}
+
 func TestDNS(t *testing.T) {
 	k, self := joined(t, "10.89.0.2", "a")
 	self.Addr, self.Names = "", []string{"web"}

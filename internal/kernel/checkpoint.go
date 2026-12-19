@@ -60,6 +60,7 @@ type ckImage struct {
 	FS       *vfs.Image
 	Hostname string
 	CPU      CPULimits
+	CPUStat  ckCPUStat
 	Boot     time.Time
 	NextID   int
 	ASIDs    [256]bool
@@ -92,6 +93,12 @@ type ckImage struct {
 	Locks      []ckLock    // file locks
 	Unsupp     []string
 	Seccomp    []ckSeccomp // filters, which threads share
+}
+
+// ckCPUStat is what cpu.stat counts of throttling (cpumax.go).
+type ckCPUStat struct {
+	Periods, Throttled uint64
+	ThrottledTime      time.Duration
 }
 
 // ckClock is the arch-specific clock state (clock_*.go).
@@ -133,6 +140,7 @@ type ckThread struct {
 	VforkChild         int
 	Name               string
 	PdeathSig          int
+	Affinity           []int // nil: all CPUs
 	SeccompMode        int
 	Seccomp            int // filter
 }
@@ -454,6 +462,8 @@ type ckMqueue struct {
 	NotifySig       int
 	NotifyValue     uint64
 	NotifyHow       int
+	NotifySock      int // file: SIGEV_THREAD's netlink socket
+	NotifyKey       []byte
 }
 
 type ckMsgQueue struct {
@@ -687,6 +697,8 @@ func (s *saver) kernel(mem *vm.MemImage) {
 	img.RAM = k.M.Mem.Size
 	img.VCPUs = k.M.NumVP()
 	img.Hostname, img.Boot, img.CPU = k.Hostname, k.Boot, k.cpuLimits()
+	g := &k.gov
+	img.CPUStat.Periods, img.CPUStat.Throttled, img.CPUStat.ThrottledTime = g.stat()
 	img.Clock = k.saveClock()
 	k.mu.Lock()
 	img.NextID, img.ASIDs = k.nextID, k.asids
@@ -824,6 +836,9 @@ func (s *saver) thread(t *Thread) int {
 		Pending: t.pending.save(), AltSP: t.altSP, AltSize: t.altSize, AltFlags: t.altFlags,
 		ClearTID: t.clearTID, Robust: t.robust, Regs: snap.regs, Kind: snap.kind,
 		Name: t.name, PdeathSig: int(t.pdeathSig.Load()),
+	}
+	if a := t.affinity.Load(); a != nil {
+		r.Affinity = append([]int{}, *a...)
 	}
 	if sc := t.seccomp.Load(); sc != nil {
 		r.SeccompMode, r.Seccomp = sc.mode, s.seccomp(sc.filter)
@@ -1119,10 +1134,14 @@ func (s *saver) mqueue(q *mqueue) int {
 		r.Prios = append(r.Prios, m.prio)
 		r.Texts = append(r.Texts, append([]byte(nil), m.data...))
 	}
-	np := q.notifyP
+	np, ns := q.notifyP, q.notifySock
+	r.NotifyKey = append([]byte(nil), q.notifyKey...)
 	q.mu.Unlock()
 	if np != nil {
 		r.NotifyP = s.proc(np)
+	}
+	if ns != nil {
+		r.NotifySock = s.fileRef(ns)
 	}
 	s.img.Mqueues[id-1] = r
 	return id

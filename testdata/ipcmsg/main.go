@@ -227,6 +227,70 @@ func mqReceive(fd, size int, ts *unix.Timespec) (string, uint32, error) {
 	return string(b[:n]), prio, nil
 }
 
+// threadNotify does what musl and glibc do for mq_notify with SIGEV_THREAD:
+// a netlink socket that a thread waits on in recv, its descriptor as
+// sigev_signo and a cookie of 32 bytes as sigev_value, which comes on the
+// socket with its last byte 1 (NOTIFY_WOKENUP) when a message comes, or 2
+// (NOTIFY_REMOVED) when the registration is removed. fd is an empty queue.
+func threadNotify(fd int) {
+	register := func(cookie *[32]byte) (int, chan []byte) {
+		s, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			fail("netlink socket: %v", err)
+		}
+		got := make(chan []byte, 1)
+		go func() {
+			b := make([]byte, 32)
+			n, _, err := unix.Recvfrom(s, b, unix.MSG_NOSIGNAL|unix.MSG_WAITALL)
+			if err != nil {
+				fail("recv on the netlink socket: %v", err)
+			}
+			got <- b[:n]
+		}()
+		var sev [64]byte
+		*(*uintptr)(unsafe.Pointer(&sev[0])) = uintptr(unsafe.Pointer(cookie))
+		*(*int32)(unsafe.Pointer(&sev[8])) = int32(s)
+		*(*int32)(unsafe.Pointer(&sev[12])) = 2 // SIGEV_THREAD
+		if _, _, e := unix.Syscall(unix.SYS_MQ_NOTIFY, uintptr(fd), uintptr(unsafe.Pointer(&sev[0])), 0); e != 0 {
+			fail("mq_notify SIGEV_THREAD: %v", e)
+		}
+		return s, got
+	}
+	wait := func(got chan []byte, want byte) {
+		select {
+		case b := <-got:
+			if len(b) != 32 || string(b[:5]) != "magic" || b[31] != want {
+				fail("the cookie of mq_notify: %q, want the last byte %d", b, want)
+			}
+		case <-time.After(5 * time.Second):
+			fail("no cookie from mq_notify")
+		}
+	}
+	var cookie [32]byte
+	copy(cookie[:], "magic")
+	time.Sleep(50 * time.Millisecond) // let the reader block first
+	s, got := register(&cookie)
+	time.Sleep(50 * time.Millisecond)
+	mqSend(fd, "wake", 0, nil)
+	wait(got, 1)
+	unix.Close(s)
+	mqReceive(fd, 64, nil)
+
+	s, got = register(&cookie)
+	unix.Syscall(unix.SYS_MQ_NOTIFY, uintptr(fd), 0, 0)
+	wait(got, 2)
+	unix.Close(s)
+
+	// Not a netlink socket.
+	var sev [64]byte
+	*(*uintptr)(unsafe.Pointer(&sev[0])) = uintptr(unsafe.Pointer(&cookie))
+	*(*int32)(unsafe.Pointer(&sev[8])) = int32(fd)
+	*(*int32)(unsafe.Pointer(&sev[12])) = 2
+	if _, _, e := unix.Syscall(unix.SYS_MQ_NOTIFY, uintptr(fd), uintptr(unsafe.Pointer(&sev[0])), 0); e != unix.ENOTSOCK {
+		fail("mq_notify SIGEV_THREAD on a queue's descriptor: %v, want ENOTSOCK", e)
+	}
+}
+
 func deadline(d time.Duration) *unix.Timespec {
 	ts := unix.NsecToTimespec(time.Now().Add(d).UnixNano())
 	return &ts
@@ -343,6 +407,7 @@ func posix() {
 	if text, _, err := mqReceive(fd, 64, nil); err != nil || text != "ping" {
 		fail("mq_receive after mq_unlink: %q, %v", text, err)
 	}
+	threadNotify(fd)
 	unix.Close(fd)
 	unix.Close(nb)
 }

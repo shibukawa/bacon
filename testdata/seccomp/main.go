@@ -110,6 +110,14 @@ func main() {
 		return
 	}
 	checks()
+	for f, want := range map[string]string{
+		"actions_avail":  "kill_process kill_thread trap errno trace log allow\n",
+		"actions_logged": "kill_process kill_thread trap errno user_notif trace log\n",
+	} {
+		if b, err := os.ReadFile("/proc/sys/kernel/seccomp/" + f); err != nil || string(b) != want {
+			fail("%s: %q %v", f, b, err)
+		}
+	}
 	// Each one dies of its filter or prints ok.
 	for _, c := range []struct {
 		mode string
