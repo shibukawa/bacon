@@ -46,6 +46,12 @@ func (d *Daemon) volumeDir(name string) string {
 
 func (v *volume) path(d *Daemon) string { return filepath.Join(d.volumeDir(v.Name), "_data") }
 
+// volumeMetaFile keeps the owners and modes of the files in the volume,
+// which _data cannot (vfs.VolumeMeta).
+func (d *Daemon) volumeMetaFile(name string) string {
+	return filepath.Join(d.volumeDir(name), "meta.json")
+}
+
 // volume loads a volume.
 func (d *Daemon) volume(name string) (*volume, error) {
 	missing := notFound("get " + name + ": no such volume")

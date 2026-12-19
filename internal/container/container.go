@@ -41,6 +41,10 @@ type Bind struct {
 	// CopyUp fills a volume that is empty with what the image has at Guest
 	// before it is mounted, as Docker does for a new volume.
 	CopyUp bool `json:",omitempty"`
+	// Meta is a file outside Host that keeps the owners, modes and extended
+	// attributes that the container gives the files, for the next mount (a
+	// volume; see vfs.VolumeMeta). "": they last as long as the mount.
+	Meta string `json:",omitempty"`
 }
 
 // Tmpfs is a file system in memory (docker run --tmpfs).
@@ -408,6 +412,33 @@ func (c *Container) findTmpfs() {
 	}
 }
 
+// findVolumes makes the bind mounts of a restored copy that keep the owners
+// and modes of their files (Bind.Meta) do that again: the tree came with the
+// checkpoint, without them.
+func (c *Container) findVolumes() {
+	w := vfs.Walker{Root: c.Root}
+	for _, b := range c.Spec.Binds {
+		if b.Meta == "" {
+			continue
+		}
+		p := path.Clean("/" + b.Guest)
+		dir, err := w.Lookup(c.Root, path.Dir(p), true)
+		if err != nil {
+			continue
+		}
+		mp := dir.Child(path.Base(p))
+		if mp == nil || mp.Mounted == nil || mp.Mounted.Host != vfs.Resolve(b.Host) {
+			continue
+		}
+		m, err := vfs.LoadVolumeMeta(b.Meta, b.Host)
+		if err != nil {
+			continue
+		}
+		mp.Mounted.FS.Meta = m // not Apply: the tree has them already
+		c.mountpoints = append(c.mountpoints, mp)
+	}
+}
+
 // events says how the event log names the container.
 func (c *Container) events() winevent.Container {
 	e := winevent.Container{Name: c.Spec.Name, ID: c.ID[:min(12, len(c.ID))], Image: c.Spec.ImageName}
@@ -592,6 +623,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 	c.K.ShmSize = spec.shmSize()
 	c.configure()
 	c.findTmpfs()
+	c.findVolumes()
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err
@@ -728,9 +760,29 @@ func mountOrder(binds []Bind) []int {
 
 func (c *Container) unmountBinds() {
 	for _, mp := range c.mountpoints {
+		if top := mp.Mounted; top != nil && top.FS.Meta != nil {
+			if err := top.FS.Meta.Save(top); err != nil {
+				fmt.Fprintf(os.Stderr, "bacon: the owners and modes of the files in %s are not kept: %v\n", top.FS.Meta.Root, err)
+			}
+		}
 		vfs.Unmount(mp)
 	}
 	c.mountpoints = nil
+}
+
+// keepMeta makes the bind mount top keep the owners and modes of its files
+// in b.Meta.
+func keepMeta(b Bind, top *vfs.Inode) {
+	if b.Meta == "" {
+		return
+	}
+	m, err := vfs.LoadVolumeMeta(b.Meta, b.Host)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bacon: the owners and modes of the files in %s are lost: %v\n", b.Host, err)
+		return
+	}
+	top.FS.Meta = m
+	m.Apply(top)
 }
 
 // bind mounts b; src is its directory if mountBinds made it already.
@@ -755,6 +807,7 @@ func (c *Container) bind(b Bind, src *vfs.Inode) error {
 	if !b.OwnerOnly {
 		src.ShareHost()
 	}
+	keepMeta(b, src)
 	mp, err := c.MkdirAll(b.Guest)
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)

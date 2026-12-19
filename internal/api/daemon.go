@@ -380,6 +380,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 	}
 	for _, m := range c.mounts {
 		m.OwnerOnly = m.Volume != ""
+		if m.Volume != "" {
+			m.Meta = c.d.volumeMetaFile(m.Volume)
+		}
 		spec.Binds = append(spec.Binds, m.Bind)
 	}
 	if spec.Tmpfs, err = tmpfsMounts(host); err != nil {

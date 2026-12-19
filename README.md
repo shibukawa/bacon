@@ -699,9 +699,13 @@ API. Set-user-ID bits and file capabilities on bind mounts have no effect.
 
 Files follow their owner, group and mode, and so do directories on the way to them. Files and
 directories of a bind mount belong to root with mode 777, as with Docker Desktop, so every user of
-the container can write there. In a named volume the mode is 755, so only root can write until the
-container changes that. Owners that the container sets in either are lost when it stops, and the
-next start sees the mode of the mount again. Modes do reach the host files, though (the host user
+the container can write there. In a new volume (named or anonymous) the mode is 755, so only root
+can write until the container changes that. A volume keeps the owners, modes and extended
+attributes that containers give its files, in `meta.json` next to its `_data`, so a database that
+wants its directory 0700 and of its own user (`postgres` with `--user postgres`) starts again; it is
+written when the container stops. In a bind mount of your own, owners that the container sets are
+lost when it stops, and the next start sees the mode of the mount again. Modes do reach the host
+files, though (the host user
 keeps read and write, and set-user-ID, set-group-ID and sticky stay in the container), so do times
 (`touch`, `utimensat`), and symbolic links and FIFOs are made on the host: Python virtual
 environments and `node_modules/.bin` in a bind mount keep working. On Windows modes, links and

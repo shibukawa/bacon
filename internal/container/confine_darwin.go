@@ -33,10 +33,14 @@ func Policy(store *image.Store, id string, binds []Bind) lockdown.Policy {
 		p.Read = append(p.Read, filepath.Dir(exe))
 	}
 	for _, b := range binds {
+		dirs := []string{b.Host}
+		if b.Meta != "" { // replaced by a new file next to it
+			dirs = append(dirs, filepath.Dir(b.Meta))
+		}
 		if b.ReadOnly {
-			p.Read = append(p.Read, b.Host)
+			p.Read = append(p.Read, dirs...)
 		} else {
-			p.Write = append(p.Write, b.Host)
+			p.Write = append(p.Write, dirs...)
 		}
 	}
 	// Without Hypervisor.framework, guest code runs in bacon-stub
