@@ -45,6 +45,7 @@ const (
 	debugKillOnClose = 0x1
 	debugAllAccess   = 0x1F000F
 	dbgContinue      = 0x00010002
+	dbgNotHandled    = 0x80010001
 
 	statusTimeout     = 0x00000102
 	statusAlerted     = 0x00000101
@@ -195,9 +196,16 @@ func (d DebugObject) Wait(timeout time.Duration) (ev Event, ok bool, err error) 
 }
 
 // Continue lets the process of ev go on after the event.
-func (d DebugObject) Continue(ev *Event) error {
+func (d DebugObject) Continue(ev *Event) error { return d.cont(ev, dbgContinue) }
+
+// PassOn lets the process of ev, an exception, deal with it: the kernel
+// puts the thread's context on its stack and runs KiUserExceptionDispatcher
+// (or, the second time, ends the process).
+func (d DebugObject) PassOn(ev *Event) error { return d.cont(ev, dbgNotHandled) }
+
+func (d DebugObject) cont(ev *Event, how uintptr) error {
 	cid := [2]uint64{uint64(ev.PID), uint64(ev.TID)}
-	st, _, _ := procNtDebugContinue.Call(uintptr(d), uintptr(unsafe.Pointer(&cid[0])), dbgContinue)
+	st, _, _ := procNtDebugContinue.Call(uintptr(d), uintptr(unsafe.Pointer(&cid[0])), how)
 	return ntCheck("NtDebugContinue", st)
 }
 

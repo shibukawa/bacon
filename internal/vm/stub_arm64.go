@@ -550,6 +550,7 @@ var stubTrace = os.Getenv("BACON_STUB_TRACE") != ""
 // (outside stubSpan, say) does not fault at every block.
 func (s *stubMaps) emulate(v *VCPU, p *ipVP, exec bool) (*a64.Exception, error) {
 	c := &p.cpu
+	p.syncX()
 	p.syncV()
 	p.vDirty = true
 	if x := c.Step(); x != nil || !exec {

@@ -236,6 +236,7 @@ func (s *stubProc) takeCall(c *a64.CPU, p *ipVP) bool {
 	c.SP = le.Uint64(b[fbSP:])
 	c.NZCV = le.Uint64(b[fbNZCV:]) & 0xF000_0000
 	c.PC = site
+	p.xStale = false
 	if stubTrace {
 		fmt.Fprintf(os.Stderr, "stub %d: call %d at %#x sp %#x x30 %#x\n", s.pid, c.X[8], site, c.SP, c.X[30])
 	}

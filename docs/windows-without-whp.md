@@ -23,7 +23,7 @@ GitHub の ARM64 の Windows のランナーでは WHP が使えない。macOS �
 | `alpine` の `true` | 0.16 秒 | 0.16 秒 | 0.16 秒 | 0.14 秒 |
 | busybox の `sh` で 100 万回のループ | 2.2 秒 | 1.5 秒 | 2.0 秒 | 153 秒 |
 | `dd` で 512 バイトずつ 20 万回 | 3.2 秒 | 0.53 秒 | 6.6 秒 | 0.76 秒 |
-| `/bin/true` を 100 回 `exec` | 0.24 秒 | 0.27 秒 | 0.38 秒 | 0.30 秒 |
+| `/bin/true` を 100 回 `exec` | 0.24 秒 | 0.26 秒 | 0.38 秒 | 0.30 秒 |
 | `python3 -c 'print(sum(range(10**6)))'` | 0.26 秒 | 0.25 秒 | 0.32 秒 | 2.1 秒 |
 | Go の静的なバイナリで `getppid` 20 万回 | 1.4 秒 | 0.15 秒 | 3.1 秒 | |
 | 1 回のシステムコール | 約 8 µs | 0.6〜1.3 µs | 約 25 µs | |
@@ -66,6 +66,10 @@ Windows のページは 4 KB だが、macOS と同じく、ゲストの 4 KB の
 ブロックを写すだけで済むフォルト (ほとんどがそう) では、スレッドのレジスタを読み書きしない (`mapAlone`)。`GetThreadContext` と `SetThreadContext` は、デバッグのイベントの往復と同じくらいかかる。これで 0.36 秒が 0.32 秒になった。
 
 kernel が扱ったフォルト (ページを入れる、コピーオンライト) のあとは、ゲストのレジスタはたいていスレッドが持っているままなので、`SetThreadContext` を省く (100 回の `exec` で 2382 回のうち 1968 回)。
+
+フォルト (アクセス違反) では、レジスタを読むこと (`GetThreadContext`) も後にする。PC は例外のアドレスでわかり、kernel がページを入れるだけなら、ほかのレジスタは要らない。X、SP、NZCV はスレッドにあるまま (`ipVP.xStale`) にし、kernel がレジスタを読み書きするとき (`reg`、`setReg`、システムコールの戻り値) や、命令をインタープリターで実行するとき、ほかのスタブに移るときに読む (`syncX`)。誰も見なければ、スレッドはそのまま続く (`SetThreadContext` もしない)。100 回の `exec` で、1973 回のフォルトのうち、レジスタを読んだのは 0 回だった (読むのは全部で 2070 回から 104 回に)。`TestStubLazyRegs` が、見ないとき (フラグも残る) と、見て変えるときを確かめる。`BACON_STUB_EAGER_REGS=1` で、いつも読む。
+
+採らなかったもの: 例外をスタブのプロセスに渡し (`DBG_EXCEPTION_NOT_HANDLED`)、`KiUserExceptionDispatcher` を書き換えて、スレッド自身にレジスタをブロックへ書かせる (kernel がスタックに置いた CONTEXT から)。`GetThreadContext` が要らず、TPIDR_EL0 も残る (`TestProbeDispatch`) が、kernel は CONTEXT と例外のレコードを、ゲストの SP の 7 KB (0x1bd0) 下まで書く。Go のプログラム (ゴルーチンのスタックは 8 KB から、シグナルは専用のスタック) では、そこにほかのものがありうる。スタックに置けなければ 2 度目のデバッグのイベントになるので (`TestProbeDispatchNoStack`)、壊れはしないが、置けてしまうと黙ってゲストのメモリを書き換える。
 
 試して、採らなかったもの:
 
@@ -142,7 +146,7 @@ macOS の版と同じく、ゲストのコードはホストの普通のプロ�
   | 往復と、レジスタの読み書き | 48〜115 µs | 23 µs |
   | kernel が扱うフォルト (`TestStubFaultCost`) | 73 µs | 20 µs |
 
-  遅いのは往復ではなく、`GetThreadContext` と `SetThreadContext` である。省ける `SetThreadContext` は省いた。読む方 (`GetThreadContext`) も、kernel がレジスタを要らないフォルトでは省けるかもしれない。
+  遅いのは往復ではなく、`GetThreadContext` と `SetThreadContext` である。kernel がレジスタを要らないフォルトでは、どちらも省いた (「ブロック」)。
 
   フォルトの周りのブロックもまとめて写す方法 (`mapAround`) は、往復が遅い所のために入れたが、ランナーの往復は遅くなく、手元では遅くなったので外した。
 

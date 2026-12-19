@@ -276,7 +276,8 @@ type stubSet struct {
 
 func (ss *stubSet) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	if s := ss.pick(v); s != ss.cur {
-		p.syncV() // from the thread of the last
+		p.syncX() // from the thread of the last
+		p.syncV()
 		p.vDirty = true
 		ss.cur = s
 	}
@@ -284,6 +285,7 @@ func (ss *stubSet) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 }
 
 func (ss *stubSet) getV(c *a64.CPU) error { return ss.cur.getV(c) }
+func (ss *stubSet) getX(c *a64.CPU) error { return ss.cur.getX(c) }
 
 // pick returns the stub for v's address space: the one that has it, else
 // one whose address space is gone, a new one, or the one used least
@@ -643,6 +645,32 @@ func sameRegs(c *a64.CPU, ctx *winstub.Context) bool {
 	return ctx.X == [31]uint64(c.X[:31]) && ctx.Sp == c.SP && ctx.Pc == c.PC && ctx.Cpsr&(0xF000_0000|ss) == uint32(c.NZCV&0xF000_0000)
 }
 
+// loadX reads the stopped thread's registers into c.
+func (s *stubProc) loadX(c *a64.CPU) error {
+	if err := winstub.GetContext(s.stub.Thread, s.ctx, ctxRegs); err != nil {
+		return fmt.Errorf("vm: stub state: %w", err)
+	}
+	s.ctxIs = true
+	fromContext(s.ctx, c)
+	return nil
+}
+
+// getX implements nativeRunner: the thread is stopped at a fault (xStale).
+func (s *stubProc) getX(c *a64.CPU) error {
+	pc := c.PC
+	if err := s.loadX(c); err != nil {
+		return err
+	}
+	if c.PC != pc {
+		return fmt.Errorf("%w: at %#x, not at its fault at %#x", errStubBroken, c.PC, pc)
+	}
+	return nil
+}
+
+// stubEagerRegs reads the registers at every stop (BACON_STUB_EAGER_REGS=1),
+// for diagnosis.
+var stubEagerRegs = os.Getenv("BACON_STUB_EAGER_REGS") != ""
+
 // resume lets the stopped thread go on.
 func (s *stubProc) resume() error {
 	s.ctxIs = false
@@ -734,6 +762,9 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			if c.TakeCancel() {
 				return canceled, nil
 			}
+			if p.xStale && (p.vDirty || !s.tlsSet || s.tls != c.TPIDR) {
+				p.syncX() // the context is set
+			}
 			if !s.tlsSet || s.tls != c.TPIDR {
 				if err := s.setTLS(c.TPIDR); err != nil {
 					return nil, fmt.Errorf("vm: stub TLS: %w", err)
@@ -748,7 +779,9 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			// The kernel often leaves them as they were (a fault it dealt
 			// with): the thread has them still. (SetThreadContext costs
 			// as much as the round trip; 50 µs on a CI runner.)
-			if !s.ctxIs || flags != ctxRegs || !sameRegs(c, s.ctx) {
+			if p.xStale {
+				// Not looked at: the thread has them.
+			} else if !s.ctxIs || flags != ctxRegs || !sameRegs(c, s.ctx) {
 				toContext(c, s.ctx)
 				if err := winstub.SetContext(s.stub.Thread, s.ctx, flags); err != nil {
 					return nil, fmt.Errorf("vm: resume the stub: %w", err)
@@ -773,11 +806,20 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			continue
 		}
 		p.vStale = true
-		if err := winstub.GetContext(s.stub.Thread, s.ctx, ctxRegs); err != nil {
-			return nil, fmt.Errorf("vm: stub state: %w", err)
+		if !stubEagerRegs && (ev.Code == winstub.StatusAccessViol || ev.Code == winstub.StatusInPageError) && !inWindows(s.wins, ev.Addr) {
+			// A fault: the kernel may only need where it was (a page to
+			// fill in, a copy on write), and the thread then goes on with
+			// its registers as they are. They stay there until something
+			// wants them (syncX): GetThreadContext costs as much as the
+			// round trip here, and 50 µs on a CI runner.
+			c.PC = ev.Addr
+			p.xStale = true
+		} else {
+			if err := s.loadX(c); err != nil {
+				return nil, err
+			}
+			p.xStale = false
 		}
-		s.ctxIs = true
-		fromContext(s.ctx, c)
 		var e stubExc
 		switch ev.Code {
 		case winstub.StatusSingleStep:

@@ -162,6 +162,17 @@ func (s *Stub) Go() error {
 	return s.Dbg.Continue(ev)
 }
 
+// PassOn lets the guest thread, stopped at an exception, deal with it in
+// the process (DebugObject.PassOn).
+func (s *Stub) PassOn() error {
+	ev := s.stopped
+	if ev == nil {
+		return nil
+	}
+	s.stopped = nil
+	return s.Dbg.PassOn(ev)
+}
+
 // Next waits for the guest thread's next exception, letting other events
 // go; it returns false on a timeout (negative: none).
 func (s *Stub) Next(timeout time.Duration) (*Event, bool, error) {

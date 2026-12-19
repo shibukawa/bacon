@@ -890,3 +890,7 @@ func rewriteCode(b []byte, svc func(off int) (uint32, bool)) {
 		}
 	}
 }
+
+// getX implements nativeRunner: registers are always read here (ipVP.xStale
+// is never set).
+func (s *stubProc) getX(c *a64.CPU) error { return nil }
