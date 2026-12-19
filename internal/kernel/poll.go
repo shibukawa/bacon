@@ -846,8 +846,11 @@ func (s *signalFD) Read(t *Thread, f *File, p []byte) (int, error) {
 			le.PutUint32(b[16:], si.UID)
 			le.PutUint32(b[20:], uint32(si.FD))
 			le.PutUint32(b[24:], uint32(si.TimerID))
+			le.PutUint32(b[28:], uint32(si.Band))
 			le.PutUint32(b[32:], uint32(si.Overrun))
-			le.PutUint32(b[44:], uint32(si.Status))
+			le.PutUint32(b[40:], uint32(si.Status)) // ssi_status
+			le.PutUint32(b[44:], uint32(si.Value))  // ssi_int
+			le.PutUint64(b[48:], si.Value)          // ssi_ptr
 			le.PutUint64(b[72:], si.Addr)
 			copy(p[n:], b)
 			n += 128
