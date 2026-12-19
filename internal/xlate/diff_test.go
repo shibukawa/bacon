@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/shibukawa/bacon/internal/a64"
+	"github.com/shibukawa/bacon/internal/testbin"
 )
 
 // goProgram builds a static Go program for linux/arm64 and returns its code
@@ -71,14 +72,26 @@ func TestTranslateEachInstruction(t *testing.T) {
 	testEachInstruction(t, text, va, inText, Options{})
 }
 
-// So with AllRegs: for the Go program, and static programs in C and others,
-// given in $BACON_XLATE_ELF (paths, separated by colons).
+// So with AllRegs: for the Go program, and static programs in C, C++, Rust
+// and others: those of package testbin that are not PIE, or the ones given
+// in $BACON_XLATE_ELF (paths, separated by colons).
 func TestTranslateEachInstructionAllRegs(t *testing.T) {
 	t.Run("go", func(t *testing.T) {
 		text, va, inText := goProgram(t)
 		testEachInstruction(t, text, va, inText, Options{AllRegs: true})
 	})
-	for _, p := range filepath.SplitList(os.Getenv("BACON_XLATE_ELF")) {
+	elfs := filepath.SplitList(os.Getenv("BACON_XLATE_ELF"))
+	if len(elfs) == 0 {
+		dir, tests := testbin.Need(t)
+		seen := map[string]bool{}
+		for _, tb := range tests {
+			if tb.Type == "static" && !seen[tb.File] {
+				seen[tb.File] = true
+				elfs = append(elfs, filepath.Join(dir, filepath.FromSlash(tb.File)))
+			}
+		}
+	}
+	for _, p := range elfs {
 		t.Run(filepath.Base(p), func(t *testing.T) {
 			text, va, inText := elfCode(t, p)
 			testEachInstruction(t, text, va, inText, Options{AllRegs: true})

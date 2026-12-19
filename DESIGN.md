@@ -38,6 +38,7 @@ internal/xlate     低いアドレスに固定した Go のプログラムのコ
 internal/kvm       /dev/kvm バインディング (Linux x86-64)
 internal/winstub   WHP なしの ARM64 Windows のスタブのプロセス (プレースホルダー、ビュー、デバッグオブジェクト)
 internal/whptest   コンテナや VP を動かすテストの共通部分
+internal/testbin   テストが動かす Linux のプログラム (bacon-contrib の testbin、Linux での出力つき) を落とす
 internal/vm        パーティション・vCPU・ゲスト物理メモリ・EL1 ベクタ、ハイパーバイザーなしのスタブ
 internal/arm64     AArch64 のステージ1変換テーブル (4 KB グラニュール)
 internal/amd64     x86-64 の 4 段のページテーブル
