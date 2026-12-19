@@ -103,7 +103,6 @@ type chunkTable struct {
 	anon, file *pageOwner
 
 	used    int               // allocated pages
-	peak    int               // most pages allocated at once (cgroup memory.peak)
 	low     [releaseAfter]int // fewest empty chunks in the last periods, the current one first
 	ticking bool              // releaseSome is scheduled
 	closed  bool
@@ -356,7 +355,6 @@ func (m *PhysMem) takeFree(pfn uint32) {
 	c.zero[p/64] &^= 1 << (p % 64)
 	c.used++
 	t.used++
-	t.peak = max(t.peak, t.used)
 	if c.used == m.pagesIn(i) {
 		t.clearPartly(i)
 	}
