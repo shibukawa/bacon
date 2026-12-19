@@ -94,7 +94,10 @@ func freeSharedMem(f sharedMem, b []byte) {}
 
 // rewriteCode leaves the guest's code as it is: its system calls are
 // traced.
-func rewriteCode(b []byte, svc func(off int) (uint32, bool)) {}
+func rewriteCode(b []byte, svc func(off int) (uint32, bool), branch func(off int, w uint32) (uint32, bool)) {
+}
+
+func thunkFor(w uint32) (off int64, call, ok bool) { return 0, false, false }
 
 // lxImage is the stub's executable: the code of setup and the seccomp
 // filter in the first page (loaded), the trampoline in the second.

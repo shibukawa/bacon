@@ -3,6 +3,7 @@ package vm
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -177,7 +178,112 @@ func fastCommon() []uint32 {
 	fastDoneAt = uint64(a.labels["done"])
 	w := a.done()
 	fastEnd = uint64(4 * len(w))
+	if fastEnd > winThunks {
+		panic("vm: the common code runs into the thunks")
+	}
+	for len(w) < winThunks/4 {
+		w = append(w, brk(brkNoBlock))
+	}
+	return append(w, thunks()...)
+}
+
+// Thunks for the indirect branches of code that runs as it is, in an
+// address space with a translated program (stub_xlate_darwin_arm64.go):
+// shared libraries return to the program, and call it back (qsort's
+// comparison, a thread's start, a signal handler), at addresses below 4
+// GB, where nothing can be mapped. rewriteCode makes RET xN a branch to
+// the thunk for it, BR xN a branch to the other, and BLR xN a call of the
+// other, which sets x30 as BLR would. A thunk branches to xN as it is if it
+// has xlate.NativeBit set (all code that runs as it is in such an address
+// space: xlateBrk, xlateHintMin), else to its translation, through the
+// table. That is a return, a call or a tail call, which keeps nothing in
+// x16 and x17 (AAPCS64): the thunk takes x17 (x16 for the target x17). An
+// address outside the program's code faults at the table, or has itself in
+// it: then the thread goes on at xN (handleThunk).
+const (
+	winThunks  = 0x3000 // the thunks for RET, then those for BR and BLR
+	thunkWords = 8
+	thunkSize  = 4 * thunkWords
+	thunkSet   = 32 * thunkSize
+)
+
+func thunks() []uint32 {
+	w := make([]uint32, 0, 2*thunkSet/4)
+	for _, ret := range []bool{true, false} {
+		for n := range 32 {
+			t := []uint32{brk(brkNoBlock)}
+			if n < 31 {
+				s := 17
+				if n == 17 {
+					s = 16
+				}
+				jump := uint32(0xD61F0000) | uint32(n)<<5 // br xn
+				if ret {
+					jump = 0xD65F0000 | uint32(n)<<5 // ret xn
+				}
+				t = []uint32{
+					tbz(n, xlate.NativeBit, 2),
+					jump,
+					addLsl(s, n, n, 0),
+					orrTable(s),
+					ldr(s, s, 0),
+					0xD61F0000 | uint32(s)<<5, // br xs
+				}
+			}
+			for len(t) < thunkWords {
+				t = append(t, brk(brkNoBlock))
+			}
+			w = append(w, t...)
+		}
+	}
 	return w
+}
+
+// tbz tests bit (32 or more) of xt, and branches words ahead if it is clear.
+func tbz(t, bit, words int) uint32 {
+	return 0xB6000000 | uint32(bit-32)<<19 | uint32(words)&0x3FFF<<5 | uint32(t)
+}
+
+// orrTable is orr xd, xd, #xlate.TableBase (bits 44 and 45).
+func orrTable(d int) uint32 {
+	if xlate.TableBase != 3<<44 {
+		panic("vm: TableBase")
+	}
+	return 0xB2400000 | 20<<16 | 1<<10 | uint32(d)<<5 | uint32(d)
+}
+
+// thunkFor returns where the thunk for the indirect branch w is in a
+// window, and whether w must call it.
+func thunkFor(w uint32) (off int64, call, ok bool) {
+	n := int64(w >> 5 & 31)
+	if n == 31 {
+		return 0, false, false
+	}
+	switch w & 0xFFFFFC1F {
+	case 0xD65F0000: // RET
+		return winThunks + n*thunkSize, false, true
+	case 0xD61F0000: // BR
+		return winThunks + thunkSet + n*thunkSize, false, true
+	case 0xD63F0000: // BLR
+		return winThunks + thunkSet + n*thunkSize, true, n != 30
+	}
+	return 0, false, false
+}
+
+// handleThunk deals with a fault in a thunk at pc: an address outside the
+// program's code, which the thread goes to as it is (interpreted).
+func (s *stubProc) handleThunk(c *a64.CPU) bool {
+	for _, w := range s.wins {
+		if w != 0 && c.PC >= w+winThunks && c.PC < w+winThunks+2*thunkSet {
+			n := (c.PC - w - winThunks) % thunkSet / thunkSize
+			if n == 31 {
+				return false
+			}
+			c.PC = c.X[n]
+			return true
+		}
+	}
+	return false
 }
 
 // sleep sleeps on the state of the block at base while it is still
@@ -300,6 +406,15 @@ func (s *stubProc) unmapWindows() {
 // stack (windowFault).
 func (s *stubProc) handleInWindow(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	c := &p.cpu
+	if x, ok, err := s.handleAccess(v, p); ok {
+		return x, err
+	}
+	if s.exc.Type == mach.ExcBadAccess && s.handleThunk(c) {
+		if stubTrace {
+			fmt.Fprintf(os.Stderr, "stub %d: thunk to %#x\n", s.stub.PID, c.PC)
+		}
+		return nil, nil
+	}
 	if s.exc.Type == mach.ExcBadAccess {
 		addr := s.exc.Code[1]
 		if inWindows(s.wins, addr) {
