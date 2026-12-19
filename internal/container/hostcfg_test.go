@@ -1,9 +1,15 @@
 package container
 
 import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/whptest"
@@ -137,5 +143,49 @@ func TestVolumeBelowBind(t *testing.T) {
 	}
 	if got := run(t, c, "sh", "-c", "test -s /lib/apk/db/installed && echo ok"); got != "ok" {
 		t.Errorf("in the container: %q", got)
+	}
+}
+
+// TestHostNetwork checks docker run --network host: the ports that the
+// container listens on are those of the host, and the loopback of the host is
+// the container's.
+func TestHostNetwork(t *testing.T) {
+	store, im := alpine(t)
+	host, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	go http.Serve(host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "from the host") }))
+
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := free.Addr().(*net.TCPAddr).Port
+	free.Close()
+
+	var out syncBuf
+	c := start(t, store, Spec{
+		Image: im, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out,
+		Cmd:         []string{"sh", "-c", fmt.Sprintf("while true; do echo in the container | nc -l -p %d; done", port)},
+		HostNetwork: "127.0.0.1",
+	})
+	var body []byte
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err == nil {
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			body, _ = io.ReadAll(conn)
+			conn.Close()
+			break
+		}
+	}
+	if strings.TrimSpace(string(body)) != "in the container" {
+		t.Errorf("the port of the container on the host: %q; output %q", body, out.String())
+	}
+	hostPort := host.Addr().(*net.TCPAddr).Port
+	if got := run(t, c, "wget", "-q", "-O", "-", fmt.Sprintf("http://127.0.0.1:%d/", hostPort)); got != "from the host" {
+		t.Errorf("the loopback of the host from the container: %q", got)
 	}
 }

@@ -88,16 +88,22 @@ type NetConfig struct {
 	Publish map[uint16]string // container TCP port -> host listen address
 	// PublishUDP maps container UDP ports to host addresses to receive on.
 	PublishUDP map[uint16]string
-	Isolated   bool         // no traffic leaves the container (--network=none)
-	DNS        []netip.Addr // servers for other names instead of DNSServers
-	mu         sync.Mutex
-	listeners  map[uint16][]*socket // TCP listeners by port
-	bound      map[uint16]string    // published port -> host address listened on
-	boundUDP   map[uint16]string    // the same for UDP
-	udp        map[uint16][]*socket // bound UDP sockets
-	unixAbs    map[string]*socket   // abstract unix namespace
-	nextPort   uint16
-	turn       uint32 // see turnLocked
+	Isolated   bool // no traffic leaves the container (--network=none)
+	// HostNetwork is the address of the host on which every port that the
+	// container listens on is published as the same port, and connections to
+	// the loopback network that no program of the container takes go to the
+	// host's (docker run --network host); "" for none. Set before the first
+	// process starts.
+	HostNetwork string
+	DNS         []netip.Addr // servers for other names instead of DNSServers
+	mu          sync.Mutex
+	listeners   map[uint16][]*socket // TCP listeners by port
+	bound       map[uint16]string    // published port -> host address listened on
+	boundUDP    map[uint16]string    // the same for UDP
+	udp         map[uint16][]*socket // bound UDP sockets
+	unixAbs     map[string]*socket   // abstract unix namespace
+	nextPort    uint16
+	turn        uint32 // see turnLocked
 
 	// See JoinNetwork.
 	joined bool
@@ -926,6 +932,9 @@ func (s *socket) publish(n *NetConfig) {
 	hostAddr, published := n.Publish[port]
 	taken := n.bound[port] != ""
 	n.mu.Unlock()
+	if !published && n.HostNetwork != "" {
+		hostAddr, published = net.JoinHostPort(n.HostNetwork, strconv.Itoa(int(port))), true
+	}
 	if !published || taken { // another listener on the port shares what comes in
 		return
 	}
@@ -1205,13 +1214,17 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			if serve != nil {
 				return t.connectHostTCP(s, serve, sa)
 			}
-			if l == nil {
+			if l != nil {
+				if l.hostServe != nil {
+					return t.connectHostTCP(s, l.hostServe, sa)
+				}
+				return t.connectInKernel(s, l, sa)
+			}
+			// With the network of the host, its loopback is the
+			// container's: on to the host's.
+			if n.HostNetwork == "" || !dst.Addr().Unmap().IsLoopback() {
 				return errno(ECONNREFUSED)
 			}
-			if l.hostServe != nil {
-				return t.connectHostTCP(s, l.hostServe, sa)
-			}
-			return t.connectInKernel(s, l, sa)
 		}
 	}
 	if n.Isolated && !shared {

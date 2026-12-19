@@ -278,6 +278,12 @@ func (c *Ctr) shareNetwork(s *container.Spec) error {
 	}
 	s.DNS, s.DNSSearch, s.DNSOptions = of.DNS, of.DNSSearch, of.DNSOptions
 	s.ExtraHosts, s.NoNetwork = o.Host.ExtraHosts, o.Host.isolated()
+	if o.Host.NetworkMode == "host" {
+		s.HostNetwork = "127.0.0.1"
+		if c.d.PublishAll() {
+			s.HostNetwork = "0.0.0.0"
+		}
+	}
 	if s.Hostname = o.Config.Hostname; s.Hostname == "" {
 		s.Hostname = o.ID[:12]
 	}

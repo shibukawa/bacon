@@ -266,6 +266,14 @@ func (h *HostConfig) warnings() []string {
 			out = append(out, what+" is not supported by bacon and was ignored.")
 		}
 	}
+	if len(h.PortBindings) > 0 || h.PublishAllPorts {
+		switch h.NetworkMode {
+		case "host":
+			out = append(out, "Published ports are discarded when using host network mode")
+		case "none":
+			out = append(out, "Published ports are discarded when using the network mode none")
+		}
+	}
 	ignored(h.CpuShares != 0, "The CPU weight (--cpu-shares)")
 	ignored(h.CpuRealtimePeriod != 0 || h.CpuRealtimeRuntime != 0, "Real-time scheduling (--cpu-rt-*)")
 	ignored(h.CpusetMems != "", "The choice of memory nodes (--cpuset-mems)")
@@ -385,8 +393,8 @@ func (h *HostConfig) isolated() bool { return h.NetworkMode == "none" }
 // portBindings are the ports to publish: with PublishAllPorts (-P) also the
 // exposed ones, each on a free port of the host.
 func (c *Ctr) portBindings() map[string][]PortBinding {
-	if c.Host.isolated() {
-		return nil
+	if c.Host.isolated() || c.Host.NetworkMode == "host" {
+		return nil // as in Docker; --network host publishes them all
 	}
 	if !c.Host.PublishAllPorts {
 		return c.Host.PortBindings

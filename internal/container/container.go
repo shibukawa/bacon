@@ -64,13 +64,16 @@ type Spec struct {
 	// error rather than its own (bacon run --strace through bacon serve).
 	TraceOutput bool
 	RAM         uint64
-	GPU         bool                // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
-	Publish     map[uint16]string   // container TCP port -> host listen address
-	PublishUDP  map[uint16]string   // container UDP port -> host address to receive on
-	MemFS       bool                // keep the writable layer in memory; discard on stop
-	Audio       kernel.AudioMode    // set by AddDevice
-	Video       bool                // set by AddDevice
-	NoNetwork   bool                // only loopback
+	GPU         bool              // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
+	Publish     map[uint16]string // container TCP port -> host listen address
+	PublishUDP  map[uint16]string // container UDP port -> host address to receive on
+	MemFS       bool              // keep the writable layer in memory; discard on stop
+	Audio       kernel.AudioMode  // set by AddDevice
+	Video       bool              // set by AddDevice
+	NoNetwork   bool              // only loopback
+	// HostNetwork is the address of the host where the container's ports
+	// are (docker run --network host): kernel.NetConfig.HostNetwork.
+	HostNetwork string              `json:",omitempty"`
 	Network     *kernel.NetworkSpec // other containers; nil = none
 	Caps        *kernel.CapSet      // nil = kernel.DefaultCaps
 	NoNewPrivs  bool
@@ -323,6 +326,7 @@ func (c *Container) boot() error {
 	}
 	c.writeEtc()
 	k.NetConfig().Isolated = spec.NoNetwork
+	k.NetConfig().HostNetwork = spec.HostNetwork
 	if spec.Prepare != nil {
 		if err := spec.Prepare(c); err != nil {
 			c.shutdownVM()

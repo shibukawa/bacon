@@ -385,6 +385,12 @@ func (c *Ctr) spec() (container.Spec, error) {
 		return spec, err
 	}
 	spec.NoNetwork = host.isolated()
+	if host.NetworkMode == "host" { // every port is published
+		spec.HostNetwork = "127.0.0.1"
+		if c.d.PublishAll() {
+			spec.HostNetwork = "0.0.0.0"
+		}
+	}
 	if host.Memory > 0 {
 		spec.RAM = uint64(host.Memory)
 		if spec.RAM < 256<<20 {
