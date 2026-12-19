@@ -58,7 +58,12 @@ OSStatus bacon_tap_open(bacon_tap *t) {
 	if (@available(macOS 14.2, *)) {
 		OSStatus st;
 		@autoreleasepool {
-			CATapDescription *d = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
+			// By name: a reference to the class would keep bacon from
+			// starting on macOS before 14.2.
+			CATapDescription *d = [[NSClassFromString(@"CATapDescription") alloc] initStereoGlobalTapButExcludeProcesses:@[]];
+			if (d == nil) {
+				return kAudioHardwareUnsupportedOperationError;
+			}
 			d.name = @"bacon";
 			d.privateTap = YES;
 			d.muteBehavior = CATapUnmuted;

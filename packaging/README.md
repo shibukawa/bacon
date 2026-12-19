@@ -59,12 +59,17 @@ them. `test-install.ps1` installs for the user and for all users.
 last is `/Applications/bacon.app`, the tray app (`Contents/MacOS/bacon-desktop`, with `Info.plist`
 from `Info.plist` here and `bacon.icns` made by `gui/mkicon` and `iconutil`), signed ad hoc and not
 relocatable, so that the installer does not put it where another copy was found. bacon goes to
-`/usr/local/bacon` (`bin/bacon`, `docker-cli/`, `uninstall`) with the link `/usr/local/bin/bacon`.
-`/usr/local/bacon/bin` leaves room for `lib/` and `libexec/` beside it, where bacon looks for
-virglrenderer.
+`/usr/local/bacon` (`bin/bacon`, `bin/bacon-stub`, `docker-cli/`, `uninstall`) with the link
+`/usr/local/bin/bacon`. Beside `bin/` are virglrenderer and MoltenVK for `--gpus all`
+(`lib/libvirglrenderer.1.dylib`, `lib/libMoltenVK.dylib`, `libexec/virgl_render_server`, their
+licenses in `share/licenses/`), which `tools/darwin/build-virglrenderer.sh` builds (or reuses from
+`$VIRGL`, by default `packaging/macos/_virgl`).
 
-bacon is signed ad hoc with `tools/darwin/hypervisor.entitlements`; the package is not signed and
-not notarized, since there is no Developer ID.
+bacon is built for macOS 13 (`-mmacosx-version-min`), the package's minimum; what newer macOS
+has (process taps, 14.2) is looked up when used. Its embedded `Info.plist`
+(`internal/audio/Info.plist`) and the app's say why it asks for the microphone and for system
+audio. bacon is signed ad hoc with `tools/darwin/hypervisor.entitlements`; the package is not
+signed and not notarized, since there is no Developer ID.
 
 ## Linux
 

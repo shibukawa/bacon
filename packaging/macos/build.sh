@@ -20,7 +20,10 @@ prefix=usr/local/bacon
 # The package bacon: the command, its licence and the uninstaller.
 root=$stage/bacon
 mkdir -p "$root/$prefix/bin" "$root/usr/local/bin"
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
+# For macOS 13, as the package says (Distribution.xml), not for the SDK's
+# version: newer calls (process taps, macOS 14.2) are looked up when used.
+CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-O2 -g -mmacosx-version-min=13.0" \
+	CGO_LDFLAGS=-mmacosx-version-min=13.0 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
 	-ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$root/$prefix/bin/bacon" ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$prefix/bin/bacon"
