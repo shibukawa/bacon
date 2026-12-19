@@ -42,6 +42,7 @@ const (
 	ExitException     = 1
 	ExitIO            = 2
 	ExitHLT           = 5
+	ExitIRQWindowOpen = 7
 	ExitMMIO          = 6
 	ExitShutdown      = 8
 	ExitFailEntry     = 9
@@ -206,7 +207,7 @@ func (c *VCPU) field64(off uintptr) *uint64 { return (*uint64)(unsafe.Add(c.run,
 
 // Offsets in struct kvm_run.
 const (
-	offImmediateExit = 0 // u8 at 1; the word at 0 is written whole
+	offImmediateExit = 0 // u8 at 1, after request_interrupt_window; the word at 0 is changed atomically
 	offExitReason    = 8
 	offExit          = 32 // union of the exit details
 	offValidRegs     = 288
@@ -239,12 +240,23 @@ func (c *VCPU) Run() (uint32, error) {
 // called from any thread. Only Run's EINTR shows that it took effect, and
 // ClearExit must follow.
 func (c *VCPU) RequestExit() {
-	atomic.StoreUint32(c.field32(offImmediateExit), 1<<8)
+	atomic.OrUint32(c.field32(offImmediateExit), 1<<8)
 }
 
 // ClearExit undoes RequestExit; it reports whether there was a request.
 func (c *VCPU) ClearExit() bool {
-	return atomic.SwapUint32(c.field32(offImmediateExit), 0) != 0
+	return atomic.AndUint32(c.field32(offImmediateExit), ^uint32(0xFF00))&0xFF00 != 0
+}
+
+// RequestWindow makes Run return ExitIRQWindowOpen as soon as the guest
+// enables interrupts (with no interrupt controller in the kernel), until
+// ClearWindow.
+func (c *VCPU) RequestWindow() {
+	atomic.OrUint32(c.field32(offImmediateExit), 1)
+}
+
+func (c *VCPU) ClearWindow() {
+	atomic.AndUint32(c.field32(offImmediateExit), ^uint32(0xFF))
 }
 
 // IO returns the details of an ExitIO: the port, whether it was OUT, the

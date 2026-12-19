@@ -461,6 +461,9 @@ type AddressSpace struct {
 
 	watcher atomic.Pointer[watcher] // see Watch
 
+	forkedFrom *AddressSpace // the parent, until this is released (reclaimCOW)
+	cowCopied  []uint64      // pages of the parent's that this copied: va, pa
+
 	native any // see SetNative
 
 	released atomic.Bool // see Released
@@ -506,6 +509,16 @@ type tlbLog struct {
 
 // invalidate bumps TLBGen for a change to the mappings of [start, end).
 func (as *AddressSpace) invalidate(start, end uint64) {
+	as.logInvalidation(start, end)
+	if w := as.watcher.Load(); w != nil {
+		w.invalidate(start, end)
+	}
+}
+
+// logInvalidation bumps TLBGen for [start, end): the vCPUs flush before
+// they run this address space again. Alone (without invalidate's watcher),
+// it is for changes that only widen rights, which need no shootdown.
+func (as *AddressSpace) logInvalidation(start, end uint64) {
 	l := &as.tlbLog
 	l.mu.Lock()
 	r := &l.ring[l.n%uint64(len(l.ring))]
@@ -513,9 +526,6 @@ func (as *AddressSpace) invalidate(start, end uint64) {
 	as.TLBGen.Add(1)
 	l.n++
 	l.mu.Unlock()
-	if w := as.watcher.Load(); w != nil {
-		w.invalidate(start, end)
-	}
 }
 
 // Invalidated calls fn for the ranges whose mappings changed after TLB
@@ -873,6 +883,7 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 	}
 	as.vmas = out
 	ap := toArmProt(prot)
+	restricted := false
 	as.tables.Range(addr, end, func(va, d uint64) {
 		v := as.find(va)
 		p := ap
@@ -880,9 +891,13 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 			p &^= pt.ProtWrite // keep COW
 		}
 		sw := d & (pt.SwCOW | pt.SwShared)
-		as.tables.Set(va, pt.PTE(pt.OA(d), p)|sw)
+		nd := pt.PTE(pt.OA(d), p) | sw
+		restricted = restricted || pt.Restricts(d, nd)
+		as.tables.Set(va, nd)
 	})
-	as.invalidate(addr, end)
+	if restricted {
+		as.invalidate(addr, end)
+	}
 	return nil
 }
 
@@ -963,7 +978,11 @@ func (as *AddressSpace) HandleFault(va uint64, write, exec bool) FaultResult {
 		!write && !exec && v.Prot&(PROT_READ|PROT_WRITE|PROT_EXEC) == 0 {
 		return FaultAccess
 	}
-	return as.faultLocked(va, write)
+	r := as.faultLocked(va, write)
+	if r == FaultHandled {
+		as.faultNear(va, write)
+	}
+	return r
 }
 
 // Covered reports whether a mapping covers va, and whether it may be
@@ -1011,6 +1030,157 @@ func (as *AddressSpace) faultAround(va uint64) {
 			as.faultPage(q, false)
 		}
 	}
+}
+
+// Fault-around: every fault costs an exit from the guest (several
+// microseconds where leaving a VM flushes branch predictors), so a fault
+// also fills in pages that are likely to be touched next, where that costs
+// little memory.
+const (
+	// fileAround is the aligned window of read-only file pages of the
+	// image that a fault on one of them maps (as Linux's
+	// fault_around_bytes). They are in the shared page cache: no memory
+	// of the container's own.
+	fileAround = 64 * PageSize
+	// anonAhead is how many pages after a written anonymous page are
+	// allocated with it when the page before it is there too, so that
+	// the memory is filled from one end (a heap, .bss, a stack growing
+	// down from the other end).
+	anonAhead = 7
+)
+
+// faultNear fills in pages around va after the guest's fault, for memory
+// that is not mapped in blocks (faultAround). Bacon's own accesses
+// (CopyIn...) cost no exit and fill in nothing more.
+func (as *AddressSpace) faultNear(va uint64, write bool) {
+	if as.inBlocks() {
+		return
+	}
+	page := pageDown(va)
+	v := as.find(page)
+	if v == nil || v.Shared != nil {
+		return
+	}
+	d := as.tables.Lookup(page)
+	switch {
+	case v.File != nil && !pt.Writable(d) && d&pt.SwShared == 0:
+		if _, ok := v.File.(PageKeyed); !ok {
+			return
+		}
+		prot := toArmProt(v.Prot) &^ pt.ProtWrite
+		lo := max(page&^(fileAround-1), v.Start)
+		hi := min(page&^(fileAround-1)+fileAround, v.End)
+		for q := lo; q < hi; q += PageSize {
+			if q == page || pt.Present(as.tables.Lookup(q)) {
+				continue
+			}
+			pa, ok := as.sharedFilePage(v, q, false)
+			if !ok {
+				return
+			}
+			as.tables.Map(q, pa, prot, 0)
+			as.addRSS(1)
+		}
+	case v.File == nil && write && v.Prot&PROT_WRITE != 0 && pt.Writable(d):
+		step := uint64(PageSize)
+		switch {
+		case page == v.Start || pt.Present(as.tables.Lookup(page-PageSize)):
+		case page+PageSize == v.End || pt.Present(as.tables.Lookup(page+PageSize)):
+			step = -step // growing down
+		default:
+			return
+		}
+		prot := toArmProt(v.Prot)
+		q := page
+		for range anonAhead {
+			q += step
+			if q < v.Start || q >= v.End || pt.Present(as.tables.Lookup(q)) {
+				return
+			}
+			pa, err := as.allocAt(q)
+			if err != nil {
+				return
+			}
+			as.tables.Map(q, pa, prot, 0)
+			as.addRSS(1)
+		}
+	}
+}
+
+// reclaimCOW makes writable again the pages that a fork made read-only and
+// that are the parent's alone now that the child is gone (cow: virtual and
+// physical addresses of those that it shared or copied): a shell that forks a command would
+// otherwise fault on each page that it writes afterwards. It only widens
+// rights: the vCPUs flush when they enter next, with no shootdown.
+func (as *AddressSpace) reclaimCOW(cow []uint64) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.released.Load() || as.inBlocks() {
+		return
+	}
+	lo, hi := uint64(UserTop), uint64(0)
+	for i := 0; i+1 < len(cow); i += 2 {
+		va, pa := cow[i], cow[i+1]
+		d := as.tables.Lookup(va)
+		if !pt.Present(d) || pt.OA(d) != pa || pt.Writable(d) || d&pt.SwCOW == 0 || as.phys.RefCount(pa) != 1 {
+			continue
+		}
+		v := as.find(va)
+		if v == nil || v.Prot&PROT_WRITE == 0 || !v.private() {
+			continue
+		}
+		as.tables.Set(va, pt.PTE(pa, toArmProt(v.Prot)))
+		lo, hi = min(lo, va), max(hi, va+PageSize)
+	}
+	if lo < hi {
+		as.logInvalidation(lo, hi)
+	}
+}
+
+// PrefaultMax is the largest new anonymous mapping that Prefault fills in.
+const PrefaultMax = 16 * PageSize
+
+// Prefault fills in the writable private anonymous pages of [addr,
+// addr+length), a new mapping (or break) of the guest's that is no larger
+// than PrefaultMax: the guest is about to use it (musl's malloc maps a page
+// at a time), and the mapping's system call has left the guest already,
+// where each fault would leave it once more.
+func (as *AddressSpace) Prefault(addr, length uint64) {
+	if length == 0 || pageUp(length) > PrefaultMax || as.inBlocks() {
+		return
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	for va := pageDown(addr); va < addr+length; va += PageSize {
+		v := as.find(va)
+		if v == nil || v.File != nil || v.Shared != nil || v.Prot&PROT_WRITE == 0 || pt.Present(as.tables.Lookup(va)) {
+			continue
+		}
+		pa, err := as.allocAt(va)
+		if err != nil {
+			return
+		}
+		as.tables.Map(va, pa, toArmProt(v.Prot), 0)
+		as.addRSS(1)
+	}
+}
+
+// unshareAround makes writable the pages around page (written, ours alone
+// now) that are ours alone too but still read-only from a fork: the other
+// side of a fork that has exited or exec'd leaves a run of them, each of
+// which would fault. It costs no memory, and widening needs no flush.
+func (as *AddressSpace) unshareAround(v *VMA, page uint64, prot pt.Prot) {
+	if as.inBlocks() {
+		return
+	}
+	lo := max(page&^(fileAround-1), v.Start)
+	hi := min(page&^(fileAround-1)+fileAround, v.End)
+	as.tables.Range(lo, hi, func(q, d uint64) {
+		if q == page || !pt.Readable(d) || pt.Writable(d) || d&pt.SwShared != 0 || as.phys.RefCount(pt.OA(d)) != 1 {
+			return
+		}
+		as.tables.Set(q, pt.PTE(pt.OA(d), prot))
+	})
 }
 
 func (as *AddressSpace) readPage(f Backing, b []byte, off int64) {
@@ -1122,17 +1292,28 @@ func (as *AddressSpace) faultPage(va uint64, write bool) FaultResult {
 				return FaultOOM
 			}
 			copy(as.phys.Page(pa), as.phys.Page(old))
+			if d&pt.SwCOW != 0 && as.forkedFrom != nil {
+				as.cowCopied = append(as.cowCopied, page, old)
+			}
 			as.deferFree(old)
 			as.tables.Map(page, pa, prot, 0)
 			as.copyBlockMates(page)
+			as.invalidate(page, page+PageSize)
 		} else {
+			// Ours alone: it only becomes writable, which needs no
+			// flush (a stale entry faults, and the fault finds this).
 			as.tables.Set(page, pt.PTE(old, prot)|d&pt.SwShared)
+			if d&pt.SwShared == 0 {
+				as.unshareAround(v, page, prot)
+			}
 		}
-		as.invalidate(page, page+PageSize)
 		return FaultHandled
 	}
-	// Spurious (stale TLB): ask for invalidation.
-	as.invalidate(page, page+PageSize)
+	// Spurious: a stale TLB entry. Where the fault itself removed it,
+	// going on is enough; elsewhere the TLB must be flushed.
+	if !pt.StaleFaultFlushes {
+		as.invalidate(page, page+PageSize)
+	}
 	return FaultHandled
 }
 
@@ -1285,6 +1466,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 	child.layout = as.layout
 	child.native = as.native
 	child.brkStart, child.brk = as.brkStart, as.brk
+	child.forkedFrom = as
 	for _, v := range as.vmas {
 		c := *v
 		child.vmas = append(child.vmas, &c)
@@ -1314,6 +1496,19 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 func (as *AddressSpace) Release() {
 	as.released.Store(true)
 	as.mu.Lock()
+	// The pages that the fork shared with the parent, as virtual and
+	// physical addresses, for reclaimCOW.
+	var cow []uint64
+	parent := as.forkedFrom
+	as.forkedFrom = nil
+	if parent != nil {
+		cow = as.cowCopied
+		as.tables.Range(0, UserTop, func(va, d uint64) {
+			if d&pt.SwCOW != 0 {
+				cow = append(cow, va, pt.OA(d))
+			}
+		})
+	}
 	as.unmapLocked(0, UserTop)
 	as.tables.Free()
 	as.mu.Unlock()
@@ -1321,6 +1516,9 @@ func (as *AddressSpace) Release() {
 		w.released()
 	}
 	as.ReleasePending()
+	if len(cow) > 0 {
+		parent.reclaimCOW(cow)
+	}
 	if p, ok := as.phys.(*spacePhys); ok {
 		p.end()
 	}

@@ -75,6 +75,10 @@ type machState struct {
 	avx     bool
 	ktabs   *amd64.Tables
 	stackPA []uint64 // per VP: the ring-0 stack page
+	vpPA    []uint64 // per VP: the page with its TSS, GDT and fast path area
+	codePA  uint64   // the stub's code page
+	idtPA   uint64
+	lstar   uint64 // the SYSCALL entry: the fast path
 	vps     []kvmVP
 	vpMu    sync.Mutex // creating vCPUs
 	slots   slotTable
@@ -96,6 +100,7 @@ type vpState struct {
 	wantRoot uint64     // CR3 for the next Run (SetRoot)
 
 	stub *seStub // running without KVM
+	fast []byte  // the VP's area of the fast path (fast_linux_amd64.go)
 }
 
 // slotTable hands out KVM memory slots for windows.
@@ -299,7 +304,8 @@ func vectorCPUID(cpuid []kvm.CPUIDEntry, want bool) ([]kvm.CPUIDEntry, bool) {
 
 // buildKernel puts the stub into guest memory and makes its page tables the
 // kernel half of every address space. The pages are allocated in the same
-// order each time, so a checkpoint's RAM has the same stub.
+// order each time, so a checkpoint's RAM has the stub at the same places
+// (and writeKernel writes it again, as this bacon has it).
 func (m *Machine) buildKernel(nvp uint32) error {
 	mem := m.Mem
 	t, err := amd64.New(mem, true)
@@ -307,40 +313,65 @@ func (m *Machine) buildKernel(nvp uint32) error {
 		return err
 	}
 	m.ktabs = t
-	page := func(va uint64, prot amd64.Prot, data ...[]byte) (uint64, error) {
+	page := func(va uint64, prot amd64.Prot) (uint64, error) {
 		pa, err := mem.AllocPage()
 		if err != nil {
 			return 0, err
 		}
-		p := mem.Page(pa)
-		for i := 0; i+1 < len(data); i += 2 {
-			copy(p[binary.LittleEndian.Uint64(data[i]):], data[i+1])
-		}
 		return pa, t.Map(va, pa, amd64.ProtKernel|amd64.ProtRead|prot, 0)
 	}
-	at := func(off uint64) []byte { return binary.LittleEndian.AppendUint64(nil, off) }
-	if _, err := page(stubVA, amd64.ProtExec, at(0), amd64.StubCode()); err != nil {
+	if m.codePA, err = page(stubVA, amd64.ProtExec); err != nil {
 		return err
 	}
-	if _, err := page(idtVA, 0, at(0), amd64.IDT(stubVA)); err != nil {
+	if m.idtPA, err = page(idtVA, 0); err != nil {
 		return err
 	}
 	if uint64(nvp) > (^uint64(0)-perVPVA)/perVPSize {
 		return fmt.Errorf("vm: too many vCPUs (%d)", nvp)
 	}
 	m.stackPA = make([]uint64, nvp)
+	m.vpPA = make([]uint64, nvp)
 	for i := uint32(0); i < nvp; i++ {
-		if _, err := page(vpVA(i), amd64.ProtWrite, at(0), amd64.TSS(rsp0VA(i)), at(gdtOff), amd64.GDT(vpVA(i))); err != nil {
+		if m.vpPA[i], err = page(vpVA(i), amd64.ProtWrite); err != nil {
 			return err
 		}
-		pa, err := page(vpVA(i)+0x1000, amd64.ProtWrite)
-		if err != nil {
+		if m.stackPA[i], err = page(vpVA(i)+0x1000, amd64.ProtWrite); err != nil {
 			return err
 		}
-		m.stackPA[i] = pa
 	}
 	mem.kernelEntry = t.TableEntry(amd64.KernelIndex)
+	return m.writeKernel()
+}
+
+// writeKernel writes the stub's code, IDT, TSSs and GDTs.
+func (m *Machine) writeKernel() error {
+	mem := m.Mem
+	code, idt := amd64.StubCode(), amd64.IDT(stubVA)
+	lstar, err := fastStub(code, idt)
+	if err != nil {
+		return err
+	}
+	m.lstar = lstar
+	copy(mem.Page(m.codePA), code)
+	copy(mem.Page(m.idtPA), idt)
+	for i, pa := range m.vpPA {
+		p := mem.Page(pa)
+		clear(p)
+		tss := amd64.TSS(rsp0VA(uint32(i)))
+		fastTSS(tss, rsp0VA(uint32(i)))
+		copy(p, tss)
+		copy(p[gdtOff:], amd64.GDT(vpVA(uint32(i))))
+	}
 	return nil
+}
+
+// afterLoad writes the stub again over that of a checkpoint's RAM, which an
+// older bacon may have made.
+func (m *Machine) afterLoad() error {
+	if m.se != nil {
+		return nil
+	}
+	return m.writeKernel()
 }
 
 // Close destroys the VM. Threads must have released their vCPUs.
@@ -483,6 +514,8 @@ func (v *VCPU) initMode() error {
 	m := v.m
 	v.stack = m.Mem.Page(m.stackPA[v.Index])
 	clear(v.stack[rsp0Off:])
+	v.fast = m.Mem.Page(m.vpPA[v.Index])[fastOff : fastOff+fastSize]
+	clear(v.fast)
 	var s kvm.Sregs
 	if err := v.c.GetSregs(&s); err != nil {
 		return err
@@ -508,9 +541,10 @@ func (v *VCPU) initMode() error {
 	}
 	if err := v.c.SetMSRs(map[uint32]uint64{
 		amd64.MSRStar:   amd64.Star,
-		amd64.MSRLstar:  stubVA + amd64.StubEntry(amd64.SyscallPort),
+		amd64.MSRLstar:  m.lstar,
 		amd64.MSRCstar:  stubVA + amd64.StubEntry(amd64.SyscallPort),
 		amd64.MSRSfmask: amd64.SfmaskAll,
+		msrKernelGSBase: fastVA(v.Index),
 	}); err != nil {
 		return err
 	}
@@ -773,6 +807,13 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 		reason, err := v.c.Run()
 		if errors.Is(err, unix.EINTR) {
 			canceled := v.c.ClearExit()
+			if in, _ := inFast(v.c.Regs().RIP); in {
+				// In the fast path, which ends in user mode or in the
+				// stub's entry: let it, and leave as soon as it has.
+				v.canceled = v.canceled || canceled
+				v.c.RequestWindow()
+				continue
+			}
 			if v.stopped() {
 				// An exception is on its way out: report it first.
 				v.canceled = v.canceled || canceled
@@ -786,7 +827,16 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 		if err != nil {
 			return fmt.Errorf("vcpu %d: run: %w (%s)", v.Index, err, v.DebugState())
 		}
+		v.c.ClearWindow()
 		switch reason {
+		case kvm.ExitIRQWindowOpen:
+			// Out of the fast path, in user mode.
+			v.inUser = true
+			if v.canceled {
+				v.canceled = false
+				return ErrCanceled
+			}
+			continue
 		case kvm.ExitIO:
 			return v.trap(t)
 		case kvm.ExitShutdown:
@@ -833,6 +883,17 @@ func (v *VCPU) trap(t *Trap) error {
 	g := v.c.Regs()
 	if !out || size != 1 || port > amd64.SyscallPort || g.RIP < stubVA+amd64.StubEntry(int(port)) || g.RIP >= stubVA+amd64.StubEntry(int(port)+1) {
 		return fmt.Errorf("vcpu %d: unexpected I/O to port %#x (%s)", v.Index, port, v.DebugState())
+	}
+	if port == 14 && v.frame(amd64.FrameCS)&3 == 0 {
+		// A page fault in ring 0: only the fast path's user accesses may
+		// fault. The system call goes the slow way.
+		if _, user := inFast(v.frame(amd64.FrameRIP)); !user {
+			return fmt.Errorf("vcpu %d: page fault in the stub at %#x (%s)", v.Index, v.frame(amd64.FrameRIP), v.DebugState())
+		}
+		if err := v.fastFixup(); err != nil {
+			return err
+		}
+		port = amd64.SyscallPort
 	}
 	// Continue at the return path; KVM would otherwise step over the OUT.
 	g.RIP = stubVA + amd64.StubReturn

@@ -160,12 +160,11 @@ func (p *Process) signal(si SigInfo) {
 		target.interrupt()
 		return
 	}
-	// All block it: still wake sigtimedwait/signalfd waiters.
+	// All block it, as far as we know: the threads that run may have
+	// changed their masks in the guest (vm.Fast), and must look. This
+	// also wakes sigtimedwait/signalfd waiters.
 	for _, t := range all {
-		select {
-		case t.wake <- struct{}{}:
-		default:
-		}
+		t.interrupt()
 	}
 }
 

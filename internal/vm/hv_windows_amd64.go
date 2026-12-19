@@ -382,3 +382,6 @@ func (v *VCPU) DebugState() string {
 	v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Rip, whp.Rsp, whp.Rflags, whp.Cr3}, vals)
 	return fmt.Sprintf("rip=%#x rsp=%#x rflags=%#x cr3=%#x", vals[0], vals[1], vals[2], vals[3])
 }
+
+// afterLoad has nothing to do: the WHP stub has no code in guest memory.
+func (m *Machine) afterLoad() error { return nil }

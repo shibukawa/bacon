@@ -489,7 +489,7 @@ func (t *Thread) run() {
 			t.exitThread(0)
 			return
 		}
-		if t.P.k.M.Starving() {
+		if v.ShouldYield() {
 			// More runnable threads than VPs: let another one run.
 			if err := v.Park(); err != nil {
 				t.fatal(err)
@@ -529,9 +529,21 @@ func (t *Thread) run() {
 			t.inGuest.Store(false)
 			continue
 		}
+		fast := v.Fast()
+		if fast != nil {
+			t.setFast(fast)
+		}
 		t.cpu.enter(cpuUser)
 		err := v.Run(flush, &t.exc)
 		t.cpu.enter(cpuSys)
+		if fast != nil {
+			// What the fast path changed: system calls that it answered
+			// in the guest (vm.Fast).
+			t.sigmask.Store(fast.Mask())
+			if a, ok := fast.TIDAddress(); ok {
+				t.clearTID = a
+			}
+		}
 		t.exits.Add(1)
 		t.inGuest.Store(false)
 		if !t.P.k.clock.calibrated() {
@@ -884,6 +896,17 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 			}
 		}
 	}
+}
+
+// setFast tells the guest's fast path of system calls (vm.Fast) what it
+// answers with. Traced threads have none: every system call is shown.
+func (t *Thread) setFast(f *vm.Fast) {
+	p := t.P
+	c := p.Creds
+	f.Set(p.k.Trace == nil, vm.FastIDs{
+		PID: uint64(p.PID), TID: uint64(t.TID),
+		UID: uint64(c.UID), EUID: uint64(c.EUID), GID: uint64(c.GID), EGID: uint64(c.EGID),
+	}, t.sigmask.Load(), t.pending.pending()|p.sharedPending.pending())
 }
 
 // unpark gets the thread a VP again after Block gave it up, and returns err.

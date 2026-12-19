@@ -45,3 +45,11 @@ func Valid(d uint64) bool { return d&1 != 0 }
 
 // RootValue is the TTBR0_EL1 value: table address with the ASID on top.
 func RootValue(root uint64, asid uint16) uint64 { return root | uint64(asid)<<48 }
+
+// Restricts reports whether TLBs that may hold entry old must be flushed
+// when it becomes nw: on arm64, whenever it changes.
+func Restricts(old, nw uint64) bool { return old != nw }
+
+// StaleFaultFlushes is false: a fault through a stale entry is flushed by
+// the fault handler.
+const StaleFaultFlushes = false
