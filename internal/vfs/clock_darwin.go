@@ -1,7 +1,10 @@
 package vfs
 
-import "time"
+import (
+	"os"
+	"time"
+)
 
-// clockStep is how far file times can be ahead of time.Now: the wall clock
+// changeTime is the time that f has after a change right now. The wall clock
 // of processes counts microseconds, APFS stamps files in nanoseconds.
-const clockStep = time.Microsecond
+func changeTime(*os.File) int64 { return time.Now().Add(time.Microsecond).UnixNano() }

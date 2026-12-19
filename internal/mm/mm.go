@@ -199,6 +199,7 @@ type SharedObject struct {
 	wfile FileWriter  // write-back target for MAP_SHARED file mappings
 	wrote func(n int) // told about write-backs; may be nil
 	phys  Phys
+	near  uint64 // pages that a fault fills in (SetFaultAround); 0: one
 }
 
 // FileWriter is a file that shared mappings write back to.
@@ -1058,7 +1059,19 @@ func (as *AddressSpace) faultNear(va uint64, write bool) {
 	}
 	page := pageDown(va)
 	v := as.find(page)
-	if v == nil || v.Shared != nil {
+	if v == nil {
+		return
+	}
+	if o := v.Shared; o != nil {
+		if o.near > 1 {
+			size := o.near * PageSize
+			lo := max(page/size*size, v.Start)
+			for q := lo; q < min(page/size*size+size, v.End); q += PageSize {
+				if !pt.Present(as.tables.Lookup(q)) && as.faultPage(q, false) != FaultHandled {
+					return
+				}
+			}
+		}
 		return
 	}
 	d := as.tables.Lookup(page)
@@ -1428,6 +1441,33 @@ func (as *AddressSpace) copy(va uint64, b []byte, write, check bool) error {
 // Poke writes ignoring protections (loader, signal frames).
 func (as *AddressSpace) Poke(va uint64, b []byte) error { return as.copy(va, b, true, false) }
 
+// Peek reads whatever is mapped, also what the program itself may not read
+// (for debuggers).
+func (as *AddressSpace) Peek(va uint64, b []byte) error { return as.copy(va, b, false, false) }
+
+// Patch is Poke for programs that run already (debuggers setting
+// breakpoints): the vCPUs forget the old instructions. A file that is mapped
+// read-only and shared stays as it is.
+func (as *AddressSpace) Patch(va uint64, b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	end := va + uint64(len(b))
+	for p := pageDown(va); p < end; p += PageSize {
+		v, ok := as.FindVMA(p)
+		if !ok || v.Shared != nil && v.Prot&PROT_WRITE == 0 {
+			return ErrFault
+		}
+	}
+	if err := as.Poke(va, b); err != nil {
+		return err
+	}
+	as.mu.Lock()
+	as.invalidate(pageDown(va), pageUp(end))
+	as.mu.Unlock()
+	return nil
+}
+
 // CopyIn reads user memory (EFAULT on bad access).
 func (as *AddressSpace) CopyIn(va uint64, b []byte) error { return as.copy(va, b, false, true) }
 
@@ -1532,8 +1572,19 @@ func (as *AddressSpace) deferFree(pa uint64) {
 }
 
 // ReleasePending frees pages queued by deferFree.
-func (as *AddressSpace) ReleasePending() {
+func (as *AddressSpace) ReleasePending() { as.releasePending(nil) }
+
+// ReleasePendingAt is ReleasePending for a caller that has seen every vCPU
+// flush generation gen. If the mappings have changed since, it leaves the
+// pages for later: some may have been queued after that.
+func (as *AddressSpace) ReleasePendingAt(gen uint64) { as.releasePending(&gen) }
+
+func (as *AddressSpace) releasePending(gen *uint64) {
 	as.mu.Lock()
+	if gen != nil && as.TLBGen.Load() != *gen {
+		as.mu.Unlock()
+		return
+	}
 	p := as.pending
 	as.pending = nil
 	as.mu.Unlock()
@@ -1796,6 +1847,11 @@ func NewHostObject(phys Phys, pa uint64, n uint64) *SharedObject {
 	}
 	return o
 }
+
+// SetFaultAround has a fault on one page of o fill in those around it too,
+// pages in all, for an object that has all its pages (NewHostObject). It is
+// for before o is mapped.
+func (o *SharedObject) SetFaultAround(pages uint64) { o.near = pages }
 
 // ReplaceWithShared copies [va, va+length) into obj and maps obj there
 // instead, keeping the protection. The range must lie in one VMA.

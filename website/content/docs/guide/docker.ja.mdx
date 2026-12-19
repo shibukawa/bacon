@@ -39,10 +39,14 @@ bacon 自身が実行する。ほかのコマンド (`compose`、`build`、`netw
 | 既定のネットワークの `--link` | ⚠️ | 名前は使える。Docker が加える環境変数はない |
 | 固定のアドレス (`--subnet`、`--ip`、`ipv4_address`) | ✅ | IPv4 のサブネットのあるネットワークで |
 | IPv6 のサブネット、`internal` のネットワーク | ❌ | 無視する |
-| `network_mode: service:...` | ❌ | 対応していない |
+| `network_mode: service:...`、`--network container:...` | ✅ | Docker との違いは[ネットワーク](#ネットワーク)を参照 |
+| `--memory`、`--cpus`、`--cpuset-cpus`、`--pids-limit`、`docker update` | ✅ | [資源の制限](#資源の制限)を参照 |
+| `--init`、`--read-only`、`--tmpfs`、`--ulimit`、`--group-add`、`--dns`、`--network none`、`-P`、`--volumes-from` | ✅ | |
+| `docker pause`、`commit`、`diff`、`export`、`import`、`search` | ✅ | |
+| `--cpu-shares`、`--memory-swap`、ディスク I/O の制限、`--pid host`、`--ipc host`、ほかのログドライバー | ❌ | コンテナを作るときに警告を出す |
 | `host.docker.internal`、`host-gateway` | ✅ | |
-| 名前付きボリューム | ✅ | モードは 755。コンテナが変えるまで root だけが書ける |
-| bind mount | ⚠️ | Docker Desktop と同じく、ファイルは root のものでモードは 777。コンテナの中で設定した所有者とモードは、止まると失われる |
+| 名前付きと匿名のボリューム | ✅ | 新しいものには、イメージがその場所に持つファイルが入る。モードは 755。コンテナが変えるまで root だけが書ける |
+| bind mount | ✅ | Docker Desktop と同じく、コンテナが変えるまで、ファイルは root のものでモードは 777 |
 | 利用者、`su`、`sudo`、ファイルケーパビリティ、`chown`、`kill` | ✅ | Linux の規則どおり。bind mount では set-user-ID ビットとファイルケーパビリティは効かない |
 | `--cap-add`、`--cap-drop`、`--security-opt no-new-privileges` | ✅ | |
 | `--privileged` | ⚠️ | ケーパビリティだけ |
@@ -93,8 +97,20 @@ bacon run -d --name db --network backend --ip 10.10.0.5 postgres:alpine
 合わせて、コンテナのアドレスは 1 つである。
 
 <Callout type="warn">
-  IPv6 のサブネットとネットワークの `internal` は無視し、`network_mode: service:...` には対応していない。
+  IPv6 のサブネットとネットワークの `internal` は無視する。
 </Callout>
+
+コンテナは、動いているほかのコンテナのネットワークを共有できる (`network_mode: service:...`、
+`--network container:...`)。アドレス、ホスト名、ループバック、ポートが同じになり、一方が待ち受けるポートには
+もう一方の公開ポートで届く。Docker と違い、`/proc/net/tcp` などに出るのはそのコンテナ自身のソケットだけで、
+抽象名の Unix ソケットは共有しない。
+
+## 資源の制限
+
+コンテナのメモリは 2 GiB か、`--memory` (`mem_limit`) で指定した量 (最小 256 MB) である。ホストからは、
+プログラムが使う分だけを取る。`--cpus`、`--cpu-quota`、`--cpuset-cpus` は同時に使うプロセッサーの数を、
+`--pids-limit` はプロセスとスレッドの数を制限する。`docker update` で変えられ、メモリは次の起動から変わる。
+コンテナの `/sys/fs/cgroup` に制限が見えるので、JVM、Go、.NET、Node はそれに合わせて動く。
 
 ## ボリュームと bind mount
 
@@ -107,7 +123,9 @@ bacon run -v data:/var/lib/postgresql/data postgres:alpine              # named 
 - **bind mount** のファイルとディレクトリは、Docker Desktop と同じく root のものでモードは 777 なので、
   コンテナのどの利用者も書ける。
 - **名前付きボリューム**ではモードは 755 なので、コンテナが変えるまで root だけが書ける。
-- どちらでも、コンテナが設定した所有者とモードは、コンテナが止まると失われる。
+- 新しいボリュームには、イメージがマウント先に持つファイルが、所有者とモードごと入る。`nocopy` を付けると入らない。
+- どちらでも、コンテナが設定した所有者、モード、時刻はファイルとともに残り、ほかのコンテナからも同じに見える。
+  Windows では WSL と同じ形で、Linux と macOS では Podman と同じく属性 `user.containers.override_stat` に残す。
 
 Git は別の利用者のディレクトリでは動かない。bind mount では、root 以外の利用者は一度だけ次を実行する:
 

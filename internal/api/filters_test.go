@@ -77,7 +77,7 @@ func TestClaimPorts(t *testing.T) {
 }
 
 func TestContainerLabelFilter(t *testing.T) {
-	c := &Ctr{Name: "web", Image: &image.Image{}, Config: ContainerConfig{Labels: map[string]string{"project": "a", "service": "web"}}}
+	c := &Ctr{Name: "web", state: "running", Image: &image.Image{}, Config: ContainerConfig{Labels: map[string]string{"project": "a", "service": "web"}}}
 	for _, tc := range []struct {
 		f    map[string][]string
 		want bool
@@ -87,7 +87,7 @@ func TestContainerLabelFilter(t *testing.T) {
 		{map[string][]string{"status": {"exited", "running"}}, true},       // one must match
 		{map[string][]string{"status": {"exited"}}, false},
 	} {
-		if got := matchFilters(c, "running", tc.f); got != tc.want {
+		if got := matches(t, c, tc.f); got != tc.want {
 			t.Errorf("%v: %v", tc.f, got)
 		}
 	}

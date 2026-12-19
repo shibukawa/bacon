@@ -6,7 +6,7 @@ description: bacon をインストールし、必要なら docker という名�
 [リリース](https://github.com/shibukawa/bacon/releases)にインストーラーがある。どれも、docker のコマンドを
 受け付ける `bacon` コマンドと、compose や build などのために bacon が実行する [docker CLI](#docker-cli) を
 入れる。Windows と macOS では、bacon をトレイに置く[アプリ](./ui/index.mdx#アプリで開く)も入る (スタートメニューの bacon、
-`/Applications/bacon.app`)。
+`/Applications/bacon.app`)。Linux ではアプリは別のパッケージ `bacon-desktop` である。
 
 ## インストーラー
 
@@ -14,7 +14,8 @@ description: bacon をインストールし、必要なら docker という名�
 |---|---|---|
 | Windows ARM64、x64 | `bacon-VERSION-windows-arm64.msi`、`-x64.msi` | 自分だけ (`%LOCALAPPDATA%\Programs\bacon`、管理者は不要) か、すべての利用者 (Program Files) かを選べる。`Path` に入る |
 | macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`。コマンドは `/usr/local/bin/bacon` |
-| Linux x64 | `bacon_VERSION_amd64.deb`、`bacon-VERSION-1.x86_64.rpm` | `/usr/bin/bacon`、`/usr/lib/bacon` |
+| Linux x64、ARM64 | `bacon_VERSION_amd64.deb`、`_arm64.deb`、`bacon-VERSION-1.x86_64.rpm`、`.aarch64.rpm` | `/usr/bin/bacon`、`/usr/lib/bacon` |
+| Linux のアプリ | `bacon-desktop_VERSION_amd64.deb`、`_arm64.deb`、`bacon-desktop-VERSION-1.x86_64.rpm`、`.aarch64.rpm` | `/usr/bin/bacon-desktop`。アプリの一覧の bacon。GTK 4 と WebKitGTK 6.0 が必要 |
 
 <Tabs items={['Windows', 'macOS', 'Linux']}>
   <Tab value="Windows">
@@ -59,7 +60,7 @@ description: bacon をインストールし、必要なら docker という名�
 
 ## Homebrew
 
-macOS (Apple Silicon) と Linux x64 では、[Homebrew](https://brew.sh) でもインストーラーと同じものを
+macOS (Apple Silicon) と Linux では、[Homebrew](https://brew.sh) でもインストーラーと同じものを
 入れられるようになる。そのときは macOS で先に許可するものはない:
 
 ```
@@ -123,7 +124,7 @@ bacon install docker-cli      # undo with: bacon uninstall docker-cli
   あるコンテナを、ログイン後に戻したいときに使う。
 - 別の版の `bacon serve` は、動いているコンテナがなければ入れ替わる。
 
-Windows と macOS では[アプリ](./ui/index.mdx#アプリで開く)も `bacon serve` を起動し、アプリが動いているあいだ保つ。
+[アプリ](./ui/index.mdx#アプリで開く)も `bacon serve` を起動し、アプリが動いているあいだ保つ。
 
 イメージとコンテナは `~/.bacon` (Windows では `%USERPROFILE%\.bacon`) に置く。別のディレクトリを使うには
 `BACON_HOME` を設定する。

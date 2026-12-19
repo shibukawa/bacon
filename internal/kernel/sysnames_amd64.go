@@ -1,6 +1,16 @@
 package kernel
 
 var sysNames = map[uint64]string{
+	242: "mq_timedsend",
+	243: "mq_timedreceive",
+	244: "mq_notify",
+	245: "mq_getsetattr",
+	305: "clock_adjtime",
+	312: "kcmp",
+	314: "sched_setattr",
+	315: "sched_getattr",
+	321: "bpf",
+	452: "fchmodat2",
 	0:   "read",
 	1:   "write",
 	2:   "open",

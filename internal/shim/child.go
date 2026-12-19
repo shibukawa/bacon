@@ -31,6 +31,9 @@ type guest interface {
 	// checkpoint returns a handle of the checkpoint file for the server
 	// to take over, or 0 (see container.Checkpoint).
 	checkpoint(newID string) (uintptr, error)
+	// pause stops all threads of the container, or lets them go on.
+	pause(on bool) error
+	setLimits(l kernel.Limits)
 	ports() (tcp, udp map[uint16]string)
 	peerAddr() string
 	setPeers([]kernel.Peer)
@@ -178,6 +181,12 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			}()
 		case opCheckpoint:
 			go s.checkpoint(m)
+		case opPause, opUnpause:
+			go s.pause(m)
+		case opLimits:
+			if m.Limits != nil {
+				f = func() { g.setLimits(*m.Limits) }
+			}
 		case opPorts:
 			go func() {
 				tcp, udp := g.ports()
@@ -265,6 +274,19 @@ func (s *server) checkpoint(m message) {
 	h, err := s.g.checkpoint(m.NewID)
 	s.freeOutput(false)
 	r := message{Op: opReply, ID: m.ID, Handle: uint64(h)}
+	if err != nil {
+		r.Error = err.Error()
+	}
+	s.conn.send(r)
+}
+
+// pause stops or continues the container. As with checkpoint, no thread may
+// wait for a slow reader meanwhile.
+func (s *server) pause(m message) {
+	s.freeOutput(true)
+	err := s.g.pause(m.Op == opPause)
+	s.freeOutput(false)
+	r := message{Op: opReply, ID: m.ID}
 	if err != nil {
 		r.Error = err.Error()
 	}
@@ -427,7 +449,7 @@ func (g *realGuest) open(r *startRequest) error {
 	}
 	g.store = store
 	if !g.confined {
-		if err := container.Confine(store, r.ID, r.Spec.Binds, nil); err != nil {
+		if err := container.Confine(store, r.ID, r.Spec.Binds, nil, r.Spec.Uses()); err != nil {
 			return err
 		}
 		g.confined = true
@@ -541,6 +563,28 @@ func (g *realGuest) checkpoint(newID string) (uintptr, error) {
 		return 0, errors.New("container is not running")
 	}
 	return g.c.Checkpoint(g.store, newID)
+}
+
+func (g *realGuest) pause(on bool) error {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	k := g.running()
+	if k == nil {
+		return errors.New("container is not running")
+	}
+	if on {
+		return k.Pause()
+	}
+	k.Unpause()
+	return nil
+}
+
+func (g *realGuest) setLimits(l kernel.Limits) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if k := g.running(); k != nil {
+		k.SetLimits(l)
+	}
 }
 
 func (g *realGuest) ports() (tcp, udp map[uint16]string) {

@@ -28,8 +28,8 @@ BACON_BUILD_MEMORY=8192 bacon serve
 ```
 
 <Callout type="warn" title="対応していないもの">
-  ホスト以外のプラットフォーム、`--push`、`--ssh`、外部のキャッシュを使う `--cache-from` / `--cache-to`、
-  attestation、git のサブモジュール、独自のフロントエンド、prune のフィルター。
+  ホスト以外のプラットフォーム、`--push`、`--ssh`、外部のキャッシュを使う `--cache-to`、
+  attestation、git のサブモジュール、独自のフロントエンド。`--cache-from` は警告を出し、効果はない。
 </Callout>
 
 ホストのプラットフォーム向けにビルドし、あとで `docker push` でイメージを push する。

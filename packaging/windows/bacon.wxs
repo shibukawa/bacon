@@ -98,6 +98,9 @@
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="APPLICATIONFOLDER" Name="bacon">
         <Directory Id="DOCKERCLIFOLDER" Name="docker-cli" />
+        <Directory Name="licenses">
+          <Directory Id="VIRGLLICENSES" Name="virglrenderer" />
+        </Directory>
       </Directory>
     </StandardDirectory>
 
@@ -122,6 +125,14 @@
         <Shortcut Id="DesktopShortcut" Name="bacon" Description="bacon in the tray, with its containers in a window"
                   Target="[APPLICATIONFOLDER]bacon-desktop.exe" WorkingDirectory="APPLICATIONFOLDER" Icon="bacon.ico" />
         <RegistryValue Root="HKMU" Key="Software\bacon" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="APPLICATIONFOLDER">
+        <File Source="$(Stage)\virgl\virglrenderer.dll" KeyPath="yes" />
+      </Component>
+      <Component Directory="VIRGLLICENSES">
+        <File Source="$(Stage)\virgl\licenses\NOTICE.txt" KeyPath="yes" />
+        <File Source="$(Stage)\virgl\licenses\virglrenderer-COPYING.txt" />
+        <File Source="$(Stage)\virgl\licenses\patches-LICENSE.txt" />
       </Component>
       <Component Directory="APPLICATIONFOLDER">
         <File Source="$(Stage)\LICENSE" KeyPath="yes" />

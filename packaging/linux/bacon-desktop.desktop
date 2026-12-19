@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=bacon
+Comment=Linux containers without a Linux kernel
+Exec=/usr/bin/bacon-desktop
+Icon=bacon-desktop
+Terminal=false
+Categories=Development;
+Keywords=docker;container;

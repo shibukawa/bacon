@@ -213,6 +213,7 @@ func (c *control) Solve(ctx context.Context, req *controlapi.SolveRequest) (*con
 	defer e.unregister(j)
 	defer j.close()
 
+	j.ignoreCaches(cacheRefs(req.GetCache()))
 	var res *buildResult
 	var err error
 	if req.Frontend == "" && (req.Definition == nil || len(req.Definition.Def) == 0) {
@@ -338,6 +339,11 @@ func (g *gateway) Solve(ctx context.Context, req *gwpb.SolveRequest) (*gwpb.Solv
 	if err != nil {
 		return nil, err
 	}
+	var caches []string
+	for _, c := range req.CacheImports {
+		caches = append(caches, cacheRef(c.Type, c.Attrs))
+	}
+	j.ignoreCaches(caches)
 	res, err := j.solve(ctx, gwclient.SolveRequest{
 		Evaluate: req.Evaluate, Definition: req.Definition, Frontend: req.Frontend, FrontendOpt: req.FrontendOpt, FrontendInputs: req.FrontendInputs,
 	})

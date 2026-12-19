@@ -43,14 +43,18 @@ const (
 	EROFS           Errno = 30
 	EMLINK          Errno = 31
 	EPIPE           Errno = 32
+	EDOM            Errno = 33
 	ERANGE          Errno = 34
 	EDEADLK         Errno = 35
 	ENAMETOOLONG    Errno = 36
 	ENOSYS          Errno = 38
 	ENOTEMPTY       Errno = 39
 	ELOOP           Errno = 40
+	ENOMSG          Errno = 42
+	EIDRM           Errno = 43
 	ENODATA         Errno = 61
 	ETIME           Errno = 62
+	EPROTO          Errno = 71
 	EOVERFLOW       Errno = 75
 	EBADFD          Errno = 77
 	ENOTSOCK        Errno = 88
@@ -78,9 +82,11 @@ const (
 	// Kernel-internal restart codes.
 	ERESTARTSYS    Errno = 512
 	ERESTARTNOINTR Errno = 513
+	ERESTARTNOHAND Errno = 514 // runs again unless a handler ran
 )
 
 var errnoNames = map[Errno]string{
+	EDOM: "EDOM", ENOMSG: "ENOMSG", EIDRM: "EIDRM", EPROTO: "EPROTO",
 	EPERM: "EPERM", ENOENT: "ENOENT", ESRCH: "ESRCH", EINTR: "EINTR", EIO: "EIO",
 	EBADF: "EBADF", ECHILD: "ECHILD", EAGAIN: "EAGAIN", ENOMEM: "ENOMEM", EACCES: "EACCES",
 	EFAULT: "EFAULT", EEXIST: "EEXIST", ENOTDIR: "ENOTDIR", EISDIR: "EISDIR", EINVAL: "EINVAL",

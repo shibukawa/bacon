@@ -43,6 +43,14 @@ func parsePruneFilter(r *http.Request, extra ...string) (pruneFilter, error) {
 			if f.until, err = parseUntil(vals[0], time.Now()); err != nil {
 				return f, badRequest("invalid filter 'until=" + vals[0] + "': " + err.Error())
 			}
+		case k == "dangling" && slices.Contains(extra, k):
+			for _, v := range vals {
+				b, err := strconv.ParseBool(v)
+				if err != nil {
+					return f, badRequest("invalid filter 'dangling=" + v + "'")
+				}
+				f.all = f.all || !b
+			}
 		case k == "all" && slices.Contains(extra, k):
 			for _, v := range vals {
 				f.all = f.all || isTrue(v)

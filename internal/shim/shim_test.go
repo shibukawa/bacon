@@ -94,6 +94,8 @@ func (g *fakeGuest) start(r *startRequest) (process, error) {
 	return p, nil
 }
 
+func (g *fakeGuest) pause(on bool) error      { return nil }
+func (g *fakeGuest) setLimits(kernel.Limits)  {}
 func (g *fakeGuest) peerAddr() string         { return "" }
 func (g *fakeGuest) setPeers(p []kernel.Peer) {}
 

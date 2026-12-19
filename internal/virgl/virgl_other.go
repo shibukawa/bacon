@@ -1,6 +1,8 @@
-//go:build !(darwin && cgo)
+//go:build !windows && !(darwin && cgo) && !(linux && (amd64 || arm64))
 
 package virgl
+
+import "os"
 
 // Supported reports whether this build can drive virglrenderer.
 const Supported = false
@@ -18,3 +20,4 @@ func Detach(uint32, uint32)                                            {}
 func Map(uint32) (uintptr, uint64, error)                              { return 0, 0, ErrUnavailable }
 func Unmap(uint32)                                                     {}
 func Unref(uint32)                                                     {}
+func File(uint32) (*os.File, int64)                                    { return nil, 0 }

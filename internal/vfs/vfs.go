@@ -68,7 +68,11 @@ type Inode struct {
 
 	Host string // backing host path (bind mounts); "" for virtual nodes
 	FS   *FS
-	host hostState // of a regular file in a bind mount, as last seen
+	// Of a file in a bind mount:
+	host     hostState // of a regular file, as last seen
+	hostMode bool      // the mode is stored on the host
+	gone     bool      // Host does not name it any more
+
 	// Proc nodes generate their content and children dynamically.
 	Gen     func() []byte
 	GenDir  func() map[string]*Inode
@@ -138,6 +142,7 @@ type FS struct {
 	mu   sync.Mutex
 	open map[*HostData]struct{} // open files in Upper
 
+	host   *hostRoot  // of a bind mount
 	hostMu sync.Mutex // see lockHost
 }
 
@@ -239,52 +244,18 @@ func (n *Inode) load() {
 	if n.Host == "" {
 		return
 	}
-	ents, err := os.ReadDir(n.Host)
+	ents, err := n.FS.host.readDir(n.Host)
 	if err != nil {
 		return
 	}
-	for _, e := range ents {
-		c := hostInode(filepath.Join(n.Host, e.Name()), n.FS)
-		if c == nil {
-			continue
-		}
+	for i := range ents {
+		c := n.FS.node(&ents[i])
 		if c.IsDir() {
 			c.Parent = n
+			n.Nlink++
 		}
-		n.children[e.Name()] = c
+		n.children[ents[i].name] = c
 	}
-}
-
-// hostInode creates a node mirroring a host path.
-func hostInode(path string, fs *FS) *Inode {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return nil
-	}
-	perm := uint32(0o755)
-	if fs.HostPerm != 0 {
-		perm = fs.HostPerm
-	}
-	var n *Inode
-	switch {
-	case fi.Mode()&os.ModeSymlink != 0:
-		t, err := os.Readlink(path)
-		if err != nil {
-			return nil
-		}
-		n = NewInode(fs, S_IFLNK|0o777)
-		n.Target = filepath.ToSlash(t)
-	case fi.IsDir():
-		n = NewInode(fs, S_IFDIR|perm)
-		n.loaded = false
-	default:
-		n = NewInode(fs, S_IFREG|perm)
-		n.Data = &HostData{Path: path, size: fi.Size()}
-		n.host = stateOf(fi)
-	}
-	n.Host = path
-	n.Mtime, n.Atime, n.Ctime = fi.ModTime(), fi.ModTime(), fi.ModTime()
-	return n
 }
 
 // NewHostDir returns a directory node mirroring a host directory (bind mount).
@@ -297,7 +268,13 @@ func NewHostDir(path string) (*Inode, error) {
 	if err != nil || !fi.IsDir() {
 		return nil, ENOENT
 	}
-	n := hostInode(path, NewFS(""))
+	f := NewFS("")
+	f.host = openHostRoot(path)
+	e, err := f.host.stat(path)
+	if err != nil {
+		return nil, ENOENT
+	}
+	n := f.node(e)
 	n.Parent = n
 	return n, nil
 }
@@ -312,11 +289,14 @@ func Resolve(path string) string {
 }
 
 // ShareHost lets all users of the container write to the host directory n and
-// what is in it. Windows files have no Linux owner, so any other mode would
-// lock out everyone but root. Call it before the directory is used.
+// what is in it, except for files that a container gave a mode. Windows files
+// have no Linux owner, so any other mode would lock out everyone but root.
+// Call it before the directory is used.
 func (n *Inode) ShareHost() {
 	n.FS.HostPerm = 0o777
-	n.Mode |= 0o777
+	if !n.hostMode {
+		n.Mode |= 0o777
+	}
 }
 
 // Child looks up one name in a directory (no mount crossing).
@@ -453,6 +433,10 @@ func (n *Inode) Writable() (WritableData, error) {
 
 // Create makes a new child of type mode in directory n.
 func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error) {
+	return n.create(name, mode, uid, gid, "")
+}
+
+func (n *Inode) create(name string, mode, uid, gid uint32, target string) (*Inode, error) {
 	if !n.IsDir() {
 		return nil, ENOTDIR
 	}
@@ -467,32 +451,20 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 		return nil, EROFS
 	}
 	c := NewInode(n.FS, mode)
-	c.UID, c.GID = uid, gid
-	switch mode & S_IFMT {
-	case S_IFREG:
-		if n.Host != "" {
-			p := filepath.Join(n.Host, name)
-			f, err := openHost(p, os.O_RDWR|os.O_CREATE|os.O_EXCL)
-			if err != nil {
-				return nil, hostErr(err)
-			}
-			c.Data = newHostData(f, p)
-			c.Host = p
-		} else {
-			d, err := n.FS.newData()
-			if err != nil {
-				return nil, err
-			}
-			c.Data = d
+	c.UID, c.GID, c.Target = uid, gid, target
+	if n.Host != "" {
+		if n.gone {
+			return nil, ENOENT
 		}
-	case S_IFDIR:
-		if n.Host != "" {
-			p := filepath.Join(n.Host, name)
-			if err := os.Mkdir(p, 0o755); err != nil {
-				return nil, hostErr(err)
-			}
-			c.Host = p
+		if err := n.makeHost(c, name); err != nil {
+			return nil, err
 		}
+	} else if c.IsReg() {
+		d, err := n.FS.newData()
+		if err != nil {
+			return nil, err
+		}
+		c.Data = d
 	}
 	n.SetChild(name, c)
 	return c, nil
@@ -513,10 +485,11 @@ func (n *Inode) Unlink(name string) error {
 	}
 	if c.Host != "" && n.Host != "" {
 		undo := c.detach()
-		if err := os.Remove(c.Host); err != nil {
+		if err := n.FS.host.remove(c.Host); err != nil {
 			undo()
 			return hostErr(err)
 		}
+		c.gone = true
 	}
 	n.RemoveChild(name)
 	c.mu.Lock()
@@ -546,9 +519,10 @@ func (n *Inode) Rmdir(name string) error {
 		return EBUSY
 	}
 	if c.Host != "" && n.Host != "" {
-		if err := os.Remove(c.Host); err != nil {
+		if err := n.FS.host.remove(c.Host); err != nil {
 			return hostErr(err)
 		}
+		c.gone = true
 	}
 	n.RemoveChild(name)
 	return nil
@@ -564,7 +538,7 @@ func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
 	if src.ReadOnly() || dst.ReadOnly() {
 		return EROFS
 	}
-	if (src.Host != "") != (dst.Host != "") || (src.Host == "" && src.FS != dst.FS) {
+	if src.FS != dst.FS {
 		return EXDEV
 	}
 	if old := dst.Child(newName); old != nil {
@@ -594,15 +568,16 @@ func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
 		}
 	}
 	if src.Host != "" {
-		np := filepath.Join(dst.Host, newName)
+		np := filepath.Join(dst.Host, hostName(newName))
 		// Only for a real target: when just the case of the name changes,
 		// np is the source itself.
 		if old := dst.Child(newName); old != nil {
 			undo := old.detach()
-			if err := os.Remove(np); err != nil && !os.IsNotExist(err) {
+			if err := src.FS.host.remove(np); err != nil && !os.IsNotExist(err) {
 				undo()
 				return hostErr(err)
 			}
+			old.gone = true
 		}
 		if err := moveHost(c, np); err != nil {
 			return hostErr(err)
@@ -621,6 +596,9 @@ var moveHostMu sync.Mutex
 // file below it is open, so such files are closed and opened again; they stay
 // locked in between and guests using them only wait.
 func moveHost(n *Inode, path string) error {
+	if n.Host == "" {
+		return nil // only in the container
+	}
 	moveHostMu.Lock()
 	defer moveHostMu.Unlock()
 	old := n.Host
@@ -657,7 +635,7 @@ func moveHost(n *Inode, path string) error {
 			defer h.open(w)
 		}
 	}
-	if err := os.Rename(old, path); err != nil {
+	if err := n.FS.host.rename(old, path); err != nil {
 		return err
 	}
 	for c := range nodes {

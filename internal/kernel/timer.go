@@ -29,6 +29,8 @@ type posixTimer struct {
 	timer    *time.Timer
 	overrun  int
 	armed    bool
+	missed   int       // overruns of the last signal (timer_getoverrun)
+	alarm    *cpuAlarm // of a CPU clock; then next, timer and armed are not used
 }
 
 type timerTable struct {
@@ -69,8 +71,17 @@ func (pt *posixTimer) fire() {
 	} else {
 		pt.armed = false
 	}
-	si := SigInfo{Signo: pt.signo, Code: SI_TIMER, TimerID: int32(pt.id), Overrun: int32(pt.overrun), Value: pt.value}
+	overrun := pt.overrun
 	pt.overrun = 0
+	pt.mu.Unlock()
+	pt.expired(overrun)
+}
+
+// expired tells the process that the timer went off.
+func (pt *posixTimer) expired(overrun int) {
+	si := SigInfo{Signo: pt.signo, Code: SI_TIMER, TimerID: int32(pt.id), Overrun: int32(overrun), Value: pt.value}
+	pt.mu.Lock()
+	pt.missed = overrun
 	notify, tid, p := pt.notify, pt.tid, pt.p
 	pt.mu.Unlock()
 	switch notify {
@@ -80,12 +91,24 @@ func (pt *posixTimer) fire() {
 			t.signalThread(si)
 		}
 	default:
-		p.signal(si)
+		if pt.alarm != nil {
+			p.signalBusy(si)
+		} else {
+			p.signal(si)
+		}
 	}
 }
 
 func (t *Thread) sysTimerCreate(clock int, sevp, idp uint64) uint64 {
 	pt := &posixTimer{p: t.P, clock: clock, signo: SIGALRM, notify: SIGEV_SIGNAL}
+	if a, ok, err := t.cpuClockOf(clock); err != nil {
+		return errno(err)
+	} else if ok {
+		a.fire = pt.expired
+		pt.alarm = a
+	} else if clock > 11 || clock == 4 || clock == 5 || clock == 6 { // RAW and COARSE have no timers
+		return errno(EINVAL)
+	}
 	if sevp != 0 {
 		var b [24]byte
 		if err := t.P.MM.CopyIn(sevp, b[:]); err != nil {
@@ -98,6 +121,11 @@ func (t *Thread) sysTimerCreate(clock int, sevp, idp uint64) uint64 {
 		pt.tid = int(int32(le.Uint32(b[16:])))
 		if pt.notify != SIGEV_NONE && (pt.signo < 1 || pt.signo > NSIG) {
 			return errno(EINVAL)
+		}
+		if pt.notify == SIGEV_THREAD_ID {
+			if o := t.P.k.Thread(pt.tid); o == nil || o.P != t.P {
+				return errno(EINVAL)
+			}
 		}
 	}
 	tab := t.P.timerTab()
@@ -128,6 +156,14 @@ func (t *Thread) lookupTimer(id int) *posixTimer {
 func (pt *posixTimer) spec() []byte {
 	b := make([]byte, 32)
 	le := binary.LittleEndian
+	if pt.alarm != nil {
+		value, interval := pt.p.k.alarms.left(pt.alarm)
+		for i, d := range []time.Duration{interval, value} {
+			le.PutUint64(b[16*i:], uint64(d/time.Second))
+			le.PutUint64(b[16*i+8:], uint64(d%time.Second))
+		}
+		return b
+	}
 	le.PutUint64(b[0:], uint64(pt.interval/time.Second))
 	le.PutUint64(b[8:], uint64(pt.interval%time.Second))
 	if pt.armed {
@@ -151,10 +187,29 @@ func (t *Thread) sysTimerSettime(id, flags int, newv, oldv uint64) uint64 {
 		return errno(EFAULT)
 	}
 	interval, value := readItimerspec(b[:])
+	var arm func()
 	pt.mu.Lock()
-	defer pt.mu.Unlock()
+	defer func() {
+		pt.mu.Unlock()
+		if arm != nil {
+			arm()
+		}
+	}()
 	if oldv != 0 {
 		t.P.MM.CopyOut(oldv, pt.spec())
+	}
+	if pt.alarm != nil {
+		s := &t.P.k.alarms
+		if value <= 0 {
+			s.disarm(pt.alarm)
+			return 0
+		}
+		if flags&1 == 0 {
+			value += pt.alarm.now()
+		}
+		// Not here: it may go off at once, which takes pt.mu.
+		arm = func() { s.arm(pt.alarm, value, interval) }
+		return 0
 	}
 	if pt.timer != nil {
 		pt.timer.Stop()
@@ -197,12 +252,7 @@ func (t *Thread) sysTimerDelete(id int) uint64 {
 	if pt == nil {
 		return errno(EINVAL)
 	}
-	pt.mu.Lock()
-	pt.armed = false
-	if pt.timer != nil {
-		pt.timer.Stop()
-	}
-	pt.mu.Unlock()
+	pt.stop()
 	return 0
 }
 
@@ -218,13 +268,20 @@ func (p *Process) stopTimers() {
 	tab.mu.Lock()
 	defer tab.mu.Unlock()
 	for _, pt := range tab.timers {
-		pt.mu.Lock()
-		pt.armed = false
-		if pt.timer != nil {
-			pt.timer.Stop()
-		}
-		pt.mu.Unlock()
+		pt.stop()
 	}
+}
+
+func (pt *posixTimer) stop() {
+	if pt.alarm != nil {
+		pt.p.k.alarms.disarm(pt.alarm)
+	}
+	pt.mu.Lock()
+	pt.armed = false
+	if pt.timer != nil {
+		pt.timer.Stop()
+	}
+	pt.mu.Unlock()
 }
 
 func (t *Thread) timerSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
@@ -241,7 +298,9 @@ func (t *Thread) timerSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
 		if pt == nil {
 			return errno(EINVAL), true
 		}
-		return 0, true
+		pt.mu.Lock()
+		defer pt.mu.Unlock()
+		return uint64(pt.missed), true
 	case SYS_TIMER_DELETE:
 		return t.sysTimerDelete(i(a0)), true
 	}

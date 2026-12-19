@@ -55,6 +55,14 @@ func (t *Thread) syscall(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	if t.streamPipe != nil && nr != SYS_WRITE && nr != SYS_WRITEV {
 		t.stopStream()
 	}
+	if s := t.seccomp.Load(); s != nil {
+		if r, ok := t.checkSeccomp(s, nr, [6]uint64{a0, a1, a2, a3, a4, a5}); !ok {
+			ret = r
+			return ret
+		}
+		a := t.exc.Args
+		nr, a0, a1, a2, a3, a4, a5 = t.exc.Nr, a[0], a[1], a[2], a[3], a[4], a[5]
+	}
 	ret = t.dispatch(nr, a0, a1, a2, a3, a4, a5)
 	t.P.countCall(nr, ret)
 	return ret
@@ -96,7 +104,13 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		t.robust = a0
 		return 0
 	case SYS_GET_ROBUST_LIST:
-		return errno(ENOSYS)
+		return t.sysGetRobustList(i(a0), a1, a2)
+	case SYS_PIDFD_OPEN:
+		return t.sysPidfdOpen(i(a0), i(a1))
+	case SYS_PIDFD_SEND_SIGNAL:
+		return t.sysPidfdSendSignal(i(a0), i(a1), a2, i(a3))
+	case SYS_PIDFD_GETFD:
+		return t.sysPidfdGetfd(i(a0), i(a1), i(a2))
 	case SYS_CLONE:
 		return t.archClone(a0, a1, a2, a3, a4)
 	case SYS_CLONE3:
@@ -114,30 +128,6 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_SCHED_YIELD:
 		runtime.Gosched()
 		return 0
-	case SYS_SCHED_GETAFFINITY:
-		n := runtime.NumCPU()
-		if n > 64 {
-			n = 64
-		}
-		size := int(a1)
-		if size < 8 {
-			return errno(EINVAL)
-		}
-		b := make([]byte, 8)
-		binary.LittleEndian.PutUint64(b, (1<<uint(n))-1)
-		if err := p.MM.CopyOut(a2, b); err != nil {
-			return errno(EFAULT)
-		}
-		return 8
-	case SYS_SCHED_SETAFFINITY, SYS_SCHED_SETPARAM, SYS_SCHED_SETSCHEDULER, SYS_SETPRIORITY:
-		return 0
-	case SYS_SCHED_GETSCHEDULER, SYS_SCHED_GET_PRIORITY_MIN, SYS_SCHED_GET_PRIORITY_MAX:
-		return 0
-	case SYS_SCHED_GETPARAM:
-		p.MM.CopyOut(a1, make([]byte, 4))
-		return 0
-	case SYS_GETPRIORITY:
-		return 20
 	case SYS_GETCPU:
 		if a0 != 0 {
 			p.MM.CopyOut(a0, make([]byte, 4))
@@ -146,6 +136,8 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 			p.MM.CopyOut(a1, make([]byte, 4))
 		}
 		return 0
+	case SYS_PTRACE:
+		return t.sysPtrace(int64(a0), i(a1), a2, a3)
 	case SYS_PRCTL:
 		return t.sysPrctl(i(a0), a1, a2, a3, a4)
 	case SYS_PERSONALITY:
@@ -304,7 +296,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_SETITIMER:
 		return t.sysSetitimer(i(a0), a1, a2)
 	case SYS_GETITIMER:
-		return errno(p.MM.CopyOut(a1, make([]byte, 32)))
+		return t.sysGetitimer(i(a0), a1)
 
 	// --- credentials ---
 	case SYS_GETUID:
@@ -439,8 +431,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		p.FS.mu.Unlock()
 		return uint64(old)
 	case SYS_SECCOMP:
-		p.k.Unsupported("seccomp")
-		return 0
+		return t.sysSeccomp(i(a0), i(a1), a2)
 	case SYS_UNSHARE:
 		p.k.Unsupported("unshare")
 		return errno(EPERM)
@@ -452,7 +443,13 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	if r, ok := t.timerSyscall(nr, a0, a1, a2, a3); ok {
 		return r
 	}
-	if r, ok := t.ipcSyscall(nr, a0, a1, a2, a3); ok {
+	if r, ok := t.ipcSyscall(nr, a0, a1, a2, a3, a4); ok {
+		return r
+	}
+	if r, ok := t.schedSyscall(nr, a0, a1, a2, a3); ok {
+		return r
+	}
+	if r, ok := t.miscSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
 		return r
 	}
 	if r, ok := t.fsSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
@@ -477,6 +474,7 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		PR_SET_DUMPABLE         = 4
 		PR_SET_NAME             = 15
 		PR_GET_NAME             = 16
+		PR_GET_SECCOMP          = 21
 		PR_SET_SECCOMP          = 22
 		PR_SET_CHILD_SUBREAPER  = 36
 		PR_GET_CHILD_SUBREAPER  = 37
@@ -507,32 +505,52 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		b := make([]byte, 16)
 		copy(b, t.comm())
 		return errno(p.MM.CopyOut(a1, b))
+	case PR_SET_VMA:
+		return 0
 	case PR_SET_PDEATHSIG:
 		if a1 > NSIG {
 			return errno(EINVAL)
 		}
-		p.pdeathSig.Store(int32(a1))
+		p.deathSig.Store(int32(a1))
 		return 0
 	case PR_GET_PDEATHSIG:
-		b := make([]byte, 4)
-		binary.LittleEndian.PutUint32(b, uint32(p.pdeathSig.Load()))
-		return errno(p.MM.CopyOut(a1, b))
-	case PR_SET_CHILD_SUBREAPER:
-		p.subreaper.Store(a1 != 0)
-		return 0
-	case PR_GET_CHILD_SUBREAPER:
-		b := make([]byte, 4)
-		if p.subreaper.Load() {
-			b[0] = 1
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], uint32(p.deathSig.Load()))
+		return errno(p.MM.CopyOut(a1, b[:]))
+	case PR_SET_DUMPABLE:
+		if a1 > 1 {
+			return errno(EINVAL)
 		}
-		return errno(p.MM.CopyOut(a1, b))
-	case PR_SET_DUMPABLE, PR_SET_VMA:
+		p.undumpable.Store(a1 == 0)
 		return 0
 	case PR_GET_DUMPABLE:
+		if p.undumpable.Load() {
+			return 0
+		}
 		return 1
-	case PR_SET_SECCOMP:
-		p.k.Unsupported("seccomp")
+	case PR_SET_CHILD_SUBREAPER:
+		p.mu.Lock()
+		p.subreaper = a1 != 0
+		p.mu.Unlock()
 		return 0
+	case PR_GET_CHILD_SUBREAPER:
+		var b [4]byte
+		p.mu.Lock()
+		if p.subreaper {
+			b[0] = 1
+		}
+		p.mu.Unlock()
+		return errno(p.MM.CopyOut(a1, b[:]))
+	case PR_GET_SECCOMP:
+		return uint64(t.seccomp.Load().mode())
+	case PR_SET_SECCOMP:
+		switch a1 {
+		case seccompModeStrict:
+			return t.setSeccompStrict()
+		case seccompModeFilter:
+			return t.sysSeccomp(1, 0, a2)
+		}
+		return errno(EINVAL)
 	case PR_SET_TAGGED_ADDR_CTRL, PR_GET_TAGGED_ADDR_CTRL:
 		return errno(EINVAL)
 	}
@@ -667,35 +685,12 @@ func (t *Thread) sysClockGettime(clock int, ts uint64) uint64 {
 		d = t.P.k.realNow()
 	case 1, 4, 6, 7, 9: // MONOTONIC, RAW, COARSE, BOOTTIME, BOOTTIME_ALARM
 		d = t.P.k.monoNow()
-	case 2: // PROCESS_CPUTIME_ID
-		d = t.P.cpuTimes().total()
-	case 3: // THREAD_CPUTIME_ID
-		d = t.cpu.read().total()
 	default:
-		// The clock of another process or thread: ~pid<<3 | 4 (thread) | kind.
-		if clock >= 0 {
+		a, ok, err := t.cpuClockOf(clock)
+		if !ok || err != nil {
 			return errno(EINVAL)
 		}
-		id := ^(clock >> 3)
-		if clock&4 != 0 {
-			o := t
-			if id != 0 {
-				o = t.P.k.Thread(id)
-			}
-			if o == nil || o.P != t.P {
-				return errno(EINVAL)
-			}
-			d = o.cpu.read().total()
-		} else {
-			o := t.P
-			if id != 0 {
-				o = t.P.k.Process(id)
-			}
-			if o == nil {
-				return errno(EINVAL)
-			}
-			d = o.cpuTimes().total()
-		}
+		d = a.now()
 	}
 	var b [16]byte
 	binary.LittleEndian.PutUint64(b[0:], uint64(d/time.Second))
@@ -722,24 +717,20 @@ func rusageBytes(cpu cpuTimes, faults uint64, peak int) []byte {
 }
 
 func (t *Thread) sleep(d time.Duration, rem uint64) uint64 {
-	start := time.Now()
-	dl := deadlineFrom(d)
-	err := t.Block(nil, d)
+	dl := t.waitUntil(d)
+	err := t.Block(nil, dl.remaining())
 	for err == nil { // spurious wake
 		err = t.Block(nil, dl.remaining())
 	}
 	if err == EINTR {
 		if rem != 0 {
-			left := d - time.Since(start)
-			if left < 0 {
-				left = 0
-			}
+			left := dl.remaining()
 			var b [16]byte
 			binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
 			binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
 			t.P.MM.CopyOut(rem, b[:])
 		}
-		return errno(EINTR)
+		return errno(ERESTARTNOHAND)
 	}
 	return 0
 }
@@ -757,6 +748,11 @@ func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
+	if a, ok, err := t.cpuClockOf(clock); err != nil {
+		return errno(err)
+	} else if ok {
+		return t.sleepCPU(a, flags&1 != 0, d, rem)
+	}
 	if flags&1 != 0 { // TIMER_ABSTIME
 		now := t.P.k.clockNow(clock)
 		d -= now
@@ -766,31 +762,6 @@ func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
 		rem = 0
 	}
 	return t.sleep(d, rem)
-}
-
-func (t *Thread) sysSetitimer(which int, newv, oldv uint64) uint64 {
-	p := t.P
-	if oldv != 0 {
-		p.MM.CopyOut(oldv, make([]byte, 32))
-	}
-	if which != 0 { // only ITIMER_REAL
-		p.k.Unsupported("setitimer virtual/prof")
-		return 0
-	}
-	if newv == 0 {
-		return 0
-	}
-	var b [32]byte
-	if err := p.MM.CopyIn(newv, b[:]); err != nil {
-		return errno(EFAULT)
-	}
-	le := binary.LittleEndian
-	interval := time.Duration(le.Uint64(b[0:]))*time.Second + time.Duration(le.Uint64(b[8:]))*time.Microsecond
-	value := time.Duration(le.Uint64(b[16:]))*time.Second + time.Duration(le.Uint64(b[24:]))*time.Microsecond
-	p.mu.Lock()
-	p.armItimerLocked(value, interval)
-	p.mu.Unlock()
-	return 0
 }
 
 // armItimerLocked (re)starts ITIMER_REAL: SIGALRM after value, then every
@@ -888,6 +859,12 @@ func defaultRlimit(res int) [2]uint64 {
 		return [2]uint64{0, rlimInfinity}
 	case 8: // MEMLOCK
 		return [2]uint64{8 << 20, 8 << 20}
+	case 11: // RLIMIT_SIGPENDING
+		return [2]uint64{63508, 63508}
+	case 12: // RLIMIT_MSGQUEUE
+		return [2]uint64{819200, 819200}
+	case 13, 14: // RLIMIT_NICE, RLIMIT_RTPRIO
+		return [2]uint64{0, 0}
 	}
 	return [2]uint64{rlimInfinity, rlimInfinity}
 }
@@ -928,6 +905,9 @@ func (t *Thread) sysPrlimit(pid, res int, newp, oldp uint64) uint64 {
 		p.mu.Lock()
 		p.rlimits[res] = [2]uint64{binary.LittleEndian.Uint64(b[0:]), binary.LittleEndian.Uint64(b[8:])}
 		p.mu.Unlock()
+		if res == 0 { // RLIMIT_CPU
+			p.limitCPU()
+		}
 	}
 	return 0
 }

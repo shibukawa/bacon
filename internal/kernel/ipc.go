@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/binary"
+	"runtime"
 	"sync"
 	"time"
 
@@ -51,6 +52,8 @@ type ipcState struct {
 	shm    map[int]*shmSeg
 	nextID int
 	sem    map[int]*semSet
+	msg    map[int]*msgQueue
+	mq     map[string]*posixMQ // by name
 }
 
 func (k *Kernel) ipc() *ipcState {
@@ -294,7 +297,10 @@ type semSet struct {
 	ctime   time.Time
 	otime   time.Time
 	removed bool
+	undo    map[*Process][]int // SEM_UNDO: what to add when the process ends
 }
+
+const SEM_UNDO = 0x1000
 
 func (t *Thread) sysSemget(key int32, nsems, flags int) uint64 {
 	st := t.P.k.ipc()
@@ -381,6 +387,15 @@ func (t *Thread) sysSemop(id int, sops uint64, nsops int, timeout uint64) uint64
 			for _, o := range ops {
 				s.vals[o.num] += o.op
 				s.pids[o.num] = int32(t.P.PID)
+				if o.flg&SEM_UNDO != 0 && o.op != 0 {
+					if s.undo == nil {
+						s.undo = map[*Process][]int{}
+					}
+					if s.undo[t.P] == nil {
+						s.undo[t.P] = make([]int, len(s.vals))
+					}
+					s.undo[t.P][o.num] -= o.op
+				}
 			}
 			s.otime = time.Now()
 			st.mu.Unlock()
@@ -398,6 +413,24 @@ func (t *Thread) sysSemop(id int, sops uint64, nsops int, timeout uint64) uint64
 		if err := t.Block(ch, rem); err == EINTR {
 			return errno(EINTR)
 		}
+	}
+}
+
+// undoSems applies what SEM_UNDO promised, when p ends.
+func (p *Process) undoSems() {
+	st := p.k.ipc()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, s := range st.sem {
+		u := s.undo[p]
+		if u == nil {
+			continue
+		}
+		delete(s.undo, p)
+		for i, d := range u {
+			s.vals[i] = max(s.vals[i]+d, 0)
+		}
+		s.q.Notify()
 	}
 }
 
@@ -423,6 +456,12 @@ func (t *Thread) sysSemctl(id, num, cmd int, arg uint64) uint64 {
 	}
 	defer st.mu.Unlock()
 	switch cmd {
+	case GETVAL, GETPID, GETNCNT, GETZCNT, SETVAL:
+		if num < 0 || num >= len(s.vals) {
+			return errno(EINVAL)
+		}
+	}
+	switch cmd {
 	case IPC_RMID:
 		s.removed = true
 		delete(st.sem, id)
@@ -435,10 +474,11 @@ func (t *Thread) sysSemctl(id, num, cmd int, arg uint64) uint64 {
 	case GETNCNT, GETZCNT:
 		return 0
 	case SETVAL:
-		if num >= len(s.vals) {
-			return errno(EINVAL)
-		}
 		s.vals[num] = int(int32(arg))
+		s.pids[num] = int32(t.P.PID)
+		for _, u := range s.undo {
+			u[num] = 0
+		}
 		go s.q.Notify()
 		return 0
 	case GETALL:
@@ -455,6 +495,7 @@ func (t *Thread) sysSemctl(id, num, cmd int, arg uint64) uint64 {
 		for i := range s.vals {
 			s.vals[i] = int(binary.LittleEndian.Uint16(b[2*i:]))
 		}
+		s.undo = nil
 		go s.q.Notify()
 		return 0
 	case IPC_STAT, SEM_STAT:
@@ -467,8 +508,13 @@ func (t *Thread) sysSemctl(id, num, cmd int, arg uint64) uint64 {
 		le.PutUint32(b[16:], s.gid)
 		le.PutUint32(b[20:], s.mode)
 		le.PutUint64(b[48:], uint64(unixOrZero(s.otime)))
-		le.PutUint64(b[56:], uint64(unixOrZero(s.ctime)))
-		le.PutUint64(b[64:], uint64(len(s.vals)))
+		if runtime.GOARCH == "amd64" { // has a pad after each time
+			le.PutUint64(b[64:], uint64(unixOrZero(s.ctime)))
+			le.PutUint64(b[80:], uint64(len(s.vals)))
+		} else {
+			le.PutUint64(b[56:], uint64(unixOrZero(s.ctime)))
+			le.PutUint64(b[64:], uint64(len(s.vals)))
+		}
 		return errno(t.P.MM.CopyOut(arg, b))
 	case IPC_SET:
 		return 0
@@ -484,7 +530,7 @@ func (t *Thread) sysSemctl(id, num, cmd int, arg uint64) uint64 {
 	return errno(EINVAL)
 }
 
-func (t *Thread) ipcSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
+func (t *Thread) ipcSyscall(nr, a0, a1, a2, a3, a4 uint64) (uint64, bool) {
 	i := func(v uint64) int { return int(int32(v)) }
 	switch nr {
 	case SYS_SHMGET:
@@ -504,5 +550,5 @@ func (t *Thread) ipcSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
 	case SYS_SEMCTL:
 		return t.sysSemctl(i(a0), i(a1), i(a2), a3), true
 	}
-	return 0, false
+	return t.msgSyscall(nr, a0, a1, a2, a3, a4)
 }

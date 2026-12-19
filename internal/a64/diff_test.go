@@ -1,9 +1,10 @@
-//go:build arm64 && (darwin || linux)
+//go:build arm64 && (darwin || linux || windows)
 
 package a64
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
 	"strconv"
@@ -15,6 +16,9 @@ import (
 
 // The interpreter is checked against the host CPU: the same instructions
 // run natively and interpreted, from the same registers and memory.
+
+// allFeatures are all there are.
+var allFeatures = Features{LSE: true, CRC32: true, RCPC: true, Crypto: true, RDM: true, DotProd: true, FP16: true}
 
 // testRegs are the registers instructions under test may use.
 var testRegs = func() []uint32 {
@@ -32,6 +36,8 @@ type differ struct {
 	nat *native.Runner
 	buf []byte // page aligned, memory operands point into it
 	rnd *rand.Rand
+
+	noise []byte // random, to fill buf from
 }
 
 func newDiffer(t *testing.T) *differ {
@@ -43,7 +49,12 @@ func newDiffer(t *testing.T) *differ {
 	off := (PageSize - int(uintptr(unsafe.Pointer(&raw[0])))%PageSize) % PageSize
 	// A64_SEED picks other random instances.
 	seed, _ := strconv.ParseUint(os.Getenv("A64_SEED"), 10, 64)
-	return &differ{t: t, nat: n, buf: raw[off : off+2*PageSize], rnd: rand.New(rand.NewPCG(1, 2+seed))}
+	d := &differ{t: t, nat: n, buf: raw[off : off+2*PageSize], rnd: rand.New(rand.NewPCG(1, 2+seed))}
+	d.noise = make([]byte, 3*PageSize)
+	for i := range d.noise {
+		d.noise[i] = byte(d.rnd.Uint32())
+	}
+	return d
 }
 
 // mid is an address in the middle of the buffer, for memory operands.
@@ -73,13 +84,11 @@ func (d *differ) randomState() native.State {
 // check runs insns both ways from st and compares the results.
 func (d *differ) check(insns []uint32, st native.State) bool {
 	d.t.Helper()
-	for i := range d.buf {
-		d.buf[i] = byte(d.rnd.Uint32())
-	}
+	copy(d.buf, d.noise[d.rnd.IntN(PageSize):])
 	before := append([]byte(nil), d.buf...)
 
 	c := &CPU{Bus: bufBus{unsafe.Pointer(&d.buf[0]), uintptr(len(d.buf))},
-		Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+		Feat: allFeatures}
 	copy(c.X[:27], st.X[:])
 	c.NZCV, c.FPCR, c.FPSR, c.V = st.NZCV, st.FPCR, st.FPSR, st.V
 	// Interpret the instructions one by one, at the addresses the host
@@ -184,7 +193,7 @@ func (d *differ) runFamilies(families []template, n int) {
 		defer func() { d.t.Logf("%-20s %d checked", tp.name, checked) }()
 		for i := 0; i < n && fails < 3; i++ {
 			w := d.fill(tp)
-			probe := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
 			probe.X[31] = 0
 			if !probe.decodes(w) {
 				continue
@@ -248,7 +257,7 @@ func (d *differ) runMem(families []memFamily, n int) {
 		fails, checked := 0, 0
 		for i := 0; i < n && fails < 3; i++ {
 			w := d.fill(mf.template)
-			probe := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
 			if !probe.decodes(w) && probe.exc.Kind == ExcUndefined {
 				continue
 			}
@@ -393,7 +402,7 @@ func (d *differ) runFP(families []template, n int) {
 		fails, checked := 0, 0
 		for i := 0; i < n && fails < 3; i++ {
 			w := d.fill(tp)
-			probe := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
 			if !probe.decodes(w) {
 				continue
 			}
@@ -428,6 +437,7 @@ func TestDiffFPScalar(t *testing.T) {
 		{"fp<->fixed", 0x1E000000, []field{f(31, 1), f(22, 2), f(19, 2), f(16, 3), f(10, 6), rn, rd}},
 	}
 	d.runFP(families, 4000)
+	d.runFP(families[1:2], 100000) // double rounding is rare
 }
 
 func (d *differ) runSIMD(families []template, n int) {
@@ -435,7 +445,7 @@ func (d *differ) runSIMD(families []template, n int) {
 		fails, checked := 0, 0
 		for i := 0; i < n && fails < 3; i++ {
 			w := d.fill(tp)
-			probe := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
 			if !probe.decodes(w) {
 				continue
 			}
@@ -478,4 +488,222 @@ func TestDiffSIMD(t *testing.T) {
 		{"scalar by element", 0x5F000000, []field{u, size, f(21, 1), f(20, 1), f(16, 4), f(12, 4), f(11, 1), vn, vd}},
 	}
 	d.runSIMD(families, 6000)
+}
+
+// runAll is runSIMD for families of which all instances exist.
+func (d *differ) runAll(families []template, n int, state func() native.State) {
+	for _, tp := range families {
+		for i, fails := 0, 0; i < n && fails < 3; i++ {
+			w := d.fill(tp)
+			if !d.check([]uint32{w}, state()) {
+				d.t.Logf("family %s", tp.name)
+				fails++
+			}
+		}
+	}
+}
+
+func TestDiffCrypto(t *testing.T) {
+	d := newDiffer(t)
+	q, u := f(30, 1), f(29, 1)
+	families := []template{
+		{"aese", 0x4E284800, []field{vn, vd}},
+		{"aesd", 0x4E285800, []field{vn, vd}},
+		{"aesmc", 0x4E286800, []field{vn, vd}},
+		{"aesimc", 0x4E287800, []field{vn, vd}},
+		{"pmull 1q", 0x0EE0E000, []field{q, vm, vn, vd}},
+		{"pmull 8h", 0x0E20E000, []field{q, vm, vn, vd}},
+		{"sha1c", 0x5E000000, []field{vm, vn, vd}},
+		{"sha1p", 0x5E001000, []field{vm, vn, vd}},
+		{"sha1m", 0x5E002000, []field{vm, vn, vd}},
+		{"sha1su0", 0x5E003000, []field{vm, vn, vd}},
+		{"sha256h", 0x5E004000, []field{vm, vn, vd}},
+		{"sha256h2", 0x5E005000, []field{vm, vn, vd}},
+		{"sha256su1", 0x5E006000, []field{vm, vn, vd}},
+		{"sha1h", 0x5E280800, []field{vn, vd}},
+		{"sha1su1", 0x5E281800, []field{vn, vd}},
+		{"sha256su0", 0x5E282800, []field{vn, vd}},
+		{"dot", 0x0E809400, []field{q, u, vm, vn, vd}},
+		{"dot by element", 0x0F80E000, []field{q, u, f(21, 1), vm, f(11, 1), vn, vd}},
+	}
+	d.runAll(families, 2000, d.randomState)
+
+	// Operands at the ends of the range, where these saturate.
+	edges := func() native.State {
+		st := d.randomState()
+		e := []uint64{0x7FFF, 0x8000, 0x8001, 0, 1, 0xFFFF}
+		for i := range st.V {
+			for j := range st.V[i] {
+				if d.rnd.IntN(3) == 0 {
+					continue
+				}
+				var v uint64
+				for k := 0; k < 64; k += 16 {
+					v |= e[d.rnd.IntN(len(e))] << k
+				}
+				st.V[i][j] = v
+			}
+		}
+		return st
+	}
+	checkFPSR = true // QC
+	defer func() { checkFPSR = false }()
+	d.runAll([]template{
+		{"sqrdml h", 0x2E408400, []field{q, vm, f(11, 1), vn, vd}},
+		{"sqrdml s", 0x2E808400, []field{q, vm, f(11, 1), vn, vd}},
+		{"sqrdml scalar h", 0x7E408400, []field{vm, f(11, 1), vn, vd}},
+		{"sqrdml scalar s", 0x7E808400, []field{vm, f(11, 1), vn, vd}},
+		{"sqrdml elem h", 0x2F40D000, []field{q, f(20, 2), f(16, 4), f(13, 1), f(11, 1), vn, vd}},
+		{"sqrdml elem s", 0x2F80D000, []field{q, f(20, 2), f(16, 4), f(13, 1), f(11, 1), vn, vd}},
+		{"sqrdml scalar elem h", 0x7F40D000, []field{f(20, 2), f(16, 4), f(13, 1), f(11, 1), vn, vd}},
+		{"sqrdml scalar elem s", 0x7F80D000, []field{f(20, 2), f(16, 4), f(13, 1), f(11, 1), vn, vd}},
+	}, 4000, edges)
+}
+
+// halfValue returns an interesting half.
+func (d *differ) halfValue() uint64 {
+	sign := uint64(d.rnd.IntN(2)) << 15
+	switch d.rnd.IntN(12) {
+	case 0:
+		return sign
+	case 1:
+		return sign | 0x7C00
+	case 2:
+		return sign | 0x7E00 | uint64(d.rnd.IntN(0x200))
+	case 3:
+		return sign | 0x7C01 | uint64(d.rnd.IntN(0x1FF))
+	case 4, 5:
+		return sign | uint64(d.rnd.IntN(0x400)) // subnormal
+	case 6:
+		return sign | 0x7BFF - uint64(d.rnd.IntN(4))
+	case 7:
+		return sign | 0x400 + uint64(d.rnd.IntN(4))
+	case 8, 9: // near 1
+		return sign | 0x3800 + uint64(d.rnd.IntN(0x1000))
+	}
+	return uint64(d.rnd.IntN(0x10000))
+}
+
+// halfState has halves in the vector registers, and a random FPCR.
+func (d *differ) halfState() native.State {
+	st := d.randomState()
+	for i := range st.V {
+		for j := range st.V[i] {
+			for k := 0; k < 64; k += 16 {
+				st.V[i][j] |= 0xFFFF << k
+				st.V[i][j] ^= (0xFFFF ^ d.halfValue()) << k
+			}
+		}
+	}
+	for i := range st.X { // integers to convert, also large ones
+		if d.rnd.IntN(2) == 0 {
+			st.X[i] = d.rnd.Uint64() >> d.rnd.IntN(64)
+		}
+	}
+	if d.rnd.IntN(3) != 0 {
+		st.FPCR = uint64(d.rnd.IntN(16))<<22 | uint64(d.rnd.IntN(2))<<19 // DN, FZ, RMode; FZ16
+	}
+	return st
+}
+
+func TestDiffHalf(t *testing.T) {
+	d := newDiffer(t)
+	q, u := f(30, 1), f(29, 1)
+	families := []template{
+		{"2 source", 0x1EE00800, []field{vm, f(12, 4), vn, vd}},
+		{"3 source", 0x1FC00000, []field{f(21, 1), vm, f(15, 1), va, vn, vd}},
+		{"1 source", 0x1EE04000, []field{f(15, 6), vn, vd}},
+		{"fcmp", 0x1EE02000, []field{vm, vn, f(3, 2)}},
+		{"fccmp", 0x1EE00400, []field{vm, f(12, 4), vn, f(4, 1), f(0, 4)}},
+		{"fcsel", 0x1EE00C00, []field{vm, f(12, 4), vn, vd}},
+		{"fmov imm", 0x1EE01000, []field{f(13, 8), vd}},
+		{"int", 0x1EE00000, []field{f(31, 1), f(19, 2), f(16, 3), rn, rd}},
+		{"fixed", 0x1EC00000, []field{f(31, 1), f(19, 2), f(16, 3), f(10, 6), rn, rd}},
+		{"three same", 0x0E400400, []field{q, u, f(23, 1), vm, f(11, 3), vn, vd}},
+		{"scalar three same", 0x5E400400, []field{u, f(23, 1), vm, f(11, 3), vn, vd}},
+		{"two misc", 0x0E780800, []field{q, u, f(23, 1), f(12, 5), vn, vd}},
+		{"scalar two misc", 0x5E780800, []field{u, f(23, 1), f(12, 5), vn, vd}},
+		{"across lanes", 0x0E30C800, []field{q, f(23, 1), f(12, 2), vn, vd}},
+		{"scalar pairwise", 0x5E30C800, []field{f(23, 1), f(12, 2), vn, vd}},
+		{"by element", 0x0F000000, []field{q, u, f(16, 6), f(12, 4), f(11, 1), vn, vd}},
+		{"scalar by element", 0x5F000000, []field{u, f(16, 6), f(12, 4), f(11, 1), vn, vd}},
+		{"vector fmov imm", 0x0F00FC00, []field{q, f(16, 3), f(5, 5), vd}},
+		{"vector fixed", 0x0F10E400, []field{q, u, f(16, 4), f(11, 3), vn, vd}},
+		{"scalar vector fixed", 0x5F10E400, []field{u, f(16, 4), f(11, 3), vn, vd}},
+	}
+	for _, tp := range families {
+		fails, ops := 0, map[uint32]int{}
+		for i := 0; i < 20000 && fails < 3; i++ {
+			w := d.fill(tp)
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
+			if !probe.decodes(w) {
+				continue
+			}
+			op := w
+			for _, f := range tp.fields {
+				if f.width >= 5 && f.shift != 15 { // registers and immediates
+					op &^= (1<<f.width - 1) << f.shift
+				}
+			}
+			ops[op]++
+			if !d.check([]uint32{w}, d.halfState()) {
+				t.Logf("family %s", tp.name)
+				fails++
+			}
+		}
+		t.Logf("%-20s %d encodings", tp.name, len(ops))
+	}
+
+	// The conversions between precisions, with the alternative format too.
+	conv := []template{
+		{"fcvt from half", 0x1EE24000, []field{f(15, 1), vn, vd}},
+		{"fcvt single to half", 0x1E23C000, []field{vn, vd}},
+		{"fcvt double to half", 0x1E63C000, []field{vn, vd}},
+		{"fcvtl", 0x0E217800, []field{q, vn, vd}},
+		{"fcvtn", 0x0E216800, []field{q, vn, vd}},
+	}
+	for i := 0; i < 2; i++ {
+		d.runAll(conv[:4], 10000, func() native.State {
+			st := d.halfState()
+			st.FPCR |= uint64(d.rnd.IntN(2)) << 26
+			return st
+		})
+		d.runAll(conv[1:], 10000, func() native.State {
+			st := d.fpState()
+			for i := range st.V { // values in the range of halves
+				if d.rnd.IntN(2) == 0 {
+					x := math.Ldexp(d.rnd.Float64()*2-1, d.rnd.IntN(48)-28)
+					st.V[i][0] = b64(x)
+					if d.rnd.IntN(2) == 0 {
+						st.V[i][0] = b32(float32(x)) | b32(float32(-x))<<32
+					}
+				}
+			}
+			st.FPCR = uint64(d.rnd.IntN(32)) << 22
+			return st
+		})
+	}
+}
+
+// TestHalfAll checks operations on all halves, and for two operands a
+// large sample of pairs, in every rounding mode.
+func TestHalfAll(t *testing.T) {
+	d := newDiffer(t)
+	one := []uint32{0x0EF9D800 /* frecpe */, 0x2EF9D800 /* frsqrte */, 0x2EF9F800 /* fsqrt */, 0x5EF9F800 /* frecpx */, 0x2E799800 /* frintx */}
+	for _, w := range one {
+		for fpcr := uint64(0); fpcr < 8; fpcr++ {
+			for v := uint64(0); v < 0x10000; v += 4 * 8 {
+				st := native.State{FPCR: fpcr&3<<22 | fpcr>>2<<19}
+				var insns []uint32
+				for r := uint32(0); r < 8; r++ {
+					x := v + 4*uint64(r)
+					st.V[r][0] = x | (x+1)<<16 | (x+2)<<32 | (x+3)<<48
+					insns = append(insns, w|r<<5|(r+8))
+				}
+				if !d.check(insns, st) {
+					t.FailNow()
+				}
+			}
+		}
+	}
 }

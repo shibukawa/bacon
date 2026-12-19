@@ -4,6 +4,16 @@ package linux
 
 // Syscall numbers (x86_64).
 const (
+	SYS_MQ_TIMEDSEND           = 242
+	SYS_MQ_TIMEDRECEIVE        = 243
+	SYS_MQ_NOTIFY              = 244
+	SYS_MQ_GETSETATTR          = 245
+	SYS_CLOCK_ADJTIME          = 305
+	SYS_KCMP                   = 312
+	SYS_SCHED_SETATTR          = 314
+	SYS_SCHED_GETATTR          = 315
+	SYS_BPF                    = 321
+	SYS_FCHMODAT2              = 452
 	SYS_READ                   = 0
 	SYS_WRITE                  = 1
 	SYS_OPEN                   = 2

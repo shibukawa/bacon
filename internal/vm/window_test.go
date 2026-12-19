@@ -68,3 +68,49 @@ func TestWindowReleased(t *testing.T) {
 		t.Errorf("%d windows left", n)
 	}
 }
+
+// The host's memory goes away while the guest has the window: it gets other
+// memory at the same place, and the window can still end as any other.
+func TestWindowDetached(t *testing.T) {
+	const size = 32 * pageSize
+	m := newMem(t, 4096)
+	var mapped uintptr
+	m.setWindowHooks(
+		func(h uintptr, _, _ uint64, _ uint32) error { mapped = h; return nil },
+		func(uint64, uint64) error { mapped = 0; return nil }, 1<<36)
+	h, err := AllocHost(size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freed := false
+	w, err := m.AddWindow(h, size, true, func() { freed = true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(m.Bytes(w.PA+pageSize, 3), "old")
+	if m.detached(w.PA) {
+		t.Error("detached before it was")
+	}
+	m.DetachWindow(w)
+	FreeHost(h)
+	if mapped == 0 || mapped == h {
+		t.Errorf("the guest has %#x mapped, the host's was %#x", mapped, h)
+	}
+	if !m.detached(w.PA + size - 1) {
+		t.Error("an access that failed meanwhile is not repeated")
+	}
+	if b := m.Bytes(w.PA+pageSize, 3); b[0] != 0 {
+		t.Errorf("the new memory has %q", b)
+	}
+	m.DetachWindow(w) // again: nothing
+	for range size/pageSize + 1 {
+		m.PutWindow(w)
+	}
+	if !freed || mapped != 0 {
+		t.Errorf("freed %v, still mapped %#x", freed, mapped)
+	}
+	m.DetachWindow(w) // gone: nothing
+	if mapped != 0 {
+		t.Error("a window that is gone was mapped again")
+	}
+}

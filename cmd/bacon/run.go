@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -28,6 +29,9 @@ import (
 
 func openStore() *image.Store {
 	s, err := image.Open(image.DefaultRoot())
+	if err == nil {
+		err = setRegistries(s.Root)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bacon:", err)
 		os.Exit(1)
@@ -41,12 +45,16 @@ type runOptions struct {
 	memfs, strace, inProcess                       bool
 	name, workdir, user, hostname, entrypoint      string
 	network, restart, memory, gpus, platform, pull string
-	cpus                                           float64
-	pidsLimit                                      int64
 	stopSignal                                     string
 	stopTimeout                                    int
 	env, envFile, publish, volume, addHost         []string
 	device, label, tmpfs, capAdd, capDrop, secOpt  []string
+
+	cpus, cpuset, shmSize                          string
+	cpuPeriod, cpuQuota, pidsLimit                 int64
+	readOnly, publishAll                           bool
+	ulimit, sysctl, dns, dnsSearch, dnsOpt, expose []string
+	groupAdd, volumesFrom                          []string
 }
 
 func runFlags(o *runOptions) *pflag.FlagSet {
@@ -59,18 +67,32 @@ func runFlags(o *runOptions) *pflag.FlagSet {
 	fs.StringArrayVarP(&o.env, "env", "e", nil, "set an environment variable (KEY=VALUE, or KEY from here)")
 	fs.StringArrayVar(&o.envFile, "env-file", nil, "read environment variables from a file")
 	fs.StringArrayVarP(&o.publish, "publish", "p", nil, "publish a port: [IP:]HOSTPORT:CONTAINERPORT[/tcp|/udp] (127.0.0.1 if no IP)")
-	fs.StringArrayVarP(&o.volume, "volume", "v", nil, "bind mount HOSTPATH:/path[:ro] or use volume NAME:/path")
+	fs.StringArrayVarP(&o.volume, "volume", "v", nil, "bind mount HOSTPATH:/path[:ro], use volume NAME:/path[:ro][:nocopy], or /path for a new volume")
+	fs.StringArrayVar(&o.volumesFrom, "volumes-from", nil, "mount the volumes of a container: CONTAINER[:ro]")
+	fs.BoolVarP(&o.publishAll, "publish-all", "P", false, "publish all exposed ports on free ports")
+	fs.StringArrayVar(&o.expose, "expose", nil, "expose a port: PORT[/tcp|/udp]")
 	fs.StringVarP(&o.workdir, "workdir", "w", "", "working directory")
 	fs.StringVarP(&o.user, "user", "u", "", "user[:group]")
 	fs.StringVarP(&o.hostname, "hostname", "h", "", "hostname")
 	fs.StringVar(&o.entrypoint, "entrypoint", "\x00", "override the entrypoint")
 	fs.StringVarP(&o.memory, "memory", "m", "", "memory of the container, like 512m or 4g")
-	fs.Float64Var(&o.cpus, "cpus", 0, "number of CPUs, like 1.5")
-	fs.Int64Var(&o.pidsLimit, "pids-limit", 0, "most processes and threads (0 or -1 for no limit)")
-	fs.StringVar(&o.network, "network", "", "connect to a network")
+	fs.StringVar(&o.cpus, "cpus", "", "number of CPUs, like 1.5")
+	fs.Int64Var(&o.cpuPeriod, "cpu-period", 0, "period of --cpu-quota in microseconds")
+	fs.Int64Var(&o.cpuQuota, "cpu-quota", 0, "microseconds of CPU time per period")
+	fs.StringVar(&o.cpuset, "cpuset-cpus", "", "CPUs to use, like 0-2 or 0,1 (only their number counts)")
+	fs.Int64Var(&o.pidsLimit, "pids-limit", 0, "limit the number of processes and threads (-1 for unlimited)")
+	fs.StringArrayVar(&o.ulimit, "ulimit", nil, "limit of the processes: NAME=SOFT[:HARD], like nofile=1024:2048")
+	fs.BoolVar(&o.readOnly, "read-only", false, "make the root filesystem read-only")
+	fs.StringVar(&o.shmSize, "shm-size", "", "size of /dev/shm (default 64m)")
+	fs.StringArrayVar(&o.sysctl, "sysctl", nil, "set a kernel parameter of the container, like net.core.somaxconn=1024")
+	fs.StringVar(&o.network, "network", "", "connect to a network, or none")
 	fs.StringArrayVarP(&o.label, "label", "l", nil, "set a label KEY=VALUE")
 	fs.StringVar(&o.restart, "restart", "", "restart policy: no, always, unless-stopped, on-failure[:N]")
 	fs.StringArrayVar(&o.addHost, "add-host", nil, "add HOST:IP to /etc/hosts")
+	fs.StringArrayVar(&o.dns, "dns", nil, "address of a DNS server")
+	fs.StringArrayVar(&o.dnsSearch, "dns-search", nil, "domain to search for names")
+	fs.StringArrayVar(&o.dnsOpt, "dns-option", nil, "option for /etc/resolv.conf")
+	fs.StringArrayVar(&o.groupAdd, "group-add", nil, "another group of the user")
 	fs.StringArrayVar(&o.device, "device", nil, "add a device: /dev/snd (sound and microphone), /dev/snd/pcmC0D0p (sound only), /dev/video10 (hardware video decoder and encoder)")
 	fs.StringVar(&o.gpus, "gpus", "", "expose the host GPUs: all (experimental)")
 	fs.StringArrayVar(&o.tmpfs, "tmpfs", nil, "mount a tmpfs (/ keeps the writable layer in memory)")
@@ -126,7 +148,10 @@ func cmdRun(args []string) int {
 			return failRun(err)
 		}
 	}
-	var created struct{ Id string }
+	var created struct {
+		Id       string
+		Warnings []string
+	}
 	err = e.do("POST", "/containers/create?"+q.Encode(), req, &created)
 	if he := (*httpError)(nil); errors.As(err, &he) && he.code == 404 && o.pull == "missing" {
 		fmt.Fprintf(os.Stderr, "Unable to find image '%s' locally\n", ref)
@@ -137,6 +162,9 @@ func cmdRun(args []string) int {
 	}
 	if err != nil {
 		return failRun(err)
+	}
+	for _, w := range created.Warnings {
+		fmt.Fprintln(os.Stderr, "WARNING:", w)
 	}
 	return e.runContainer(created.Id, &o)
 }
@@ -298,12 +326,8 @@ func (o *runOptions) createRequest(ref string, cmd []string) (*api.CreateRequest
 		}
 		h.Memory = n
 	}
-	if o.cpus < 0 {
-		return nil, fmt.Errorf("invalid --cpus %v", o.cpus)
-	}
-	h.NanoCpus = int64(o.cpus * 1e9)
-	if o.pidsLimit != 0 {
-		h.PidsLimit = &o.pidsLimit
+	if err := o.resources(h); err != nil {
+		return nil, err
 	}
 	if o.restart != "" {
 		name, n, _ := strings.Cut(o.restart, ":")
@@ -343,6 +367,16 @@ func (o *runOptions) createRequest(ref string, cmd []string) (*api.CreateRequest
 		c.ExposedPorts[cp] = struct{}{}
 		h.PortBindings[cp] = append(h.PortBindings[cp], api.PortBinding{HostIP: ip, HostPort: hp})
 	}
+	for _, p := range o.expose {
+		_, _, port, err := parsePublish(p)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --expose %q", p)
+		}
+		if c.ExposedPorts == nil {
+			c.ExposedPorts = map[string]struct{}{}
+		}
+		c.ExposedPorts[port] = struct{}{}
+	}
 	for _, v := range o.volume {
 		if strings.HasPrefix(v, "/") && !strings.Contains(v, ":") {
 			// -v /path: an anonymous volume, as docker sends it.
@@ -359,6 +393,55 @@ func (o *runOptions) createRequest(ref string, cmd []string) (*api.CreateRequest
 		h.Binds = append(h.Binds, b)
 	}
 	return r, nil
+}
+
+// resources turns the flags about resources and surroundings into settings.
+func (o *runOptions) resources(h *api.HostConfig) error {
+	if o.cpus != "" {
+		n, err := strconv.ParseFloat(o.cpus, 64)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid --cpus %q", o.cpus)
+		}
+		h.NanoCpus = int64(math.Round(n * 1e9))
+	}
+	h.CpuPeriod, h.CpuQuota, h.CpusetCpus = o.cpuPeriod, o.cpuQuota, o.cpuset
+	if o.pidsLimit != 0 {
+		h.PidsLimit = &o.pidsLimit
+	}
+	for _, u := range o.ulimit {
+		name, v, _ := strings.Cut(u, "=")
+		soft, hard, two := strings.Cut(v, ":")
+		if !two {
+			hard = soft
+		}
+		s, err1 := strconv.ParseInt(soft, 10, 64)
+		h1, err2 := strconv.ParseInt(hard, 10, 64)
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("invalid --ulimit %q (want NAME=SOFT[:HARD])", u)
+		}
+		h.Ulimits = append(h.Ulimits, api.Ulimit{Name: name, Soft: s, Hard: h1})
+	}
+	if o.shmSize != "" {
+		n, err := parseBytes(o.shmSize)
+		if err != nil {
+			return fmt.Errorf("invalid --shm-size %q: %w", o.shmSize, err)
+		}
+		h.ShmSize = n
+	}
+	for _, s := range o.sysctl {
+		k, v, ok := strings.Cut(s, "=")
+		if !ok {
+			return fmt.Errorf("invalid --sysctl %q (want NAME=VALUE)", s)
+		}
+		if h.Sysctls == nil {
+			h.Sysctls = map[string]string{}
+		}
+		h.Sysctls[k] = v
+	}
+	h.ReadonlyRootfs, h.PublishAllPorts = o.readOnly, o.publishAll
+	h.Dns, h.DnsSearch, h.DnsOptions = o.dns, o.dnsSearch, o.dnsOpt
+	h.GroupAdd, h.VolumesFrom = o.groupAdd, o.volumesFrom
+	return nil
 }
 
 // parsePublish reads [IP:][HOSTPORT:]CONTAINERPORT[/tcp|/udp]. port has the
@@ -394,6 +477,10 @@ func parsePublish(p string) (ip, hostPort, port string, err error) {
 // bindFlag turns -v into an entry of Binds: a host path (absolute, or
 // relative like ./dir) is made absolute; anything else names a volume.
 func bindFlag(v string) (string, error) {
+	opts := ""
+	if i := strings.LastIndex(v, ":"); i > 0 && !strings.ContainsAny(v[i:], `/\`) && strings.Contains(v[:i], ":/") {
+		v, opts = v[:i], v[i:]
+	}
 	b, err := parseVolume(v)
 	if err != nil {
 		return "", err
@@ -404,11 +491,7 @@ func bindFlag(v string) (string, error) {
 			return "", err
 		}
 	}
-	s := host + ":" + b.Guest
-	if b.ReadOnly {
-		s += ":ro"
-	}
-	return s, nil
+	return host + ":" + b.Guest + opts, nil
 }
 
 func parseVolume(v string) (container.Bind, error) {
@@ -573,7 +656,7 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 	}
 	spec := container.Spec{
 		Image: im, ImageName: ref, Cmd: cmd, Env: resolveEnv(o.env), WorkingDir: o.workdir, User: o.user,
-		Hostname: o.hostname, TTY: o.tty, ExtraHosts: o.addHost, RAM: 2 << 30,
+		Hostname: o.hostname, TTY: o.tty, ExtraHosts: o.addHost, RAM: api.DefaultMemory,
 		MemFS:  o.memfs,
 		Stdout: os.Stdout, Stderr: os.Stderr,
 	}

@@ -135,7 +135,8 @@ that run containers also run the bacontest tests against `bacon serve`.
 Each installer has **bacon** and **bacon-docker**, the docker CLI that bacon runs for compose,
 build and the like, from [bacon-contrib](https://github.com/shibukawa/bacon-contrib). The installers
 for Windows and macOS also have the tray app, bacon-desktop, built from `gui` (a module of its own,
-for [Wails](https://wails.io)).
+for [Wails](https://wails.io)); on Linux it is the package `bacon-desktop`, from the same script.
+`ARCH=arm64` makes the packages for ARM64.
 
 | System | Script | Tools | Result |
 |---|---|---|---|

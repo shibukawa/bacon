@@ -331,7 +331,7 @@ func (s *stubProc) windowFault(v *VCPU, p *ipVP, addr uint64) (*a64.Exception, b
 	// The frame on the guest's stack, unmapped (after a fork, say) or never
 	// mapped.
 	if _, perm, ok := walkPA(p.bus.mem, p.bus.root, addr); ok && perm&a64.PermWrite != 0 {
-		if ok, _ := s.mapBlock(v, p, addr); ok {
+		if ok, _ := s.mapBlock(v, p, addr, false); ok {
 			return nil, true
 		}
 	}
@@ -349,7 +349,7 @@ func (s *stubProc) windowFault(v *VCPU, p *ipVP, addr uint64) (*a64.Exception, b
 			fmt.Fprintf(os.Stderr, "stub %d: back to svc: pc %#x sp %#x x30 %#x x16 %#x\n", s.pid, c.PC, c.SP, c.X[30], c.X[16])
 		}
 		_, perm, ok := walkPA(p.bus.mem, p.bus.root, addr)
-		_, fault := s.mapBlock(v, p, addr)
+		_, fault := s.mapBlock(v, p, addr, false)
 		if ok && perm&a64.PermWrite != 0 && fault == 0 {
 			// The stack is there, but its block cannot be mapped (its pages
 			// are not one block of RAM): the call goes the slow way,

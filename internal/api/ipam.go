@@ -176,7 +176,7 @@ func (d *Daemon) assignIPsLocked(c *Ctr) error {
 	}
 	if len(c.nets) > 0 {
 		main = c.nets[0]
-	} else if err := d.assignIPLocked(c, &network{}, &main); err != nil { // NetworkMode container:
+	} else if err := d.assignIPLocked(c, &network{}, &main); err != nil { // disconnected from all
 		return err
 	}
 	c.ip = main.ip

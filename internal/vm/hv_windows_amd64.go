@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
 	"unsafe"
 
 	"github.com/shibukawa/bacon/internal/amd64"
@@ -40,6 +41,10 @@ type vpState struct {
 
 // Backend names what runs the guest's code.
 func (m *Machine) Backend() string { return "whp" }
+
+// MayStartProcesses reports whether guest code runs in processes that bacon
+// starts: never here.
+func MayStartProcesses() bool { return false }
 
 func NewMachine(cfg Config) (*Machine, error) {
 	if !whp.Present() {
@@ -160,8 +165,24 @@ func newXsave(size int) []byte {
 // HasAVX reports whether the guest can use AVX.
 func (m *Machine) HasAVX() bool { return m.avx }
 
-// GuestTSC reports false: the guest's TSC offset is not known here.
-func (m *Machine) GuestTSC() bool { return false }
+// TSC reads the guest's TSC, and the host's just before and after.
+func (v *VCPU) TSC() (before, guest, after uint64, err error) {
+	var g [1]uint64
+	before = HostTSC()
+	err = v.m.Part.GetRegs(v.Index, []whp.Reg{whp.Tsc}, g[:])
+	return before, g[0], HostTSC(), err
+}
+
+// TSCStable reports whether the host's TSC can keep time: it is invariant
+// (CPUID 0x80000007 EDX bit 8), as Windows wants it for its own performance
+// counter.
+var TSCStable = sync.OnceValue(func() bool {
+	if max, _, _, _ := hostCPUID(0x8000_0000, 0); max < 0x8000_0007 {
+		return false
+	}
+	_, _, _, d := hostCPUID(0x8000_0007, 0)
+	return d&(1<<8) != 0
+})
 
 // HostCPUID reports false: the hypervisor answers CPUID as bacon says.
 func (m *Machine) HostCPUID() bool { return false }
@@ -316,7 +337,7 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 			return err
 		}
 	}
-	for {
+	for again := 0; ; again++ {
 		if err := v.m.Part.Run(v.Index, &v.ctx); err != nil {
 			return err
 		}
@@ -333,6 +354,9 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 		case whp.ExitCanceled:
 			return ErrCanceled
 		case whp.ExitMemoryAccess:
+			if again <= 16 && v.m.Mem.detached(c.MemGpa()) {
+				continue
+			}
 			return fmt.Errorf("vcpu %d: access to unmapped GPA %#x (gva %#x) at rip=%#x", v.Index, c.MemGpa(), c.MemGva(), c.Rip())
 		case whp.ExitUnrecoverableException:
 			return fmt.Errorf("vcpu %d: unrecoverable exception (triple fault) at rip=%#x", v.Index, c.Rip())

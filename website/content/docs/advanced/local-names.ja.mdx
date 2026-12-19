@@ -1,6 +1,6 @@
 ---
 title: コンテナの名前と HTTPS
-description: コンテナを NAME.bacon.local の名前で、HTTP か、bacon が署名した証明書の HTTPS で開く。Windows と macOS。
+description: コンテナを NAME.bacon.local の名前で、HTTP か、bacon が署名した証明書の HTTPS で開く。
 ---
 
 TCP のポートを公開して動いているコンテナは、ポートを覚えなくても名前で開ける:
@@ -10,7 +10,7 @@ TCP のポートを公開して動いているコンテナは、ポートを覚�
 | `http://NAME.bacon.local/` | コンテナ `NAME` |
 | `http://SERVICE.PROJECT.bacon.local/` | docker compose のプロジェクトのサービス |
 | `http://SERVICE.bacon.local/` | 同じもの。ほかに同じ名前がなければ |
-| `http://bacon.local/` | 名前の一覧 (macOS にはない。下を参照) |
+| `http://bacon.local/` | 名前の一覧 (macOS と一部の Linux にはない。下を参照) |
 
 リクエストは、Web サーバーがよく使う公開ポート (80、8080、3000 …)、なければいちばん小さいものに送る。
 ラベル `bacon.port` で使うコンテナのポートを指定できる:
@@ -21,7 +21,7 @@ curl http://api.bacon.local/
 ```
 
 <Callout type="warn">
-名前は実験的な機能で、Windows と macOS にしかない。Linux ではまだ実装していない。
+名前は実験的な機能である。Linux では、systemd 258 以降と、systemd-resolved に問い合わせるプログラムが必要。
 </Callout>
 
 ## 有効にする
@@ -29,7 +29,7 @@ curl http://api.bacon.local/
 [モニター](../guide/ui/settings.mdx)の Settings で有効にする。選んだものは `BACON_HOME` の `settings.json` に残る。
 無効にすると、登録したものを消す。
 
-<Tabs items={['Windows', 'macOS']}>
+<Tabs items={['Windows', 'macOS', 'Linux']}>
 <Tab value="Windows">
 Windows は一度だけ管理者を求める。名前解決 (NRPT) に、`.bacon.local` で終わる名前を `bacon serve` に送る規則を加えるためである。
 bacon は `127.0.0.2` で答える (名前は 53 番、HTTP は 80 番)。`127.0.0.1` のほかのプログラムの邪魔をしないためである。
@@ -60,6 +60,22 @@ sudo bacon uninstall names
 - Go 自身のリゾルバー (`netgo`) でビルドしたプログラム、`dig`、`nslookup` は `/etc/resolver` を読まない。
   名前を確かめるには `dscacheutil -q host -a name NAME.bacon.local` を使う。
 </Tab>
+<Tab value="Linux">
+Linux は一度だけ管理者のパスワードを求める (`pkexec`)。systemd-resolved がこれらの名前を `127.0.0.1:15353` の
+`bacon serve` に送るように、ファイル `/etc/systemd/dns-delegate.d/bacon.dns-delegate` を置くためである。
+無効にするとファイルを消す。次も同じことをする:
+
+```
+sudo bacon install names
+sudo bacon uninstall names
+```
+
+- 古い systemd や、プログラムが systemd-resolved に問い合わせないシステムでは動かず、bacon がそう知らせる。
+- 1024 番より下のポートで待ち受けられるのは管理者だけなので、アドレスは `http://NAME.bacon.local:18080/` と
+  `https://NAME.bacon.local:18443/` になる。すべてのプログラムにふつうのポートを許すなら、
+  `sudo sysctl net.ipv4.ip_unprivileged_port_start=80` を実行する。
+- nss-mdns が入っていると、`http://bacon.local/` そのものは開かない。
+</Tab>
 </Tabs>
 
 ## HTTPS
@@ -70,7 +86,7 @@ sudo bacon uninstall names
 認証局は `.bacon.local` の下の名前にしか署名できない。そのため、自分のどのプログラムからも読めるその鍵は、ほかのサイトに対しては
 役に立たない。HTTPS を無効にすると認証局も消す。
 
-<Tabs items={['Windows', 'macOS']}>
+<Tabs items={['Windows', 'macOS', 'Linux']}>
 <Tab value="Windows">
 HTTPS は `127.0.0.2` の 443 番で待ち受ける。Windows は、認証局を信頼するかを自分のアカウントについてだけ尋ね
 (管理者はいらない)、HTTPS を無効にするときにも尋ねる。
@@ -81,6 +97,10 @@ bacon がそれを空のまま配る。
 <Tab value="macOS">
 認証局はログインキーチェーンに入り、自分だけが SSL のために信頼する。加えるときと外すときに、macOS がパスワードか
 Touch ID を求める。
+</Tab>
+<Tab value="Linux">
+認証局はシステムの証明書に入り、そのために管理者を求める。`certutil` が入っていれば、独自の証明書を持つ Chrome と
+Firefox にも入れる。
 </Tab>
 </Tabs>
 
@@ -97,5 +117,6 @@ NODE_EXTRA_CA_CERTS=~/.bacon/names/bacon-ca.crt node app.js
 |---|---|
 | Windows 11 (ARM64) | 設定のページからの名前と HTTPS のオンとオフ。`curl.exe`、Go、PowerShell、Chrome、Edge で HTTP と HTTPS |
 | macOS 27 (Apple Silicon) | 同じこと。`curl`、Go、Node.js (認証局をファイルで) で HTTP と HTTPS |
+| Ubuntu 26.04 (ARM64、systemd 259) | glibc と Go からの名前解決だけ。設定のページ、HTTPS、ブラウザーは試していない |
 
 まだ試していないもの: Windows の Firefox と、`--use-system-ca` を付けた Node.js。macOS の Safari、Chrome、Firefox での HTTPS。

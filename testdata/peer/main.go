@@ -1,6 +1,8 @@
 // Command peer tests connections between containers. "peer serve" answers on
 // TCP and UDP port 7000 with the addresses it sees. "peer ask HOST:PORT..."
-// prints its own addresses and the answers.
+// prints its own addresses and the answers. "peer share HOST:PORT..." does the
+// same in a container that shares the network of a "peer serve": port 7000 is
+// taken there, so it then answers on port 7001.
 package main
 
 import (
@@ -15,10 +17,44 @@ func main() {
 	addrs, err := net.InterfaceAddrs()
 	check(err)
 	fmt.Println("addresses", addrs)
-	if os.Args[1] == "serve" {
-		ln, err := net.Listen("tcp", ":7000")
+	port := ":7000"
+	if os.Args[1] == "share" {
+		_, terr := net.Listen("tcp", port)
+		_, uerr := net.ListenPacket("udp", port)
+		fmt.Println("taken:", terr != nil, uerr != nil)
+		port = ":7001"
+	}
+	for _, a := range os.Args[2:] {
+		for _, proto := range []string{"tcp", "udp"} {
+			c, err := net.DialTimeout(proto, a, 5*time.Second)
+			if err != nil {
+				fmt.Println(proto, a, "error")
+				continue
+			}
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			var b []byte
+			if proto == "udp" {
+				for range 5 { // datagrams get lost, as while the other end gets to know this one
+					c.Write([]byte("?"))
+					c.SetDeadline(time.Now().Add(time.Second))
+					b = make([]byte, 100)
+					n, err := c.Read(b)
+					b = b[:n]
+					if err == nil {
+						break
+					}
+				}
+			} else {
+				b, _ = io.ReadAll(c)
+			}
+			fmt.Printf("%s %s: %s\n", proto, a, b)
+			c.Close()
+		}
+	}
+	if os.Args[1] != "ask" {
+		ln, err := net.Listen("tcp", port)
 		check(err)
-		pc, err := net.ListenPacket("udp", ":7000")
+		pc, err := net.ListenPacket("udp", port)
 		check(err)
 		go func() {
 			b := make([]byte, 100)
@@ -33,27 +69,6 @@ func main() {
 			c, err := ln.Accept()
 			check(err)
 			fmt.Fprint(c, "at ", host(c.LocalAddr()), " from ", host(c.RemoteAddr()))
-			c.Close()
-		}
-	}
-	for _, a := range os.Args[2:] {
-		for _, proto := range []string{"tcp", "udp"} {
-			c, err := net.DialTimeout(proto, a, 5*time.Second)
-			if err != nil {
-				fmt.Println(proto, a, "error")
-				continue
-			}
-			c.SetDeadline(time.Now().Add(5 * time.Second))
-			var b []byte
-			if proto == "udp" {
-				c.Write([]byte("?"))
-				b = make([]byte, 100)
-				n, _ := c.Read(b)
-				b = b[:n]
-			} else {
-				b, _ = io.ReadAll(c)
-			}
-			fmt.Printf("%s %s: %s\n", proto, a, b)
 			c.Close()
 		}
 	}

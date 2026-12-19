@@ -49,6 +49,7 @@ function Check([string]$name, [string[]]$properties, [string]$dir, [string]$scop
     # The tray app, and bacon in the Start menu (the user's or all users').
     $desktop = Join-Path $dir 'bacon-desktop.exe'
     if (-not (Test-Path $desktop)) { throw "${name}: no $desktop" }
+    if (-not (Test-Path (Join-Path $dir 'virglrenderer.dll'))) { throw "${name}: no virglrenderer.dll" }
     $menu = if ($scope -eq 'user') { [Environment]::GetFolderPath('Programs') } else { [Environment]::GetFolderPath('CommonPrograms') }
     $shortcut = Join-Path $menu 'bacon.lnk'
     if (-not (Test-Path $shortcut)) { throw "${name}: no $shortcut" }

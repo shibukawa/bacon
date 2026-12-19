@@ -38,6 +38,7 @@ type job struct {
 	session  string
 	contexts contextSource
 	secrets  map[string][]byte
+	creds    image.Credentials
 
 	mu       sync.Mutex
 	vertices map[digest.Digest]*vertex
@@ -47,6 +48,8 @@ type job struct {
 	returned chan struct{} // closed when the client's frontend finished
 	result   *buildResult
 	resErr   error
+
+	warned map[string]bool // see warnOnce
 
 	progress progressLog
 }
@@ -94,7 +97,7 @@ func (j *job) caller(id string) (session.Caller, error) {
 
 func (j *job) credentials() image.Credentials {
 	if j.session == "" {
-		return nil
+		return j.creds
 	}
 	get := auth.CredentialsFunc(j.ctx, j.e.sessions, session.NewGroup(j.session))
 	return func(host string) (string, string, error) {

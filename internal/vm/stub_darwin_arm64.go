@@ -390,7 +390,13 @@ func (s *stubProc) runUnmappable(c *a64.CPU) *a64.Exception {
 	return c.RunOutside(stubLow, stubHigh)
 }
 
-func (s *stubProc) mapRAM(lo, hi, off uint64, prot int32) error {
+func (s *stubProc) regionOf(mem *PhysMem, pa uint64) (base, end uint64, ok bool) {
+	end = mem.Base + mem.Size
+	return mem.Base, end, pa >= mem.Base && pa < end
+}
+
+func (s *stubProc) mapRAM(lo, hi, pa uint64, prot int32) error {
+	off := pa - RAMBase
 	_, err := mach.Map(s.stub.Task, lo, hi-lo, mach.Fixed|mach.Overwrite, s.sm.ram, off, prot, mach.ProtRead|mach.ProtWrite)
 	return err
 }
@@ -729,7 +735,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 		if s.xl != nil && s.retryMap < 1<<32 {
 			s.mapAlias(v, p, s.retryMap+xlate.AliasBase)
 		} else {
-			s.mapBlock(v, p, s.retryMap)
+			s.mapBlock(v, p, s.retryMap, s.retryMap&^blockMask == c.PC&^blockMask)
 		}
 		s.retryMap = 0
 	}

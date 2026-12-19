@@ -193,7 +193,7 @@ func (t *Thread) archSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		for !t.Interrupted() {
 			t.Block(nil, -1)
 		}
-		return errno(EINTR), true
+		return errno(ERESTARTNOHAND), true
 	case SYS_ALARM:
 		return t.alarm(a0), true
 	case SYS_TIME:
@@ -241,12 +241,14 @@ func (t *Thread) sysArchPrctl(code int, addr uint64) uint64 {
 	return errno(EINVAL)
 }
 
+// alarm returns the seconds that were left of the timer before.
 func (t *Thread) alarm(secs uint64) uint64 {
 	p := t.P
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.armItimerLocked(time.Duration(secs)*time.Second, 0)
-	return 0
+	left := alarmSeconds(p.itimerLeftLocked())
+	p.armItimerLocked(time.Duration(uint32(secs))*time.Second, 0)
+	return left
 }
 
 // sysUtimesLegacy implements utime/utimes/futimesat.
@@ -286,9 +288,19 @@ func (t *Thread) sysUtimesLegacy(nr, a0, a1, a2 uint64) uint64 {
 	if err := t.mayTouch(n, times == 0); err != nil {
 		return errno(err)
 	}
-	n.Atime, n.Mtime, n.Ctime = at, mt, now
+	n.SetTimes(at, mt)
 	return 0
 }
 
 // hwcap is AT_HWCAP for programs of this kernel.
 func (k *Kernel) hwcap() uint64 { return defaultHWCap }
+
+// auditArch is AUDIT_ARCH_*, as seccomp filters see it.
+const auditArch = 0xC000003E
+
+// syscallLen is the length of the instruction that makes a system call.
+const syscallLen = 2
+
+// syscallRollback is what the register of the result holds if a system call
+// is undone: a call leaves the number in rax.
+func syscallRollback(nr uint64, args [6]uint64) uint64 { return nr }

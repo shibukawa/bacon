@@ -123,18 +123,20 @@ type restorer struct {
 	moved map[uint64]uint64
 	newIP map[netip.Addr]netip.Addr // by address in the checkpoint, if the copy has others
 
-	procs   []*Process
-	threads []*Thread
-	files   []*File
-	fdts    []*FDTable
-	fsctx   []*FSContext
-	sighs   []*SigHand
-	mms     []*mm.AddressSpace
-	objs    []*mm.SharedObject
-	pipes   []*pipe
-	socks   []*socket
-	ttys    []*TTY
-	shms    []*shmSeg
+	procs    []*Process
+	threads  []*Thread
+	files    []*File
+	fdts     []*FDTable
+	fsctx    []*FSContext
+	sighs    []*SigHand
+	mms      []*mm.AddressSpace
+	objs     []*mm.SharedObject
+	pipes    []*pipe
+	socks    []*socket
+	ttys     []*TTY
+	shms     []*shmSeg
+	seccomps []*seccomp
+	mqs      []*posixMQ
 
 	post []func()
 }
@@ -149,6 +151,7 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 		mms: make([]*mm.AddressSpace, len(img.MMs)), objs: make([]*mm.SharedObject, len(img.Shared)),
 		pipes: make([]*pipe, len(img.Pipes)), socks: make([]*socket, len(img.Sockets)),
 		ttys: make([]*TTY, len(img.TTYs)), shms: make([]*shmSeg, len(img.Shm)),
+		seccomps: make([]*seccomp, len(img.Seccomps)), mqs: make([]*posixMQ, len(img.MQs)),
 	}
 	l.fs = &vfs.Loader{
 		Img: img.FS, Layers: o.Layers,
@@ -157,11 +160,16 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 			_, err := c.r.ReadAt(b, c.blobOff+off)
 			return b, err
 		},
-		Ext: func(id int) *vfs.Inode {
-			if id == 2 {
-				return l.k.cgroupRoot
+		Ext: func(ext int) *vfs.Inode {
+			switch names := cgroupNames(l.k.cgRoot); {
+			case ext == extProc:
+				return l.k.procRoot
+			case ext == extCgroup:
+				return l.k.cgRoot
+			case ext-extCgroup-1 < len(names):
+				return l.k.cgRoot.Child(names[ext-extCgroup-1])
 			}
-			return l.k.procRoot
+			return nil
 		},
 	}
 	return l
@@ -196,7 +204,9 @@ func (l *restorer) kernel() {
 	k.fz.cond.L = &k.fz.mu
 	l.k = k
 	k.procRoot = k.procDir()
-	k.cgroupRoot = k.cgroupDir()
+	k.cgRoot = k.cgroupDir()
+	k.shmFS = l.fs.FS(img.ShmFS)
+	k.loadUsed(img.Used)
 	l.post = append(l.post, func() { k.restoreClock(img.Clock) })
 	k.Net = l.net(img.Net)
 	k.Root = l.ino(img.Root)
@@ -285,6 +295,13 @@ func (l *restorer) thread(id int) *Thread {
 	}
 	t.sigmask.Store(r.Sigmask)
 	t.pending.load(r.Pending)
+	t.seccomp.Store(l.seccomp(r.Seccomp))
+	t.sched = sched{r.Sched.Policy, r.Sched.Priority, r.Sched.Nice, r.Sched.Affinity}
+	t.cpu.spent = loadTimes(r.CPU)
+	if r.Waiting {
+		t.resumed = true
+		l.post = append(l.post, func() { t.until = deadlineFrom(r.Left) })
+	}
 	l.threads[id-1] = t
 	t.P = l.proc(r.P)
 	if r.VforkChild != 0 {
@@ -310,13 +327,15 @@ func (l *restorer) proc(id int) *Process {
 		threads: map[int]*Thread{}, children: map[int]*Process{},
 		stopReport: r.StopReport, contReport: r.ContReport,
 	}
-	p.pdeathSig.Store(r.PdeathSig)
-	p.subreaper.Store(r.Subreaper)
 	if p.rlimits == nil {
 		p.rlimits = map[int][2]uint64{}
 	}
 	l.procs[id-1] = p
-	p.cpuGone, p.cpuKids = cpuTimes{user: r.CPU[0], sys: r.CPU[1]}, cpuTimes{user: r.KidsCPU[0], sys: r.KidsCPU[1]}
+	p.cpuGone, p.cpuKids = loadTimes(r.CPU), loadTimes(r.KidsCPU)
+	p.deathSig.Store(r.DeathSig)
+	p.stopSig.Store(r.StopSig)
+	p.undumpable.Store(r.Undumpable)
+	p.subreaper, p.auxv = r.Subreaper, r.Auxv
 	p.sharedPending.load(r.SharedPending)
 	if p.zombie {
 		close(p.Done)
@@ -329,6 +348,8 @@ func (l *restorer) proc(id int) *Process {
 		p.stoppedFlag.Store(true)
 	}
 	p.parent = l.proc(r.Parent)
+	p.initFor = l.proc(r.InitFor)
+	p.maker.Store(l.thread(r.Maker))
 	p.ctty.Store(l.tty(r.Ctty))
 	for _, t := range r.Threads {
 		nt := l.thread(t)
@@ -349,6 +370,12 @@ func (l *restorer) proc(id int) *Process {
 		for a, s := range r.ShmAtt {
 			p.shmAtt[a] = l.shm(s)
 		}
+	}
+	for i, a := range r.CPUItimers {
+		l.alarm(a, func() *cpuAlarm { return p.cpuItimer(ITIMER_VIRTUAL + i) })
+	}
+	if len(r.Threads) > 0 {
+		l.post = append(l.post, p.limitCPU)
 	}
 	if r.Timers != nil {
 		p.timers = l.timerTable(r.Timers, p)
@@ -413,9 +440,13 @@ func (l *restorer) timerTable(r *ckTimerTab, p *Process) *timerTable {
 	for _, ct := range r.Timers {
 		pt := &posixTimer{
 			id: ct.ID, p: p, clock: ct.Clock, signo: ct.Signo, notify: ct.Notify, tid: ct.TID,
-			value: ct.Value, interval: ct.Interval, overrun: ct.Overrun, armed: ct.Armed,
+			value: ct.Value, interval: ct.Interval, overrun: ct.Overrun, missed: ct.Missed, armed: ct.Armed,
 		}
 		t.timers[ct.ID] = pt
+		if c := ct.OnCPU; c != nil {
+			pt.alarm = &cpuAlarm{p: l.proc(c.P), t: l.thread(c.T), user: c.User, fire: pt.expired}
+			l.alarm(ckAlarm{ct.Left, ct.Interval}, func() *cpuAlarm { return pt.alarm })
+		}
 		if pt.armed {
 			left := ct.Left
 			l.post = append(l.post, func() {
@@ -499,10 +530,26 @@ func (l *restorer) ipc(r *ckIPC) *ipcState {
 	for id, s := range r.Shm {
 		st.shm[id] = l.shm(s)
 	}
+	for i := range r.Msg {
+		if st.msg == nil {
+			st.msg = map[int]*msgQueue{}
+		}
+		st.msg[r.Msg[i].ID] = r.Msg[i].queue()
+	}
+	for name, q := range r.MQ {
+		if st.mq == nil {
+			st.mq = map[string]*posixMQ{}
+		}
+		st.mq[name] = l.mq(q)
+	}
 	for _, s := range r.Sem {
+		undo := make(map[*Process][]int, len(s.Undo))
+		for p, u := range s.Undo {
+			undo[l.proc(p)] = u
+		}
 		st.sem[s.ID] = &semSet{
 			id: s.ID, key: int32(s.Key), vals: s.Vals, pids: s.PIDs, mode: s.Mode, uid: s.UID, gid: s.GID,
-			ctime: s.Ctime, otime: s.Otime, removed: s.Removed,
+			ctime: s.Ctime, otime: s.Otime, removed: s.Removed, undo: undo,
 		}
 	}
 	return st
@@ -643,6 +690,12 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 		return o
 	case okOutput:
 		return &hostOutput{w: l.out(r.Output)}
+	case okPidFD:
+		return &pidFD{p: l.proc(r.P)}
+	case okMQ:
+		return &mqFile{mq: l.mq(r.MQ)}
+	case okMem:
+		return &memFile{ino: l.ino(r.Ino), mem: l.mm(r.MM)}
 	}
 	l.fail("unknown file kind %d (%s)", r.Kind, f.Path)
 	return nil
@@ -663,7 +716,7 @@ func (l *restorer) pipe(id int) *pipe {
 	r := l.img.Pipes[id-1]
 	// Reader and writer counts are rebuilt from the ends restored: an end
 	// counted by an open(2) that the copy runs again is not counted twice.
-	p := &pipe{buf: r.Buf, id: r.ID}
+	p := &pipe{buf: r.Buf, id: r.ID, limit: r.Limit}
 	l.pipes[id-1] = p
 	return p
 }
@@ -739,8 +792,10 @@ func (l *restorer) net(r *ckNet) *NetConfig {
 			n.listeners[p] = append(n.listeners[p], l.sock(s))
 		}
 	}
-	for p, s := range r.UDP {
-		n.udp[p] = l.sock(s)
+	for p, ss := range r.UDP {
+		for _, s := range ss {
+			n.udp[p] = append(n.udp[p], l.sock(s))
+		}
 	}
 	for p, s := range r.Abs {
 		n.unixAbs[p] = l.sock(s)
@@ -781,7 +836,10 @@ func (l *restorer) sock(id int) *socket {
 	if s.opts == nil {
 		s.opts = map[[2]int][]byte{}
 	}
-	s.rx = &streamBuf{q: &s.q, data: r.RxData, eof: r.RxEOF}
+	s.rx = &streamBuf{q: &s.q, data: r.RxData, eof: r.RxEOF, sizes: r.RxSizes}
+	s.rcvTimeo.Store(r.RcvTimeo)
+	s.sndTimeo.Store(r.SndTimeo)
+	s.groups = r.Groups
 	l.socks[id-1] = s
 	for _, a := range r.Anc {
 		nr := rights{at: a.At, cred: a.Cred}
@@ -791,7 +849,7 @@ func (l *restorer) sock(id int) *socket {
 		s.rx.anc = append(s.rx.anc, nr)
 	}
 	for _, d := range r.Dgrams {
-		nd := datagram{data: d.Data, from: d.From.addr()}
+		nd := datagram{data: d.Data, from: d.From.addr(), cred: d.Cred}
 		for _, f := range d.Anc {
 			nd.anc = append(nd.anc, l.file(f))
 		}

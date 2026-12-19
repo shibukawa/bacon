@@ -56,7 +56,11 @@ func TestSaveRoot(t *testing.T) {
 	if err := os.WriteFile(hostFile, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	root.SetChild("bound", hostInode(hostFile, NewFS("")))
+	bound, err := NewHostDir(filepath.Dir(hostFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.SetChild("bound", bound.Child("h"))
 	old := time.Unix(-5, 7) // also a time that UnixNano could hold, and one it could not
 	dir.Mtime, file.Mtime = old, time.Unix(1<<40, 1)
 

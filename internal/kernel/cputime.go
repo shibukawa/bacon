@@ -4,6 +4,7 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,19 +41,26 @@ type cpuClock struct {
 	since time.Time
 	spent cpuTimes
 	waits uint64 // times it went idle
+	// watch, if set, is to be told when the clock starts to run again.
+	watch atomic.Pointer[cpuAlarms]
 }
 
 // enter changes the mode and returns the previous one.
 func (c *cpuClock) enter(m cpuMode) cpuMode {
 	now := time.Now()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.spent = c.at(now)
 	old := c.mode
 	if m == cpuIdle && old == cpuSys {
 		c.waits++
 	}
 	c.mode, c.since = m, now
+	c.mu.Unlock()
+	if m >= cpuUser && c.watch.Load() != nil { // after the change: the alarms look at the mode
+		if s := c.watch.Swap(nil); s != nil {
+			s.kick()
+		}
+	}
 	return old
 }
 

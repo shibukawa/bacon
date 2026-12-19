@@ -30,6 +30,8 @@ func main() {
 	switch os.Args[1] {
 	case "contrib":
 		err = contrib(os.Args[2:])
+	case "virglrenderer":
+		err = virglrenderer(os.Args[2:])
 	case "wxs":
 		err = wxs(os.Args[2:])
 	case "rtf":
@@ -47,6 +49,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   package contrib [-goos OS] [-goarch ARCH] -out DIR
                                               bacon-docker of bacon-contrib, checked, into DIR
+  package virglrenderer [-goos OS] [-goarch ARCH] -out DIR
+                                              virglrenderer of bacon-contrib, checked, as DIR
   package wxs -dir DIR -ref ID -group ID -out FILE
                                               a WiX fragment with every file below DIR
   package rtf [-font NAME] -in FILE -out FILE plain text as RTF, for the license pages`)
@@ -81,6 +85,36 @@ func contrib(args []string) error {
 	inst := &dockercli.Installer{Dir: dir, Package: &pkg}
 	fmt.Printf("%s%s -> %s\n", dockercli.URL, pkg.File, dir)
 	return inst.Install(context.Background())
+}
+
+// The release of bacon-contrib with virglrenderer, for Vulkan with --gpus, and
+// the SHA-256 that its SHA256SUMS says. Linux takes the distribution's.
+const virglRelease = "virglrenderer-1.3.0-2"
+
+var virglPackages = map[string]dockercli.Package{
+	"windows/arm64": {File: virglRelease + "-windows-arm64.zip", SHA256: "ed97fd387a508837e9def7ecec155c9a0b52cff3d52c2f1f6ca545629ad679b8"},
+	"windows/amd64": {File: virglRelease + "-windows-x64.zip", SHA256: "417d215ed419f18b2d689aa8800fe3ad5603e2286eba3c82df866d05099d518d"},
+	"darwin/arm64":  {File: virglRelease + "-macos-arm64.tar.gz", SHA256: "ac7c16fce21900c4f7d123f063e212094373bdacb63c4ddfc3ab77c5a59cd46f"},
+}
+
+// virglrenderer puts the package into a new directory: virglrenderer.dll on
+// Windows, lib and libexec (with MoltenVK) on macOS, and licenses.
+func virglrenderer(args []string) error {
+	fl := flag.NewFlagSet("virglrenderer", flag.ExitOnError)
+	goos := fl.String("goos", runtime.GOOS, "system of the installer")
+	goarch := fl.String("goarch", runtime.GOARCH, "architecture of the installer")
+	out := fl.String("out", "", "directory to make")
+	fl.Parse(args)
+	if *out == "" {
+		usage()
+	}
+	base := "https://github.com/shibukawa/bacon-contrib/releases/download/" + virglRelease + "/"
+	pkg, ok := virglPackages[*goos+"/"+*goarch]
+	if !ok {
+		return fmt.Errorf("bacon-contrib has no virglrenderer for %s/%s", *goos, *goarch)
+	}
+	fmt.Printf("%s%s -> %s\n", base, pkg.File, *out)
+	return dockercli.Fetch(context.Background(), base, pkg, *out)
 }
 
 // wxs writes a fragment that installs every file below dir into the

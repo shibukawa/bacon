@@ -125,8 +125,8 @@ func (t *Thread) futexWait(addr uint64, val uint32, bitset uint32, timeout time.
 	ft.waiters = append(ft.waiters, w)
 	ft.mu.Unlock()
 
-	dl := deadlineFrom(timeout)
-	err = t.Block(w.ch, timeout)
+	dl := t.waitUntil(timeout)
+	err = t.Block(w.ch, dl.remaining())
 	ft.mu.Lock()
 	for err == nil && !w.woken { // spurious wake
 		ft.mu.Unlock()

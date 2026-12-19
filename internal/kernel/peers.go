@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -34,6 +35,9 @@ type Peer struct {
 	Names []string `json:",omitempty"` // for the DNS server, in lower case
 	Addr  string   `json:",omitempty"` // loopback address of its process; empty for the container itself
 	Token string   `json:",omitempty"`
+	// Shared says that the container with Addr shares the network of this one
+	// (see shared.go). It has no IP and no names of its own.
+	Shared bool `json:",omitempty"`
 
 	// Only for the container itself: the length of the subnet's prefix (0: 16)
 	// and the address of the host there, if it is not only NetConfig.Gateway.
@@ -113,6 +117,9 @@ type NetworkSpec struct {
 	IP    netip.Addr
 	Token string // of this container: PeerTokenLen random bytes in hex
 	Peers []Peer
+	// Loopback says that there is no network with others: only containers that
+	// share this one's network connect (--network=none and host).
+	Loopback bool `json:",omitempty"`
 }
 
 // PeerTokenLen is the length of a token in bytes.
@@ -150,8 +157,12 @@ func (k *Kernel) JoinNetwork(spec *NetworkSpec) error {
 	}
 	n := k.net()
 	n.mu.Lock()
-	n.IP, n.peerLn, n.joined = spec.IP, ln, true
+	n.IP, n.peerLn, n.joined = spec.IP, ln, !spec.Loopback
 	n.links, n.routes = map[*peerLink]struct{}{}, map[netip.Addr]*peerLink{}
+	if slices.ContainsFunc(spec.Peers, func(p Peer) bool { return p.Shared }) {
+		// The containers choose free ports on their own: start somewhere else.
+		n.nextPort = 32768 + uint16(rand.IntN(28000))
+	}
 	n.mu.Unlock()
 	n.SetPeers(spec.Peers)
 	go func() {
@@ -180,7 +191,12 @@ func (n *NetConfig) PeerAddr() string {
 // the container itself. TCP connections that are already open stay.
 func (n *NetConfig) SetPeers(peers []Peer) {
 	byIP, names := map[netip.Addr]Peer{}, map[string][]netip.Addr{}
+	var shared []Peer
 	for _, p := range peers {
+		if p.Shared {
+			shared = append(shared, p)
+			continue
+		}
 		if p.Addr != "" {
 			byIP[p.IP] = p
 		}
@@ -199,6 +215,7 @@ func (n *NetConfig) SetPeers(peers []Peer) {
 		}
 	}
 	n.peers, n.names, n.own = byIP, names, ownAddrs(peers)
+	n.setSharedLocked(shared)
 }
 
 // CloseNetwork ends what JoinNetwork started.
@@ -210,6 +227,7 @@ func (n *NetConfig) CloseNetwork() {
 	}
 	n.peerLn.Close()
 	n.peerLn, n.joined, n.peers, n.names, n.own = nil, false, nil, nil, nil
+	n.setSharedLocked(nil)
 	for l := range n.links {
 		n.dropLinkLocked(l)
 	}
@@ -273,23 +291,51 @@ func (k *Kernel) acceptPeer(c net.Conn, token []byte) {
 	kind, src, port := b[0], netip.AddrPortFrom(netip.AddrFrom4([4]byte(b[1:5])), binary.BigEndian.Uint16(b[5:])), binary.BigEndian.Uint16(b[7:])
 	n := k.net()
 	var l *socket
+	var next net.Conn // to a container that shares the network
 	status := byte(peerOK)
 	switch kind {
-	case peerTCP:
-		if l = n.findListener(netip.AddrPortFrom(n.sourceFor(src.Addr()), port)); l == nil {
+	case peerTCP, sharedTCP:
+		dst := n.sourceFor(src.Addr())
+		if src.Addr().IsLoopback() {
+			dst = loopback4
+		}
+		if l = n.findListener(netip.AddrPortFrom(dst, port)); l != nil {
+			break
+		}
+		if kind == peerTCP {
+			next, _ = n.dialShared(src, port)
+		}
+		if next == nil {
 			status = peerRefused
 		}
-	case peerUDP:
+	case sharedTCPPort, sharedUDPPort:
+		if n.uses(kind, src.Addr(), port) {
+			status = peerRefused
+		}
+	case peerUDP, sharedUDP:
 	default:
 		status = peerRefused
 	}
 	if _, err := c.Write([]byte{status}); err != nil || status != peerOK {
 		c.Close()
+		if next != nil {
+			next.Close()
+		}
 		return
 	}
 	c.SetDeadline(time.Time{})
-	if kind == peerTCP {
+	switch {
+	case next != nil:
+		splice(c, next)
+		return
+	case l != nil:
 		l.accepted(c, src)
+		return
+	case kind == sharedUDP:
+		k.serveShared(c)
+		return
+	case kind != peerUDP:
+		c.Close()
 		return
 	}
 	n.mu.Lock()
@@ -419,20 +465,37 @@ func (k *Kernel) serveLink(l *peerLink, c net.Conn) {
 // receivePeer gives a datagram to the socket bound to port, if any.
 func (k *Kernel) receivePeer(from netip.AddrPort, port uint16, data []byte) {
 	n := k.net()
-	n.mu.Lock()
-	s := n.udp[port]
-	n.mu.Unlock()
-	if s == nil {
+	if port == 0 { // see sendGroup
+		if len(data) >= 6 {
+			group := netip.AddrFrom4([4]byte(data))
+			to := netip.AddrPortFrom(group, binary.BigEndian.Uint16(data[4:]))
+			n.receiveGroup(from, to, data[6:])
+			n.sendShared(from, to, data[6:])
+		}
 		return
+	}
+	if to := netip.AddrPortFrom(n.sourceFor(from.Addr()), port); !n.receiveUDP(from, to, data) {
+		n.sendShared(from, to, data)
+	}
+}
+
+// receiveUDP gives a datagram to the socket that is bound to its destination,
+// an address of the container, and reports whether there is one. It takes
+// over data.
+func (n *NetConfig) receiveUDP(from, to netip.AddrPort, data []byte) bool {
+	s := n.udpFor(to.Port(), from)
+	if s == nil {
+		return false
 	}
 	s.mu.Lock()
 	la := s.local.ap.Addr().Unmap()
 	other := s.state == ssConnected && netip.AddrPortFrom(s.remote.ap.Addr().Unmap(), s.remote.ap.Port()) != from
 	s.mu.Unlock()
-	if other || la.IsValid() && !la.IsUnspecified() && !n.isOwn(la) {
-		return
+	if other || la.IsValid() && !la.IsUnspecified() && !n.isOwn(la) && !(la.IsLoopback() && to.Addr().IsLoopback()) {
+		return false
 	}
 	s.deliver(from, data)
+	return true
 }
 
 // deliver queues a datagram for the guest. It takes over data.
