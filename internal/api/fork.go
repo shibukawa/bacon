@@ -5,8 +5,6 @@ import (
 	"maps"
 	"net"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,9 +62,12 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 		return nil, conflict(fmt.Sprintf("Container %s is not running", src.ID[:12]))
 	}
 	ck, err := sh.Checkpoint(c.ID)
+	if err == nil {
+		err = container.TakeFork(d.Store, src.ID, c.ID)
+	}
 	if err != nil {
-		os.Remove(container.CheckpointPath(d.Store, c.ID)) // if the shim ended halfway
-		os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
+		ck.Close()
+		container.ForgetFork(d.Store, src.ID, c.ID) // if the shim ended halfway
 		return nil, &apiError{500, "fork: " + err.Error()}
 	}
 	// Locked until the copy is known, so that its end is handled after that.
@@ -97,8 +98,7 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 			d.mu.Lock()
 			d.releaseIPsLocked(c)
 			d.mu.Unlock()
-			os.Remove(container.CheckpointPath(d.Store, c.ID)) // not restored
-			os.RemoveAll(filepath.Join(d.Store.Root, "containers", c.ID))
+			container.ForgetFork(d.Store, src.ID, c.ID) // not restored
 		}
 		return nil, err
 	}

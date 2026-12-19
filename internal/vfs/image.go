@@ -79,6 +79,9 @@ type Saver struct {
 	// Upper maps writable-layer directories of the source to those of the
 	// copy, where its files are copied.
 	Upper map[string]string
+	// As maps those of the copy to where they will be when it is loaded,
+	// if it is moved before (which the image records).
+	As map[string]string
 	// Layers names the files of layer readers (BlobData.R).
 	Layers map[io.ReaderAt]string
 	// Blob stores contents of an in-memory file and returns its offset in
@@ -134,7 +137,7 @@ func (s *Saver) FS(fs *FS) int {
 	}
 	upper := fs.Upper
 	if u, ok := s.Upper[fs.Upper]; ok {
-		upper = u
+		upper = s.as(u)
 	}
 	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm})
 	id := len(s.img.FSs)
@@ -282,7 +285,8 @@ func (s *Saver) hostData(h *HostData) (DataImage, error) {
 	if !ok || dir == "" {
 		return r, fmt.Errorf("vfs: no writable layer to copy %s into", h.Path)
 	}
-	r.Path = filepath.Join(dir, filepath.Base(h.Path))
+	dst := filepath.Join(dir, filepath.Base(h.Path))
+	r.Path = filepath.Join(s.as(dir), filepath.Base(h.Path))
 	// The container is stopped, and its files have everything written to
 	// them: where the system can, the first file of a writable layer copies
 	// all of it at once. Unlinked files are not in it.
@@ -309,8 +313,16 @@ func (s *Saver) hostData(h *HostData) (DataImage, error) {
 			go s.copyFiles()
 		}
 	}
-	s.copies <- copyJob{h, r.Path}
+	s.copies <- copyJob{h, dst}
 	return r, nil
+}
+
+// as is where the copy's directory dir will be when it is loaded.
+func (s *Saver) as(dir string) string {
+	if a, ok := s.As[dir]; ok {
+		return a
+	}
+	return dir
 }
 
 // Wait waits for the files being copied and returns the first error. It

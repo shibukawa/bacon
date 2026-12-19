@@ -40,3 +40,6 @@ func HostCounter() uint64 { return arm64.HostCounter() }
 // Interpreted reports whether guest code is interpreted: there is no
 // backend here at all yet.
 func (m *Machine) Interpreted() bool { return false }
+
+// WillUseKVM reports false: there is no backend here yet.
+func WillUseKVM() bool { return false }

@@ -455,7 +455,7 @@ func (s *Shim) Terminate() {
 // Close removes the container and ends the process.
 func (s *Shim) Close() {
 	s.end(true)
-	os.RemoveAll(containerDir(s.root, s.id)) // if the child could not
+	container.RemoveDirs(s.root, s.id) // the child may not (package lockdown)
 }
 
 // Leave ends the process. The files of the container stay if it was launched
