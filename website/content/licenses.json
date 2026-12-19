@@ -1,5 +1,5 @@
 {
- "date": "2026-12-19",
+ "date": "2026-12-20",
  "bacon": [
   {
    "path": "github.com/ebitengine/purego",
@@ -51,7 +51,7 @@
   },
   {
    "path": "github.com/shibukawa/bdf",
-   "version": "v0.2.3",
+   "version": "v0.2.4",
    "license": "MIT",
    "direct": true
   },
@@ -332,12 +332,6 @@
    "direct": false
   },
   {
-   "path": "github.com/molecule-man/go-brrr",
-   "version": "v1.3.0",
-   "license": "MIT",
-   "direct": false
-  },
-  {
    "path": "github.com/opencontainers/runtime-spec",
    "version": "v1.3.0",
    "license": "Apache-2.0",
@@ -461,12 +455,6 @@
    "path": "go.opentelemetry.io/otel/trace",
    "version": "v1.47.0",
    "license": "Apache-2.0 / BSD-3-Clause",
-   "direct": false
-  },
-  {
-   "path": "go.yaml.in/yaml/v3",
-   "version": "v3.0.6",
-   "license": "Apache-2.0 / MIT",
    "direct": false
   },
   {
