@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/vfs"
@@ -23,15 +24,25 @@ import (
 //     POSIX locks see each other; flock locks are separate.
 //
 // The locks of an inode live in its Locks field. A container is one kernel
-// and its inodes are its own, so the locks are those of the container. Files
-// without an inode (pipes and sockets made by pipe2 and socket) cannot be
-// reached by another open: locking them always succeeds.
+// and its inodes are its own, so this table decides between the container's
+// programs. Files without an inode (pipes and sockets made by pipe2 and
+// socket) cannot be reached by another open: locking them always succeeds.
 //
-// Bind-mounted host files are not locked on the host. Every container runs in
-// a process of its own, but the host file of a bind mount is one descriptor
-// shared by all guest files of the inode and reopened when needed
-// (vfs.HostData): host POSIX locks would vanish with each of those closes, and
-// macOS has no OFD locks.
+// Files of bind mounts and volumes can also be used by other containers,
+// which are other processes, and by host programs. For those the table is
+// mirrored to the host (vfs.HostLock): the host holds, through a descriptor
+// of its own, the union of what the container's owners hold, per byte range
+// the strongest record lock and the strongest flock lock. A lock is taken on
+// the host before the table grants it, so a conflict with another process
+// fails with EAGAIN or waits; the host gives up what no owner in the table
+// still holds after the table let it go. Waits for the host poll it
+// (hostPollMin..hostPollMax), since the host cannot wake the kernel; EDEADLK
+// is not found across processes. F_GETLK reports the lock of another process
+// with l_pid 0, as Linux does for a process outside the caller's pid
+// namespace (even for an OFD lock, which would be -1). When the process ends, the host drops its locks. A
+// copy made from a checkpoint (bacon fork) takes the host locks again before
+// it runs, and loses those it cannot have, as the original still holds them
+// (restore.go).
 
 // Lock types of struct flock.
 const (
@@ -75,7 +86,17 @@ type inodeLocks struct {
 	flocks []flockHold
 	ranges []rangeLock
 	q      WaitQueue // notified when a lock goes or gets weaker
+
+	host      *vfs.HostLock // nil: not a file others can lock
+	hostSegs  []hostSeg     // the record locks held on the host
+	hostFlock vfs.LockType  // the flock lock held on the host
 }
+
+// Polling of a lock another process holds on the host.
+const (
+	hostPollMin = time.Millisecond
+	hostPollMax = 50 * time.Millisecond
+)
 
 var locksMu sync.Mutex // creates Inode.Locks
 
@@ -89,7 +110,7 @@ func inodeLocksOf(n *vfs.Inode, create bool) *inodeLocks {
 	defer locksMu.Unlock()
 	l, _ := n.Locks.(*inodeLocks)
 	if l == nil && create {
-		l = &inodeLocks{}
+		l = &inodeLocks{host: n.HostLock()}
 		n.Locks = l
 	}
 	return l
@@ -152,6 +173,7 @@ func (t *Thread) sysFlock(fd, op int) uint64 {
 		if l := inodeLocksOf(f.Inode, false); l != nil {
 			l.mu.Lock()
 			removed := l.removeFlock(f)
+			l.syncFlock(l.flockUnion())
 			l.mu.Unlock()
 			if removed {
 				l.q.Notify()
@@ -178,8 +200,14 @@ func (t *Thread) sysFlock(fd, op int) uint64 {
 	// Like on Linux, a conversion is not atomic: the old lock goes first, and
 	// stays gone if the new one cannot be had.
 	if l.removeFlock(f) {
+		l.syncFlock(l.flockUnion())
 		l.q.Notify()
 	}
+	want := vfs.LockRead
+	if excl {
+		want = vfs.LockWrite
+	}
+	poll := hostPollMin
 	for {
 		conflict := false
 		for _, h := range l.flocks {
@@ -188,17 +216,22 @@ func (t *Thread) sysFlock(fd, op int) uint64 {
 				break
 			}
 		}
+		timeout := time.Duration(-1)
 		if !conflict {
-			l.flocks = append(l.flocks, flockHold{f, excl})
-			f.locked.Store(true)
-			l.mu.Unlock()
-			return 0
+			if l.syncFlock(max(want, l.flockUnion())) == nil {
+				l.flocks = append(l.flocks, flockHold{f, excl})
+				f.locked.Store(true)
+				l.mu.Unlock()
+				return 0
+			}
+			// Another process holds it on the host.
+			timeout, poll = poll, min(2*poll, hostPollMax)
 		}
 		l.mu.Unlock()
 		if nb {
 			return errno(EAGAIN) // EWOULDBLOCK
 		}
-		if err := t.Block(ch, -1); err == EINTR {
+		if err := t.Block(ch, timeout); err == EINTR {
 			return errno(ERESTARTSYS)
 		}
 		l.mu.Lock()
@@ -274,6 +307,14 @@ func (l *inodeLocks) conflict(owner any, write bool, start, end int64) *rangeLoc
 // it), splitting and merging its locks, with l.mu held. It reports whether
 // a lock went or got weaker, which may let waiters go on.
 func (l *inodeLocks) setRange(owner any, typ int, start, end int64, pid int) bool {
+	out, freed := l.withRange(owner, typ, start, end, pid)
+	l.ranges = out
+	return freed
+}
+
+// withRange returns the record locks as setRange would leave them, without
+// changing them.
+func (l *inodeLocks) withRange(owner any, typ int, start, end int64, pid int) ([]rangeLock, bool) {
 	write := typ == F_WRLCK
 	freed := false
 	out := l.ranges[:0:0]
@@ -309,8 +350,7 @@ func (l *inodeLocks) setRange(owner any, typ int, start, end int64, pid int) boo
 	// F_GETLK reports the first conflicting lock, as on Linux the one that
 	// starts first.
 	slices.SortStableFunc(out, func(a, b rangeLock) int { return cmp.Compare(a.start, b.start) })
-	l.ranges = out
-	return freed
+	return out, freed
 }
 
 func plusOne(v int64) int64 {
@@ -395,28 +435,40 @@ func (t *Thread) fcntlLock(fd, cmd int, arg uint64) uint64 {
 	switch cmd {
 	case F_GETLK, F_OFD_GETLK:
 		le.PutUint16(b[0:], F_UNLCK)
-		if l := inodeLocksOf(f.Inode, false); l != nil {
-			l.mu.Lock()
-			if c := l.conflict(owner, typ == F_WRLCK, s, e); c != nil {
-				le.PutUint16(b[0:], F_RDLCK)
-				if c.write {
-					le.PutUint16(b[0:], F_WRLCK)
-				}
-				le.PutUint16(b[2:], 0)
-				le.PutUint64(b[8:], uint64(c.start))
-				var n int64
-				if c.end != offsetMax {
-					n = c.end - c.start + 1
-				}
-				le.PutUint64(b[16:], uint64(n))
-				pid := int32(c.pid)
-				if c.ofd() {
-					pid = -1
-				}
-				le.PutUint32(b[24:], uint32(pid))
+		put := func(write bool, start, end int64, pid int32) {
+			le.PutUint16(b[0:], F_RDLCK)
+			if write {
+				le.PutUint16(b[0:], F_WRLCK)
 			}
-			l.mu.Unlock()
+			le.PutUint16(b[2:], 0)
+			le.PutUint64(b[8:], uint64(start))
+			var n int64
+			if end != offsetMax {
+				n = end - start + 1
+			}
+			le.PutUint64(b[16:], uint64(n))
+			le.PutUint32(b[24:], uint32(pid))
 		}
+		// Made if missing: the host is asked through the lock descriptor,
+		// which leaves out the container's own locks.
+		l := inodeLocksOf(f.Inode, true)
+		l.mu.Lock()
+		if c := l.conflict(owner, typ == F_WRLCK, s, e); c != nil {
+			pid := int32(c.pid)
+			if c.ofd() {
+				pid = -1
+			}
+			put(c.write, c.start, c.end, pid)
+		} else if l.host != nil {
+			if c, ok := l.host.Test(s, e, typ == F_WRLCK); ok {
+				// A process outside the container. Other containers lock
+				// with OFD locks on the host, whatever their programs use,
+				// so the host cannot tell those from POSIX locks.
+				put(c.Write, c.Start, c.End, 0)
+			}
+			l.hostIdle()
+		}
+		l.mu.Unlock()
 		return errno(t.P.MM.CopyOut(arg, b[:]))
 	}
 	wait := cmd == F_SETLKW || cmd == F_OFD_SETLKW
@@ -424,6 +476,7 @@ func (t *Thread) fcntlLock(fd, cmd int, arg uint64) uint64 {
 		if l := inodeLocksOf(f.Inode, false); l != nil {
 			l.mu.Lock()
 			freed := l.setRange(owner, F_UNLCK, s, e, 0)
+			l.syncRanges(l.ranges)
 			l.mu.Unlock()
 			if freed {
 				l.q.Notify()
@@ -439,11 +492,27 @@ func (t *Thread) fcntlLock(fd, cmd int, arg uint64) uint64 {
 		defer l.q.Unsubscribe(ch)
 	}
 	me, _ := owner.(*FDTable)
+	poll := hostPollMin
 	l.mu.Lock()
 	for {
 		c := l.conflict(owner, typ == F_WRLCK, s, e)
 		if c == nil {
-			freed := l.setRange(owner, typ, s, e, t.P.PID)
+			out, freed := l.withRange(owner, typ, s, e, t.P.PID)
+			if l.syncRanges(out) != nil {
+				// Another process holds a lock in the way on the host.
+				l.mu.Unlock()
+				if !wait {
+					return errno(EAGAIN)
+				}
+				timeout := poll
+				poll = min(2*poll, hostPollMax)
+				if err := t.Block(ch, timeout); err == EINTR {
+					return errno(ERESTARTSYS)
+				}
+				l.mu.Lock()
+				continue
+			}
+			l.ranges = out
 			if me != nil {
 				me.locked.Store(true)
 			} else {
@@ -491,6 +560,12 @@ func (f *File) releaseLocks() {
 	l.mu.Lock()
 	a := l.removeFlock(f)
 	b := l.removeOwner(f)
+	if a {
+		l.syncFlock(l.flockUnion())
+	}
+	if b {
+		l.syncRanges(l.ranges)
+	}
 	l.mu.Unlock()
 	if a || b {
 		l.q.Notify()
@@ -509,8 +584,197 @@ func (t *FDTable) closed(f *File) {
 	}
 	l.mu.Lock()
 	freed := l.removeOwner(t)
+	if freed {
+		l.syncRanges(l.ranges)
+	}
 	l.mu.Unlock()
 	if freed {
 		l.q.Notify()
+	}
+}
+
+// ---- the host ----
+
+// hostSeg is a byte range locked on the host.
+type hostSeg struct {
+	start, end int64
+	t          vfs.LockType
+}
+
+func (r *rangeLock) lockType() vfs.LockType {
+	if r.write {
+		return vfs.LockWrite
+	}
+	return vfs.LockRead
+}
+
+// bounds returns the sorted starts of the pieces in which every byte has
+// the same locks of ranges and segs.
+func bounds(ranges []rangeLock, segs ...[]hostSeg) []int64 {
+	var pts []int64
+	add := func(start, end int64) {
+		pts = append(pts, start)
+		if end < offsetMax {
+			pts = append(pts, end+1)
+		}
+	}
+	for _, r := range ranges {
+		add(r.start, r.end)
+	}
+	for _, ss := range segs {
+		for _, g := range ss {
+			add(g.start, g.end)
+		}
+	}
+	slices.Sort(pts)
+	return slices.Compact(pts)
+}
+
+// unionOf returns the strongest lock of ranges at each byte, in order.
+func unionOf(ranges []rangeLock) []hostSeg {
+	var out []hostSeg
+	pts := bounds(ranges)
+	for i, p := range pts {
+		end := int64(offsetMax)
+		if i+1 < len(pts) {
+			end = pts[i+1] - 1
+		}
+		t := vfs.LockNone
+		for j := range ranges {
+			if ranges[j].start <= p && p <= ranges[j].end {
+				t = max(t, ranges[j].lockType())
+			}
+		}
+		if t == vfs.LockNone {
+			continue
+		}
+		if n := len(out); n > 0 && out[n-1].t == t && out[n-1].end+1 == p {
+			out[n-1].end = end
+			continue
+		}
+		out = append(out, hostSeg{p, end, t})
+	}
+	return out
+}
+
+func typeAt(segs []hostSeg, p int64) vfs.LockType {
+	for _, g := range segs {
+		if g.start <= p && p <= g.end {
+			return g.t
+		}
+	}
+	return vfs.LockNone
+}
+
+// hostOp changes the host lock of start..end from from to to.
+type hostOp struct {
+	start, end int64
+	from, to   vfs.LockType
+}
+
+// diffSegs returns the changes that turn the host locks old into new.
+func diffSegs(old, new []hostSeg) []hostOp {
+	var ops []hostOp
+	pts := bounds(nil, old, new)
+	for i, p := range pts {
+		end := int64(offsetMax)
+		if i+1 < len(pts) {
+			end = pts[i+1] - 1
+		}
+		from, to := typeAt(old, p), typeAt(new, p)
+		if from == to {
+			continue
+		}
+		if n := len(ops); n > 0 && ops[n-1].from == from && ops[n-1].to == to && ops[n-1].end+1 == p {
+			ops[n-1].end = end
+			continue
+		}
+		ops = append(ops, hostOp{p, end, from, to})
+	}
+	return ops
+}
+
+// syncRanges makes the host hold the union of ranges, with l.mu held. If
+// another process is in the way it returns EAGAIN, and the host holds what
+// it held. Giving locks up cannot fail.
+func (l *inodeLocks) syncRanges(ranges []rangeLock) error {
+	if l.host == nil {
+		return nil
+	}
+	want := unionOf(ranges)
+	ops := diffSegs(l.hostSegs, want)
+	// What gets stronger first: a failure leaves all as it was.
+	for i, op := range ops {
+		if op.to <= op.from {
+			continue
+		}
+		if err := l.host.SetRange(op.start, op.end, op.to); err != nil {
+			for _, p := range ops[:i] {
+				if p.to > p.from {
+					l.host.SetRange(p.start, p.end, p.from)
+				}
+			}
+			l.hostIdle()
+			return err
+		}
+	}
+	for _, op := range ops {
+		if op.to < op.from {
+			l.host.SetRange(op.start, op.end, op.to)
+		}
+	}
+	l.hostSegs = want
+	l.hostIdle()
+	return nil
+}
+
+// flockUnion is the strongest flock lock held, with l.mu held.
+func (l *inodeLocks) flockUnion() vfs.LockType {
+	t := vfs.LockNone
+	for _, h := range l.flocks {
+		if h.excl {
+			return vfs.LockWrite
+		}
+		t = vfs.LockRead
+	}
+	return t
+}
+
+// syncFlock makes the host hold the flock lock t, with l.mu held; EAGAIN if
+// another process is in the way. sysFlock only goes from none to a lock, or
+// from a lock to none or a weaker one: on Linux, flock(2) gives up the old
+// lock before it tries for a stronger one, and would lose it on a failure.
+func (l *inodeLocks) syncFlock(t vfs.LockType) error {
+	if l.host == nil || t == l.hostFlock {
+		return nil
+	}
+	if err := l.host.Flock(t); err != nil {
+		l.hostIdle()
+		return err
+	}
+	l.hostFlock = t
+	l.hostIdle()
+	return nil
+}
+
+// hostIdle closes the lock descriptor when the host holds nothing.
+func (l *inodeLocks) hostIdle() {
+	if l.host != nil && len(l.hostSegs) == 0 && l.hostFlock == vfs.LockNone {
+		l.host.Close()
+	}
+}
+
+// retake takes the host locks of a restored table again, with l.mu held.
+// What another process holds now, such as the original of a copy, is lost:
+// the copy's programs no longer have those locks.
+func (l *inodeLocks) retake() {
+	if l.host == nil {
+		return
+	}
+	if l.syncRanges(l.ranges) != nil {
+		l.ranges = nil
+	}
+	if l.syncFlock(l.flockUnion()) != nil {
+		l.flocks = nil
 	}
 }

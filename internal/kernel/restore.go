@@ -264,8 +264,16 @@ func (l *restorer) lock(r ckLock) {
 	n := l.ino(r.Inode)
 	il, _ := n.Locks.(*inodeLocks)
 	if il == nil {
-		il = &inodeLocks{}
+		il = &inodeLocks{host: n.HostLock()}
 		n.Locks = il
+		if il.host != nil {
+			// Before the threads run: see inodeLocks.retake.
+			l.post = append(l.post, func() {
+				il.mu.Lock()
+				il.retake()
+				il.mu.Unlock()
+			})
+		}
 	}
 	if r.Flock {
 		f := l.file(r.File)
