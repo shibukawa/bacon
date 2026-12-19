@@ -72,6 +72,7 @@ type Inode struct {
 	GenDir  func() map[string]*Inode
 	GenLink func() string
 	Pipe    any // FIFO state, owned by the kernel
+	Locks   any // flock and record locks, owned by the kernel
 	Socket  any // bound unix socket
 
 	// SelfLink makes a symlink point at the calling process (/proc/self), or

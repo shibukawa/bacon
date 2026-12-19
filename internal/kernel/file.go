@@ -118,8 +118,8 @@ type File struct {
 	watchers map[*epollFile]struct{}
 	// Directory iteration state.
 	dirNames []string
-	// Locks.
-	lockOwner any
+	// The file may hold flock or OFD locks (flock.go).
+	locked atomic.Bool
 }
 
 func NewFile(ops FileOps, ino *vfs.Inode, flags int, path string) *File {
@@ -144,6 +144,7 @@ func (f *File) DecRef() {
 		for e := range ws {
 			e.forget(f)
 		}
+		f.releaseLocks()
 		f.Ops.Release()
 		if f.k != nil {
 			ev := uint32(IN_CLOSE_NOWRITE)
@@ -180,6 +181,9 @@ type FDTable struct {
 	mu   sync.Mutex
 	fds  map[int]fdEntry
 	refs atomic.Int32
+	// The process may hold POSIX record locks: they are the table's, as on
+	// Linux (flock.go).
+	locked atomic.Bool
 }
 
 func NewFDTable() *FDTable {
@@ -229,6 +233,7 @@ func (t *FDTable) InstallAt(fd int, f *File, cloexec bool) {
 	t.fds[fd] = fdEntry{f, cloexec}
 	t.mu.Unlock()
 	if ok {
+		t.closed(old.f)
 		old.f.DecRef()
 	}
 }
@@ -241,6 +246,7 @@ func (t *FDTable) Close(fd int) error {
 	if !ok {
 		return EBADF
 	}
+	t.closed(e.f)
 	e.f.DecRef()
 	return nil
 }
@@ -261,6 +267,7 @@ func (t *FDTable) CloseRange(lo, hi int, cloexecOnly bool) {
 	}
 	t.mu.Unlock()
 	for _, f := range drop {
+		t.closed(f)
 		f.DecRef()
 	}
 }
@@ -310,6 +317,7 @@ func (t *FDTable) Exec() {
 	}
 	t.mu.Unlock()
 	for _, f := range drop {
+		t.closed(f)
 		f.DecRef()
 	}
 }
@@ -324,6 +332,7 @@ func (t *FDTable) Release() {
 	t.fds = map[int]fdEntry{}
 	t.mu.Unlock()
 	for _, e := range fds {
+		t.closed(e.f)
 		e.f.DecRef()
 	}
 }

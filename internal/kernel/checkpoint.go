@@ -87,6 +87,7 @@ type ckImage struct {
 	SharedObjs map[int]int // inode -> shared object
 	InodePipe  map[int]int // inode -> pipe (FIFOs)
 	InodeSock  map[int]int // inode -> socket (bound unix sockets)
+	Locks      []ckLock    // file locks
 	Unsupp     []string
 }
 
@@ -97,6 +98,17 @@ type ckClock struct {
 	RealOff               int64
 	VvarPA, VdsoPA        uint64
 	Sigtramp              uint64
+}
+
+// ckLock is a flock lock (Flock) or a record lock. Its owner is the open
+// file File (flock and OFD locks) or the descriptor table FDs (POSIX locks).
+type ckLock struct {
+	Inode      int
+	Flock      bool
+	Write      bool // flock: exclusive
+	File, FDs  int
+	Start, End int64
+	PID        int
 }
 
 type ckSigQ struct {
@@ -687,9 +699,34 @@ func (s *saver) kernel(mem *vm.MemImage) {
 			if so, ok := x.n.Socket.(*socket); ok && so != nil {
 				img.InodeSock[x.id] = s.sock(so)
 			}
+			if l, ok := x.n.Locks.(*inodeLocks); ok && l != nil {
+				s.locks(x.id, l)
+			}
 		}
 	}
 	img.FS = s.fs.Image()
+}
+
+// locks saves the locks of the inode id. Threads waiting for a lock are not
+// saved: they run the system call again after a restore.
+func (s *saver) locks(id int, l *inodeLocks) {
+	l.mu.Lock()
+	flocks := append([]flockHold(nil), l.flocks...)
+	ranges := append([]rangeLock(nil), l.ranges...)
+	l.mu.Unlock()
+	for _, h := range flocks {
+		s.img.Locks = append(s.img.Locks, ckLock{Inode: id, Flock: true, Write: h.excl, File: s.file(h.f)})
+	}
+	for _, r := range ranges {
+		c := ckLock{Inode: id, Write: r.write, Start: r.start, End: r.end, PID: r.pid}
+		switch o := r.owner.(type) {
+		case *File:
+			c.File = s.file(o)
+		case *FDTable:
+			c.FDs = s.fdTable(o)
+		}
+		s.img.Locks = append(s.img.Locks, c)
+	}
 }
 
 func (q *sigQueue) save() ckSigQ {

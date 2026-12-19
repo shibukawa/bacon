@@ -1484,19 +1484,8 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 			s.SetNonblock(int(arg)&O_NONBLOCK != 0)
 		}
 		return 0
-	case F_GETLK, F_OFD_GETLK:
-		// Report "no conflicting lock": l_type = F_UNLCK (2).
-		b := make([]byte, 32)
-		if err := p.MM.CopyIn(arg, b); err != nil {
-			return errno(EFAULT)
-		}
-		binary.LittleEndian.PutUint16(b[0:], 2)
-		return errno(p.MM.CopyOut(arg, b))
-	case F_SETLK, F_SETLKW, F_OFD_SETLK, F_OFD_SETLKW:
-		if _, err := p.FDs.CloExec(fd); err != nil {
-			return errno(err)
-		}
-		return 0 // advisory locks always succeed (single-container scope)
+	case F_GETLK, F_SETLK, F_SETLKW, F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW:
+		return t.fcntlLock(fd, cmd, arg)
 	case F_SETOWN, F_SETSIG:
 		return 0
 	case F_GETOWN, F_GETSIG:
@@ -2053,7 +2042,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		defer f.DecRef()
 		return t.sysStatfs(f.Inode, nil, a1), true
 	case SYS_FLOCK:
-		return 0, true
+		return t.sysFlock(i(a0), i(a1)), true
 	case SYS_MOUNT:
 		t.P.k.Unsupported("mount")
 		return errno(EPERM), true
