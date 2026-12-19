@@ -231,6 +231,9 @@ type Process struct {
 	mmShared      bool // vfork child borrowing the parent's address space
 	exitSignal    int
 	personality   uint32 // only ADDR_NO_RANDOMIZE has an effect, at exec
+	parentTID     int    // the thread of parent that created it (PR_SET_PDEATHSIG); under mu
+	subreaper     bool   // PR_SET_CHILD_SUBREAPER; under mu
+	adoptOff      bool   // its children were handed on: it takes no more; under mu
 
 	// Job control (see jobctl.go), under mu except stoppedFlag.
 	stoppedFlag atomic.Bool   // group stop in effect
@@ -259,6 +262,7 @@ type Thread struct {
 	altFlags       int
 	clearTID       uint64
 	robust         uint64
+	pdeathSig      atomic.Int32 // PR_SET_PDEATHSIG
 
 	// wake is signalled when a signal arrives so blocking syscalls return.
 	wake    chan struct{}
@@ -696,6 +700,8 @@ func (t *Thread) exitThread(code int) {
 	p.mu.Unlock()
 	if last {
 		p.exit()
+	} else {
+		p.orphanThreadKids(t)
 	}
 }
 
@@ -741,26 +747,16 @@ func (p *Process) exit() {
 		close(p.vforkDone)
 		p.vforkDone = nil
 	}
-	// Reparent children to init.
 	k.mu.Lock()
 	initp := k.init
 	k.mu.Unlock()
 	p.mu.Lock()
 	kids := p.children
 	p.children = map[int]*Process{}
+	p.adoptOff = true
 	p.mu.Unlock()
 	if initp != nil && initp != p {
-		initp.mu.Lock()
-		for pid, c := range kids {
-			c.mu.Lock()
-			c.parent = initp
-			z := c.zombie
-			c.mu.Unlock()
-			initp.children[pid] = c
-			_ = z
-		}
-		initp.mu.Unlock()
-		initp.childEv.Notify()
+		p.orphan(kids, initp)
 	}
 	p.mu.Lock()
 	p.zombie = true
@@ -793,24 +789,30 @@ func (p *Process) exit() {
 		return
 	}
 	if parent != nil {
-		code := int32(1) // CLD_EXITED
-		st := int32(status >> 8 & 0xff)
-		if status&0x7f != 0 {
-			code = 2 // CLD_KILLED
-			st = int32(status & 0x7f)
-		}
-		parent.Sig.mu.Lock()
-		act := parent.Sig.act[SIGCHLD-1]
-		parent.Sig.mu.Unlock()
-		if p.exitSignal == SIGCHLD && (act.Handler == sigIgn || act.Flags&SA_NOCLDWAIT != 0) {
-			p.reap()
-		} else if p.exitSignal != 0 {
-			parent.signal(SigInfo{Signo: p.exitSignal, Code: code, PID: int32(p.PID), UID: p.Creds.UID, Status: st})
-		}
-		parent.childEv.Notify()
+		p.notifyExit(parent, status)
 	} else {
 		p.reap()
 	}
+}
+
+// notifyExit tells parent that its child p, a zombie with status, has
+// exited, or reaps p if parent does not want to wait for it.
+func (p *Process) notifyExit(parent *Process, status int) {
+	code := int32(1) // CLD_EXITED
+	st := int32(status >> 8 & 0xff)
+	if status&0x7f != 0 {
+		code = 2 // CLD_KILLED
+		st = int32(status & 0x7f)
+	}
+	parent.Sig.mu.Lock()
+	act := parent.Sig.act[SIGCHLD-1]
+	parent.Sig.mu.Unlock()
+	if p.exitSignal == SIGCHLD && (act.Handler == sigIgn || act.Flags&SA_NOCLDWAIT != 0) {
+		p.reap()
+	} else if p.exitSignal != 0 {
+		parent.signal(SigInfo{Signo: p.exitSignal, Code: code, PID: int32(p.PID), UID: p.Creds.UID, Status: st})
+	}
+	parent.childEv.Notify()
 }
 
 func (p *Process) reap() {

@@ -261,6 +261,7 @@ func (l *restorer) thread(id int) *Thread {
 		start: r.Regs, name: r.Name,
 	}
 	t.sigmask.Store(r.Sigmask)
+	t.pdeathSig.Store(int32(r.PdeathSig))
 	t.pending.load(r.Pending)
 	l.threads[id-1] = t
 	t.P = l.proc(r.P)
@@ -286,6 +287,7 @@ func (l *restorer) proc(id int) *Process {
 		exitSignal: r.ExitSignal, personality: r.Personality,
 		threads: map[int]*Thread{}, children: map[int]*Process{},
 		stopReport: r.StopReport, contReport: r.ContReport,
+		parentTID: r.ParentTID, subreaper: r.Subreaper, adoptOff: r.AdoptOff,
 	}
 	if p.rlimits == nil {
 		p.rlimits = map[int][2]uint64{}

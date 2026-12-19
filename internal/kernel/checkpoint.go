@@ -117,6 +117,7 @@ type ckThread struct {
 	Kind               int
 	VforkChild         int
 	Name               string
+	PdeathSig          int
 }
 
 type ckProc struct {
@@ -149,6 +150,9 @@ type ckProc struct {
 	Stopped          bool
 	StopReport       int
 	ContReport       bool
+	ParentTID        int
+	Subreaper        bool
+	AdoptOff         bool
 }
 
 // ckCreds adds what Creds does not export, which gob would leave out.
@@ -718,7 +722,7 @@ func (s *saver) thread(t *Thread) int {
 		TID: t.TID, Sigmask: t.sigmask.Load(), SavedMask: t.savedMask, HasSaved: t.hasSaved,
 		Pending: t.pending.save(), AltSP: t.altSP, AltSize: t.altSize, AltFlags: t.altFlags,
 		ClearTID: t.clearTID, Robust: t.robust, Regs: snap.regs, Kind: snap.kind,
-		Name: t.name,
+		Name: t.name, PdeathSig: int(t.pdeathSig.Load()),
 	}
 	if snap.kind == freezeSyscall && r.HasSaved {
 		// The call (sigsuspend, ppoll, pselect) runs again and swaps the
@@ -751,6 +755,7 @@ func (s *saver) proc(p *Process) int {
 		ExitSignal: p.exitSignal, Personality: p.personality, MMShared: p.mmShared, Start: p.start,
 		Rlimits: make(map[int][2]uint64, len(p.rlimits)),
 		Vfork:   p.vforkDone != nil, Stopped: p.stoppedFlag.Load(), StopReport: p.stopReport, ContReport: p.contReport,
+		ParentTID: p.parentTID, Subreaper: p.subreaper, AdoptOff: p.adoptOff,
 	}
 	for k, v := range p.rlimits {
 		r.Rlimits[k] = v

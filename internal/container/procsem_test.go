@@ -11,3 +11,10 @@ import "testing"
 func TestRobustFutex(t *testing.T) {
 	runGuestGo(t, "robust")
 }
+
+// TestPdeathsigSubreaper runs testdata/pdeathsig: PR_SET_PDEATHSIG fires as
+// the creating thread ends, and orphans go to a PR_SET_CHILD_SUBREAPER
+// ancestor instead of init.
+func TestPdeathsigSubreaper(t *testing.T) {
+	runGuestGo(t, "pdeathsig")
+}

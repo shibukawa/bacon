@@ -228,6 +228,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		p.k.freeASID(old.ASID)
 	}
 	if secure {
+		t.pdeathSig.Store(0)
 		// Whoever shares these could still change them under the program.
 		p.FS = p.FS.clone()
 		p.Sig = p.Sig.clone()
@@ -463,14 +464,16 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
 			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
 			rlimits: map[int][2]uint64{}, start: time.Now(),
-			personality: p.personality,
+			personality: p.personality, parentTID: t.TID,
 		}
 		np.ctty.Store(p.ctty.Load())
 		for k, v := range p.rlimits {
 			np.rlimits[k] = v
 		}
 		if a.flags&CLONE_PARENT != 0 && p.parent != nil {
-			np.parent = p.parent
+			p.mu.Lock()
+			np.parent, np.parentTID = p.parent, p.parentTID
+			p.mu.Unlock()
 		}
 		if a.flags&CLONE_VM != 0 {
 			np.MM = p.MM
