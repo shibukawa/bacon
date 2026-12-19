@@ -243,6 +243,9 @@ func (v *vidM2M) event(typ uint32) {
 	}
 }
 
+// encCaptureBuffers is the fewest buffers the encoder's CAPTURE queue gets.
+const encCaptureBuffers = 16
+
 // allocate is REQBUFS.
 func (v *vidM2M) allocate(q *vidQueue, count int) (int, error) {
 	if q.on {
@@ -250,6 +253,15 @@ func (v *vidM2M) allocate(q *vidQueue, count int) (int, error) {
 	}
 	q.free()
 	count = min(count, 32)
+	if v.enc && q.capture && count > 0 {
+		// ffmpeg asks for 4 and passes each one on to its muxer thread
+		// before it queues it again. When all of them are out at the
+		// end of the stream, it takes the stream as drained and loses
+		// what the encoder still holds (VideoToolbox: the last frame or
+		// two). Drivers may give more than asked; the pages are only
+		// allocated when written.
+		count = max(count, encCaptureBuffers)
+	}
 	base := uint64(0)
 	if q.capture {
 		base = 1 << 30
