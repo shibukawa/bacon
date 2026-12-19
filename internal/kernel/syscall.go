@@ -712,6 +712,9 @@ func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
+	if clock < 0 || clock == 2 || clock == 3 {
+		return t.cpuSleep(clock, flags&1 != 0, d, rem)
+	}
 	if flags&1 != 0 { // TIMER_ABSTIME
 		now := t.P.k.clockNow(clock)
 		d -= now
