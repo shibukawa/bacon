@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/vfs"
@@ -15,8 +16,9 @@ import (
 
 // File locks, as on Linux: POSIX record locks (F_SETLK), open file
 // description locks (F_OFD_SETLK) and flock. They are advisory and belong to
-// the container: processes of other containers, and programs of the host, do
-// not see them.
+// the container; for files of bind mounts and volumes the host holds them
+// too, so that other containers and programs of the host meet them
+// (hostlocks.go).
 //
 //   - A POSIX lock belongs to the descriptor table (Linux: the files_struct),
 //     so threads share it and a forked child does not inherit it. Closing any
@@ -59,6 +61,7 @@ type inodeLocks struct {
 	dev   uint64
 	locks []fileLock
 	wake  chan struct{} // closed when a lock goes or becomes weaker
+	host  hostState
 }
 
 func (il *inodeLocks) conflict(n *fileLock) *fileLock {
@@ -91,7 +94,13 @@ func (il *inodeLocks) waitChan() chan struct{} {
 // overlapping is merged with it. It reports whether a lock went or became
 // weaker, which may let others go ahead.
 func (il *inodeLocks) apply(n fileLock, unlock bool) (weaker bool) {
-	out := il.locks[:0] // in place: at most one lock is kept per lock read
+	il.locks, weaker = il.applied(n, unlock)
+	return weaker
+}
+
+// applied returns the locks that apply would leave, without changing il.
+func (il *inodeLocks) applied(n fileLock, unlock bool) (out []fileLock, weaker bool) {
+	out = make([]fileLock, 0, len(il.locks)+2)
 	var cut []fileLock
 	for _, l := range il.locks {
 		switch {
@@ -121,8 +130,7 @@ func (il *inodeLocks) apply(n fileLock, unlock bool) (weaker bool) {
 	if !unlock {
 		out = append(out, n)
 	}
-	il.locks = out
-	return weaker
+	return out, weaker
 }
 
 // lockTable holds the file locks of a kernel.
@@ -142,7 +150,7 @@ func (lt *lockTable) get(n *vfs.Inode) *inodeLocks {
 	il := lt.inodes[n]
 	if il == nil {
 		st := inodeStat(n)
-		il = &inodeLocks{ino: st.Ino, dev: st.Dev}
+		il = &inodeLocks{ino: st.Ino, dev: st.Dev, host: hostState{lock: n.HostLock()}}
 		lt.inodes[n] = il
 	}
 	return il
@@ -188,6 +196,7 @@ func (lt *lockTable) remove(n *vfs.Inode, drop func(*fileLock) bool) {
 	}
 	il.locks = out
 	if gone {
+		il.host.setHost(il.locks) // only less: the host cannot refuse
 		lt.countPOSIX(before, il)
 		il.release()
 	}
@@ -236,6 +245,7 @@ func (t *Thread) lock(f *File, n fileLock, unlock, wait bool) error {
 	}
 	ino := f.Inode
 	first := true
+	var poll time.Duration // waiting for a lock of the host
 	for {
 		lt.mu.Lock()
 		il := lt.get(ino)
@@ -256,21 +266,41 @@ func (t *Thread) lock(f *File, n fileLock, unlock, wait bool) error {
 		if !unlock {
 			c = il.conflict(&n)
 		}
+		var hostErr error
 		if c == nil {
+			var locks []fileLock
+			weaker := false
 			if n.kind == lkFlock {
-				il.locks = append(il.locks, n)
-			} else if il.apply(n, unlock) {
-				il.release()
+				locks = append(append(locks, il.locks...), n)
+			} else {
+				locks, weaker = il.applied(n, unlock)
 			}
-			lt.countPOSIX(before, il)
-			lt.tidy(ino, il)
-			lt.mu.Unlock()
-			return nil
+			if hostErr = il.host.setHost(locks); hostErr == nil {
+				il.locks = locks
+				if weaker {
+					il.release()
+				}
+				lt.countPOSIX(before, il)
+				lt.tidy(ino, il)
+				lt.mu.Unlock()
+				return nil
+			}
 		}
 		if !wait {
 			lt.tidy(ino, il)
 			lt.mu.Unlock()
 			return EAGAIN
+		}
+		if hostErr != nil {
+			// Held by another container or a program of the host: look
+			// again a little later, or when a lock here goes.
+			ch := il.waitChan()
+			lt.mu.Unlock()
+			poll = hostWait(poll)
+			if err := t.Block(ch, poll); err == EINTR {
+				return ERESTARTSYS
+			}
+			continue
 		}
 		var me *FDTable
 		if n.kind == lkPOSIX {
@@ -399,6 +429,9 @@ func (t *Thread) sysFcntlLock(fd, cmd int, arg uint64) uint64 {
 			}
 		}
 		lt.mu.Unlock()
+		if !found {
+			c, found = hostTest(f.Inode, &n) // l_pid 0: not one of the container
+		}
 		if !found {
 			le.PutUint16(b[0:], F_UNLCK)
 		} else {

@@ -217,7 +217,7 @@ func WatchHost(root *Inode, only string, notify HostNotify) (stop func(), err er
 	if err != nil {
 		return nil, &os.PathError{Op: "watch", Path: root.Host, Err: err}
 	}
-	w := &fsWatch{s: &hostSync{root: root, only: only, notify: notify}, prefix: strings.TrimSuffix(dir, "/") + "/", seen: map[string]bool{}}
+	w := &fsWatch{s: newHostSync(root, only, notify), prefix: strings.TrimSuffix(dir, "/") + "/", seen: map[string]bool{}}
 	api, err := loadFSAPI()
 	if err != nil {
 		return nil, &os.PathError{Op: "watch", Path: root.Host, Err: err}

@@ -29,6 +29,7 @@ type HostData struct {
 	private  bool      // in the container's writable layer; stays open
 	fs       *FS       // of a private file, for FS.CloseFiles
 	root     *hostRoot // of a file in a bind mount
+	lock     *HostLock // made by Inode.HostLock
 
 	mapped atomic.Bool // a mapping may read the file without a user
 	used   atomic.Bool // used since the idle timer last looked

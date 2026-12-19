@@ -243,6 +243,7 @@ func (l *restorer) kernel() {
 		il := k.locks.get(l.ino(r.Inode))
 		il.locks = append(il.locks, n)
 	}
+	k.locks.retakeHost()
 	if img.IPC != nil {
 		k.ipcs = l.ipc(img.IPC)
 	}

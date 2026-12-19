@@ -142,8 +142,9 @@ type FS struct {
 	mu   sync.Mutex
 	open map[*HostData]struct{} // open files in Upper
 
-	host   *hostRoot  // of a bind mount
-	hostMu sync.Mutex // see lockHost
+	host     *hostRoot                // of a bind mount
+	hostMu   sync.Mutex               // see lockHost
+	hostSync atomic.Pointer[hostSync] // of the watcher of the bind mount, for Recheck
 }
 
 // CloseFiles closes the host files backing fs. They are reopened on use, so

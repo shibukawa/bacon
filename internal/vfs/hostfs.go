@@ -158,6 +158,15 @@ func (n *Inode) makeHost(c *Inode, name string) error {
 	case S_IFREG:
 		f, err := r.open(p, os.O_RDWR|os.O_CREATE|os.O_EXCL)
 		if err != nil {
+			if os.IsExist(err) {
+				// Another container or a host program made it since the
+				// directory was read; the host watcher may not have told
+				// yet. Take it in, so that an open without O_EXCL finds it
+				// when it tries again.
+				if e, serr := r.stat(p); serr == nil {
+					n.SetChild(name, n.FS.node(e))
+				}
+			}
 			return hostErr(err)
 		}
 		r.setMeta(p, f, c.meta())
