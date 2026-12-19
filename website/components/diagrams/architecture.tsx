@@ -21,14 +21,15 @@ const words = {
     container: 'container',
     kernel: 'Linux kernel',
     hypervisor: 'hypervisor',
-    hypervisors: 'hypervisor: WHP / Hypervisor.framework / KVM',
+    hypervisors: 'hypervisor (WHP / Hypervisor.framework / KVM): only traps system calls and exceptions',
+    stubTrap: 'no hypervisor: the host OS stops the stub with a signal or an exception',
     program: 'Linux program',
-    inPartition: 'user mode, in a partition with no kernel',
+    inPartition: 'user mode, in a partition',
+    noKernel: 'no kernel',
     inStub: 'runs natively in a stub process',
     emulation: 'Linux kernel emulation, in Go',
-    exit: 'system call, page fault → exit',
-    trap: 'system call, fault → signal / exception',
-    noHv: 'no hypervisor',
+    exit: 'system call, page fault',
+    trap: 'system call, fault',
     syscall: 'Linux system call',
     translated: 'translated → calls to the host OS',
   },
@@ -42,14 +43,15 @@ const words = {
     container: 'コンテナ',
     kernel: 'Linux カーネル',
     hypervisor: 'ハイパーバイザー',
-    hypervisors: 'ハイパーバイザー: WHP / Hypervisor.framework / KVM',
+    hypervisors: 'ハイパーバイザー (WHP / Hypervisor.framework / KVM): システムコールと例外のトラップだけ',
+    stubTrap: 'ハイパーバイザーなし: ホスト OS がシグナルや例外で stub を止める',
     program: 'Linux のプログラム',
-    inPartition: 'ユーザーモード、カーネルのないパーティション',
+    inPartition: 'ユーザーモード、パーティションの中',
+    noKernel: 'カーネルなし',
     inStub: 'stub プロセスの中でそのまま実行',
     emulation: 'Linux カーネルのエミュレーション (Go)',
-    exit: 'システムコール、ページフォルト → exit',
-    trap: 'システムコール、フォルト → シグナル / 例外',
-    noHv: 'ハイパーバイザーなし',
+    exit: 'システムコール、ページフォルト',
+    trap: 'システムコール、フォルト',
     syscall: 'Linux のシステムコール',
     translated: '変換 → ホスト OS の呼び出し',
   },
@@ -170,37 +172,85 @@ export function DockerDesktopDiagram({ lang = 'en', title }: { lang?: Lang; titl
   );
 }
 
-/** From the emulation of each container down to the host OS, over the row below it. */
-function Translated({ t }: { t: (typeof words)[Lang] }) {
-  return columns(2).map((c, i) => (
-    <g key={i}>
-      <Arrow x={c.x + 28} y1={row.kernel.y + row.kernel.h + 2} y2={row.host.y - 2} />
-      {!i && (
-        <text x={c.x + 36} y={row.hv.y - 7} fontSize={11} className="fill-fd-primary">
-          {t.translated}
-        </text>
-      )}
-    </g>
-  ));
+// The rows of bacon: under the programs there is no kernel, and the
+// hypervisor (or what stands for it) is a thin band above their emulation, since all it does for bacon is
+// trap system calls and exceptions; the emulation calls the host OS.
+const brow = {
+  program: { y: 34, h: 52 },
+  none: { y: 96, h: 18 }, // no kernel
+  trap: { y: 122, h: 20 },
+  kernel: { y: 168, h: 52 },
+};
+
+/** Rough width of a label in pixels at 11px bold: wide for Japanese. */
+const textWidth = (text: string) => [...text].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e80 ? 11 : 6.1), 0);
+
+/** A thin layer across the containers: solid (the hypervisor) or dashed (nothing there). */
+function Band({ y, h, solid }: { y: number; h: number; solid: boolean }) {
+  return (
+    <>
+      <rect x={right.x} y={y} width={right.w} height={h} rx={4} className="fill-fd-background" />
+      <rect
+        x={right.x} y={y} width={right.w} height={h} rx={4} strokeWidth={1.5}
+        className={solid ? 'fill-fd-muted-foreground/25 stroke-fd-muted-foreground' : 'fill-transparent stroke-fd-muted-foreground'}
+        strokeDasharray={solid ? undefined : '5 4'}
+      />
+    </>
+  );
 }
 
-function BaconColumns({ t, partition }: { t: (typeof words)[Lang]; partition: boolean }) {
-  return columns(2).map((c, i) => {
-    const name = i ? 'nginx' : 'postgres';
-    return (
-      <g key={i}>
-        <Box
-          x={c.x} y={row.program.y} w={c.w} h={row.program.h} tone="accent"
-          label={`${t.program}: ${name}`} sub={partition ? t.inPartition : t.inStub}
-        />
-        <Arrow
-          x={c.x + 28} y1={row.program.y + row.program.h + 2} y2={row.kernel.y - 2}
-          label={i ? undefined : partition ? t.exit : t.trap}
-        />
-        <Box x={c.x} y={row.kernel.y} w={c.w} h={row.kernel.h} label={`${name}@container`} sub={t.emulation} />
-      </g>
-    );
-  });
+/** The label of a band, over the arrows that cross it. */
+function BandLabel({ y, h, solid, text }: { y: number; h: number; solid: boolean; text: string }) {
+  const w = Math.min(textWidth(text) + 12, right.w - 4);
+  const x = right.x + right.w / 2 - w / 2;
+  return (
+    <>
+      <rect x={x} y={y + 2} width={w} height={h - 4} className="fill-fd-background" />
+      {solid && <rect x={x} y={y + 2} width={w} height={h - 4} className="fill-fd-muted-foreground/25" />}
+      <text
+        x={right.x + right.w / 2} y={y + h / 2 + 4} textAnchor="middle" fontSize={11} fontWeight={600}
+        className={solid ? 'fill-fd-foreground' : 'fill-fd-muted-foreground'}
+      >
+        {text}
+      </text>
+    </>
+  );
+}
+
+function Bacon({ t, hypervisor }: { t: (typeof words)[Lang]; hypervisor: boolean }) {
+  const { program, none, trap, kernel } = brow;
+  return (
+    <>
+      {columns(2).map((c, i) => {
+        const name = i ? 'nginx' : 'postgres';
+        return (
+          <g key={i}>
+            <Box
+              x={c.x} y={program.y} w={c.w} h={program.h} tone="accent"
+              label={`${t.program}: ${name}`} sub={hypervisor ? t.inPartition : t.inStub}
+            />
+            <Box x={c.x} y={kernel.y} w={c.w} h={kernel.h} label={`${name}@container`} sub={t.emulation} />
+          </g>
+        );
+      })}
+      <Band y={none.y} h={none.h} solid={false} />
+      <Band y={trap.y} h={trap.h} solid={hypervisor} />
+      {columns(2).map((c, i) => (
+        <g key={i}>
+          {/* Across the bands: the trap. Then from the emulation to the host OS. */}
+          <Arrow x={c.x + 28} y1={program.y + program.h + 2} y2={kernel.y - 2} />
+          {!i && (
+            <text x={c.x + 36} y={trap.y + trap.h + 16} fontSize={11} className="fill-fd-primary">
+              {hypervisor ? t.exit : t.trap}
+            </text>
+          )}
+          <Arrow x={c.x + 28} y1={kernel.y + kernel.h + 2} y2={row.host.y - 2} label={i ? undefined : t.translated} />
+        </g>
+      ))}
+      <BandLabel y={none.y} h={none.h} solid={false} text={t.noKernel} />
+      <BandLabel y={trap.y} h={trap.h} solid={hypervisor} text={hypervisor ? t.hypervisors : t.stubTrap} />
+    </>
+  );
 }
 
 /** bacon with a hypervisor: a partition per container, with no kernel in it. */
@@ -208,9 +258,7 @@ export function BaconDiagram({ lang = 'en', title }: { lang?: Lang; title: strin
   const t = words[lang];
   return (
     <Frame title={title}>
-      <BaconColumns t={t} partition />
-      <Box x={right.x} y={row.hv.y} w={right.w} h={row.hv.h} tone="kernel" label={t.hypervisors} />
-      <Translated t={t} />
+      <Bacon t={t} hypervisor />
       <App label={t.serve} sub={t.appSub} />
       <Host label={t.hostAny} />
     </Frame>
@@ -222,9 +270,7 @@ export function StubDiagram({ lang = 'en', title }: { lang?: Lang; title: string
   const t = words[lang];
   return (
     <Frame title={title}>
-      <BaconColumns t={t} partition={false} />
-      <Box x={right.x} y={row.hv.y} w={right.w} h={row.hv.h} tone="ghost" label={t.noHv} />
-      <Translated t={t} />
+      <Bacon t={t} hypervisor={false} />
       <App label={t.serve} sub={t.appSub} />
       <Host label={t.hostAny} />
     </Frame>
