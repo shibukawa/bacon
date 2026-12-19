@@ -19,7 +19,7 @@ rm -rf "$stage"
 mkdir -p "$stage" "$OUT"
 
 CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -tags bdf_nowebpenc,bdf_nowoff2enc \
-	-ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
+	-ldflags "-s -w -X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$stage/bacon" ./cmd/bacon
 # The helper for --gpus, which loads the GPU drivers of the distribution.
 CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -ldflags "-s -w" -o "$stage/bacon-gpu" ./cmd/bacon-gpu
