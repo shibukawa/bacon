@@ -385,6 +385,12 @@ func (c *Ctr) spec() (container.Spec, error) {
 		return spec, err
 	}
 	spec.NoNetwork = host.isolated()
+	if host.NetworkMode == "host" { // every port is published
+		spec.HostNetwork = "127.0.0.1"
+		if c.d.PublishAll() {
+			spec.HostNetwork = "0.0.0.0"
+		}
+	}
 	if host.Memory > 0 {
 		spec.RAM = uint64(host.Memory)
 		if spec.RAM < 256<<20 {
@@ -664,6 +670,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	}
 	token := container.NewID() // as long as a token has to be
 	spec.Network = c.networkSpec(token)
+	spec.DirectDNS = c.dnsDirect()
 	fresh, err := c.launchLocked()
 	if err != nil {
 		return err
@@ -939,6 +946,15 @@ func (c *Ctr) Kill(sig int) error {
 		sh.Kill()
 	} else {
 		sh.Signal(sig)
+	}
+	if sig != 9 && sig == cmp.Or(stop, 15) {
+		// The signal that ends it: a paused container goes on to handle
+		// it, as docker stop does.
+		c.mu.Lock()
+		if c.shim == sh {
+			c.unpauseLocked()
+		}
+		c.mu.Unlock()
 	}
 	return nil
 }

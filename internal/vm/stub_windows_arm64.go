@@ -100,12 +100,17 @@ func freeSharedMem(h sharedMem, b []byte) {
 	windows.CloseHandle(h)
 }
 
+// thunkFor: no thunks for indirect branches here (no translations).
+func thunkFor(w uint32) (off int64, call, ok bool) { return 0, false, false }
+
+func (s *stubProc) wantThunks() bool { return false }
+
 // rewriteCode turns svc into a breakpoint, or, with svc, into a branch
 // to its slot (fastWin), and MSR TPIDR_EL0 into a breakpoint: the thread
 // keeps TPIDR_EL0 (but across NT system calls, which only the backend's
 // own code makes), so MRS runs as it is, but bacon must know what is
 // written (CONTEXT does not have it).
-func rewriteCode(b []byte, svc func(off int) (uint32, bool)) {
+func rewriteCode(b []byte, svc func(off int) (uint32, bool), branch func(off int, w uint32) (uint32, bool)) {
 	le := binary.LittleEndian
 	for i := 0; i+4 <= len(b); i += 4 {
 		switch w := le.Uint32(b[i:]); {

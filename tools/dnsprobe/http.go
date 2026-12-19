@@ -15,6 +15,6 @@ func main() {
 	log.Printf("listening %s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("http host=%s ua=%s", r.Host, r.UserAgent())
-		fmt.Fprintf(w, "<title>tct-probe %s</title>tct-probe host=%s\n", r.Host, r.Host)
+		fmt.Fprintf(w, "<title>bacon-probe %s</title>bacon-probe host=%s\n", r.Host, r.Host)
 	})))
 }

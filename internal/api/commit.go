@@ -112,7 +112,8 @@ func (d *Daemon) addImage(base *image.Image, config map[string]any, layer func(i
 		raw["author"], h["author"] = meta.author, meta.author
 	}
 	if meta.comment != "" {
-		h["comment"] = meta.comment
+		// The image's own too, which docker inspect shows as Comment.
+		raw["comment"], h["comment"] = meta.comment, meta.comment
 	}
 	raw["created"], raw["config"], raw["history"] = when, config, append(history, h)
 	raw["rootfs"] = map[string]any{"type": "layers", "diff_ids": append(layers, diff)}
@@ -151,6 +152,9 @@ func configMap(c ContainerConfig) (map[string]any, error) {
 // imageRef joins the parameters repo and tag.
 func imageRef(repo, tag string) (string, error) {
 	if repo == "" {
+		if tag != "" {
+			return "", badRequest("tag is specified without repository")
+		}
 		return "", nil
 	}
 	if image.ParseRef(repo).Digest != "" {

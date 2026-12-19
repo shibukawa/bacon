@@ -166,6 +166,11 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 				return l.k.procRoot
 			case ext == extCgroup:
 				return l.k.cgRoot
+			case ext == extMqueue:
+				if l.k.mqRoot == nil {
+					l.k.mqRoot = l.k.mqueueDir()
+				}
+				return l.k.mqRoot
 			case ext-extCgroup-1 < len(names):
 				return l.k.cgRoot.Child(names[ext-extCgroup-1])
 			}
@@ -243,6 +248,7 @@ func (l *restorer) kernel() {
 		il := k.locks.get(l.ino(r.Inode))
 		il.locks = append(il.locks, n)
 	}
+	k.locks.retakeHost()
 	if img.IPC != nil {
 		k.ipcs = l.ipc(img.IPC)
 	}
@@ -474,7 +480,7 @@ func (l *restorer) mm(id int) *mm.AddressSpace {
 		func(n int) *mm.SharedObject { return l.shared(n) })
 	l.mms[id-1] = as
 	if va, n := img.Native[0], img.Native[1]; n != 0 {
-		l.k.translateAgain(as, va, n)
+		l.k.translateAgain(as, va, n, img.NativeGo)
 	}
 	return as
 }
@@ -691,7 +697,12 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 	case okOutput:
 		return &hostOutput{w: l.out(r.Output)}
 	case okPidFD:
-		return &pidFD{p: l.proc(r.P)}
+		f := &pidFD{p: l.proc(r.P), t: l.thread(r.Thread)}
+		if r.DeadTID != 0 {
+			f.t = &Thread{TID: r.DeadTID, P: f.p}
+			f.t.exited.Store(true)
+		}
+		return f
 	case okMQ:
 		return &mqFile{mq: l.mq(r.MQ)}
 	case okMem:

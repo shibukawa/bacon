@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/shibukawa/bacon/internal/a64"
+	"github.com/shibukawa/bacon/internal/testbin"
 )
 
 // goProgram builds a static Go program for linux/arm64 and returns its code
@@ -68,7 +69,62 @@ func main() {
 // below 4 GB (through the alias) or above.
 func TestTranslateEachInstruction(t *testing.T) {
 	text, va, inText := goProgram(t)
-	im, err := Translate(text, va, Options{})
+	testEachInstruction(t, text, va, inText, Options{})
+}
+
+// So with AllRegs: for the Go program, and static programs in C, C++, Rust
+// and others: those of package testbin that are not PIE, or the ones given
+// in $BACON_XLATE_ELF (paths, separated by colons).
+func TestTranslateEachInstructionAllRegs(t *testing.T) {
+	t.Run("go", func(t *testing.T) {
+		text, va, inText := goProgram(t)
+		testEachInstruction(t, text, va, inText, Options{AllRegs: true})
+	})
+	elfs := filepath.SplitList(os.Getenv("BACON_XLATE_ELF"))
+	if len(elfs) == 0 {
+		dir, tests := testbin.Need(t)
+		seen := map[string]bool{}
+		for _, tb := range tests {
+			if tb.Type == "static" && !seen[tb.File] {
+				seen[tb.File] = true
+				elfs = append(elfs, filepath.Join(dir, filepath.FromSlash(tb.File)))
+			}
+		}
+	}
+	for _, p := range elfs {
+		t.Run(filepath.Base(p), func(t *testing.T) {
+			text, va, inText := elfCode(t, p)
+			testEachInstruction(t, text, va, inText, Options{AllRegs: true})
+		})
+	}
+}
+
+// elfCode returns the code segment of the executable at path, and where its
+// .text is.
+func elfCode(t *testing.T, path string) (text []byte, va uint64, code [2]uint64) {
+	t.Helper()
+	f, err := elf.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	sec := f.Section(".text")
+	if sec == nil {
+		t.Fatal("no .text")
+	}
+	for _, ph := range f.Progs {
+		if ph.Type == elf.PT_LOAD && ph.Flags&elf.PF_X != 0 {
+			text = make([]byte, ph.Filesz&^3)
+			ph.ReadAt(text, 0)
+			return text, ph.Vaddr, [2]uint64{sec.Addr, sec.Addr + sec.Size}
+		}
+	}
+	t.Fatal("no code")
+	return nil, 0, [2]uint64{}
+}
+
+func testEachInstruction(t *testing.T, text []byte, va uint64, inText [2]uint64, opts Options) {
+	im, err := Translate(text, va, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +163,7 @@ func TestTranslateEachInstruction(t *testing.T) {
 		if ok, _, _ := branchReg(w); ok {
 			continue // to a register's value: no translation (see Dispatch)
 		}
-		if w>>5&31 == 18 || w&31 == 18 {
+		if !opts.AllRegs && (w>>5&31 == 18 || w&31 == 18) {
 			continue // x18 is the translation's (Go leaves it alone)
 		}
 		if seen[key] {
@@ -115,6 +171,19 @@ func TestTranslateEachInstruction(t *testing.T) {
 		}
 		seen[key] = true
 		pc := va + uint64(i)
+		// The register the translation may change: x18 for Go, or with
+		// AllRegs one that the code after overwrites (Image.dead).
+		free := 18
+		if opts.AllRegs {
+			free = -1
+			if rn, _, ok := loadStore(w); ok && rn != 31 {
+				if _, _, ok := loadInto(w); !ok {
+					if d, ok := im.dead(i/4, w); ok {
+						free = d
+					}
+				}
+			}
+		}
 		for _, base := range []uint64{low, high} {
 			init := func(c *a64.CPU) {
 				for r := range 31 {
@@ -165,6 +234,9 @@ func TestTranslateEachInstruction(t *testing.T) {
 			if wx != nil && (wx.Kind == a64.ExcSVC || wx.Kind == a64.ExcSysReg) && gx != nil {
 				continue // svc and TPIDR_EL0 go to the stub
 			}
+			if wx == nil && gx != nil && gx.Kind == a64.ExcBRK && gx.Imm == BrkSVC && !im.InText(want.PC) {
+				continue // a branch out of the code: the stub interprets it
+			}
 			if (wx == nil) != (gx == nil) {
 				differ++
 				t.Errorf("%#x %08x base %#x: exception %v, translated %v", pc, w, base, wx, gx)
@@ -172,8 +244,8 @@ func TestTranslateEachInstruction(t *testing.T) {
 			}
 			if wx != nil {
 				ga := gx.Addr
-				if ga >= AliasBase && ga < AliasBase+lowLimit {
-					ga -= AliasBase
+				if ga >= AliasBase && ga < AliasBase+lowLimit || ga != wx.Addr && ga&^AliasBase == wx.Addr && wx.Addr >= 1<<47 {
+					ga -= AliasBase // (or AliasBit set in no address at all)
 				}
 				if wx.Kind != gx.Kind || wx.Kind == a64.ExcDataAbort && wx.Addr != ga {
 					differ++
@@ -189,9 +261,13 @@ func TestTranslateEachInstruction(t *testing.T) {
 			}
 			bad := gpc != want.PC || got.SP != want.SP || got.NZCV != want.NZCV || got.V != want.V
 			for r := range 31 {
-				if r != 18 && got.X[r] != want.X[r] {
+				if r != free && got.X[r] != want.X[r] {
 					bad = true
 				}
+			}
+			if opts.AllRegs {
+				at := uint64(stack + 0x1000 - -SpillOff) // where registers are kept
+				copy(tr[at&^0xFFF][at&0xFFF:at&0xFFF+8], orig[at&^0xFFF][at&0xFFF:])
 			}
 			for _, a := range []uint64{low, high, stack} {
 				for off := uint64(0); off < span && !bad; off += a64.PageSize {
@@ -205,7 +281,7 @@ func TestTranslateEachInstruction(t *testing.T) {
 				if differ <= 20 {
 					t.Errorf("%#x %08x base %#x: pc %#x sp %#x nzcv %#x; want %#x %#x %#x", pc, w, base, gpc, got.SP, got.NZCV, want.PC, want.SP, want.NZCV)
 					for r := range 31 {
-						if r != 18 && got.X[r] != want.X[r] {
+						if r != free && got.X[r] != want.X[r] {
 							t.Errorf("   x%d = %#x, want %#x", r, got.X[r], want.X[r])
 						}
 					}

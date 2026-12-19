@@ -41,7 +41,9 @@ bacon 自身が実行する。ほかのコマンド (`compose`、`build`、`netw
 | IPv6 のサブネット、`internal` のネットワーク | ❌ | 無視する |
 | `network_mode: service:...`、`--network container:...` | ✅ | Docker との違いは[ネットワーク](#ネットワーク)を参照 |
 | `--memory`、`--cpus`、`--cpuset-cpus`、`--pids-limit`、`docker update` | ✅ | [資源の制限](#資源の制限)を参照 |
-| `--init`、`--read-only`、`--tmpfs`、`--ulimit`、`--group-add`、`--dns`、`--network none`、`-P`、`--volumes-from` | ✅ | |
+| `--init`、`--read-only`、`--tmpfs`、`--ulimit`、`--group-add`、`--dns`、`--network none`、`-P`、`--volumes-from` | ✅ | `--tmpfs` と `--shm-size` の大きさを超えると `ENOSPC` |
+| `--network host` | ✅ | コンテナが待ち受けるポートがホストのポートになる。[ネットワーク](#ネットワーク)を参照 |
+| bind mount とボリュームのファイルのロック | ✅ | ほかのコンテナとホストのプログラムにも効く。[ボリュームと bind mount](#ボリュームと-bind-mount)を参照 |
 | `docker pause`、`commit`、`diff`、`export`、`import`、`search` | ✅ | |
 | `--cpu-shares`、`--memory-swap`、ディスク I/O の制限、`--pid host`、`--ipc host`、ほかのログドライバー | ❌ | コンテナを作るときに警告を出す |
 | `host.docker.internal`、`host-gateway` | ✅ | |
@@ -106,12 +108,27 @@ bacon run -d --name db --network backend --ip 10.10.0.5 postgres:alpine
 もう一方の公開ポートで届く。Docker と違い、`/proc/net/tcp` などに出るのはそのコンテナ自身のソケットだけで、
 抽象名の Unix ソケットは共有しない。
 
+`--network host` では、コンテナが待ち受けるポートをすべて、ホストの同じ番号のポートで公開する (`127.0.0.1`、
+「Ports on all addresses」が有効ならすべてのアドレス)。ループバックへの接続のうち、コンテナのプログラムが
+受けないものはホストのループバックに行く。Docker と同じく、`-p` と `-P` は `--network none` のときと同じく
+警告を出して捨てる。
+
+`127.0.0.11` の DNS サーバーは、知らない名前を `--dns` に、なければホストの DNS サーバーに、ホストのプログラムと
+同じように問い合わせる。ドメインに専用のサーバーがあれば (VPN、Tailscale の MagicDNS、macOS の `/etc/resolver/*`、
+Windows の NRPT) そこへ、なければ一般のサーバーへ回す。設定は 2 秒ごとに読み直し、ホストに何もないときだけ
+8.8.8.8 と 1.1.1.1 を使う。`--dns-search` がなければ、検索ドメインはホストのものになる。Docker と同じく、
+既定のネットワークでは、リンクがなければ `--dns` のサーバーを `/etc/resolv.conf` に直接書く。
+
 ## 資源の制限
 
 コンテナのメモリは 2 GiB か、`--memory` (`mem_limit`) で指定した量 (最小 256 MB) である。ホストからは、
 プログラムが使う分だけを取る。`--cpus`、`--cpu-quota`、`--cpuset-cpus` は同時に使うプロセッサーの数を、
-`--pids-limit` はプロセスとスレッドの数を制限する。`docker update` で変えられ、メモリは次の起動から変わる。
-コンテナの `/sys/fs/cgroup` に制限が見えるので、JVM、Go、.NET、Node はそれに合わせて動く。
+`--pids-limit` はプロセスとスレッドの数を制限する。`--cpuset-cpus` は cpuset でもあり、`sched_getaffinity`
+(つまり `nproc`) はその CPU を返し、コンテナの仮想プロセッサーもその数までになる。`docker update` で変えられ、
+メモリは次の起動から変わる。コンテナの `/sys/fs/cgroup` に制限が見えるので、JVM、Go、.NET、Node はそれに合わせて動く。
+
+`--tmpfs` の `size` と `--shm-size` (指定しなければ Docker と同じく 64 MiB) は、そのファイルシステムの大きさを
+制限する。超える書き込みは `ENOSPC` になり、`df` に大きさと使用量が出る。
 
 ## ボリュームと bind mount
 
@@ -125,8 +142,11 @@ bacon run -v data:/var/lib/postgresql/data postgres:alpine              # named 
   コンテナのどの利用者も書ける。
 - **名前付きボリューム**ではモードは 755 なので、コンテナが変えるまで root だけが書ける。
 - 新しいボリュームには、イメージがマウント先に持つファイルが、所有者とモードごと入る。`nocopy` を付けると入らない。
+  `-v .:/app` の下の `/app/node_modules` のように、bind mount の下のボリュームも同じである。
 - どちらでも、コンテナが設定した所有者、モード、時刻はファイルとともに残り、ほかのコンテナからも同じに見える。
   Windows では WSL と同じ形で、Linux と macOS では Podman と同じく属性 `user.containers.override_stat` に残す。
+- そのファイルのロック (`flock`、`fcntl`) は、ほかのコンテナとホストのプログラムにも効くので、2 つのコンテナで
+  1 つの SQLite のデータベースを使える。Windows ではコンテナどうしにだけ効く。
 
 Git は別の利用者のディレクトリでは動かない。bind mount では、root 以外の利用者は一度だけ次を実行する:
 

@@ -88,23 +88,52 @@ func TestHostRecord(t *testing.T) {
 	}
 }
 
-// TestHostLoopbackSilent checks that recording what the host plays, which is
-// not done yet, still runs in real time.
-func TestHostLoopbackSilent(t *testing.T) {
-	h := &Host{}
-	var mu sync.Mutex
-	got := 0
-	r := h.Record(Recorder{Format: Format{Rate: 48000, Channels: 2}, Loopback: true, Lock: &mu, Push: func(src []float32) {
+// TestHostLoopback plays a faint tone and records what the host plays at the
+// same time, which must come in real time and, if macOS allows the terminal
+// to record system audio, hear the tone. It makes sound and may make macOS
+// ask for the permission, so it only runs with BACON_TEST_AUDIO=1.
+func TestHostLoopback(t *testing.T) {
+	if os.Getenv("BACON_TEST_AUDIO") == "" {
+		t.Skip("set BACON_TEST_AUDIO=1 to use the sound card")
+	}
+	const rate, freq, amp = 48000, 1000, 0.01
+	h := &Host{Logf: t.Logf}
+	var pmu, rmu sync.Mutex
+	pos := 0
+	p := h.Play(Player{Format: Format{Rate: rate, Channels: 2}, Lock: &pmu, Pull: func(dst []float32) int {
+		for i := 0; i < len(dst); i += 2 {
+			v := float32(amp * math.Sin(2*math.Pi*freq*float64(pos)/rate))
+			dst[i], dst[i+1] = v, v
+			pos++
+		}
+		return len(dst) / 2
+	}})
+	defer p.Close()
+	got, peak := 0, float32(0)
+	r := h.Record(Recorder{Format: Format{Rate: rate, Channels: 2}, Loopback: true, Lock: &rmu, Push: func(src []float32) {
 		got += len(src) / 2
+		for _, v := range src {
+			peak = max(peak, v)
+		}
 	}})
 	defer r.Close()
-	mu.Lock()
+	pmu.Lock()
+	p.Start()
+	pmu.Unlock()
+	rmu.Lock()
 	r.Start()
-	mu.Unlock()
-	time.Sleep(500 * time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	if got < 12000 || got > 36000 {
-		t.Errorf("recorded %d frames in 0.5 s", got)
+	rmu.Unlock()
+	time.Sleep(2 * time.Second)
+	rmu.Lock()
+	defer rmu.Unlock()
+	t.Logf("recorded %d frames, peak %.4f (latency %d)", got, peak, r.Latency())
+	if got < rate || got > 3*rate {
+		t.Errorf("recorded %d frames in 2 s", got)
+	}
+	if peak == 0 {
+		t.Skip("only silence: macOS does not (yet) allow this terminal to record system audio")
+	}
+	if peak < amp/2 || peak > amp*2 {
+		t.Errorf("peak %.4f, want about %.4f", peak, amp)
 	}
 }

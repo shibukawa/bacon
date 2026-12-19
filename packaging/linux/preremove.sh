@@ -29,4 +29,37 @@ for p in /proc/[0-9]*; do
 		i=$((i + 1))
 	done
 done
+
+# For the user who removes it (through sudo, or pkexec: a graphical package
+# manager), also undo what bacon set up, as the uninstallers of Windows and
+# macOS do: bacon service, and the name docker (~/.local/bin/docker), would
+# point at a program that is gone. Images and containers in ~/.bacon stay.
+user=
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+	user=$SUDO_USER
+elif [ -n "${PKEXEC_UID:-}" ] && [ "$PKEXEC_UID" != 0 ]; then
+	user=$(id -nu "$PKEXEC_UID" 2>/dev/null) || user=
+fi
+if [ -z "$user" ] || [ ! -x "$bacon" ]; then
+	exit 0
+fi
+uid=$(id -u "$user") || exit 0
+home=$(getent passwd "$user" | cut -d: -f6)
+# runuser and setpriv are util-linux's; minimal systems may have only sudo.
+if command -v runuser >/dev/null 2>&1; then
+	switch="runuser -u $user --"
+elif command -v setpriv >/dev/null 2>&1; then
+	switch="setpriv --reuid=$uid --regid=$(id -g "$user") --init-groups"
+elif command -v sudo >/dev/null 2>&1; then
+	switch="sudo -n -u $user --"
+else
+	exit 0
+fi
+for c in "service uninstall" "uninstall docker"; do
+	# With what systemctl --user needs to reach their systemd.
+	# shellcheck disable=SC2086
+	$switch env -i HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin \
+		XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+		"$bacon" $c >/dev/null 2>&1 || true
+done
 exit 0

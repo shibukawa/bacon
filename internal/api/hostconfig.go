@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"os"
 	"path"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -101,10 +103,42 @@ func (h *HostResources) limits() kernel.Limits {
 			l.CPUQuota, l.CPUPeriod = int64(n)*period, period
 		}
 	}
+	if m, err := cpuMask(h.CpusetCpus); err == nil {
+		l.Cpus = m // the affinity of the threads, and cpuset.cpus
+	}
 	if h.PidsLimit != nil && *h.PidsLimit > 0 {
 		l.Pids = *h.PidsLimit
 	}
 	return l
+}
+
+// cpuMask is the mask of a list of processors like "0-2,5" (0 for ""). The
+// processors must exist, as in Docker.
+func cpuMask(s string) (uint64, error) {
+	n, err := cpuCount(s)
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	ncpu := min(runtime.NumCPU(), 64)
+	var m uint64
+	for _, part := range strings.Split(s, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		from, to, isRange := strings.Cut(part, "-")
+		a, _ := strconv.Atoi(from)
+		b := a
+		if isRange {
+			b, _ = strconv.Atoi(to)
+		}
+		if b >= ncpu {
+			return 0, fmt.Errorf("Requested CPUs are not available - requested %s, available: 0-%d", s, ncpu-1)
+		}
+		for i := a; i <= b; i++ {
+			m |= 1 << i
+		}
+	}
+	return m, nil
 }
 
 // cpuCount is how many processors a list like "0-2,5" has.
@@ -142,7 +176,19 @@ func (u Ulimit) check() (resource int, limit [2]uint64, err error) {
 }
 
 // sysctlName matches the sysctls that belong to a container, not to the host.
-var sysctlName = regexp.MustCompile(`^(net\.[\w.\-/]+|fs\.mqueue\.\w+|kernel\.(msgmax|msgmnb|msgmni|sem|shmall|shmmax|shmmni|shm_rmid_forced))$`)
+var sysctlName = regexp.MustCompile(`^(net\.[\w.\-/]+|fs\.mqueue\.\w+|kernel\.(domainname|msgmax|msgmnb|msgmni|sem|shmall|shmmax|shmmni|shm_rmid_forced))$`)
+
+// unixMode is the mode of a Go os.FileMode, which TmpfsOptions.Mode is: the
+// docker CLI sends the sticky bit of 1777 as os.ModeSticky.
+func unixMode(m uint32) uint32 {
+	out := m & 0o7777
+	for bit, unix := range map[os.FileMode]uint32{os.ModeSticky: 0o1000, os.ModeSetgid: 0o2000, os.ModeSetuid: 0o4000} {
+		if os.FileMode(m)&bit != 0 {
+			out |= unix
+		}
+	}
+	return out
+}
 
 // check refuses settings that make no sense or cannot be followed at all.
 func (h *HostConfig) check() error {
@@ -170,8 +216,17 @@ func (h *HostConfig) check() error {
 	if h.NanoCpus > 0 && (h.CpuQuota > 0 || h.CpuPeriod > 0) {
 		return badRequest("conflicting options: Nano CPUs and CPU period or quota cannot both be set")
 	}
-	if _, err := cpuCount(h.CpusetCpus); err != nil {
+	if _, err := cpuMask(h.CpusetCpus); err != nil {
 		return badRequest(err.Error())
+	}
+	if n := int64(runtime.NumCPU()); h.NanoCpus > n*1e9 {
+		return badRequest(fmt.Sprintf("Range of CPUs is from 0.01 to %d.00, as there are only %d CPUs available", n, n))
+	}
+	if h.CpuPeriod != 0 && (h.CpuPeriod < 1000 || h.CpuPeriod > 1000000) {
+		return badRequest("CPU cfs period can not be less than 1ms (i.e. 1000) or larger than 1s (i.e. 1000000)")
+	}
+	if h.CpuQuota > 0 && h.CpuQuota < 1000 {
+		return badRequest("CPU cfs quota can not be less than 1ms (i.e. 1000)")
 	}
 	if h.Memory < 0 {
 		return badRequest("invalid memory limit: it must not be negative")
@@ -222,6 +277,14 @@ func (h *HostConfig) warnings() []string {
 	ignored := func(is bool, what string) {
 		if is {
 			out = append(out, what+" is not supported by bacon and was ignored.")
+		}
+	}
+	if len(h.PortBindings) > 0 || h.PublishAllPorts {
+		switch h.NetworkMode {
+		case "host":
+			out = append(out, "Published ports are discarded when using host network mode")
+		case "none":
+			out = append(out, "Published ports are discarded when using the network mode none")
 		}
 	}
 	ignored(h.CpuShares != 0, "The CPU weight (--cpu-shares)")
@@ -321,7 +384,7 @@ func (c *Ctr) applyResources(s *container.Spec) error {
 				opts = append(opts, "size="+strconv.FormatInt(o.SizeBytes, 10))
 			}
 			if o.Mode != 0 {
-				opts = append(opts, "mode="+strconv.FormatUint(uint64(o.Mode), 8))
+				opts = append(opts, "mode="+strconv.FormatUint(uint64(unixMode(o.Mode)), 8))
 			}
 		}
 		if err := tmpfs(m.Target, strings.Join(opts, ",")); err != nil {
@@ -343,8 +406,8 @@ func (h *HostConfig) isolated() bool { return h.NetworkMode == "none" }
 // portBindings are the ports to publish: with PublishAllPorts (-P) also the
 // exposed ones, each on a free port of the host.
 func (c *Ctr) portBindings() map[string][]PortBinding {
-	if c.Host.isolated() {
-		return nil
+	if c.Host.isolated() || c.Host.NetworkMode == "host" {
+		return nil // as in Docker; --network host publishes them all
 	}
 	if !c.Host.PublishAllPorts {
 		return c.Host.PortBindings

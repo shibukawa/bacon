@@ -78,7 +78,47 @@ func run(t *testing.T, mem pages, pc uint64, init func(*a64.CPU)) (*a64.CPU, *a6
 // The translation runs as the program does, on memory below 4 GB through
 // the aliases.
 func TestTranslateRuns(t *testing.T) {
-	text := assemble(t, `
+	testTranslateRuns(t, Options{}, "")
+}
+
+// With AllRegs, also for code that uses x18 and the registers borrowed.
+func TestTranslateRunsAllRegs(t *testing.T) {
+	testTranslateRuns(t, Options{AllRegs: true}, `
+	add x18, x0, #8
+	ldr x18, [x18]
+	str x18, [x0, #24]
+	mov x18, #16
+	ldr x17, [x0, x18]
+	ldr x18, [x0, x18]
+	mov x16, x0
+	ldp x16, x17, [x16]
+	stp x16, x17, [x0, #32]!
+	ldr q3, lit
+	str q3, [x0, #-16]
+	adr x17, sub3
+	blr x17
+	mov x18, x0
+	str x15, [x18, #8]
+	adr x18, sub3
+	blr x18
+	ldaxr x18, [x0]
+	stlxr w17, x18, [x0]
+	ldr x18, [x0], #-16
+	ldr x16, [x0, #16]!
+	stp x17, x18, [x0, #-16]
+	dc zva, x0
+	ldr x15, [x0, #-16]
+	b l2
+sub3:
+	add x18, x30, #4
+	mov x15, #77
+	ret
+l2:
+`)
+}
+
+func testTranslateRuns(t *testing.T, opts Options, more string) {
+	text := assemble(t, more+`
 	ldr x2, [x0]
 	ldr x3, [x0, #8]!
 	ldr x4, [x0], #8
@@ -97,6 +137,7 @@ func TestTranslateRuns(t *testing.T) {
 	bl sub1
 	adr x15, sub2
 	blr x15
+	mov x17, #0 // x16 and x17 do not live across calls (AAPCS64)
 	mov x16, #5
 loop:
 	subs x16, x16, #1
@@ -146,7 +187,7 @@ lit:
 		t.Fatalf("program: exception %d at %#x", x.Kind, want.PC)
 	}
 
-	im, err := Translate(text, textVA, Options{})
+	im, err := Translate(text, textVA, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,12 +213,17 @@ lit:
 		t.Errorf("stopped at %#x (guest %#x, start %v), want %#x", got.PC, pc, start, want.PC)
 	}
 	for r := range 31 {
-		if r != 18 && got.X[r] != want.X[r] {
+		if (r != 18 || opts.AllRegs) && got.X[r] != want.X[r] {
 			t.Errorf("x%d = %#x, want %#x", r, got.X[r], want.X[r])
 		}
 	}
 	if got.SP != want.SP || got.NZCV != want.NZCV || got.V != want.V {
 		t.Errorf("sp %#x nzcv %#x v %v; want %#x %#x %v", got.SP, got.NZCV, got.V[:3], want.SP, want.NZCV, want.V[:3])
+	}
+	if opts.AllRegs {
+		// Where registers were kept, below SP.
+		at := want.SP - stackVA - -SpillOff
+		copy(tr[stackVA][at:at+8], orig[stackVA][at:])
 	}
 	for _, va := range []uint64{dataVA, stackVA} {
 		if !bytes.Equal(tr[va], orig[va]) {
@@ -278,5 +324,133 @@ func TestTranslateBCCond(t *testing.T) {
 	x := c.Run()
 	if x.Kind != a64.ExcBRK || x.Imm != 2 {
 		t.Errorf("exception %d (#%d) at %#x, want brk #2", x.Kind, x.Imm, c.PC)
+	}
+}
+
+// What Load makes of a translation's Code, Starts and Direct (as cached) has
+// the same table.
+func TestLoad(t *testing.T) {
+	text, va, _ := goProgram(t)
+	for _, opts := range []Options{{}, {AllRegs: true}} {
+		im, err := Translate(text, va, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lo, err := Load(text, va, opts, im.Code, im.Starts, im.Direct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(lo.Table(), im.Table()) {
+			t.Errorf("%+v: the tables differ", opts)
+		}
+		if _, err := Load(text, va, opts, im.Code[:len(im.Code)-1], im.Starts, im.Direct); err == nil {
+			t.Errorf("%+v: loaded a translation that does not fit", opts)
+		}
+	}
+}
+
+// Indirect branches to code that runs as it is (NativeBit set) go there
+// themselves, with the program's return address; that code returns, and
+// calls back, through the table (as the stub's thunks do).
+func TestTranslateNative(t *testing.T) {
+	const natVA = 0x7200_0000_0000
+	text := assemble(t, `
+	ldr x15, nat
+	blr x15
+	bl tail
+	ldr x15, nat3
+	adr x14, cb
+	blr x15
+	mov x13, x30
+	svc #0
+tail:
+	ldr x16, nat
+	br x16
+cb:
+	add x2, x2, #3
+	ret
+nat:
+	.quad 0x720000000000
+nat3:
+	.quad 0x720000000100
+`)
+	le := binary.LittleEndian
+	// toTable branches to the translation of the guest address in xr.
+	toTable := func(r uint32) []uint32 {
+		return []uint32{
+			0x8B000000 | r<<16 | r<<5 | 17,           // add x17, xr, xr
+			0xB2400000 | 20<<16 | 1<<10 | 17<<5 | 17, // orr x17, x17, #TableBase
+			0xF9400000 | 17<<5 | 17,                  // ldr x17, [x17]
+			0xD61F0000 | 17<<5,                       // br x17
+		}
+	}
+	tbz46 := func(r uint32, words int) uint32 { return 0xB6000000 | 14<<19 | uint32(words)<<5 | r }
+	ret := func(thunk bool) []uint32 { // ret, or the stub's thunk for it
+		if !thunk {
+			return []uint32{0xD65F03C0}
+		}
+		return append([]uint32{tbz46(30, 2), 0xD65F03C0}, toTable(30)...)
+	}
+	native := func(thunk bool) []byte {
+		w := make([]uint32, 0x100/4)
+		copy(w, append([]uint32{0x91000400}, ret(thunk)...)) // add x0, x0, #1
+		f := []uint32{0xA9BF7BFD}                            // stp x29, x30, [sp, #-16]!
+		if thunk {
+			f = append(f, 0x94000000|9) // bl the thunk for x14, 9 words on
+		} else {
+			f = append(f, 0xD63F0000|14<<5) // blr x14
+		}
+		f = append(f, 0xA8C17BFD, 0x91000821) // ldp x29, x30, [sp], #16; add x1, x1, #2
+		f = append(f, ret(thunk)...)
+		for len(f) < 10 {
+			f = append(f, 0xD4200000)
+		}
+		f = append(f, tbz46(14, 2), 0xD61F0000|14<<5) // the thunk: br x14 ...
+		f = append(f, toTable(14)...)                 // ... or its translation
+		w = append(w, f...)
+		b := make([]byte, 4*len(w))
+		for i, x := range w {
+			le.PutUint32(b[4*i:], x)
+		}
+		return b
+	}
+	init := func(c *a64.CPU) { c.SP = stackVA + 0x800 }
+	orig := pages{}
+	orig.put(textVA, text)
+	orig.put(natVA, native(false))
+	orig.put(stackVA, make([]byte, 4096))
+	want, x := run(t, orig, textVA, init)
+	if x.Kind != a64.ExcSVC || want.X[0] != 2 || want.X[1] != 2 || want.X[2] != 3 {
+		t.Fatalf("program: exception %d at %#x, x0..x2 %d %d %d", x.Kind, want.PC, want.X[0], want.X[1], want.X[2])
+	}
+	for _, opts := range []Options{{}, {AllRegs: true}, {AllRegs: true, Go: [][2]uint64{{textVA, textVA + 0x1000}}}} {
+		im, err := Translate(text, textVA, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := pages{}
+		tr.put(textVA, text)
+		tr[textVA+AliasBase] = tr[textVA]
+		tr.put(natVA, native(true))
+		tr.put(stackVA, make([]byte, 4096))
+		code := make([]byte, 4*len(im.Code))
+		for i, w := range im.Code {
+			le.PutUint32(code[4*i:], w)
+		}
+		tr.put(CodeVA, code)
+		tr.put(TableBase+2*textVA, im.Table())
+		entry, _ := im.ToNative(textVA)
+		got, x := run(t, tr, entry, init)
+		if x.Kind != a64.ExcBRK || x.Imm != BrkSVC {
+			t.Fatalf("%+v: exception %d (%#x) at %#x", opts, x.Kind, x.Imm, got.PC)
+		}
+		for _, r := range []int{0, 1, 2, 13, 14, 15, 29, 30} {
+			if got.X[r] != want.X[r] {
+				t.Errorf("%+v: x%d = %#x, want %#x", opts, r, got.X[r], want.X[r])
+			}
+		}
+		if got.SP != want.SP {
+			t.Errorf("%+v: sp %#x, want %#x", opts, got.SP, want.SP)
+		}
 	}
 }

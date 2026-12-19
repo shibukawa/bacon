@@ -13,7 +13,7 @@ import (
 
 func TestParseTmpfs(t *testing.T) {
 	got, err := ParseTmpfs("/run", "size=64m,mode=750,uid=5,gid=6,ro,noexec")
-	want := Tmpfs{Guest: "/run", Mode: 0o750, UID: 5, GID: 6, ReadOnly: true, Options: "ro,size=64m,mode=750,uid=5,gid=6,noexec"}
+	want := Tmpfs{Guest: "/run", Mode: 0o750, UID: 5, GID: 6, ReadOnly: true, Options: "ro,size=64m,mode=750,uid=5,gid=6,noexec", Size: 64 << 20}
 	if err != nil || got != want {
 		t.Errorf("%+v, %v", got, err)
 	}

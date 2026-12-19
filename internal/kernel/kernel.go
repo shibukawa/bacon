@@ -95,6 +95,7 @@ type Kernel struct {
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
 	procRoot    *vfs.Inode // mounted at /proc
 	cgRoot      *vfs.Inode // mounted at /sys/fs/cgroup
+	mqRoot      *vfs.Inode // /dev/mqueue
 	shmFS       *vfs.FS    // of /dev/shm
 	cpuGone     cpuTimes   // of processes that are no more; under mu
 	pidsMax     uint64     // times Limits.Pids was reached; under mu
@@ -589,15 +590,18 @@ func (t *Thread) run() {
 		if t.deliverSignals() {
 			continue
 		}
-		if t.P.k.throttle.gate.Load() != nil {
-			if t.throttled() != nil {
+		// A freeze first: a throttled thread that it wakes would only wait
+		// for the next period again, and docker pause or a checkpoint
+		// with it.
+		if t.P.k.fz.requested() {
+			t.freezePoint(freezeUser, nil)
+			if t.unpark(nil) != nil {
 				return
 			}
 			continue
 		}
-		if t.P.k.fz.requested() {
-			t.freezePoint(freezeUser, nil)
-			if t.unpark(nil) != nil {
+		if t.P.k.throttle.gate.Load() != nil {
+			if t.throttled() != nil {
 				return
 			}
 			continue
@@ -804,6 +808,7 @@ func (t *Thread) exitThread(code int) {
 	p.mu.Unlock()
 	k.alarms.drop(p, t)
 	t.traceEnd(status)
+	p.exitQ.Notify() // pidfds of the thread (PIDFD_THREAD)
 	if last {
 		p.exit()
 	} else {
@@ -913,6 +918,7 @@ func (p *Process) reap() {
 	p.reaped = true
 	parent := p.parent
 	p.mu.Unlock()
+	p.exitQ.Notify() // pidfds hang up
 	if parent != nil {
 		parent.mu.Lock()
 		delete(parent.children, p.PID)

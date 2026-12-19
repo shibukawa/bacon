@@ -215,21 +215,49 @@ func (nl *netlinkSock) sendmsg(t *Thread, msg uint64) uint64 {
 	return uint64(len(data))
 }
 
-func (nl *netlinkSock) next(t *Thread, peek bool) ([]byte, error) {
-	nl.mu.Lock()
-	defer nl.mu.Unlock()
-	if len(nl.resp) == 0 {
-		return nil, EAGAIN
+// next takes the next message, waiting for one unless nonblock: the
+// notifications of mq_notify(SIGEV_THREAD) come later, and the thread of
+// libc that delivers them waits in recv.
+func (nl *netlinkSock) next(t *Thread, peek, nonblock bool) ([]byte, error) {
+	var ch chan struct{}
+	for {
+		nl.mu.Lock()
+		if len(nl.resp) > 0 {
+			r := nl.resp[0]
+			if !peek {
+				nl.resp = nl.resp[1:]
+			}
+			nl.mu.Unlock()
+			return r, nil
+		}
+		nl.mu.Unlock()
+		if nonblock {
+			return nil, EAGAIN
+		}
+		if ch == nil {
+			ch = make(chan struct{}, 1)
+			nl.q.Subscribe(ch)
+			defer nl.q.Unsubscribe(ch)
+			continue // look again, subscribed
+		}
+		if err := t.Block(ch, -1); err == EINTR {
+			return nil, ERESTARTSYS
+		}
 	}
-	r := nl.resp[0]
-	if !peek {
-		nl.resp = nl.resp[1:]
-	}
-	return r, nil
 }
 
-func (nl *netlinkSock) recvfrom(t *Thread, buf, length, addr, lenp uint64) uint64 {
-	r, err := nl.next(t, false)
+// fdNonBlock reports whether the file of fd is O_NONBLOCK.
+func (t *Thread) fdNonBlock(fd int) bool {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return false
+	}
+	defer f.DecRef()
+	return f.NonBlock()
+}
+
+func (nl *netlinkSock) recvfrom(t *Thread, buf, length, addr, lenp uint64, flags int, nonblock bool) uint64 {
+	r, err := nl.next(t, false, nonblock || flags&MSG_DONTWAIT != 0)
 	if err != nil {
 		return errno(err)
 	}
@@ -245,7 +273,7 @@ func (nl *netlinkSock) recvfrom(t *Thread, buf, length, addr, lenp uint64) uint6
 	return n
 }
 
-func (nl *netlinkSock) recvmsg(t *Thread, msg uint64) uint64 {
+func (nl *netlinkSock) recvmsg(t *Thread, msg uint64, flags int, nonblock bool) uint64 {
 	var h [56]byte
 	if err := t.P.MM.CopyIn(msg, h[:]); err != nil {
 		return errno(EFAULT)
@@ -254,9 +282,8 @@ func (nl *netlinkSock) recvmsg(t *Thread, msg uint64) uint64 {
 	if err != nil || len(vec) == 0 {
 		return errno(EINVAL)
 	}
-	peek := false
 	// MSG_PEEK|MSG_TRUNC probing (glibc): report full length.
-	r, err := nl.next(t, peek)
+	r, err := nl.next(t, false, nonblock || flags&MSG_DONTWAIT != 0)
 	if err != nil {
 		return errno(err)
 	}
@@ -275,7 +302,7 @@ func (nl *netlinkSock) recvmsg(t *Thread, msg uint64) uint64 {
 }
 
 func (nl *netlinkSock) Read(t *Thread, f *File, p []byte) (int, error) {
-	r, err := nl.next(t, false)
+	r, err := nl.next(t, false, f.NonBlock())
 	if err != nil {
 		return 0, err
 	}

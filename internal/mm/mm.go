@@ -647,9 +647,9 @@ func (as *AddressSpace) free(start, end uint64) bool {
 // hintMin is the lowest address a hint of mmap may give (vm.PhysMem.HintMin).
 func (as *AddressSpace) hintMin() uint64 {
 	if h, ok := as.basePhys().(interface{ HintMin() uint64 }); ok {
-		return h.HintMin()
+		return max(h.HintMin(), as.layout.HintMin)
 	}
-	return 0
+	return as.layout.HintMin
 }
 
 // mmapAlign is the alignment of the addresses mmap picks on phys (aligner).
@@ -924,6 +924,17 @@ func (as *AddressSpace) SetBrk(start uint64) {
 		as.brkStart = (as.brkStart+PageSize+as.align-1)&^(as.align-1) - PageSize
 	}
 	as.brk = as.brkStart
+	as.mu.Unlock()
+}
+
+// SetHeap moves the heap of a new program (after SetBrk) to brk, plus the
+// layout's offset, and keeps hints of mmap at hintMin or above: for a
+// backend whose code cannot reach memory near the executable (vm's stub,
+// for a program at low addresses).
+func (as *AddressSpace) SetHeap(brk, hintMin uint64) {
+	as.SetBrk(brk)
+	as.mu.Lock()
+	as.layout.HintMin = hintMin
 	as.mu.Unlock()
 }
 

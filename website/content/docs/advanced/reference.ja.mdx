@@ -14,7 +14,7 @@ description: 環境変数、BACON_HOME のファイル、bacon report を使っ�
 | `BACON_BACKEND` | ゲストのコードを動かすものを、自動で選ばずに決める。Linux x86-64: `kvm`、`systrap`、`ptrace`。Linux arm64: `ptrace`、`interp`。macOS: `stub`、またはすべてのプログラムを解釈する `interp` (遅い。診断用)。Windows ARM64: `stub`。[ハイパーバイザーなしで](./without-hypervisor.mdx)を参照 |
 | `BACON_PAGECACHE_MB` | 共有ページキャッシュの大きさ (MB、既定 1024)。`0` で使わない。モニターの設定より優先 |
 | `BACON_BUILD_MEMORY` | ビルドの各 `RUN` の段の VM の RAM (MB。256 以上、既定 4 GB) |
-| `BACON_LOCKDOWN` | Linux: `require` でカーネルが閉じ込められないとコンテナの起動に失敗し、`off` で閉じ込めない。[セキュリティ](./security.mdx)を参照 |
+| `BACON_LOCKDOWN` | Linux と macOS: `require` で閉じ込められないとコンテナの起動に失敗し (Windows ではいつも)、`off` で閉じ込めない。[セキュリティ](./security.mdx)を参照 |
 | `BACON_STUB` | macOS: bacon の隣にないときの `bacon-stub` の場所 |
 | `BACON_VIRGL_LIB` | macOS: [Vulkan](./devices/gpu.mdx#macos-vulkan) のための virglrenderer のライブラリ |
 | `RENDER_SERVER_EXEC_PATH` | macOS: ライブラリの隣の `../libexec` にないときの、virglrenderer のレンダーサーバー |

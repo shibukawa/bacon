@@ -294,6 +294,8 @@ type ckOps struct {
 	Timer   *ckTimerFD
 	Mask    uint64
 	P       int
+	Thread  int // of a pidfd with PIDFD_THREAD, if the thread is alive
+	DeadTID int // of one whose thread has exited
 	TTY     int
 	EOF     bool
 	Output  int
@@ -620,6 +622,8 @@ func newSaver(k *Kernel, o CheckpointOptions, cw *countWriter) *saver {
 				return extProc, false
 			case n == k.cgRoot:
 				return extCgroup, false
+			case n == k.mqRoot && n != nil:
+				return extMqueue, false
 			case k.cgRoot != nil && n.FS == k.cgRoot.FS:
 				id := s.cgroupFile(n)
 				return id, id == 0 // one that a program made: a plain node
@@ -635,7 +639,8 @@ func newSaver(k *Kernel, o CheckpointOptions, cw *countWriter) *saver {
 // Numbers of vfs.Saver.Ext: what this kernel has in every container.
 const (
 	extProc   = 1
-	extCgroup = 2 // and what is in it, by name
+	extCgroup = 2 // and what is in it, by name, from 3 on
+	extMqueue = 1 << 30
 )
 
 func (s *saver) fail(format string, args ...any) {
@@ -1026,6 +1031,9 @@ func (s *saver) mm(as *mm.AddressSpace) int {
 		va, n := r.TextRange()
 		img.Native = [2]uint64{va, n}
 	}
+	if r, ok := as.Native().(interface{ GoRanges() [][2]uint64 }); ok {
+		img.NativeGo = r.GoRanges()
+	}
 	s.img.MMs[id-1] = img
 	return id
 }
@@ -1222,7 +1230,13 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 	case *hostOutput:
 		return ckOps{Kind: okOutput, Output: s.output(o.w)}
 	case *pidFD:
-		return ckOps{Kind: okPidFD, P: s.proc(o.p)}
+		r := ckOps{Kind: okPidFD, P: s.proc(o.p)}
+		if o.t != nil && o.t.exited.Load() {
+			r.DeadTID = o.t.TID
+		} else if o.t != nil {
+			r.Thread = s.thread(o.t)
+		}
+		return r
 	case *mqFile:
 		return ckOps{Kind: okMQ, MQ: s.mq(o.mq)}
 	case *memFile:

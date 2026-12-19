@@ -170,7 +170,7 @@ More, per system:
 | `internal/guestguard` | Refuses Engine API connections made by containers |
 | `internal/shim` | Child processes that run the API server's containers |
 | `internal/container` | Container assembly (rootfs, mounts, `/etc`) |
-| `internal/lockdown` | Confines the process that runs a container (Linux: Landlock, seccomp) |
+| `internal/lockdown` | Confines the process that runs a container (Linux: Landlock, seccomp; macOS: Seatbelt) |
 | `internal/image` | OCI registry client and image store |
 | `internal/build` | Image builds: executes BuildKit LLB on bacon containers |
 | `internal/scaffold` | The files of `bacon init`: Dockerfile and compose.yaml for each platform |

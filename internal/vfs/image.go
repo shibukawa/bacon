@@ -79,6 +79,9 @@ type FSImage struct {
 	ReadOnly bool
 	HostPerm uint32
 	HostDir  string // of a bind mount, see hostRoot
+	Limit    int64  `json:",omitempty"`
+	Root     int    `json:",omitempty"` // inode of FS.Root, by which Limit counts
+	Used     int64  `json:",omitempty"` // the estimate of the bytes in it (FS.reserve)
 }
 
 // Saver saves trees. The source must not change meanwhile.
@@ -146,7 +149,7 @@ func (s *Saver) FS(fs *FS) int {
 	if u, ok := s.Upper[fs.Upper]; ok {
 		upper = s.as(u)
 	}
-	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm, HostDir: fs.host.path()})
+	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm, HostDir: fs.host.path(), Limit: fs.Limit, Used: fs.used.Load()})
 	id := len(s.img.FSs)
 	s.fss[fs] = id
 	return id
@@ -204,6 +207,9 @@ func (s *Saver) Inode(n *Inode) (int, error) {
 	}
 	n.mu.Unlock()
 	r.FS = s.FS(fs)
+	if fs != nil && fs.Root == n {
+		s.img.FSs[r.FS-1].Root = id
+	}
 	var err error
 	if r.Data, err = s.Data(data); err != nil {
 		return 0, err
@@ -416,8 +422,9 @@ func (l *Loader) FS(id int) *FS {
 		return fs
 	}
 	r := l.Img.FSs[id-1]
-	fs := &FS{Upper: r.Upper, Dev: r.Dev, ReadOnly: r.ReadOnly, HostPerm: r.HostPerm}
+	fs := &FS{Upper: r.Upper, Dev: r.Dev, ReadOnly: r.ReadOnly, HostPerm: r.HostPerm, Limit: r.Limit}
 	fs.seq.Store(r.Seq)
+	fs.used.Store(r.Used)
 	if r.HostDir != "" {
 		fs.host = openHostRoot(r.HostDir)
 	}
@@ -465,6 +472,12 @@ func (l *Loader) Inode(id int) (*Inode, error) {
 		}
 	} else if ok && !h.private {
 		h.root = n.FS.host
+	}
+	if m, ok := n.Data.(*MemData); ok && n.FS != nil && n.FS.Limit > 0 {
+		m.fs = n.FS // counts toward the size of its tmpfs again
+	}
+	if n.FS != nil && r.FS > 0 && l.Img.FSs[r.FS-1].Root == id {
+		n.FS.Root = n
 	}
 	if n.Parent, err = l.Inode(r.Parent); err != nil {
 		return nil, err

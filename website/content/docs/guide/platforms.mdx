@@ -32,13 +32,13 @@ With the hypervisor of each system:
 | Shared page cache | ✅ | ✅ | ✅ |
 | Bind mounts following host changes | ✅ | ✅ | ✅ (inotify) |
 | Processes shown as `IMAGE@container` | ✅ Task Manager | ✅ `ps`, Activity Monitor | ✅ `ps`, `top` |
-| [Sound](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio; recording what the host plays gives silence | ✅ PulseAudio, PipeWire |
+| [Sound](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio; recording what the host plays needs macOS 14.2 | ✅ PulseAudio, PipeWire |
 | [GPU](../advanced/devices/gpu.mdx) | ⚠️ CUDA, prototype; Vulkan, experimental | ⚠️ Vulkan, experimental | ⚠️ Vulkan, experimental |
-| [Video codecs](../advanced/devices/video.mdx) | ✅ H.264, HEVC | — | ❌ |
+| [Video codecs](../advanced/devices/video.mdx) | ✅ H.264, HEVC | ✅ H.264, HEVC | ❌ |
 | [`.bacon.local` names and HTTPS](../advanced/local-names.mdx) | ✅ experimental | ✅ experimental | ✅ experimental, systemd 258 or newer |
 | Event log (`bacon install events`) | ✅ | ❌ | ❌ |
 | [Tray app](./ui/index.mdx#open-it-in-the-app) | ✅ | ✅ | ✅ package `bacon-desktop` |
-| Confinement of container processes (Landlock, seccomp) | — | — | ✅ |
+| Confinement of container processes (Seatbelt; Landlock, seccomp) | — | ✅ | ✅ |
 | [Monitor](./ui/index.mdx) (`bacon ui`) | ✅ | ✅ | ✅ |
 
 On macOS, sound and the GPU need a build with cgo; the installers have it. A build with

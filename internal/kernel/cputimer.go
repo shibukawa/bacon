@@ -350,8 +350,8 @@ func (t *Thread) sysSetitimer(which int, newv, oldv uint64) uint64 {
 
 // sleepCPU is clock_nanosleep on the clock of a.
 func (t *Thread) sleepCPU(a *cpuAlarm, abs bool, d time.Duration, rem uint64) uint64 {
-	if a.t != nil {
-		return errno(EINVAL) // a thread cannot wait for itself
+	if a.t == t {
+		return errno(EINVAL) // a thread cannot wait for its own clock
 	}
 	if !abs {
 		d += a.now()

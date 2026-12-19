@@ -16,13 +16,14 @@ func ProbeBackends() []Probe {
 	}
 }
 
-// Backend names what runs the guest's code: "hvf", "stub" or "interp".
+// Backend names what runs the guest's code: "hvf", "stub" or "interp". A
+// stub machine has an interpreter too, for what it cannot run natively.
 func (m *Machine) Backend() string {
 	switch {
-	case m.ip != nil:
-		return "interp"
 	case m.st != nil:
 		return "stub"
+	case m.ip != nil:
+		return "interp"
 	}
 	return "hvf"
 }

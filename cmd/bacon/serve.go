@@ -124,6 +124,10 @@ func cmdServe(args []string) int {
 	}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	reload := make(chan os.Signal, 1)
+	if len(reloadSignals) > 0 {
+		signal.Notify(reload, reloadSignals...)
+	}
 	code := 0
 loop:
 	for {
@@ -131,6 +135,13 @@ loop:
 		case <-sigs:
 			code = 130
 			break loop
+		case <-reload:
+			if err := setRegistries(d.Store.Root); err != nil {
+				fmt.Fprintf(os.Stderr, "bacon: the registry settings stay as they were: %v\n", err)
+			} else {
+				d.Reloaded()
+				fmt.Fprintln(os.Stderr, "bacon: read the registry settings and certs.d again")
+			}
 		case err := <-failed:
 			fmt.Fprintln(os.Stderr, "bacon:", err)
 			code = 1

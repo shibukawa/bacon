@@ -72,6 +72,10 @@ func TestPeers(t *testing.T) {
 	if !none.networkSpec("").Loopback || web.networkSpec("").Loopback {
 		t.Error("networkSpec")
 	}
+	// --dns servers go into resolv.conf on the default network, without links.
+	if !b1.dnsDirect() || b2.dnsDirect() || web.dnsDirect() {
+		t.Errorf("dnsDirect: %v %v %v", b1.dnsDirect(), b2.dnsDirect(), web.dnsDirect())
+	}
 
 	// One with the network of another container is reached only through it.
 	side := addCtr(t, s, "s", HostConfig{NetworkMode: "container:p-api-1"}, NetworkingConfig{})

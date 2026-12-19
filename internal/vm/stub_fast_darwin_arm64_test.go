@@ -52,6 +52,7 @@ func TestFastEncodings(t *testing.T) {
 		{brk(brkNoBlock), "brk #" + strconv.Itoa(brkNoBlock)},
 		{arm64.MOVZ(16, 515, 0), "mov x16, #515"},
 		{arm64.SVC(0x80), "svc #0x80"},
+		{orrTable(17), "orr x17, x17, #0x300000000000"},
 	}
 	var src strings.Builder
 	src.WriteString(".text\n.globl _f\n_f:\n")

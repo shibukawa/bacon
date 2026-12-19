@@ -256,9 +256,9 @@ func (t *Thread) schedSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
 		if a1 < 8 || a1&7 != 0 {
 			return errno(EINVAL), true
 		}
-		mask := o.getSched().affinity
+		mask := o.getSched().cpus() & t.P.k.cpuset()
 		if mask == 0 {
-			mask = allCPUs()
+			mask = t.P.k.cpuset() // the cpuset changed (docker update)
 		}
 		if t.P.MM.CopyOut(a2, le.AppendUint64(nil, mask)) != nil {
 			return errno(EFAULT), true
@@ -274,8 +274,8 @@ func (t *Thread) schedSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
 			return errno(EFAULT), true
 		}
 		mask := le.Uint64(b[:]) & allCPUs()
-		if mask == 0 {
-			return errno(EINVAL), true
+		if mask&t.P.k.cpuset() == 0 {
+			return errno(EINVAL), true // none of the container's cpuset
 		}
 		if mask == allCPUs() {
 			mask = 0

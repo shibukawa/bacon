@@ -2,12 +2,14 @@ package kernel
 
 import (
 	"encoding/binary"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // Message queues: those of System V (msgget) and of POSIX (mq_open).
@@ -381,14 +383,11 @@ func (t *Thread) sysMqOpen(nameAddr uint64, flags int, mode uint32, attr uint64)
 		return errno(err)
 	}
 	maxMsgs, msgSize := int64(mqDefMsgs), int64(mqDefSize)
+	var attrs []byte
 	if flags&O_CREAT != 0 && attr != 0 {
-		var b [64]byte
-		if t.P.MM.CopyIn(attr, b[:]) != nil {
+		attrs = make([]byte, 64)
+		if t.P.MM.CopyIn(attr, attrs) != nil {
 			return errno(EFAULT)
-		}
-		maxMsgs, msgSize = int64(binary.LittleEndian.Uint64(b[8:])), int64(binary.LittleEndian.Uint64(b[16:]))
-		if maxMsgs <= 0 || msgSize <= 0 || maxMsgs > mqMaxMsgs || msgSize > mqMaxSize {
-			return errno(EINVAL)
 		}
 	}
 	st := t.P.k.ipc()
@@ -400,6 +399,14 @@ func (t *Thread) sysMqOpen(nameAddr uint64, flags int, mode uint32, attr uint64)
 	case q == nil && flags&O_CREAT == 0:
 		return errno(ENOENT)
 	case q == nil:
+		// The attributes count only for a queue that is made, as on
+		// Linux.
+		if attrs != nil {
+			maxMsgs, msgSize = int64(binary.LittleEndian.Uint64(attrs[8:])), int64(binary.LittleEndian.Uint64(attrs[16:]))
+			if maxMsgs <= 0 || msgSize <= 0 || maxMsgs > mqMaxMsgs || msgSize > mqMaxSize {
+				return errno(EINVAL)
+			}
+		}
 		q = &posixMQ{name: name, mode: mode &^ t.P.FS.Umask & 0o777, uid: c.EUID, gid: c.EGID,
 			maxMsgs: int(maxMsgs), msgSize: int(msgSize)}
 		if st.mq == nil {
@@ -623,7 +630,11 @@ func (t *Thread) sysMqNotify(fd int, sevp uint64) uint64 {
 			return errno(err)
 		}
 		if _, ok := nl.Ops.(*netlinkSock); !ok {
+			_, isSock := nl.Ops.(*socket)
 			nl.DecRef()
+			if !isSock {
+				return errno(ENOTSOCK) // as Linux's netlink_getsockbyfilp
+			}
 			return errno(EINVAL)
 		}
 		cookie = make([]byte, 32)
@@ -729,4 +740,44 @@ func (t *Thread) msgSyscall(nr, a0, a1, a2, a3, a4 uint64) (uint64, bool) {
 		return t.sysMqGetsetattr(i(a0), a1, a2), true
 	}
 	return 0, false
+}
+
+// status is what /dev/mqueue shows of the queue, as Linux's mqueue file
+// system: the bytes of its messages and who is to be told.
+func (q *posixMQ) status() string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	bytes := 0
+	for _, m := range q.msgs {
+		bytes += len(m.Data)
+	}
+	how, signo, pid := 0, 0, 0
+	if q.notify != nil {
+		how, signo, pid = q.how, q.signo, q.notify.PID
+	}
+	return fmt.Sprintf("QSIZE:%-10d NOTIFY:%-5d SIGNO:%-5d NOTIFY_PID:%-6d\n", bytes, how, signo, pid)
+}
+
+// mqueueDir is /dev/mqueue, with a file for each POSIX message queue.
+func (k *Kernel) mqueueDir() *vfs.Inode {
+	d := dirNode(func() map[string]*vfs.Inode {
+		st := k.ipc()
+		st.mu.Lock()
+		qs := make(map[string]*posixMQ, len(st.mq))
+		for n, q := range st.mq {
+			qs[n] = q
+		}
+		st.mu.Unlock()
+		m := make(map[string]*vfs.Inode, len(qs))
+		for name, q := range qs {
+			n := genText(q.status)
+			q.mu.Lock()
+			n.Mode, n.UID, n.GID = S_IFREG|q.mode, q.uid, q.gid
+			q.mu.Unlock()
+			m[name] = n
+		}
+		return m
+	})
+	d.Mode = S_IFDIR | 0o1777
+	return d
 }

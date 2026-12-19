@@ -13,7 +13,7 @@ Raspberry Pi と同じインターフェースと番号である。`--device` �
 docker CLI でも使える。
 
 ```
-ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC or Media Foundation
+ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC, Media Foundation or VideoToolbox
 ```
 
 処理はホストが [hwmediacodec](https://github.com/shibukawa/hwmediacodec) で行う。そのため、イメージに GPU のドライバーはいらず、
@@ -22,7 +22,7 @@ ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/N
 
 ## GPU
 
-資料とテストがあるのは Windows である。Linux にはまだこのデバイスがない。
+資料とテストがあるのは Windows と macOS である。Linux にはまだこのデバイスがない。
 
 | GPU | ホストで使うもの | 状態 |
 |---|---|---|
@@ -30,6 +30,7 @@ ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/N
 | AMD | Media Foundation | テスト済み: Ryzen 9 4900HS の Radeon |
 | Intel | Media Foundation | bacon ではテストしていない |
 | Qualcomm (ARM64) | Media Foundation | テストしていない。ビルドは通る |
+| Apple Silicon (macOS) | VideoToolbox (ハードウェアだけ) | テスト済み: M1 |
 
 GPU が複数あれば NVIDIA が先になる。それを飛ばすには、(コンテナではなく) bacon の環境に
 `HWMEDIACODEC_BACKENDS=mediafoundation` を設定する。

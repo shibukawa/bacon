@@ -211,13 +211,27 @@ func (r *hostRoot) setMeta(path string, f *os.File, m hostMeta) error {
 }
 
 func (r *hostRoot) setTimes(path string, kind uint32, atime, mtime time.Time) error {
-	if kind != S_IFREG && kind != S_IFDIR {
+	if kind == S_IFREG || kind == S_IFDIR {
+		if p, ok := r.rel(path); ok {
+			return r.root.Chtimes(p, atime, mtime)
+		}
+		return os.Chtimes(path, atime, mtime)
+	}
+	if kind != S_IFLNK && kind != S_IFIFO {
 		return nil
 	}
-	if p, ok := r.rel(path); ok {
-		return r.root.Chtimes(p, atime, mtime)
+	// A link's own times (lutimes), and a FIFO's without opening it.
+	ts := []unix.Timespec{unix.NsecToTimespec(atime.UnixNano()), unix.NsecToTimespec(mtime.UnixNano())}
+	p, ok := r.rel(path)
+	if !ok {
+		return unix.UtimesNanoAt(unix.AT_FDCWD, path, ts, unix.AT_SYMLINK_NOFOLLOW)
 	}
-	return os.Chtimes(path, atime, mtime)
+	d, err := r.root.Open(filepath.Dir(p))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return unix.UtimesNanoAt(int(d.Fd()), filepath.Base(p), ts, unix.AT_SYMLINK_NOFOLLOW)
 }
 
 // fixFileTimes is only needed on Windows.

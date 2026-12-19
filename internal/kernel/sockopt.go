@@ -75,12 +75,16 @@ func (s *socket) applyOpts() {
 	if _, set := s.opts[[2]int{IPPROTO_TCP, TCP_NODELAY}]; set {
 		tc.SetNoDelay(s.opt(IPPROTO_TCP, TCP_NODELAY) != 0)
 	}
-	if _, set := s.opts[[2]int{SOL_SOCKET, SO_KEEPALIVE}]; set {
-		sec := func(name int) time.Duration { return time.Duration(s.opt(IPPROTO_TCP, name)) * time.Second }
-		tc.SetKeepAliveConfig(net.KeepAliveConfig{
-			Enable: s.opt(SOL_SOCKET, SO_KEEPALIVE) != 0,
-			Idle:   sec(TCP_KEEPIDLE), Interval: sec(TCP_KEEPINTVL), Count: s.opt(IPPROTO_TCP, TCP_KEEPCNT),
-		})
+	// Keepalive only as the guest asked: off unless SO_KEEPALIVE, unlike Go's
+	// default of 15 s, which a program that does not want it would not see.
+	sec := func(name int) time.Duration { return time.Duration(s.opt(IPPROTO_TCP, name)) * time.Second }
+	tc.SetKeepAliveConfig(net.KeepAliveConfig{
+		Enable: s.opt(SOL_SOCKET, SO_KEEPALIVE) != 0,
+		Idle:   sec(TCP_KEEPIDLE), Interval: sec(TCP_KEEPINTVL), Count: s.opt(IPPROTO_TCP, TCP_KEEPCNT),
+	})
+	// What close of the host's socket does with what is not sent yet.
+	if wait, on := s.linger(); on && wait > 0 {
+		tc.SetLinger(int(wait / time.Second))
 	}
 }
 
@@ -93,6 +97,16 @@ func (s *socket) inheritOpts(l *socket) {
 	s.passCred = l.passCred
 	s.rcvTimeo.Store(l.rcvTimeo.Load())
 	s.sndTimeo.Store(l.sndTimeo.Load())
+}
+
+// sockInterrupted is what a socket call that a signal handler interrupted
+// returns: as in Linux, one with a timeout (SO_RCVTIMEO, SO_SNDTIMEO of ns)
+// fails with EINTR instead of starting again, also with SA_RESTART.
+func sockInterrupted(ns int64) Errno {
+	if ns > 0 {
+		return EINTR
+	}
+	return ERESTARTSYS
 }
 
 // sockTimeout is the time that Block may take by an SO_RCVTIMEO or
@@ -112,6 +126,51 @@ func (s *socket) linger() (wait time.Duration, on bool) {
 		return 0, false
 	}
 	return time.Duration(int32(binary.LittleEndian.Uint32(b[4:]))) * time.Second, true
+}
+
+// lingerClose is close of the last descriptor of s with SO_LINGER on and a
+// time, as on Linux: it waits until the data is sent, the host's socket's
+// queue included (hostUnsent), until the time is up or a signal comes. A
+// non-blocking socket does not wait. Release then waits no more; a socket
+// released otherwise (the process exits) waits there, until the data is
+// handed to the host.
+func (t *Thread) lingerClose(s *socket, nonblock bool) {
+	s.mu.Lock()
+	wait, on := s.linger()
+	if !on || wait <= 0 || s.state != ssConnected || s.conn == nil || !s.stream() || s.family == AF_UNIX {
+		s.mu.Unlock()
+		return
+	}
+	s.lingered = true
+	conn := s.conn
+	s.mu.Unlock()
+	if nonblock {
+		return
+	}
+	ch := make(chan struct{}, 1)
+	s.q.Subscribe(ch)
+	defer s.q.Unsubscribe(ch)
+	end := time.Now().Add(wait)
+	for {
+		s.mu.Lock()
+		pending, failed := s.txLen > 0, s.soErr != 0
+		s.mu.Unlock()
+		if failed {
+			return
+		}
+		if !pending {
+			if n, ok := hostUnsent(conn); !ok || n == 0 {
+				return
+			}
+		}
+		left := time.Until(end)
+		if left <= 0 {
+			return
+		}
+		if err := t.Block(ch, min(left, 2*time.Millisecond)); err == EINTR {
+			return
+		}
+	}
 }
 
 func (t *Thread) sysSetsockopt(fd, level, name int, val, vlen uint64) uint64 {

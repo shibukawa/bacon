@@ -297,8 +297,8 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(im.RawConfig, &cfg)
 		out := map[string]any{
 			"Id": im.ID, "RepoTags": sum["RepoTags"], "RepoDigests": sum["RepoDigests"],
-			"Parent": "", "Comment": "", "Created": im.Config.Created, "DockerVersion": "",
-			"Author": "", "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
+			"Parent": "", "Comment": str(cfg["comment"]), "Created": im.Config.Created, "DockerVersion": "",
+			"Author": str(cfg["author"]), "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
 			"Size": im.Size, "VirtualSize": im.Size,
 			"GraphDriver": map[string]any{"Name": "bacon-layers", "Data": map[string]string{}},
 			"RootFS":      map[string]any{"Type": "layers", "Layers": im.Config.RootFS.DiffIDs},
@@ -1095,4 +1095,10 @@ func (s *Server) execInspect(w http.ResponseWriter, r *http.Request) {
 		"OpenStdin": e.Config.AttachStdin, "OpenStdout": e.Config.AttachStdout, "OpenStderr": e.Config.AttachStderr,
 		"Pid": e.pid, "ProcessConfig": map[string]any{"tty": e.Config.Tty, "entrypoint": e.Config.Cmd[0], "arguments": e.Config.Cmd[1:], "user": e.Config.User},
 	})
+}
+
+// str is v if it is a string, else "".
+func str(v any) string {
+	s, _ := v.(string)
+	return s
 }

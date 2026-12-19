@@ -25,12 +25,34 @@ pipewire-pulse), over its socket: the one that `PULSE_SERVER` names, or `pulse/n
 sound server, what containers play is discarded and they record silence, until one starts. A container
 without `--device /dev/snd` cannot reach the socket if the Landlock of the kernel can limit connections to sockets, which only recent ones can.
 
+## macOS
+
+- Recording asks for permissions that macOS gives to an app, the one *responsible* for bacon: the
+  terminal that ran `bacon serve` (or `bacon run`, which starts it), bacon.app when the app started
+  it, or bacon itself when `bacon service` (launchd) did. bacon carries the reasons to show
+  (`NSMicrophoneUsageDescription`, `NSAudioCaptureUsageDescription`) in its own binary
+  (`internal/audio/Info.plist`) and in bacon.app's `Info.plist`.
+- **Microphone**: macOS asks the first time a container records. Until the question is answered,
+  and if it is denied, the container records silence; System Settings > Privacy & Security >
+  Microphone changes the answer.
+- **What the host plays** (`parec -d bacon_output.monitor`): a process tap of all processes
+  (`CATapDescription`, `AudioHardwareCreateProcessTap`) in a private aggregate device, which bacon
+  records like a microphone. It needs "Screen & System Audio Recording" (System audio recording
+  only) in System Settings > Privacy & Security. bacon asks for it the first time and records
+  silence until it is answered. macOS has no public way to ask whether it is given, so bacon uses
+  TCC's `TCCAccessPreflight` if it can find it; without it a denied tap simply gives zeros, and
+  bacon notes that after 5 seconds of nothing but silence. Before macOS 14.2 it records silence.
+  These notes, and why a device cannot be used, are printed by `bacon run --strace` (as
+  `bacon: unsupported: audio ...`).
+- A build without cgo (`CGO_ENABLED=0`) has no Core Audio: what containers play is discarded and
+  they record silence.
+
 ## Limits
 
 - Recording opens the microphone while a program records, and only then. bacon does not ask first (macOS
   asks once whether the terminal may use it, and programs record silence until you allow it): use `/dev/snd/pcmC0D0p` for containers that only need to play.
-- The PulseAudio monitor source (`parec -d bacon_output.monitor`) records everything Windows plays, not
-  just the container. It counts as recording. On macOS it is silent.
+- The PulseAudio monitor source (`parec -d bacon_output.monitor`) records everything the host plays, not
+  just the container. It counts as recording. On macOS it needs 14.2 or later (above).
 - The ALSA card has no mixer elements, so `amixer` and `alsamixer` show nothing. Use `pactl`, or the
   volume control of the system.
 - `ffmpeg -f pulse` ends without waiting for its last fraction of a second, which is then cut off.
@@ -45,3 +67,10 @@ mmap, `hw`, `plughw` and `default`), sox, `ffmpeg -f alsa`. On Windows on ARM64 
 On Linux, ARM64 with the PulseAudio of WSLg: `paplay`, `aplay` and `parec` in a container with
 `BACON_LOCKDOWN=require`; a tone comes back from the monitor source at the same level. With PipeWire 1.4
 (`pipewire-pulse`) only the part in `internal/audio` was tried (`TestHostLoopback`), with a virtual sink.
+
+macOS 27.2 on an M1: `TestHostPlay` and `TestHostRecord` (`BACON_TEST_AUDIO=1`), and `pactl`,
+`parec` from the microphone and from the monitor source in `alpine` (also confined,
+`BACON_LOCKDOWN=require`). The process tap was created and macOS asked for the permission; while
+the question was open, the monitor source gave silence in real time (`TestHostLoopback`). That it
+hears what plays once allowed is checked by `TestHostLoopback` too, but was not run with the
+permission given.

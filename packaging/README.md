@@ -63,15 +63,20 @@ relocatable, so that the installer does not put it where another copy was found.
 `lib/` and `libexec/` beside `bin/` have virglrenderer and MoltenVK for `--gpus`, from
 bacon-contrib (`tools/package virglrenderer`).
 
-bacon is signed ad hoc with `tools/darwin/hypervisor.entitlements`; the package is not signed and
-not notarized, since there is no Developer ID.
+bacon is built for macOS 13 (`-mmacosx-version-min`), the package's minimum; what newer macOS
+has (process taps, 14.2) is looked up when used. Its embedded `Info.plist`
+(`internal/audio/Info.plist`) and the app's say why it asks for the microphone and for system
+audio. bacon is signed ad hoc with `tools/darwin/hypervisor.entitlements`; the package is not
+signed and not notarized, since there is no Developer ID.
 
 ## Linux
 
 One package, `bacon`, as `.deb` and `.rpm`: `/usr/bin/bacon`, and bacon-docker in
 `/usr/lib/bacon/docker-cli`. `/usr/lib/bacon/bacon-gpu` is the helper for `--gpus`; the packages
 that it needs are only suggested. For x64 and arm64. `postinstall.sh` says how to get access to `/dev/kvm` and changes nothing;
-`preremove.sh` runs `bacon serve stop` for every user with a running one, but not on upgrades.
+`preremove.sh` runs `bacon serve stop` for every user with a running one, and for the user who
+removes the package (through sudo or pkexec) also `bacon service uninstall` and `bacon uninstall
+docker`, but not on upgrades.
 
 The tray app is the package `bacon-desktop` (`bacon-desktop.yaml`): it needs GTK 4 and WebKitGTK 6.0,
 which do not belong on a server. It is built with Wails' `purego` tag, so without cgo and for any

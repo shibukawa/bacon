@@ -16,6 +16,7 @@ type Layout struct {
 	StackTop    uint64 // end of the main thread's stack mapping
 	StackOffset uint64 // from StackTop to the first byte used
 	Window      uint64 // kept after the executable for the backend (windower); 0 if none
+	HintMin     uint64 // the lowest address a hint of mmap may give, if above the machine's (SetHeap)
 }
 
 // defaultLayout is used without ASLR (ADDR_NO_RANDOMIZE), unless the

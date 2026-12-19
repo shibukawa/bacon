@@ -50,7 +50,10 @@ func (t *Thread) sysFallocate(fd, mode int, off, n int64) uint64 {
 		return errno(EBADF)
 	}
 	ino := f.Inode
+	_, isPipe := f.Ops.(*pipeEnd)
 	switch {
+	case isPipe:
+		return errno(ESPIPE) // pipe(2) has no inode, but is a FIFO
 	case ino == nil:
 		return errno(ENODEV)
 	case ino.IsDir():

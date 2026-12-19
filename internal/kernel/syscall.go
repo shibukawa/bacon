@@ -101,6 +101,9 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		t.clearTID = a0
 		return uint64(t.TID)
 	case SYS_SET_ROBUST_LIST:
+		if a1 != 24 { // sizeof(struct robust_list_head)
+			return errno(EINVAL)
+		}
 		t.robust = a0
 		return 0
 	case SYS_GET_ROBUST_LIST:

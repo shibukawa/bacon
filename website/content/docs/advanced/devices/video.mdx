@@ -13,7 +13,7 @@ interface and numbers of a Raspberry Pi. Either name in `--device` provides both
 CLI too, through `bacon serve`.
 
 ```
-ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC or Media Foundation
+ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC, Media Foundation or VideoToolbox
 ```
 
 The host does the work with [hwmediacodec](https://github.com/shibukawa/hwmediacodec), so the image needs no
@@ -22,7 +22,7 @@ hardware (see [Reference](../reference.mdx#reporting-a-problem)).
 
 ## GPUs
 
-What is documented and tested is Windows; on Linux the devices do not exist yet.
+What is documented and tested is Windows and macOS; on Linux the devices do not exist yet.
 
 | GPU | Used on the host | State |
 |---|---|---|
@@ -30,6 +30,7 @@ What is documented and tested is Windows; on Linux the devices do not exist yet.
 | AMD | Media Foundation | Tested: Radeon of a Ryzen 9 4900HS |
 | Intel | Media Foundation | Not tested in bacon |
 | Qualcomm (ARM64) | Media Foundation | Not tested; builds |
+| Apple Silicon (macOS) | VideoToolbox (hardware only) | Tested: M1 |
 
 With several GPUs NVIDIA comes first. Set `HWMEDIACODEC_BACKENDS=mediafoundation` in the environment of bacon
 (not of the container) to skip it.

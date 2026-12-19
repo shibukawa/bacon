@@ -126,6 +126,15 @@ func (t *Thread) sysSplice(infd int, offIn uint64, outfd int, offOut uint64, cou
 				return errno(err)
 			}
 			advance(offIn, off+int64(n))
+		} else if s, ok := in.Ops.(*socket); ok && nonblock {
+			// Linux passes SPLICE_F_NONBLOCK on to the socket, as
+			// MSG_DONTWAIT.
+			r, err := t.sockRecv(s, in, b, MSG_DONTWAIT)
+			dropRights(r.anc)
+			if err != nil {
+				return errno(err)
+			}
+			n = r.n
 		} else if n, err = in.Ops.Read(t, in, b); err != nil {
 			return errno(err)
 		}

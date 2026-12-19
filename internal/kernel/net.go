@@ -88,16 +88,22 @@ type NetConfig struct {
 	Publish map[uint16]string // container TCP port -> host listen address
 	// PublishUDP maps container UDP ports to host addresses to receive on.
 	PublishUDP map[uint16]string
-	Isolated   bool         // no traffic leaves the container (--network=none)
-	DNS        []netip.Addr // servers for other names instead of DNSServers
-	mu         sync.Mutex
-	listeners  map[uint16][]*socket // TCP listeners by port
-	bound      map[uint16]string    // published port -> host address listened on
-	boundUDP   map[uint16]string    // the same for UDP
-	udp        map[uint16][]*socket // bound UDP sockets
-	unixAbs    map[string]*socket   // abstract unix namespace
-	nextPort   uint16
-	turn       uint32 // see turnLocked
+	Isolated   bool // no traffic leaves the container (--network=none)
+	// HostNetwork is the address of the host on which every port that the
+	// container listens on is published as the same port, and connections to
+	// the loopback network that no program of the container takes go to the
+	// host's (docker run --network host); "" for none. Set before the first
+	// process starts.
+	HostNetwork string
+	DNS         []netip.Addr // servers for other names instead of DNSServers
+	mu          sync.Mutex
+	listeners   map[uint16][]*socket // TCP listeners by port
+	bound       map[uint16]string    // published port -> host address listened on
+	boundUDP    map[uint16]string    // the same for UDP
+	udp         map[uint16][]*socket // bound UDP sockets
+	unixAbs     map[string]*socket   // abstract unix namespace
+	nextPort    uint16
+	turn        uint32 // see turnLocked
 
 	// See JoinNetwork.
 	joined bool
@@ -281,6 +287,7 @@ type socket struct {
 	conn           net.Conn   // host connection
 	tx             chan []byte
 	txLen          int
+	lingered       bool // close has waited for SO_LINGER, or was not to (lingerClose)
 	connErr        Errno
 	shutRd, shutWr bool
 	allSent        bool // writeLoop ended, and conn is a duplex.Conn
@@ -406,7 +413,7 @@ func (s *socket) Readiness(mask uint32) uint32 {
 func (s *socket) Release() {
 	s.mu.Lock()
 	wait, linger := s.linger()
-	if linger && wait > 0 && s.state == ssConnected && s.conn != nil {
+	if linger && wait > 0 && s.state == ssConnected && s.conn != nil && !s.lingered {
 		s.waitSent(wait)
 	}
 	abort := linger && wait <= 0 && s.state == ssConnected && s.stream() && s.family != AF_UNIX
@@ -925,6 +932,9 @@ func (s *socket) publish(n *NetConfig) {
 	hostAddr, published := n.Publish[port]
 	taken := n.bound[port] != ""
 	n.mu.Unlock()
+	if !published && n.HostNetwork != "" {
+		hostAddr, published = net.JoinHostPort(n.HostNetwork, strconv.Itoa(int(port))), true
+	}
 	if !published || taken { // another listener on the port shares what comes in
 		return
 	}
@@ -1046,7 +1056,7 @@ func (t *Thread) sysAccept(fd int, addr, lenp uint64, flags int) uint64 {
 			return errno(EAGAIN)
 		}
 		if err := t.Block(ch, sockTimeout(s.rcvTimeo.Load())); err == EINTR {
-			return errno(ERESTARTSYS)
+			return errno(sockInterrupted(s.rcvTimeo.Load()))
 		} else if err == ETIMEDOUT {
 			return errno(EAGAIN)
 		}
@@ -1204,13 +1214,17 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			if serve != nil {
 				return t.connectHostTCP(s, serve, sa)
 			}
-			if l == nil {
+			if l != nil {
+				if l.hostServe != nil {
+					return t.connectHostTCP(s, l.hostServe, sa)
+				}
+				return t.connectInKernel(s, l, sa)
+			}
+			// With the network of the host, its loopback is the
+			// container's: on to the host's.
+			if n.HostNetwork == "" || !dst.Addr().Unmap().IsLoopback() {
 				return errno(ECONNREFUSED)
 			}
-			if l.hostServe != nil {
-				return t.connectHostTCP(s, l.hostServe, sa)
-			}
-			return t.connectInKernel(s, l, sa)
 		}
 	}
 	if n.Isolated && !shared {
@@ -1224,7 +1238,7 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	}
 	hostDst := dst
 	if dns { // large answers; the names of containers never need it
-		hostDst = netip.AddrPortFrom(n.dnsServers()[0], dnsPort)
+		hostDst = n.upstreamDNS("")[0] // the name is not known yet
 	} else if n.isHost(dst.Addr()) {
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), dst.Port())
 	}
@@ -1317,7 +1331,11 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			return 0
 		default:
 		}
-		if err := t.Block(ch, 50*time.Millisecond); err == EINTR {
+		wait := 50 * time.Millisecond
+		if r := dl.remaining(); r > 0 {
+			wait = min(wait, r) // SO_SNDTIMEO ends the wait on time
+		}
+		if err := t.Block(ch, wait); err == EINTR {
 			return errno(EINTR)
 		}
 	}
@@ -1476,7 +1494,7 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 				return 0, EAGAIN
 			}
 			if err := t.Block(ch, sockTimeout(s.sndTimeo.Load())); err == EINTR {
-				return 0, ERESTARTSYS
+				return 0, sockInterrupted(s.sndTimeo.Load())
 			} else if err == ETIMEDOUT {
 				return 0, EAGAIN
 			}
@@ -1549,7 +1567,7 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 			if err == ETIMEDOUT {
 				return 0, EAGAIN
 			}
-			return 0, ERESTARTSYS
+			return 0, sockInterrupted(s.sndTimeo.Load())
 		}
 	}
 	return sent, nil
@@ -1829,7 +1847,7 @@ func (t *Thread) sockRecvSome(s *socket, f *File, p []byte, flags int) (received
 			if err == ETIMEDOUT {
 				return received{}, EAGAIN
 			}
-			return received{}, ERESTARTSYS
+			return received{}, sockInterrupted(s.rcvTimeo.Load())
 		}
 	}
 }
@@ -2132,6 +2150,16 @@ func (t *Thread) sysRecvmmsg(fd int, vec, vlen uint64, flags int, timeout uint64
 			break
 		}
 	}
+	if timeout != 0 && d >= 0 {
+		// The time that is left, as Linux's __sys_recvmmsg writes back.
+		left := max(dl.remaining(), 0)
+		var b [16]byte
+		binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
+		binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
+		if t.P.MM.CopyOut(timeout, b[:]) != nil {
+			return errno(EFAULT)
+		}
+	}
 	return cnt
 }
 
@@ -2237,7 +2265,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendto(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_RECVFROM:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
-			return nl.recvfrom(t, a1, a2, a4, a5), true
+			return nl.recvfrom(t, a1, a2, a4, a5, i(a3), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvfrom(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_SENDMSG:
@@ -2247,7 +2275,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendmsg(i(a0), a1, i(a2)), true
 	case SYS_RECVMSG:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
-			return nl.recvmsg(t, a1), true
+			return nl.recvmsg(t, a1, i(a2), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvmsg(i(a0), a1, i(a2)), true
 	case SYS_SENDMMSG:

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // eventLimit is how many past events docker events --since can show. Docker
@@ -233,4 +235,14 @@ func (s *Server) eventsH(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// Reloaded tells the event stream that the settings of registries were read
+// again (SIGHUP), as with the "daemon reload" event of dockerd.
+func (d *Daemon) Reloaded() {
+	r := image.RegistrySettings()
+	d.event("daemon", "reload", "bacon", map[string]string{
+		"insecure-registries": "[" + strings.Join(r.Insecure, " ") + "]",
+		"registry-mirrors":    "[" + strings.Join(r.Mirrors, " ") + "]",
+	})
 }

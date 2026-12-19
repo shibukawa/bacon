@@ -37,7 +37,7 @@ func WatchHost(root *Inode, only string, notify HostNotify) (stop func(), err er
 		windows.CloseHandle(changed)
 		return nil, err
 	}
-	s := &hostSync{root: root, only: only, notify: notify}
+	s := newHostSync(root, only, notify)
 	started, done := make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(done)

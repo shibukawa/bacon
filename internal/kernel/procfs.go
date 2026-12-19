@@ -122,6 +122,12 @@ func (k *Kernel) procSys() *vfs.Inode {
 					"randomize_va_space": val("2"),
 					"overflowuid":        val("65534"),
 					"overflowgid":        val("65534"),
+					"seccomp": dirNode(func() map[string]*vfs.Inode {
+						return map[string]*vfs.Inode{
+							"actions_avail":  val("kill_process kill_thread trap errno trace log allow"),
+							"actions_logged": val("kill_process kill_thread trap errno user_notif trace log"),
+						}
+					}),
 					"random": dirNode(func() map[string]*vfs.Inode {
 						return map[string]*vfs.Inode{
 							"uuid":    genText(func() string { return randomUUID() + "\n" }),
@@ -506,9 +512,11 @@ func (p *Process) statusText(t *Thread) string {
 	}
 	line("Seccomp", "%d", sec.mode())
 	line("Seccomp_filters", "%d", sec.filters())
-	cpus := allCPUs()
+	cpus := p.k.cpuset()
 	if t != nil {
-		cpus = t.getSched().cpus()
+		if c := t.getSched().cpus() & cpus; c != 0 {
+			cpus = c
+		}
 	}
 	line("Cpus_allowed", "%x", cpus)
 	line("Cpus_allowed_list", "%s", cpuList(cpus))
@@ -615,13 +623,15 @@ func (k *Kernel) SetupMounts() {
 	link("ptmx", "pts/ptmx")
 	link("core", "/proc/kcore")
 	k.shmFS = vfs.NewFS("")
+	k.shmFS.Limit = int64(k.shmSize()) // ENOSPC beyond it, as on Linux
 	shm := vfs.NewInode(k.shmFS, S_IFDIR|0o1777)
+	k.shmFS.Root = shm
 	dev.SetChild("shm", shm)
 	pts := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("pts", pts)
 	vfs.Mount(pts, k.ptys.init())
-	mq := vfs.NewInode(dev.FS, S_IFDIR|0o1777)
-	dev.SetChild("mqueue", mq)
+	k.mqRoot = k.mqueueDir()
+	dev.SetChild("mqueue", k.mqRoot)
 	vfs.Mount(devMount, dev)
 
 	// /sys (mostly empty)
