@@ -75,7 +75,7 @@ func main() {
 	}
 	time.Sleep(time.Second)
 	nid := testID()
-	ck, err := c.Checkpoint(store, nid)
+	ck, err := checkpointCopy(c, store, nid)
 	if err != nil {
 		c.Close()
 		t.Fatal(err)
