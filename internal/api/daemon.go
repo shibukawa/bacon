@@ -21,6 +21,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/build"
 	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/httptap"
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/kernel"
@@ -72,6 +73,13 @@ type Daemon struct {
 	closing atomic.Bool
 
 	reaper reaperAPI // for Ryuk containers of Testcontainers
+
+	guests *guestListener // gets the connections that containers make to the API
+
+	// Of a daemon that stands for the dockerd of a container: that container,
+	// and the connection with it.
+	parent *Ctr
+	nest   *nested
 }
 
 // SetForwardTo sets a URL that also gets the traces of containers that start
@@ -94,8 +102,10 @@ func (d *Daemon) SetPublishAll(on bool) { d.publishAll.Store(on) }
 // PublishAll reports what SetPublishAll set.
 func (d *Daemon) PublishAll() bool { return d.publishAll.Load() }
 
-func NewDaemon(store *image.Store) (*Daemon, error) {
-	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, networks: builtinNetworks(), ips: map[netip.Addr]*Ctr{}, events: newBroadcaster()}
+func NewDaemon(store *image.Store) (*Daemon, error) { return newDaemon(store, nil, nil) }
+
+func newDaemon(store *image.Store, parent *Ctr, n *nested) (*Daemon, error) {
+	d := &Daemon{Store: store, parent: parent, nest: n, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, networks: builtinNetworks(), ips: map[netip.Addr]*Ctr{}, events: newBroadcaster()}
 	if err := d.openState(); err != nil {
 		return nil, err
 	}
@@ -105,6 +115,9 @@ func NewDaemon(store *image.Store) (*Daemon, error) {
 // Close lets another daemon use the store. Containers are not stopped.
 func (d *Daemon) Close() error {
 	d.closing.Store(true)
+	if d.guests != nil {
+		d.guests.Close()
+	}
 	if d.lock == nil {
 		return nil
 	}
@@ -148,6 +161,11 @@ type Ctr struct {
 	publish      map[string]string // host addresses of the published ports by portKey, while running
 	health       *Health           // nil without a health check
 	checks       checkLog
+
+	nestRun   sync.Mutex // held while its own Docker daemon runs, see nested.go
+	nestMu    sync.Mutex
+	nest      *nested  // that daemon; guarded by nestMu
+	nestPorts []string // published in the container above
 
 	stdinW     *io.PipeWriter // while running
 	out        *logBuffer
@@ -244,6 +262,9 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	if _, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop); err != nil {
 		return nil, badRequest(err.Error())
 	}
+	if err := d.checkNestedDevices(host); err != nil {
+		return nil, err
+	}
 	if err := validateHealthcheck(cfg.Healthcheck); err != nil {
 		return nil, badRequest(err.Error())
 	}
@@ -326,7 +347,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 	if err != nil {
 		return spec, badRequest(err.Error())
 	}
-	spec.Caps = &caps
+	spec.Caps, spec.Privileged = &caps, host.Privileged
 	for _, o := range host.SecurityOpt {
 		switch o {
 		case "no-new-privileges", "no-new-privileges:true", "no-new-privileges=true":
@@ -374,7 +395,11 @@ func (c *Ctr) spec() (container.Spec, error) {
 		spec.EntrypointSet = true
 		spec.Entrypoint = cfg.Entrypoint
 	}
+	spec.DockerSockets = c.dockerSockets()
 	for _, m := range c.mounts {
+		if m.Socket {
+			continue
+		}
 		m.OwnerOnly = m.Volume != ""
 		spec.Binds = append(spec.Binds, m.Bind)
 	}
@@ -422,6 +447,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 			hp := b.HostPort
 			if hp == "" {
 				hp = p
+			}
+			if c.d.parent != nil {
+				ip = nestedAddr(b.HostIP)
 			}
 			publish[uint16(n)] = net.JoinHostPort(ip, hp)
 		}
@@ -481,6 +509,10 @@ func (c *Ctr) Start() error {
 	if c.state == "removing" {
 		c.mu.Unlock()
 		return conflict("container is being removed")
+	}
+	if c.d.parent != nil && c.d.closing.Load() {
+		c.mu.Unlock()
+		return conflict(errNestedEnds.Error())
 	}
 	// Started by a user: the restart policy starts over, as in Docker.
 	c.cancelRestartLocked()
@@ -564,6 +596,9 @@ func (c *Ctr) launchLocked() (fresh bool, err error) {
 // checkpoint that was written for it.
 func (c *Ctr) startLocked(restore bool) error {
 	c.allAddrs.Store(c.d.PublishAll())
+	if err := c.checkNestedMounts(); err != nil {
+		return err
+	}
 	spec, err := c.spec()
 	if err != nil {
 		return err
@@ -588,14 +623,21 @@ func (c *Ctr) startLocked(restore bool) error {
 	for p, a := range spec.PublishUDP {
 		c.publish[portKey(int(p), "udp")] = a
 	}
+	if c.d.parent != nil {
+		c.d.hidePorts(spec.Publish, spec.PublishUDP)
+	}
 	if err := c.d.attachNetworks(c); err != nil {
 		return err
 	}
 	defer func() {
 		if c.state != "running" {
 			c.up.Store(false)
+			c.closeNestedLocked()
 		}
 	}()
+	if err := c.listenNestedLocked(); err != nil {
+		return err
+	}
 	token := container.NewID() // as long as a token has to be
 	spec.Network = c.networkSpec(token)
 	fresh, err := c.launchLocked()
@@ -615,6 +657,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	if f := c.d.OnFile; f != nil {
 		c.shim.OnFile(func(x httptap.File) { f(c, x) })
 	}
+	c.shim.OnDial(func(what string, conn *duplex.Conn) { c.d.dialed(c, what, conn) })
 	c.out.begin()
 	proc, err := c.shim.StartWith(spec, restore, c.ck)
 	if err != nil {
@@ -664,6 +707,7 @@ func (c *Ctr) startLocked(restore bool) error {
 			stdinR.Close()
 			c.stdinW = nil
 		}
+		c.closeNestedLocked()
 		c.d.releasePorts(c)
 		c.up.Store(false)
 		c.out.endRun()
@@ -736,6 +780,10 @@ func (d *Daemon) claimPorts(c *Ctr, tcp, udp map[uint16]string) error {
 // freePortLocked returns an address on host with a port of proto (tcp or
 // udp) that nothing uses and no container has claimed. The caller holds d.mu.
 func (d *Daemon) freePortLocked(host, proto string) (string, error) {
+	shown := host
+	if d.parent != nil {
+		host = "127.0.0.1" // the address is one of the container above
+	}
 	for range 100 {
 		var addr, key string
 		hp := net.JoinHostPort(strings.Trim(host, "[]"), "0")
@@ -755,6 +803,11 @@ func (d *Daemon) freePortLocked(host, proto string) (string, error) {
 			addr = ln.Addr().String()
 			ln.Close()
 			key = addr
+		}
+		if host != shown {
+			_, port, _ := net.SplitHostPort(addr)
+			addr = shown + ":" + port
+			key = addr + strings.TrimPrefix(key, net.JoinHostPort(host, port))
 		}
 		if _, used := d.ports[key]; !used {
 			return addr, nil
@@ -888,6 +941,7 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 			fmt.Fprintf(os.Stderr, "bacon: files of a removed container are left: %v\n", err)
 		}
 	}
+	c.removeNested()
 	d.reaper.forget(c.ID)
 	d.mu.Lock()
 	delete(d.containers, c.ID)

@@ -45,7 +45,8 @@ bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `ins
 | Bind mounts | ⚠️ | Files belong to root with mode 777, as with Docker Desktop; owners and modes set in the container are lost when it stops |
 | Users, `su`, `sudo`, file capabilities, `chown`, `kill` | ✅ | Linux rules; set-user-ID bits and file capabilities on bind mounts have no effect |
 | `--cap-add`, `--cap-drop`, `--security-opt no-new-privileges` | ✅ | |
-| `--privileged` | ⚠️ | Capabilities only |
+| `--privileged` | ⚠️ | Capabilities, mounting a tmpfs, and [a Docker daemon](#docker-in-containers); no devices |
+| Docker socket in a container, Docker-in-Docker | ✅ | See [Docker in containers](#docker-in-containers) |
 | Restart policies | ✅ | `always`, `unless-stopped`, `on-failure[:N]` |
 | Health checks | ✅ | `HEALTHCHECK`, `--health-cmd`, compose; start period and start interval |
 | `docker logs`, `docker events` | ✅ | `--since`, `--until`; logs `-t`, events `--filter`. Kept in memory only |
@@ -126,8 +127,45 @@ name, unless `-a` is given.
 
 Processes get Docker's default capabilities, and user changes, set-user-ID programs (`su`,
 `sudo`), file capabilities, `chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`,
-`--privileged` (capabilities only) and `--security-opt no-new-privileges` work through the Docker
-API. Set-user-ID bits and file capabilities on bind mounts have no effect.
+`--privileged` and `--security-opt no-new-privileges` work through the Docker API. `--privileged`
+gives all capabilities, but no devices of the host. Set-user-ID bits and file capabilities on bind mounts have no effect.
+
+## Docker in containers
+
+Programs in a container can use Docker in both usual ways, also with the Dev Container features
+`docker-outside-of-docker` and `docker-in-docker`.
+
+**With the Docker socket of the host**, as Traefik, Portainer and others want it:
+
+```
+docker run -v /var/run/docker.sock:/var/run/docker.sock portainer/portainer-ce
+```
+
+This works on every platform, although Windows has no such file. The container controls `bacon serve`
+as you do, so it can also read and change your files: give the socket only to images that you trust.
+The source of a bind mount can be a path of the host or one that the container sees in a mount of
+its own: if `C:\src\app` is mounted at `/work`, `docker run -v /work:/x` in the container mounts
+`C:\src\app`.
+
+**With a Docker daemon of its own**, as in CI services:
+
+```
+docker run --privileged -v C:\src\app:/work docker:dind
+```
+
+When a privileged container starts `dockerd`, bacon answers in its place. The options for the
+addresses to listen on, TLS, the PID file, the socket's group and `/etc/docker/daemon.json` count;
+others are ignored. Such a daemon has its own images, containers, volumes and networks. They are kept
+when the container restarts and go when it is removed. Published ports are opened in the container that runs
+the daemon, so `localhost` works there, and other containers reach them by its name. What differs from
+Docker:
+
+- Bind mounts must come from a bind mount or volume of the container that runs the daemon. Files that
+  only this container itself has cannot be mounted into others.
+- The containers run beside the one with the daemon: they do not share its memory limit, and
+  `ps` does not show them there.
+- UDP ports are not published.
+- A container with a running daemon cannot be forked.
 
 ## Restart policies
 

@@ -33,6 +33,23 @@ func (s *Spec) AddDevice(dev string) error {
 	return nil
 }
 
+// serveDocker makes the sockets of the Docker Engine API. As in Docker Desktop
+// they belong to root, and only its group may connect as well.
+func (c *Container) serveDocker() error {
+	if c.Spec.Docker == nil {
+		return nil
+	}
+	for _, p := range c.Spec.DockerSockets {
+		if _, err := c.MkdirAll(path.Dir(p)); err != nil {
+			return fmt.Errorf("docker socket %s: %w", p, err)
+		}
+		if err := c.K.ServeUnix(p, 0o660, c.Spec.Docker); err != nil {
+			return fmt.Errorf("docker socket %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
 // setupAudio starts the PulseAudio server if the container has sound.
 func (c *Container) setupAudio() error {
 	if c.Spec.Audio == kernel.AudioNone {

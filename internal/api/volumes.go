@@ -156,6 +156,7 @@ func (d *Daemon) removeAnonymousVolumes(c *Ctr) {
 type mount struct {
 	container.Bind
 	Volume string // volume name, or "" for a bind mount
+	Socket bool   `json:",omitempty"` // the Docker socket; see guest.go
 }
 
 // resolveMountsLocked turns the mounts of a create request into host
@@ -179,6 +180,7 @@ func (d *Daemon) resolveMountsLocked(host HostConfig, volumes map[string]struct{
 			m.Volume = b.Host
 		} else {
 			m.Populate = false
+			m.Socket = d.isDockerSocket(b.Host)
 		}
 		out, labels = append(out, m), append(labels, nil)
 	}
@@ -187,6 +189,7 @@ func (d *Daemon) resolveMountsLocked(host HostConfig, volumes map[string]struct{
 		var l map[string]string
 		switch hm.Type {
 		case "bind", "":
+			m.Socket = d.isDockerSocket(hm.Source)
 		case "volume":
 			m.Volume = hm.Source
 			m.Populate = true

@@ -28,8 +28,9 @@ func (s *Server) checkBrowser(r *http.Request) error {
 	}
 	// A page of a site whose name was changed to resolve to this machine (DNS
 	// rebinding) counts as the same site for the browser, which then sends
-	// neither. The name is still in Host.
-	if !s.knownHost(r.Host) {
+	// neither. The name is still in Host. The daemon of a container is not on
+	// this machine; others reach it by the names of the container.
+	if s.D.parent == nil && !s.knownHost(r.Host) {
 		return &apiError{403, "bacon: the Docker Engine API was reached under an unknown host name; use an IP address, localhost or the name given to bacon serve -H"}
 	}
 	return nil

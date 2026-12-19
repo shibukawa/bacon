@@ -59,6 +59,7 @@ type message struct {
 	Contents bool                    `json:",omitempty"` // with opKeep: also the files in the requests
 	Kept     *httptap.File           `json:",omitempty"` // with opKept
 	File     uint64                  `json:",omitempty"` // with opContent: its ID
+	Dial     string                  `json:",omitempty"` // with opDial: what it connects to
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -100,6 +101,8 @@ const (
 	opContent = "content"
 
 	opKillGroup = "killgroup" // process ID, started by opExec, and its children
+
+	opDial = "dial" // the child opens a connection to the server, see tunnels
 
 	opData  = "data"
 	opEOF   = "eof"   // the sender has no more data
