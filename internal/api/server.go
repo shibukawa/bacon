@@ -111,6 +111,7 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /images/json", s.imagesList)
 	m.HandleFunc("POST /images/create", s.imagesCreate)
+	m.HandleFunc("GET /images/search", s.imagesSearch)
 	m.HandleFunc("GET /images/{name...}", s.imageGet)
 	m.HandleFunc("DELETE /images/{name...}", s.imageDelete)
 	m.HandleFunc("POST /images/{name...}", s.imagePost)
