@@ -134,7 +134,7 @@ PT_LOAD が `stubLow` (448 GB) より下にかかる ELF は、ゲストのア�
 - 1 命令の翻訳は数命令になる。例外は、プログラムに見える状態を変える前の命令でしか起きないので、元の命令に戻せる。キャンセルで翻訳の途中で止めたスレッドは、次の命令の始まりまで進めてから扱う。
 - 翻訳は 700 KB のコードで 15 ms ほど (C の 1.3 MB で 35 ms)。`$BACON_HOME/cache/xlate` に、コードの中身、アドレス、翻訳の版で引けるように残す。チェックポイント (と `bacon fork`) には翻訳したコードの範囲と翻訳の仕方だけを記録し、戻すときに翻訳し直す。
 - 正しさは、インタープリターで、元の命令と翻訳を実行して比べて確かめた。実際のプログラムにある命令の種類ごと (Go で約 1200 通り、musl と glibc の C、C++、Rust、Lua、SQLite、busybox で 700〜1500 通りずつ) と、ロード、ストア、呼び出し、ループを含む小さなプログラムで、レジスタ、フラグ、メモリが一致した (`internal/xlate/diff_test.go`)。
-- Go 以外のプログラムは、[bacon-contrib の testbin](https://github.com/shibukawa/bacon-contrib/tree/main/testbin) が Linux arm64 用にビルドし、GitHub Actions の Linux arm64 で実際に動かして、出力と終了コードを一緒にリリースしている。`internal/testbin` がそのリリースを SHA-256 で固定して、初回にユーザーのキャッシュディレクトリへ落とす (`$BACON_TESTBIN_DIR` で手元の展開済みのものを使う。`$BACON_XLATE_ELF` に ELF をコロン区切りで渡すと、命令ごとの比較はそれを使う)。`internal/container` の `TestTestbin` は、それぞれをコンテナで動かして Linux での出力と比べる。macOS の CI (Hypervisor.framework がない) ではスタブで翻訳して動くので、翻訳したプログラム全体を本物の Linux と比べることになる。
+- Go 以外のプログラムは、[bacon-contrib の testbin](https://github.com/shibukawa/bacon-contrib/tree/main/testbin) が Linux arm64 用にビルドし、GitHub Actions の Linux arm64 で実際に動かして、出力と終了コードを一緒にリリースしている。`internal/testbin` がそのリリースを SHA-256 で固定して、初回にユーザーのキャッシュディレクトリへ落とす (`$BACON_TESTBIN_DIR` で手元の展開済みのものを使う。`$BACON_XLATE_ELF` に ELF をコロン区切りで渡すと、命令ごとの比較はそれを使う)。`internal/container` の `TestTestbin` は、それぞれをコンテナで動かして Linux での出力と比べる。testbin-2 からは、動的リンクで PIE でない C、C++、cgo の Go のプログラム (musl と glibc) も、ローダーとライブラリを入れた rootfs と一緒に入っている。macOS の CI (Hypervisor.framework がない) ではスタブで翻訳して動くので、翻訳したプログラム全体を本物の Linux と比べることになる。
 
 | Go のプログラム | Hypervisor.framework | 翻訳 |
 |---|---|---|
