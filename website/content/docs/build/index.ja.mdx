@@ -216,3 +216,56 @@ Homebrew のフォーミュラ (`shibukawa/tap/bacon-engine`) を更新する。
 
 Apache License 2.0。[LICENSE](https://github.com/shibukawa/bacon/blob/main/LICENSE) と
 [NOTICE](https://github.com/shibukawa/bacon/blob/main/NOTICE) を参照。
+
+## bacon が使うオープンソースソフトウェア
+
+bacon は Go で書かれていて、次のものを含む。この一覧は [`tools/licenses.py`](https://github.com/shibukawa/bacon/blob/main/tools/licenses.py)
+が、bacon をビルドするシステムごとにリンクされるモジュールから作る。
+
+### bacon が直接使う Go のモジュール
+
+`go.mod` が要求する <ModuleCount which="direct" /> 個のモジュール:
+
+<GoModules which="direct" lang="ja" />
+
+### それらが使う Go のモジュール
+
+上のモジュールとともに、さらに <ModuleCount which="indirect" /> 個のモジュールが入る。その多くは BuildKit
+(`github.com/moby/buildkit`) とともに入る。`bacon build` が BuildKit の Dockerfile のフロントエンドを組み込んでいるためである。
+
+<Accordions>
+<Accordion title="間接的に使うモジュール">
+<GoModules which="indirect" lang="ja" />
+</Accordion>
+</Accordions>
+
+### トレイのアプリ
+
+Windows と macOS のアプリ (`gui/`) は [Wails](https://wails.io) で作られていて、次のものを加える:
+
+<GoModules which="gui" lang="ja" />
+
+### そのほかの部品
+
+| 部品 | 使われるところ | ライセンス |
+|---|---|---|
+| [Go](https://go.dev) のランタイムと標準ライブラリ | すべてのプログラム | BSD-3-Clause |
+| [@bdfkit/core、render、viewer](https://github.com/shibukawa/bdf) | モニターのページ (ファイルを表示する) | MIT |
+
+### bacon-contrib から
+
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib) は、次のものをソースからビルドする。独自のパッチは Apache-2.0 である。
+パッケージにはそれぞれ、中身のライセンスと NOTICE が入っている。
+
+| 部品 | bacon での使い道 | ライセンス |
+|---|---|---|
+| [Docker CLI](https://github.com/docker/cli) (`bacon-docker` として) | bacon が渡すコマンド: compose、build、network など | Apache-2.0 |
+| [Docker Compose](https://github.com/docker/compose) | `compose` | Apache-2.0 |
+| [Buildx](https://github.com/docker/buildx) | docker コマンドからの `build` | Apache-2.0 |
+| [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) (Venus のみ) | macOS での `--gpus all` の Vulkan (Windows では bacon が使うようになってから)。[virtx](https://github.com/brekkylab/virtx) のパッチ (Apache-2.0) を含む | MIT |
+| [MoltenVK](https://github.com/KhronosGroup/MoltenVK) | macOS の Vulkan (virglrenderer の下) | Apache-2.0 |
+
+docker コマンドの 3 つのプログラムは、合わせて <ModuleCount which="contrib" /> 個の Go のモジュールをリンクしている。
+その多くは bacon と同じものである:
+
+<ContribModules lang="ja" />
