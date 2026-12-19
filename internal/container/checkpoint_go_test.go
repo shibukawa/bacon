@@ -73,7 +73,13 @@ func main() {
 		c.Close()
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second)
+	// A busy machine can take seconds to start the program: wait until it counts.
+	for end := time.Now().Add(40 * time.Second); !strings.Contains(out1.String(), "n=5\n"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			c.Close()
+			t.Fatalf("the program does not count: %q", out1.String())
+		}
+	}
 	nid := testID()
 	ck, err := checkpointCopy(c, store, nid)
 	if err != nil {
@@ -82,9 +88,6 @@ func main() {
 	}
 	before := counter(t, c)
 	c.Close()
-	if before < 2 {
-		t.Fatalf("the program counted to %d in a second: %q", before, out1.String())
-	}
 
 	spec.Stdout, spec.Stderr = &out2, &out2
 	r, err := Restore(store, nid, spec, ckFile(store, nid, ck))
@@ -96,12 +99,18 @@ func main() {
 	if _, err := os.Stat(CheckpointPath(store, nid)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("checkpoint file left after restore: %v", err)
 	}
-	time.Sleep(time.Second)
-	after := counter(t, r)
-	o := out2.String()
+	start := time.Now()
+	var after int
+	var o string
+	for end := start.Add(40 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		after, o = counter(t, r), out2.String()
+		if after > before && strings.Contains(o, "\n") || time.Now().After(end) {
+			break
+		}
+	}
 	first := strings.SplitN(o, "\n", 2)[0]
 	n, _ := strconv.Atoi(strings.TrimPrefix(first, "n="))
-	t.Logf("checkpoint at n=%d; the copy began with %q and is at %d after 1s", before, first, after)
+	t.Logf("checkpoint at n=%d; the copy began with %q and is at %d after %v", before, first, after, time.Since(start).Round(time.Millisecond))
 	if after <= before || n < before-2 || n > before+3 {
 		t.Fatalf("the copy did not go on: %q, n=%d", o, after)
 	}

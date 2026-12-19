@@ -71,6 +71,9 @@ func checkSysvMsg() {
 	recv := func(typ, flags int, size int) (int64, string, syscall.Errno) {
 		var m msgbuf
 		n, e := sys(unix.SYS_MSGRCV, id, uintptr(unsafe.Pointer(&m)), uintptr(size), uintptr(typ), uintptr(flags))
+		for e == syscall.EINTR { // by a signal of Go's scheduler: msgrcv never restarts
+			n, e = sys(unix.SYS_MSGRCV, id, uintptr(unsafe.Pointer(&m)), uintptr(size), uintptr(typ), uintptr(flags))
+		}
 		if e != 0 {
 			return 0, "", e
 		}
@@ -101,7 +104,8 @@ func checkSysvMsg() {
 	go func() { _, _, e := recv(0, 0, 64); errs <- e }()
 	time.Sleep(300 * time.Millisecond)
 	sys(unix.SYS_MSGCTL, id, 0, 0)
-	check(<-errs == syscall.EIDRM, "removed while waiting")
+	e = <-errs
+	check(e == syscall.EIDRM, "removed while waiting: %v", e)
 }
 
 func checkSem() {

@@ -43,19 +43,23 @@ func testID() string {
 }
 
 // counter reads /tmp/n of a container. The container runs and writes the file
-// anew each time, emptying it first: an empty file is read again.
+// anew each time, emptying it first: a file that is empty, or not there yet,
+// is looked at again. On a busy machine either can last for seconds.
 func counter(t *testing.T, c *Container) int {
 	t.Helper()
 	w := vfs.Walker{Root: c.Root}
-	n, err := w.Lookup(c.Root, "/tmp/n", true)
-	if err != nil {
-		t.Fatalf("/tmp/n: %v", err)
-	}
 	b := make([]byte, 32)
 	var k int
-	for end := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
-		if k, _ = n.Contents().ReadAt(b, 0); k > 0 || time.Now().After(end) {
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		n, err := w.Lookup(c.Root, "/tmp/n", true)
+		if err == nil {
+			k, _ = n.Contents().ReadAt(b, 0)
+		}
+		if k > 0 {
 			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("/tmp/n: nothing in it: %v", err)
 		}
 	}
 	v, err := strconv.Atoi(strings.TrimSpace(string(b[:k])))
@@ -126,7 +130,7 @@ func checkpointRestore(t *testing.T, memfs bool) {
 	start := time.Now()
 	var after int
 	var o string
-	for end := start.Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	for end := start.Add(40 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		after, o = counter(t, r), out2.String()
 		if after > before && strings.Contains(o, "\n") || time.Now().After(end) {
 			break
