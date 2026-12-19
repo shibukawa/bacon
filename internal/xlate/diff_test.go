@@ -244,8 +244,8 @@ func testEachInstruction(t *testing.T, text []byte, va uint64, inText [2]uint64,
 			}
 			if wx != nil {
 				ga := gx.Addr
-				if ga >= AliasBase && ga < AliasBase+lowLimit {
-					ga -= AliasBase
+				if ga >= AliasBase && ga < AliasBase+lowLimit || ga != wx.Addr && ga&^AliasBase == wx.Addr && wx.Addr >= 1<<47 {
+					ga -= AliasBase // (or AliasBit set in no address at all)
 				}
 				if wx.Kind != gx.Kind || wx.Kind == a64.ExcDataAbort && wx.Addr != ga {
 					differ++

@@ -76,7 +76,7 @@ const (
 )
 
 // Version changes with what Translate makes (for caches of translations).
-const Version = 6
+const Version = 7
 
 // Options say how to translate.
 type Options struct {
@@ -320,12 +320,18 @@ func (im *Image) Spilled(npc uint64) (r int, ok bool) {
 // glibc's) went wrong now and then, which was not tracked down. ok is false
 // for anything else, and for w based on SP.
 func Access(w uint32) (code []uint32, spilled int, ok bool) {
+	if w&0xFFFFFFE0 == 0xD50B7420 { // dc zva (memset)
+		s := scratch(w)
+		code = aliasOf([]uint32{spill(s)}, int(w&31), s)
+		return append(code, 0xD50B7420|uint32(s), unspill(s)), s, true
+	}
 	rn, wb, ok := loadStore(w)
 	if !ok || rn == 31 {
 		return nil, 0, false
 	}
 	// A register offset may be what holds the address (x0 + x5, x5 the
 	// difference of two pointers): the address is made whole first.
+	orig := w
 	addr := func(out []uint32, s int) []uint32 { return aliasOf(out, rn, s) }
 	if add, plain, ok := regOffset(w); ok {
 		w = plain
@@ -333,7 +339,7 @@ func Access(w uint32) (code []uint32, spilled int, ok bool) {
 			return aliasOf(append(out, add|uint32(s)), s, s)
 		}
 	}
-	s := scratch(w)
+	s := scratch(orig)
 	code = append(addr([]uint32{spill(s)}, s), w&^(31<<5)|uint32(s)<<5)
 	code = writeback(code, w, rn, wb)
 	return append(code, unspill(s)), s, true
@@ -586,21 +592,32 @@ func (im *Image) oneAll(out []uint32, i int, w uint32, pc uint64) (_ []uint32, o
 	if !ok || rn == 31 {
 		return out, false
 	}
-	if d, plain, ok := loadInto(w); ok {
+	// At a register offset, the address is made whole first: the base
+	// may be the small one (an index, with a pointer at the offset).
+	orig := w
+	addr := func(out []uint32, s int) []uint32 { return aliasOf(out, rn, s) }
+	rm := -1
+	if add, plain, ok := regOffset(w); ok {
+		w, rm = plain, int(w>>16&31)
+		addr = func(out []uint32, s int) []uint32 {
+			return aliasOf(append(out, add|uint32(s)), s, s)
+		}
+	}
+	if d, plain, ok := loadInto(w); ok && d != rm {
 		// The load's destination holds the address until the load.
-		out = aliasOf(out, rn, d)
+		out = addr(out, d)
 		out = append(out, plain&^(31<<5)|uint32(d)<<5)
 		return writeback(out, w, rn, wb), true
 	}
-	if d, ok := im.dead(i, w); ok {
+	if d, ok := im.dead(i, orig); ok {
 		// A register that the code after overwrites before it reads it.
-		out = aliasOf(out, rn, d)
+		out = addr(out, d)
 		out = append(out, w&^(31<<5)|uint32(d)<<5)
 		return writeback(out, w, rn, wb), true
 	}
-	s := scratch(w)
+	s := scratch(orig)
 	out = append(out, spill(s))
-	out = aliasOf(out, rn, s)
+	out = addr(out, s)
 	out = append(out, w&^(31<<5)|uint32(s)<<5) // a writeback here changes s alone
 	out = writeback(out, w, rn, wb)
 	return append(out, unspill(s)), true
