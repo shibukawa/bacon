@@ -570,6 +570,26 @@ func sameWriter(a, b io.Writer) (same bool) {
 func (c *Container) mountBinds() error {
 	binds, tmpfs := mountOrder(c.Spec.Binds), slices.Clone(c.Spec.Tmpfs)
 	slices.SortStableFunc(tmpfs, func(a, b Tmpfs) int { return depth(a.Guest) - depth(b.Guest) })
+	// New volumes get the files of the image first, before anything is
+	// mounted: a bind mount above one (/app over /app/node_modules) would
+	// hide them, and the volume would get the host's files instead.
+	for i, b := range binds {
+		if !b.NeedsCopyUp() {
+			continue
+		}
+		src, err := vfs.NewHostDir(vfs.Resolve(b.Host))
+		if err != nil {
+			continue // bind reports it
+		}
+		mp, err := c.MkdirAll(b.Guest)
+		if err != nil {
+			return fmt.Errorf("bind target %s: %w", b.Guest, err)
+		}
+		if err := c.copyUp(mp, src); err != nil {
+			return fmt.Errorf("files of the image for volume %s: %w", b.Guest, err)
+		}
+		binds[i].Populate = false
+	}
 	for len(binds) > 0 || len(tmpfs) > 0 {
 		if len(binds) == 0 || len(tmpfs) > 0 && depth(tmpfs[0].Guest) <= depth(binds[0].Guest) {
 			if err := c.mountTmpfs(tmpfs[0]); err != nil {

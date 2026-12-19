@@ -21,11 +21,12 @@ type Tmpfs struct {
 	UID, GID uint32
 	ReadOnly bool
 	Options  string // as shown in /proc/mounts
+	Size     int64  // size=, in bytes: writes beyond it fail with ENOSPC; 0: none
 }
 
 // ParseTmpfs reads the options of docker run --tmpfs
-// ("rw,size=64m,mode=1770"). The size is only shown to programs: the memory
-// is that of the host.
+// ("rw,size=64m,mode=1770"). The files may hold at most size bytes, as on
+// Linux; what they hold is memory of the host.
 func ParseTmpfs(guest, opts string) (Tmpfs, error) {
 	t := Tmpfs{Guest: guest, Mode: 0o1777}
 	if !path.IsAbs(guest) {
@@ -57,7 +58,11 @@ func ParseTmpfs(guest, opts string) (Tmpfs, error) {
 			t.UID, err = number(10)
 		case "gid":
 			t.GID, err = number(10)
-		case "size", "nr_blocks", "nr_inodes", "mpol", "huge":
+		case "size":
+			if t.Size, err = tmpfsSize(v); err != nil || !hasValue {
+				err = fmt.Errorf("invalid tmpfs option %q", o)
+			}
+		case "nr_blocks", "nr_inodes", "mpol", "huge":
 			if !hasValue {
 				err = fmt.Errorf("invalid tmpfs option %q", o)
 			}
@@ -76,12 +81,43 @@ func ParseTmpfs(guest, opts string) (Tmpfs, error) {
 	return t, nil
 }
 
+// tmpfsSize reads a size of tmpfs: bytes, or with k, m or g (powers of 1024).
+// A percentage of the memory is taken as no limit.
+func tmpfsSize(v string) (int64, error) {
+	if strings.HasSuffix(v, "%") {
+		_, err := strconv.ParseUint(strings.TrimSuffix(v, "%"), 10, 32)
+		return 0, err
+	}
+	mul := int64(1)
+	if v != "" {
+		switch v[len(v)-1] {
+		case 'k', 'K':
+			mul = 1 << 10
+		case 'm', 'M':
+			mul = 1 << 20
+		case 'g', 'G':
+			mul = 1 << 30
+		}
+		if mul != 1 {
+			v = v[:len(v)-1]
+		}
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 || n > (1<<62)/mul {
+		return 0, fmt.Errorf("invalid size %q", v)
+	}
+	return n * mul, nil
+}
+
 func (c *Container) mountTmpfs(t Tmpfs) error {
 	mp, err := c.MkdirAll(t.Guest)
 	if err != nil {
 		return fmt.Errorf("tmpfs %s: %w", t.Guest, err)
 	}
-	root := vfs.NewDir(vfs.NewFS(""), t.Mode&0o7777)
+	fs := vfs.NewFS("")
+	fs.Limit = t.Size
+	root := vfs.NewDir(fs, t.Mode&0o7777)
+	fs.Root = root
 	root.UID, root.GID = t.UID, t.GID
 	root.FS.ReadOnly = t.ReadOnly
 	vfs.Mount(mp, root)

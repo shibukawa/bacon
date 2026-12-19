@@ -623,7 +623,9 @@ func (k *Kernel) SetupMounts() {
 	link("ptmx", "pts/ptmx")
 	link("core", "/proc/kcore")
 	k.shmFS = vfs.NewFS("")
+	k.shmFS.Limit = int64(k.shmSize()) // ENOSPC beyond it, as on Linux
 	shm := vfs.NewInode(k.shmFS, S_IFDIR|0o1777)
+	k.shmFS.Root = shm
 	dev.SetChild("shm", shm)
 	pts := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("pts", pts)
