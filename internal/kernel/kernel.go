@@ -75,6 +75,7 @@ type Kernel struct {
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
 	procRoot    *vfs.Inode // mounted at /proc
+	mqRoot      *vfs.Inode // /dev/mqueue
 	cpuGone     cpuTimes   // of processes that are no more; under mu
 	idleSeen    time.Duration
 	load        loadAvg

@@ -8,3 +8,8 @@ import "testing"
 func TestSockopt(t *testing.T) {
 	runGuestGo(t, "sockopt")
 }
+
+// TestMessageQueues runs testdata/ipcmsg: System V and POSIX message queues.
+func TestMessageQueues(t *testing.T) {
+	runGuestGo(t, "ipcmsg")
+}

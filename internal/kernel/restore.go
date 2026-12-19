@@ -135,6 +135,7 @@ type restorer struct {
 	socks   []*socket
 	ttys    []*TTY
 	shms    []*shmSeg
+	mqs     []*mqueue
 
 	post []func()
 }
@@ -149,6 +150,7 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 		mms: make([]*mm.AddressSpace, len(img.MMs)), objs: make([]*mm.SharedObject, len(img.Shared)),
 		pipes: make([]*pipe, len(img.Pipes)), socks: make([]*socket, len(img.Sockets)),
 		ttys: make([]*TTY, len(img.TTYs)), shms: make([]*shmSeg, len(img.Shm)),
+		mqs: make([]*mqueue, len(img.Mqueues)),
 	}
 	l.fs = &vfs.Loader{
 		Img: img.FS, Layers: o.Layers,
@@ -157,7 +159,13 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 			_, err := c.r.ReadAt(b, c.blobOff+off)
 			return b, err
 		},
-		Ext: func(int) *vfs.Inode { return l.k.procRoot },
+		Ext: func(id int) *vfs.Inode {
+			switch id {
+			case 2:
+				return l.k.mqRoot
+			}
+			return l.k.procRoot
+		},
 	}
 	return l
 }
@@ -191,6 +199,7 @@ func (l *restorer) kernel() {
 	k.fz.cond.L = &k.fz.mu
 	l.k = k
 	k.procRoot = k.procDir()
+	k.mqRoot = k.mqueueDir()
 	l.post = append(l.post, func() { k.restoreClock(img.Clock) })
 	k.Net = l.net(img.Net)
 	k.Root = l.ino(img.Root)
@@ -470,7 +479,22 @@ func (l *restorer) releaseShared() {
 }
 
 func (l *restorer) ipc(r *ckIPC) *ipcState {
-	st := &ipcState{shm: map[int]*shmSeg{}, sem: map[int]*semSet{}, nextID: r.NextID}
+	st := &ipcState{shm: map[int]*shmSeg{}, sem: map[int]*semSet{}, msg: map[int]*msgQueue{}, nextID: r.NextID}
+	for _, q := range r.Msg {
+		mq := &msgQueue{id: q.ID, key: int32(q.Key), mode: q.Mode, uid: q.UID, gid: q.GID, cuid: q.CUID, cgid: q.CGID,
+			qbytes: q.QBytes, lspid: q.LSPID, lrpid: q.LRPID, stime: q.Stime, rtime: q.Rtime, ctime: q.Ctime}
+		for i, typ := range q.Types {
+			mq.msgs = append(mq.msgs, sysvMsg{typ: typ, data: q.Texts[i]})
+			mq.bytes += len(q.Texts[i])
+		}
+		st.msg[q.ID] = mq
+	}
+	if len(r.MQ) > 0 {
+		st.mq = make(map[string]*mqueue, len(r.MQ))
+		for n, id := range r.MQ {
+			st.mq[n] = l.mqueue(id)
+		}
+	}
 	for id, s := range r.Shm {
 		st.shm[id] = l.shm(s)
 	}
@@ -481,6 +505,24 @@ func (l *restorer) ipc(r *ckIPC) *ipcState {
 		}
 	}
 	return st
+}
+
+func (l *restorer) mqueue(id int) *mqueue {
+	if q := l.mqs[id-1]; q != nil {
+		return q
+	}
+	r := l.img.Mqueues[id-1]
+	q := &mqueue{name: r.Name, mode: r.Mode, uid: r.UID, gid: r.GID, maxmsg: r.MaxMsg, msgsize: r.MsgSize,
+		notifySig: r.NotifySig, notifyValue: r.NotifyValue, notifyHow: r.NotifyHow}
+	l.mqs[id-1] = q
+	for i, p := range r.Prios {
+		q.msgs = append(q.msgs, mqMsg{prio: p, data: r.Texts[i]})
+		q.bytes += len(r.Texts[i])
+	}
+	if r.NotifyP != 0 {
+		q.notifyP = l.proc(r.NotifyP)
+	}
+	return q
 }
 
 func (l *restorer) shm(id int) *shmSeg {
@@ -562,6 +604,8 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 		return &rdwrFifo{pipeEnd{p: p, ino: l.ino(r.Ino)}}
 	case okSocket:
 		return l.sock(r.Socket)
+	case okMqueue:
+		return &mqFile{mq: l.mqueue(r.Mqueue)}
 	case okNetlink:
 		return &netlinkSock{proto: r.Netlink.Proto, resp: r.Netlink.Resp, pid: r.Netlink.PID}
 	case okEpoll:

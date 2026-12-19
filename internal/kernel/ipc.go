@@ -51,13 +51,15 @@ type ipcState struct {
 	shm    map[int]*shmSeg
 	nextID int
 	sem    map[int]*semSet
+	msg    map[int]*msgQueue
+	mq     map[string]*mqueue // POSIX message queues by name
 }
 
 func (k *Kernel) ipc() *ipcState {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.ipcs == nil {
-		k.ipcs = &ipcState{shm: map[int]*shmSeg{}, sem: map[int]*semSet{}, nextID: 1}
+		k.ipcs = &ipcState{shm: map[int]*shmSeg{}, sem: map[int]*semSet{}, msg: map[int]*msgQueue{}, nextID: 1}
 	}
 	return k.ipcs
 }
@@ -484,7 +486,7 @@ func (t *Thread) sysSemctl(id, num, cmd int, arg uint64) uint64 {
 	return errno(EINVAL)
 }
 
-func (t *Thread) ipcSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
+func (t *Thread) ipcSyscall(nr, a0, a1, a2, a3, a4 uint64) (uint64, bool) {
 	i := func(v uint64) int { return int(int32(v)) }
 	switch nr {
 	case SYS_SHMGET:
@@ -503,6 +505,14 @@ func (t *Thread) ipcSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
 		return t.sysSemop(i(a0), a1, i(a2), a3), true
 	case SYS_SEMCTL:
 		return t.sysSemctl(i(a0), i(a1), i(a2), a3), true
+	case SYS_MSGGET:
+		return t.sysMsgget(int32(a0), i(a1)), true
+	case SYS_MSGSND:
+		return t.sysMsgsnd(i(a0), a1, a2, i(a3)), true
+	case SYS_MSGRCV:
+		return t.sysMsgrcv(i(a0), a1, a2, int64(a3), i(a4)), true
+	case SYS_MSGCTL:
+		return t.sysMsgctl(i(a0), i(a1), a2), true
 	}
-	return 0, false
+	return t.mqSyscall(nr, a0, a1, a2, a3, a4)
 }

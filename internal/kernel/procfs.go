@@ -593,8 +593,8 @@ func (k *Kernel) SetupMounts() {
 	pts := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("pts", pts)
 	vfs.Mount(pts, k.ptys.init())
-	mq := vfs.NewInode(dev.FS, S_IFDIR|0o1777)
-	dev.SetChild("mqueue", mq)
+	k.mqRoot = k.mqueueDir()
+	dev.SetChild("mqueue", k.mqRoot)
 	vfs.Mount(devMount, dev)
 
 	// /sys (mostly empty)

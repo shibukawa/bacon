@@ -452,7 +452,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	if r, ok := t.timerSyscall(nr, a0, a1, a2, a3); ok {
 		return r
 	}
-	if r, ok := t.ipcSyscall(nr, a0, a1, a2, a3); ok {
+	if r, ok := t.ipcSyscall(nr, a0, a1, a2, a3, a4); ok {
 		return r
 	}
 	if r, ok := t.fsSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
