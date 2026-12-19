@@ -14,6 +14,16 @@ type Limits struct {
 	CPUQuota  int64  // microseconds of CPU time per CPUPeriod; 0: no limit
 	CPUPeriod int64  // microseconds; 0: 100 ms
 	Pids      int64  // processes and threads; 0: no limit
+	Cpus      uint64 // the CPUs that it may use (--cpuset-cpus), a mask; 0: all
+}
+
+// cpuset is the mask of the CPUs that the container may use.
+func (k *Kernel) cpuset() uint64 {
+	all := allCPUs()
+	if c := k.limits().Cpus & all; c != 0 {
+		return c
+	}
+	return all
 }
 
 // period is CPUPeriod or its default.

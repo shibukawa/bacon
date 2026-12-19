@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"path"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -101,10 +102,42 @@ func (h *HostResources) limits() kernel.Limits {
 			l.CPUQuota, l.CPUPeriod = int64(n)*period, period
 		}
 	}
+	if m, err := cpuMask(h.CpusetCpus); err == nil {
+		l.Cpus = m // the affinity of the threads, and cpuset.cpus
+	}
 	if h.PidsLimit != nil && *h.PidsLimit > 0 {
 		l.Pids = *h.PidsLimit
 	}
 	return l
+}
+
+// cpuMask is the mask of a list of processors like "0-2,5" (0 for ""). The
+// processors must exist, as in Docker.
+func cpuMask(s string) (uint64, error) {
+	n, err := cpuCount(s)
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	ncpu := min(runtime.NumCPU(), 64)
+	var m uint64
+	for _, part := range strings.Split(s, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		from, to, isRange := strings.Cut(part, "-")
+		a, _ := strconv.Atoi(from)
+		b := a
+		if isRange {
+			b, _ = strconv.Atoi(to)
+		}
+		if b >= ncpu {
+			return 0, fmt.Errorf("Requested CPUs are not available - requested %s, available: 0-%d", s, ncpu-1)
+		}
+		for i := a; i <= b; i++ {
+			m |= 1 << i
+		}
+	}
+	return m, nil
 }
 
 // cpuCount is how many processors a list like "0-2,5" has.
@@ -170,8 +203,17 @@ func (h *HostConfig) check() error {
 	if h.NanoCpus > 0 && (h.CpuQuota > 0 || h.CpuPeriod > 0) {
 		return badRequest("conflicting options: Nano CPUs and CPU period or quota cannot both be set")
 	}
-	if _, err := cpuCount(h.CpusetCpus); err != nil {
+	if _, err := cpuMask(h.CpusetCpus); err != nil {
 		return badRequest(err.Error())
+	}
+	if n := int64(runtime.NumCPU()); h.NanoCpus > n*1e9 {
+		return badRequest(fmt.Sprintf("Range of CPUs is from 0.01 to %d.00, as there are only %d CPUs available", n, n))
+	}
+	if h.CpuPeriod != 0 && (h.CpuPeriod < 1000 || h.CpuPeriod > 1000000) {
+		return badRequest("CPU cfs period can not be less than 1ms (i.e. 1000) or larger than 1s (i.e. 1000000)")
+	}
+	if h.CpuQuota > 0 && h.CpuQuota < 1000 {
+		return badRequest("CPU cfs quota can not be less than 1ms (i.e. 1000)")
 	}
 	if h.Memory < 0 {
 		return badRequest("invalid memory limit: it must not be negative")

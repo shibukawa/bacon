@@ -27,8 +27,8 @@ func TestHostConfigLimits(t *testing.T) {
 		`{"Memory":1048576,"NanoCpus":1500000000,"PidsLimit":9}`: {Memory: 1 << 20, CPUQuota: 150000, CPUPeriod: 100000, Pids: 9},
 		`{"CpuQuota":50000}`:                           {CPUQuota: 50000},
 		`{"CpuQuota":50000,"CpuPeriod":25000}`:         {CPUQuota: 50000, CPUPeriod: 25000},
-		`{"CpusetCpus":"0-2,5","PidsLimit":-1}`:        {CPUQuota: 400000, CPUPeriod: 100000},
-		`{"CpusetCpus":"0-2,2","NanoCpus":1000000000}`: {CPUQuota: 100000, CPUPeriod: 100000},
+		`{"CpusetCpus":"0-1,3","PidsLimit":-1}`:        {CPUQuota: 300000, CPUPeriod: 100000, Cpus: 0b1011},
+		`{"CpusetCpus":"0-2,2","NanoCpus":1000000000}`: {CPUQuota: 100000, CPUPeriod: 100000, Cpus: 0b111},
 	} {
 		h := hostConfig(t, in)
 		if err := h.check(); err != nil {

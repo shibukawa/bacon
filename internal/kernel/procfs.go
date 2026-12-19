@@ -512,9 +512,11 @@ func (p *Process) statusText(t *Thread) string {
 	}
 	line("Seccomp", "%d", sec.mode())
 	line("Seccomp_filters", "%d", sec.filters())
-	cpus := allCPUs()
+	cpus := p.k.cpuset()
 	if t != nil {
-		cpus = t.getSched().cpus()
+		if c := t.getSched().cpus() & cpus; c != 0 {
+			cpus = c
+		}
 	}
 	line("Cpus_allowed", "%x", cpus)
 	line("Cpus_allowed_list", "%s", cpuList(cpus))

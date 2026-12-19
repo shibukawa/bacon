@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"net"
 	"net/netip"
 	"os"
@@ -260,6 +261,9 @@ func (c *Container) boot() error {
 	if n := spec.Limits.NanoCPUs(); n > 0 {
 		// As many threads run at once as there are processors.
 		vcpus = min(vcpus, uint32((n+1e9-1)/1e9))
+	}
+	if c := spec.Limits.Cpus; c != 0 {
+		vcpus = min(vcpus, uint32(bits.OnesCount64(c))) // --cpuset-cpus
 	}
 	c.setReadOnly(false) // after a run with ReadOnlyRoot
 	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store), XlateCache: xlateCache(c.store)})

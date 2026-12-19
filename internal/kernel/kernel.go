@@ -589,15 +589,18 @@ func (t *Thread) run() {
 		if t.deliverSignals() {
 			continue
 		}
-		if t.P.k.throttle.gate.Load() != nil {
-			if t.throttled() != nil {
+		// A freeze first: a throttled thread that it wakes would only wait
+		// for the next period again, and docker pause or a checkpoint
+		// with it.
+		if t.P.k.fz.requested() {
+			t.freezePoint(freezeUser, nil)
+			if t.unpark(nil) != nil {
 				return
 			}
 			continue
 		}
-		if t.P.k.fz.requested() {
-			t.freezePoint(freezeUser, nil)
-			if t.unpark(nil) != nil {
+		if t.P.k.throttle.gate.Load() != nil {
+			if t.throttled() != nil {
 				return
 			}
 			continue

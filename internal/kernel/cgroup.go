@@ -81,13 +81,21 @@ func (k *Kernel) cgroupFiles(fs *vfs.FS, root bool) map[string]*vfs.Inode {
 			}
 			return fmt.Sprintf("%s %d\n", quota, l.period())
 		},
-		"cpu.max.burst": text("0"),
-		"cpu.weight":    text("100"),
-		"cpu.stat":      k.cpuStatText,
+		"cpu.max.burst":   text("0"),
+		"cpu.weight":      text("100"),
+		"cpu.weight.nice": text("0"),
+		"cpu.idle":        text("0"),
+		"cpu.stat":        k.cpuStatText,
 
-		"cpuset.cpus":           func() string { return "\n" },
-		"cpuset.cpus.effective": text(cpuList(allCPUs())),
+		"cpuset.cpus": func() string {
+			if k.limits().Cpus == 0 {
+				return "\n"
+			}
+			return cpuList(k.cpuset()) + "\n"
+		},
+		"cpuset.cpus.effective": func() string { return cpuList(k.cpuset()) + "\n" },
 		"cpuset.mems":           func() string { return "\n" },
+		"cpuset.cpus.partition": text("member"),
 		"cpuset.mems.effective": text("0"),
 		"memory.max":            orMax(func(l Limits) uint64 { return min(l.Memory, mem.Size) }),
 		"memory.high":           text("max"),
@@ -97,6 +105,7 @@ func (k *Kernel) cgroupFiles(fs *vfs.FS, root bool) map[string]*vfs.Inode {
 		"memory.peak":           num(func() uint64 { k.memPeak.raise(inUse()); return k.memPeak.Load() }),
 		"memory.swap.max":       text("0"),
 		"memory.swap.current":   text("0"),
+		"memory.swap.peak":      text("0"),
 		"memory.oom.group":      text("0"),
 		"memory.stat":           k.memoryStatText,
 		"memory.events": func() string {
@@ -111,8 +120,9 @@ func (k *Kernel) cgroupFiles(fs *vfs.FS, root bool) map[string]*vfs.Inode {
 			defer k.mu.Unlock()
 			return fmt.Sprintf("max %d\n", k.pidsMax)
 		},
-		"io.max":  func() string { return "" },
-		"io.stat": func() string { return "" },
+		"io.max":    func() string { return "" },
+		"io.stat":   func() string { return "" },
+		"io.weight": text("default 100"),
 	}
 	for _, r := range []string{"cpu", "memory", "io"} {
 		files[r+".pressure"] = text("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0")
