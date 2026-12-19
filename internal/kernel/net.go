@@ -289,6 +289,7 @@ type socket struct {
 	txLen          int
 	lingered       bool // close has waited for SO_LINGER, or was not to (lingerClose)
 	connErr        Errno
+	dialing        chan struct{} // a connect that a signal interrupted; closed when it is through
 	shutRd, shutWr bool
 	allSent        bool // writeLoop ended, and conn is a duplex.Conn
 	soErr          Errno
@@ -1190,6 +1191,20 @@ func (t *Thread) connectInKernel(s, target *socket, sa sockAddr) uint64 {
 func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	n := t.P.k.net()
 	s.mu.Lock()
+	if d := s.dialing; d != nil {
+		// The call again after a signal: as in Linux, it waits for the
+		// connection that is being made, and tells how that went.
+		select {
+		case <-d:
+		default:
+			if f.NonBlock() {
+				s.mu.Unlock()
+				return errno(EALREADY)
+			}
+		}
+		s.mu.Unlock()
+		return t.waitConnect(s, d, EALREADY)
+	}
 	switch s.state {
 	case ssConnected:
 		s.mu.Unlock()
@@ -1312,18 +1327,23 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	if f.NonBlock() {
 		return errno(EINPROGRESS)
 	}
-	ch := make(chan struct{}, 1)
+	return t.waitConnect(s, done, EINPROGRESS)
+}
+
+// waitConnect waits until the connection that s makes is there or failed
+// (done). It returns late when SO_SNDTIMEO is up first. A signal interrupts
+// it, not the connection: the next connect waits on (socket.dialing).
+func (t *Thread) waitConnect(s *socket, done chan struct{}, late Errno) uint64 {
 	dl := deadlineFrom(sockTimeout(s.sndTimeo.Load()))
 	for {
-		if dl.remaining() == 0 {
-			return errno(EINPROGRESS)
-		}
 		select {
 		case <-done:
 			s.mu.Lock()
 			e := s.connErr
-			s.connErr = 0
-			s.soErr = 0
+			s.connErr, s.soErr, s.dialing = 0, 0, nil
+			if e == 0 && s.state != ssConnected {
+				e = ECONNABORTED // SO_ERROR told why already
+			}
 			s.mu.Unlock()
 			if e != 0 {
 				return errno(e)
@@ -1331,12 +1351,15 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			return 0
 		default:
 		}
-		wait := 50 * time.Millisecond
-		if r := dl.remaining(); r > 0 {
-			wait = min(wait, r) // SO_SNDTIMEO ends the wait on time
+		wait := dl.remaining()
+		if wait == 0 {
+			return errno(late)
 		}
-		if err := t.Block(ch, wait); err == EINTR {
-			return errno(EINTR)
+		if err := t.Block(done, wait); err == EINTR {
+			s.mu.Lock()
+			s.dialing = done
+			s.mu.Unlock()
+			return errno(sockInterrupted(s.sndTimeo.Load()))
 		}
 	}
 }

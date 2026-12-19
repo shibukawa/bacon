@@ -73,12 +73,16 @@ func guestCPUID(leaf, sub uint32, avx bool) (a, b, c, d uint32) {
 }
 
 // insnAt reports whether the instruction at va in the address space with
-// root is code, the bytes want.
+// root is code, the bytes want. The code may be in RAM or in the shared page
+// cache, where the pages of files from the image are (seShared).
 func insnAt(mem *PhysMem, root, va uint64, want ...byte) bool {
 	for i, w := range want {
 		at := va + uint64(i)
 		pa, prot := seLookup(mem, root, at&^pageMask)
-		if prot&unix.PROT_EXEC == 0 || pa < mem.Base || pa >= mem.Base+mem.Size {
+		if prot&unix.PROT_EXEC == 0 {
+			return false
+		}
+		if _, shared := mem.sharedIndex(pa); !shared && (pa < mem.Base || pa >= mem.Base+mem.Size) {
 			return false
 		}
 		if mem.Bytes(pa+at&pageMask, 1)[0] != w {

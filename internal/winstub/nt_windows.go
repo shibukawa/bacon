@@ -30,6 +30,7 @@ var (
 	procVirtualFreeEx         = kernel32.NewProc("VirtualFreeEx")
 	procVirtualProtectEx      = kernel32.NewProc("VirtualProtectEx")
 	procFlushInstructionCache = kernel32.NewProc("FlushInstructionCache")
+	procWaitForMultipleObjs   = kernel32.NewProc("WaitForMultipleObjects")
 
 	procVirtualAlloc2    = kernelbase.NewProc("VirtualAlloc2")
 	procMapViewOfFile3   = kernelbase.NewProc("MapViewOfFile3")
@@ -180,12 +181,13 @@ func (d DebugObject) Attach(proc windows.Handle) error {
 // false if none came.
 func (d DebugObject) Wait(timeout time.Duration) (ev Event, ok bool, err error) {
 	var b [waitStateSize]byte
-	var tp uintptr
-	t := -int64(timeout / 100) // relative, in 100 ns
+	var t *int64 // forever
 	if timeout >= 0 {
-		tp = uintptr(unsafe.Pointer(&t))
+		t = new(-int64(timeout / 100)) // relative, in 100 ns
 	}
-	st, _, _ := procNtWaitForDebugEvent.Call(uintptr(d), 0, tp, uintptr(unsafe.Pointer(&b)))
+	// The pointers are converted in the call itself: only then does what
+	// they point to stay where it is (a stack moves as it grows).
+	st, _, _ := procNtWaitForDebugEvent.Call(uintptr(d), 0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(&b)))
 	switch uint32(st) {
 	case 0:
 		return parseEvent(&b), true, nil
@@ -216,7 +218,11 @@ func WaitAny(hs []windows.Handle, timeout time.Duration) (int, error) {
 	if timeout >= 0 {
 		ms = uint32(timeout / time.Millisecond)
 	}
-	r, err := windows.WaitForMultipleObjects(hs, false, ms)
+	// Not windows.WaitForMultipleObjects: it hands the address of hs on as a
+	// uintptr, and if the stack grows on the way, hs moves with it, and the
+	// kernel reads the handles from where they were.
+	r1, _, err := procWaitForMultipleObjs.Call(uintptr(len(hs)), uintptr(unsafe.Pointer(unsafe.SliceData(hs))), 0, uintptr(ms))
+	r := uint32(r1)
 	switch {
 	case r == waitObjectTimeout:
 		return -1, nil

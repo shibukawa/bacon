@@ -31,24 +31,32 @@ func TestPipeStreaming(t *testing.T) {
 	if streaming() {
 		t.Fatal("streaming after two writes")
 	}
-	write(writer)
-	if !streaming() {
+	// The writes must come within streamGap of each other, which they do not
+	// if the host runs something else in between: try again then.
+	stream := func() {
+		t.Helper()
+		for range 100 {
+			writer.stopStream()
+			for range streamWrites {
+				write(writer)
+			}
+			if streaming() {
+				return
+			}
+		}
 		t.Fatal("not streaming after three quick writes")
 	}
+	stream()
 	writer.stopStream() // e.g. a read of the answer
 	if streaming() {
 		t.Fatal("still streaming after the writer did something else")
 	}
-	for range 3 {
-		write(writer)
-	}
+	stream()
 	writer.blocks.Add(1)
 	if streaming() {
 		t.Fatal("still streaming after the writer blocked")
 	}
-	for range 3 {
-		write(writer)
-	}
+	stream()
 	write(other)
 	if streaming() {
 		t.Fatal("streaming after a write of another thread")

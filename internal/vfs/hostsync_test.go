@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,21 @@ func (r *recorder) take() string {
 		last = len(r.log)
 		r.mu.Unlock()
 	}
+}
+
+// wait waits until the notifications so far are ok, or for 30 seconds, then
+// for them to end, and returns them. On a busy machine they may start late,
+// or pause for longer than take waits; what is lost does not come at all.
+func (r *recorder) wait(ok func(log string) bool) string {
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		r.mu.Lock()
+		log := strings.Join(r.log, ",")
+		r.mu.Unlock()
+		if ok(log) {
+			break
+		}
+	}
+	return r.take()
 }
 
 // changes returns notifications without the ones that only show steps of a
@@ -93,11 +109,10 @@ func TestWatchHostChanges(t *testing.T) {
 	a := root.Child("a")
 	expect := func(what string, want ...string) {
 		t.Helper()
-		got := changes(r.take())
-		for _, w := range want {
-			if got == w {
-				return
-			}
+		wanted := func(log string) bool { return slices.Contains(want, changes(log)) }
+		got := changes(r.wait(wanted))
+		if slices.Contains(want, got) {
+			return
 		}
 		t.Errorf("%s: got %q, want %q", what, got, want[0])
 	}
@@ -119,7 +134,8 @@ func TestWatchHostChanges(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "a~"), filepath.Join(dir, "a")); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.take(); !strings.Contains(got, "modified a") {
+	replaced := func(log string) bool { return strings.Contains(log, "modified a") }
+	if got := r.wait(replaced); !replaced(got) {
 		t.Errorf("replace: %q", got)
 	}
 	if contents(root.Child("a")) != "replaced" || root.Child("a~") != nil {
@@ -207,7 +223,8 @@ func TestWatchHostOwn(t *testing.T) {
 	w.WriteAt([]byte("guest"), 0)
 	time.Sleep(5 * time.Millisecond)
 	os.WriteFile(filepath.Join(dir, "a"), []byte("host"), 0o644)
-	if got := changes(r.take()); got != "modified a" {
+	modified := func(log string) bool { return changes(log) == "modified a" }
+	if got := r.wait(modified); !modified(got) {
 		t.Errorf("host after guest: %q", got)
 	}
 }
@@ -221,7 +238,7 @@ func TestWatchHostReplaceOpen(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "tmp"), filepath.Join(dir, "a")); err != nil {
 		t.Skip(err)
 	}
-	r.take()
+	r.wait(func(string) bool { return contents(root.Child("a")) == "new" })
 	if contents(a) != "old" || contents(root.Child("a")) != "new" {
 		t.Errorf("open file %q, path %q", contents(a), contents(root.Child("a")))
 	}
@@ -233,7 +250,8 @@ func TestWatchHostOverflow(t *testing.T) {
 	for i := range 3000 {
 		os.WriteFile(filepath.Join(dir, fmt.Sprint(long, i)), nil, 0o644)
 	}
-	if got := strings.Count(r.take(), "created"); got != 3000 {
+	created := func(log string) int { return strings.Count(log, "created") }
+	if got := created(r.wait(func(log string) bool { return created(log) >= 3000 })); got != 3000 {
 		t.Errorf("%d files reported", got)
 	}
 	if n := len(root.Names()); n != 3002 {
@@ -250,7 +268,8 @@ func TestWatchHostFile(t *testing.T) {
 		t.Errorf("other changes: %q", got)
 	}
 	os.WriteFile(filepath.Join(dir, "a"), []byte("back"), 0o644)
-	if got := r.take(); !strings.HasPrefix(got, "modified a") || contents(a) != "back" {
+	// The file may be seen empty first, which is a change of its own.
+	if got := r.wait(func(log string) bool { return log != "" && contents(a) == "back" }); !strings.HasPrefix(got, "modified a") || contents(a) != "back" {
 		t.Errorf("%q, %q", got, contents(a))
 	}
 }
