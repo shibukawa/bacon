@@ -101,6 +101,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 			})
 		}
 		m["cgroups"] = genText(func() string { return "#subsys_name\thierarchy\tnum_cgroups\tenabled\n" })
+		m["locks"] = genText(k.procLocks)
 		return m
 	})
 }

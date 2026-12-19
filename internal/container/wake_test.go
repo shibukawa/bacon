@@ -27,6 +27,12 @@ func TestFutexCOW(t *testing.T) {
 	runGuestGo(t, "futexcow")
 }
 
+// TestFileLocks runs testdata/locks: POSIX, OFD and flock locks between
+// the processes of a container, as on Linux.
+func TestFileLocks(t *testing.T) {
+	runGuestGo(t, "locks")
+}
+
 // runGuestGo builds the Go program in testdata/name for Linux, runs it alone
 // in a container and expects it to print "ok".
 func runGuestGo(t *testing.T, name string) {

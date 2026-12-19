@@ -70,6 +70,7 @@ type Kernel struct {
 	running     sync.WaitGroup // thread goroutines (each owns a vCPU)
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page (amd64)
 	clock       kclock         // CLOCK_MONOTONIC/REALTIME, vDSO data
+	locks       lockTable      // file locks (locks.go)
 	unsupported sync.Map
 	Net         *NetConfig
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
@@ -382,6 +383,7 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 		k:          k, threads: map[int]*Thread{}, children: map[int]*Process{},
 		FDs: NewFDTable(), Sig: newSigHand(), rlimits: map[int][2]uint64{}, start: time.Now(),
 	}
+	p.FDs.locks = &k.locks
 	p.Creds = Creds{UID: o.UID, EUID: o.UID, SUID: o.UID, FSUID: o.UID, GID: o.GID, EGID: o.GID, SGID: o.GID, FSGID: o.GID}
 	p.Creds.bounding, p.Creds.noNewPrivs = o.Caps, o.NoNewPrivs
 	if o.UID == 0 {

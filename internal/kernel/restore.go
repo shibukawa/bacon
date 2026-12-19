@@ -210,6 +210,23 @@ func (l *restorer) kernel() {
 		}
 	}
 	k.init = l.proc(img.Init)
+	for _, r := range img.Locks {
+		n := fileLock{kind: lockKind(r.Kind), write: r.Write, start: r.Start, end: r.End, pid: r.PID}
+		if r.FDTable != 0 {
+			t := l.fdts[r.FDTable-1]
+			if t == nil {
+				continue
+			}
+			n.owner = t
+			k.locks.posix.Add(1)
+		} else {
+			f := l.file(r.File)
+			f.locks.Store(&k.locks)
+			n.owner = f
+		}
+		il := k.locks.get(l.ino(r.Inode))
+		il.locks = append(il.locks, n)
+	}
 	if img.IPC != nil {
 		k.ipcs = l.ipc(img.IPC)
 	}
@@ -345,7 +362,7 @@ func (l *restorer) fdTable(id int, live bool) *FDTable {
 	}
 	t := l.fdts[id-1]
 	if t == nil {
-		t = &FDTable{fds: map[int]fdEntry{}}
+		t = &FDTable{fds: map[int]fdEntry{}, locks: &l.k.locks}
 		l.fdts[id-1] = t
 		for fd, e := range l.img.FDTables[id-1].FDs {
 			t.fds[fd] = fdEntry{l.file(e.File), e.CloExec}
