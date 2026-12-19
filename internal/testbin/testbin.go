@@ -1,9 +1,11 @@
 // Package testbin gives tests the Linux test programs that
 // https://github.com/shibukawa/bacon-contrib builds (its directory testbin):
-// programs in C, C++ and Rust, and Lua, SQLite and BusyBox, for Linux arm64,
-// with what each printed when it ran on Linux. Tests run them in bacon and
-// compare; on macOS without Hypervisor.framework that compares the
-// translation of static programs (package xlate) with the processor.
+// programs in C, C++, Rust and Go, and Lua, SQLite and BusyBox, for Linux
+// arm64, static or linked dynamically (with their loaders and libraries in
+// a rootfs of the package), with what each printed when it ran on Linux.
+// Tests run them in bacon and compare; on macOS without
+// Hypervisor.framework that compares the translation of programs at low
+// addresses (package xlate) with the processor.
 //
 // The archive of a pinned release is downloaded once into the user's cache
 // directory and checked against its SHA-256 before it is unpacked.
@@ -32,7 +34,7 @@ import (
 )
 
 // Release is the release of bacon-contrib whose programs the tests run.
-const Release = "testbin-1"
+const Release = "testbin-2"
 
 // File is its archive, for Linux arm64.
 const File = Release + "-linux-arm64.tar.gz"
@@ -42,10 +44,10 @@ const URL = "https://github.com/shibukawa/bacon-contrib/releases/download/" + Re
 
 // SHA256 is what the release says for File in SHA256SUMS; nothing else is
 // unpacked.
-const SHA256 = "a391587dc059098be102720a90944f6893ad6f971db181216499cc1762b322a6"
+const SHA256 = "60b99942d8886cff9a0ffa6172e6478f5e0265e391fe08e79245702d01c43636"
 
 const (
-	maxArchive  = 100 << 20 // testbin-1 has 6 MB
+	maxArchive  = 100 << 20 // testbin-2 has 24 MB
 	maxUnpacked = 400 << 20
 	done        = ".complete" // in the directory once all is unpacked
 )
