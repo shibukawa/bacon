@@ -41,11 +41,18 @@ type FileStat struct {
 // Files carries out f. live says that the container runs; else nobody may use
 // it meanwhile, and its bind mounts are mounted for that time.
 func (c *Container) Files(f FilesRequest, live bool, in io.Reader, out io.Writer) error {
+	if f.Op == FilesChanges || f.Op == FilesExport || f.Op == FilesLayer {
+		return c.whole(f.Op, out)
+	}
 	if !live {
+		c.setReadOnly(false) // after a run
 		defer c.unmountBinds()
 		if err := c.mountBinds(); err != nil {
 			return err
 		}
+	}
+	if !live && f.Op == FilesPut {
+		c.setReadOnly(c.Spec.ReadOnlyRoot)
 	}
 	w := vfs.Walker{Root: c.Root}
 	p := path.Clean("/" + f.Path)

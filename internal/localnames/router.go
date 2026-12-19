@@ -124,6 +124,16 @@ func hostName(host string) (string, bool) {
 	return strings.CutSuffix(host, "."+Domain)
 }
 
+// portIn returns the port in a Host header with its colon, or "".
+func portIn(host string) string {
+	if _, p, err := net.SplitHostPort(host); err == nil {
+		if n, err := strconv.ParseUint(p, 10, 16); err == nil {
+			return ":" + strconv.FormatUint(n, 10)
+		}
+	}
+	return ""
+}
+
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	name, ok := hostName(req.Host)
 	if !ok {
@@ -143,7 +153,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if name != "" {
 			w.WriteHeader(http.StatusNotFound)
 		}
-		fmt.Fprint(w, index(name, routes))
+		fmt.Fprint(w, index(name, portIn(req.Host), routes))
 		return
 	}
 	proxy := &httputil.ReverseProxy{
@@ -175,8 +185,9 @@ func (r *Router) serveCRL(w http.ResponseWriter) {
 }
 
 // index is the page for the domain itself and for names of no container.
-// Names of containers are written as text only.
-func index(missing string, routes map[string]string) string {
+// port is that of the page, like ":8080". Names of containers are written as
+// text only.
+func index(missing, port string, routes map[string]string) string {
 	names := make([]string, 0, len(routes))
 	for n := range routes {
 		names = append(names, n)
@@ -194,7 +205,7 @@ func index(missing string, routes map[string]string) string {
 	}
 	b.WriteString("<p>Running containers with a published port:</p><ul>")
 	for _, n := range names {
-		host := html.EscapeString(n + "." + Domain)
+		host := html.EscapeString(n + "." + Domain + port)
 		fmt.Fprintf(&b, `<li><a href="http://%s/">%s</a></li>`, host, host)
 	}
 	b.WriteString("</ul>")

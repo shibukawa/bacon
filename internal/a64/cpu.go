@@ -80,6 +80,11 @@ type Features struct {
 	LSE   bool // FEAT_LSE atomics
 	CRC32 bool
 	RCPC  bool // LDAPR
+	// Crypto is FEAT_AES, FEAT_PMULL, FEAT_SHA1 and FEAT_SHA256.
+	Crypto  bool
+	RDM     bool // SQRDMLAH, SQRDMLSH
+	DotProd bool // SDOT, UDOT
+	FP16    bool // arithmetic on halves, not only conversions
 }
 
 // tlbSize is the number of entries of the direct-mapped TLB.

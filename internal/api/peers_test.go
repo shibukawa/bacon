@@ -69,9 +69,36 @@ func TestPeers(t *testing.T) {
 	want(b1, map[*Ctr][]string{b2: nil}) // the default network has no names
 	want(b2, map[*Ctr][]string{b1: {"one", "b1"}})
 	want(none, nil)
-	if none.networkSpec("") != nil || web.networkSpec("") == nil {
+	if !none.networkSpec("").Loopback || web.networkSpec("").Loopback {
 		t.Error("networkSpec")
 	}
+
+	// One with the network of another container is reached only through it.
+	side := addCtr(t, s, "s", HostConfig{NetworkMode: "container:p-api-1"}, NetworkingConfig{})
+	if err := d.attachNetworks(side); err != nil || side.ip != api.ip || side.ipAddress() != "" {
+		t.Error("shared network:", err, side.ip)
+	}
+	side.run = &netRun{addr: "s:1", token: "s", peers: make(chan []kernel.Peer, 1)}
+	want(web, map[*Ctr][]string{api: {"p-api-1", "api", "backend"}})
+	d.mu.Lock()
+	for c, other := range map[*Ctr]string{side: "p-api-1:1", api: "s:1"} {
+		p := d.peersLocked(c)
+		if len(p) != 4 || p[0].IP != api.ip || !p[1].Shared || p[1].Addr != other {
+			t.Error("shared network:", c.Name, p)
+		}
+	}
+	d.mu.Unlock()
+	call(t, s, "POST", "/networks/front/connect", `{"Container":"s"}`, 403)
+	api.up.Store(false)
+	if _, err := d.netOwner(side); code(err) != 409 {
+		t.Error("shared network of a stopped container:", err)
+	}
+	api.up.Store(true)
+	side.Host.NetworkMode = "container:s"
+	if _, err := d.netOwner(side); code(err) != 409 {
+		t.Error("own network:", err)
+	}
+	delete(d.containers, side.ID)
 
 	// Changes reach the running containers.
 	call(t, s, "POST", "/networks/back/connect", `{"Container":"p-web-1"}`, 200)

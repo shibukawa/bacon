@@ -142,8 +142,8 @@ func libraryPaths() []string {
 	if p := os.Getenv("BACON_VIRGL_LIB"); p != "" {
 		l = append(l, p)
 	}
-	if exe, err := os.Executable(); err == nil {
-		l = append(l, filepath.Join(filepath.Dir(exe), "..", "lib", "libvirglrenderer.1.dylib"))
+	if dir := programDir(); dir != "" {
+		l = append(l, filepath.Join(dir, "..", "lib", "libvirglrenderer.1.dylib"))
 	}
 	return append(l, "/opt/homebrew/lib/libvirglrenderer.1.dylib", "/usr/local/lib/libvirglrenderer.1.dylib")
 }
@@ -308,6 +308,9 @@ func Map(res uint32) (uintptr, uint64, error) {
 	}
 	return uintptr(p), uint64(size), nil
 }
+
+// File returns nil: here a resource is memory of this process, not a file.
+func File(res uint32) (*os.File, int64) { return nil, 0 }
 
 // Unmap undoes Map.
 func Unmap(res uint32) { C.vr_unmap(C.uint32_t(res)) }

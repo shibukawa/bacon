@@ -18,7 +18,7 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 | x86-64 の Linux (実験的) | linux/amd64 | KVM。`/dev/kvm` を使える普通の利用者として | `systrap` (seccomp)、seccomp を使えなければ `ptrace`。入れ子の仮想化のないクラウドの VM、CI のコンテナなど |
 | arm64 の Linux (たとえば Windows on ARM の WSL2) | linux/arm64 | — (KVM のバックエンドはまだない) | トレースするプロセス。カーネルのページは 4 KB でなければならない |
 
-インストーラーがあるのは、ARM64 と x64 の Windows、Apple Silicon の macOS、x64 の Linux である。
+インストーラーがあるのは、ARM64 と x64 の Windows、Apple Silicon の macOS、x64 と ARM64 の Linux である。
 [インストール](./installation.mdx)を参照。ほかのホストでは[ソースからのビルド](../build/index.mdx)が要る。
 
 ## 機能
@@ -29,15 +29,15 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 |---|---|---|---|
 | `run`、`build`、Docker API の `bacon serve`、compose | ✅ | ✅ | ✅ |
 | [`bacon fork`](../advanced/memfs-and-fork.mdx) | ✅ | ✅ | ✅ |
-| 共有ページキャッシュ | ✅ | ✅ | ✅ (KVM なしではまだ) |
+| 共有ページキャッシュ | ✅ | ✅ | ✅ |
 | ホストの変更に追従する bind mount | ✅ | ✅ | ✅ (inotify) |
 | `IMAGE@container` として見えるプロセス | ✅ タスクマネージャー | ✅ `ps`、アクティビティモニタ | ✅ `ps`、`top` |
-| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio。ホストが再生する音を録ると無音 | ❌ 出力は捨てる |
-| [GPU](../advanced/devices/gpu.mdx) | ⚠️ CUDA、試作 | ⚠️ Vulkan、実験的 | ❌ |
+| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio。ホストが再生する音を録ると無音 | ✅ PulseAudio、PipeWire |
+| [GPU](../advanced/devices/gpu.mdx) | ⚠️ CUDA は試作、Vulkan は実験的 | ⚠️ Vulkan、実験的 | ⚠️ Vulkan、実験的 |
 | [ビデオコーデック](../advanced/devices/video.mdx) | ✅ H.264、HEVC | — | ❌ |
-| [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ 実験的 | ✅ 実験的 | ❌ |
+| [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ 実験的 | ✅ 実験的 | ✅ 実験的。systemd 258 以降 |
 | イベントログ (`bacon install events`) | ✅ | ❌ | ❌ |
-| [トレイのアプリ](./ui/index.mdx#アプリで開く) | ✅ | ✅ | ❌ |
+| [トレイのアプリ](./ui/index.mdx#アプリで開く) | ✅ | ✅ | ✅ パッケージ `bacon-desktop` |
 | コンテナのプロセスの閉じ込め (Landlock、seccomp) | — | — | ✅ |
 | [モニター](./ui/index.mdx) (`bacon ui`) | ✅ | ✅ | ✅ |
 

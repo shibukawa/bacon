@@ -22,11 +22,15 @@ bacon ui
 
 ## アプリで開く
 
-Windows と macOS では、インストーラーにアプリ bacon も入っている。Docker Desktop のようにトレイ (macOS ではメニューバー) に残る。
+Windows と macOS では、インストーラーにアプリ bacon も入っている。Linux ではパッケージ `bacon-desktop` である。
+Docker Desktop のようにトレイ (macOS ではメニューバー) に残る。
 `bacon serve` を起動し、アプリが動いているあいだ残す。モニターをウィンドウで表示し、ウィンドウを閉じてもトレイに残る。
 
 - メニューの **Quit bacon** は、`bacon serve` をコンテナとともに止める。
 - **Open at Login** で、ログインしたときに起動する。
+
+GNOME は拡張 (AppIndicator。Ubuntu にはある) がないとトレイを表示しない。その場合は、bacon をもう一度起動すると
+ウィンドウが戻る。
 
 アプリがなくてもすべて動く。アプリは `bacon ui` が見せるものの窓にすぎない。
 

@@ -47,7 +47,7 @@ func (t *Thread) futexLockPI(addr uint64, utime uint64, private, try bool) uint6
 		at := time.Duration(int64(binary.LittleEndian.Uint64(b[0:])))*time.Second + time.Duration(int64(binary.LittleEndian.Uint64(b[8:])))
 		timeout = max(at-k.realNow(), 0)
 	}
-	dl := deadlineFrom(timeout)
+	dl := t.waitUntil(timeout)
 	tid := uint32(t.TID) & futexTIDMask
 	ft := &k.futex
 	for {

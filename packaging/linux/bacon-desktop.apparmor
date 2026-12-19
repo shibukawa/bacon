@@ -1,0 +1,10 @@
+# WebKit runs its processes in a sandbox of user namespaces, which Ubuntu
+# allows only to programs with a profile (as /etc/apparmor.d/epiphany).
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bacon-desktop /usr/bin/bacon-desktop flags=(unconfined) {
+  userns,
+
+  include if exists <local/bacon-desktop>
+}

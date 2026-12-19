@@ -60,6 +60,7 @@ bacon compose up -d --wait
 | `build:` | buildx と BuildKit のフロントエンドで。[イメージのビルド](./building-images.mdx)を参照 |
 | `healthcheck:`、`depends_on: condition: service_healthy` | start period と start interval も含む |
 | `docker compose up --wait` | |
+| `network_mode: service:...` | サービスがほかのサービスのネットワークを共有する。[Docker のコマンド](./docker.mdx#ネットワーク)を参照 |
 | `restart:` | `always`、`unless-stopped`、`on-failure[:N]` |
 | `ipam`、`ipv4_address` | IPv4 のサブネットだけ |
 | `extra_hosts`、`host-gateway` | |
@@ -68,7 +69,7 @@ bacon compose up -d --wait
 | ボリュームと bind mount | [Docker のコマンド](./docker.mdx#ボリュームと-bind-mount)と同じ |
 
 <Callout type="warn" title="対応していないもの">
-  `network_mode: service:...`、IPv6 のサブネット、`internal` のネットワーク、Swarm (`docker secret`、
+  IPv6 のサブネット、`internal` のネットワーク、Swarm (`docker secret`、
   `docker service`)。
 </Callout>
 
@@ -91,7 +92,7 @@ bind mount なので、コンテナの中ではモードが 777 になり、権�
 
 ## サービスの名前
 
-Windows と macOS では、TCP のポートを公開したサービスを名前で開ける:
+TCP のポートを公開したサービスを名前で開ける:
 `http://SERVICE.PROJECT.bacon.local/`。ほかに同じ名前のものがなければ `http://SERVICE.bacon.local/` でも開ける。
 [ローカルの名前と HTTPS](../advanced/local-names.mdx) を参照。
 

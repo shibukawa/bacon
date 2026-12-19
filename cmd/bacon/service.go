@@ -49,6 +49,8 @@ func cmdService(args []string) int {
 		fmt.Printf("starts at login: %v\nbacon serve: %s\n", installed, running)
 	case "start": // what the service runs on Windows, and the tray app
 		_, err = launchEngine(root, 0)
+	case "keep": // what start runs on Windows, see keep.go
+		return keepServing(root, self)
 	default:
 		fmt.Fprintln(os.Stderr, "Usage:  bacon service install|uninstall|status|start")
 		return 2

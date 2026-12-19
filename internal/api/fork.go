@@ -55,11 +55,14 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 	c := d.newCtr(name, cfg, host, src.Image)
 	c.mounts, c.nets = src.mounts, nets
 	src.mu.Lock()
-	sh, running := src.shim, src.state == "running"
+	sh, running, paused := src.shim, src.state == "running", src.paused
 	c.rows, c.cols = src.rows, src.cols
 	src.mu.Unlock()
 	if !running {
 		return nil, conflict(fmt.Sprintf("Container %s is not running", src.ID[:12]))
+	}
+	if paused {
+		return nil, src.errPaused("fork")
 	}
 	ck, err := sh.Checkpoint(c.ID)
 	if err == nil {
@@ -114,7 +117,7 @@ func (c *Ctr) publishedAddrs() map[string]string {
 	sh, running, out := c.shim, c.state == "running", map[string]string{}
 	maps.Copy(out, c.publish)
 	c.mu.Unlock()
-	if !running || len(c.Host.PortBindings) == 0 {
+	if !running || len(c.portBindings()) == 0 {
 		return nil
 	}
 	tcp, udp, _ := sh.Ports()
@@ -132,7 +135,7 @@ func portKey(port int, proto string) string { return strconv.Itoa(port) + "/" + 
 
 // hostPort resolves a port binding to the host address in use: the one
 // listened on if the container listens on the port, else the one claimed when
-// it started (a binding to port 0 gets one then), else the configured one. A
+// it started (a binding to port 0 or none gets one then), else the configured one. A
 // port on all addresses is 0.0.0.0, as Docker shows it.
 func (c *Ctr) hostPort(addrs map[string]string, port int, proto string, b PortBinding) (string, int) {
 	ip, hp := b.HostIP, b.HostPort
@@ -151,8 +154,5 @@ func (c *Ctr) hostPort(addrs map[string]string, port int, proto string, b PortBi
 		ip = "0.0.0.0"
 	}
 	n, _ := strconv.Atoi(hp)
-	if hp == "" {
-		n = port
-	}
 	return ip, n
 }

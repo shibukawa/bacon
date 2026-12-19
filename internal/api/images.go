@@ -20,22 +20,8 @@ import (
 // (base64url JSON of its AuthConfig) into credentials for the registry it
 // names. nil means anonymous.
 func registryAuth(r *http.Request) image.Credentials {
-	h := r.Header.Get("X-Registry-Auth")
-	if h == "" {
-		return nil
-	}
-	var b []byte
-	var err error
-	for _, enc := range []*base64.Encoding{base64.URLEncoding, base64.RawURLEncoding, base64.StdEncoding, base64.RawStdEncoding} {
-		if b, err = enc.DecodeString(h); err == nil {
-			break
-		}
-	}
-	if err != nil {
-		return nil
-	}
 	var a authConfig
-	if json.Unmarshal(b, &a) != nil {
+	if !decodeHeader(r.Header.Get("X-Registry-Auth"), &a) {
 		return nil
 	}
 	user, secret := a.login()
@@ -43,6 +29,46 @@ func registryAuth(r *http.Request) image.Credentials {
 		return nil
 	}
 	return func(string) (string, string, error) { return user, secret, nil }
+}
+
+// decodeHeader reads JSON in base64, of any kind, into v.
+func decodeHeader(h string, v any) bool {
+	for _, enc := range []*base64.Encoding{base64.URLEncoding, base64.RawURLEncoding, base64.StdEncoding, base64.RawStdEncoding} {
+		if b, err := enc.DecodeString(h); err == nil && len(b) > 0 {
+			return json.Unmarshal(b, v) == nil
+		}
+	}
+	return false
+}
+
+// registryConfig decodes the X-Registry-Config header of POST /build: the
+// logins for all registries, by their addresses.
+func registryConfig(r *http.Request) image.Credentials {
+	var all map[string]authConfig
+	if !decodeHeader(r.Header.Get("X-Registry-Config"), &all) || len(all) == 0 {
+		return nil
+	}
+	logins := map[string]authConfig{}
+	for addr, a := range all {
+		logins[registryHost(addr)] = a
+	}
+	return func(host string) (string, string, error) {
+		user, secret := logins[registryHost(host)].login()
+		return user, secret, nil
+	}
+}
+
+// registryHost is the host of a registry's address; Docker Hub has many.
+func registryHost(addr string) string {
+	if _, rest, ok := strings.Cut(addr, "://"); ok {
+		addr = rest
+	}
+	addr, _, _ = strings.Cut(addr, "/")
+	switch addr {
+	case "index.docker.io", "registry-1.docker.io":
+		return "docker.io"
+	}
+	return addr
 }
 
 // authConfig is the AuthConfig of the Engine API, which docker login sends
@@ -213,18 +239,12 @@ func (s *Server) imagePush(w http.ResponseWriter, r *http.Request, name string) 
 // imagesPrune implements POST /images/prune: removes untagged images (all
 // unused ones with dangling=false) and then layers no image needs.
 func (s *Server) imagesPrune(w http.ResponseWriter, r *http.Request) {
-	all := false
-	filters, err := parseFilters(r.URL.Query().Get("filters"))
+	f, err := parsePruneFilter(r, "until", "dangling")
 	if err != nil {
-		writeErr(w, badRequest("invalid filters: "+err.Error()))
+		writeErr(w, err)
 		return
 	}
-	for _, v := range filters["dangling"] {
-		if v == "false" || v == "0" {
-			all = true
-		}
-	}
-	deleted, freed, err := s.D.PruneImages(all)
+	deleted, freed, err := s.D.pruneImages(f)
 	if err != nil {
 		writeErr(w, err)
 		return

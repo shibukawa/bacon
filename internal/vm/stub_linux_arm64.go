@@ -170,11 +170,12 @@ func mmapMinAddr() uint64 {
 
 // lxMachine is the ptrace backend's part of a Machine.
 type lxMachine struct {
-	ram   *os.File
-	mem   *PhysMem
-	mu    sync.Mutex
-	stubs map[int]*lxStub // by the thread that traces them
-	vps   []atomic.Pointer[lxStub]
+	ram    *os.File
+	shared seShared
+	mem    *PhysMem
+	mu     sync.Mutex
+	stubs  map[int]*lxStub // by the thread that traces them
+	vps    []atomic.Pointer[lxStub]
 }
 
 // newLxMachine makes a machine whose guest code runs in traced stubs.
@@ -189,14 +190,18 @@ func newLxMachine(cfg Config) (*Machine, error) {
 		cfg.VCPU = 32
 	}
 	cfg.RAM = (cfg.RAM + commitChunk - 1) &^ (commitChunk - 1)
-	// Neither the shared page cache nor host windows (GPU memory) are
-	// memfds that a stub could map; cfg.Shared is left out (as on x86).
 	f, mem, err := seRAMFile(cfg.RAM)
 	if err != nil {
 		return nil, err
 	}
 	mem.hintMin = stubSpan[0]
-	lm := &lxMachine{ram: f, mem: mem, stubs: map[int]*lxStub{}, vps: make([]atomic.Pointer[lxStub], cfg.VCPU)}
+	shared, err := mem.attachSE(cfg.Shared, 1<<40)
+	if err != nil {
+		mem.Close()
+		f.Close()
+		return nil, err
+	}
+	lm := &lxMachine{ram: f, shared: shared, mem: mem, stubs: map[int]*lxStub{}, vps: make([]atomic.Pointer[lxStub], cfg.VCPU)}
 	m := &Machine{Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(40))}
 	m.ip = &ipMachine{slots: make([]atomic.Pointer[ipVP], cfg.VCPU)}
 	m.st = lm
@@ -215,6 +220,7 @@ func (lm *lxMachine) close() {
 	}
 	lm.stubs = nil
 	lm.mu.Unlock()
+	lm.shared.win.close()
 }
 
 // bind locks the calling goroutine to its thread and returns the thread's
@@ -279,10 +285,9 @@ type lxStub struct {
 // newStub starts a stub, traced by the calling thread.
 func (lm *lxMachine) newStub() (*lxStub, error) {
 	host, _ := lxHost()
-	none := ^uintptr(0)
 	pid, err := syscall.ForkExec(fmt.Sprintf("/proc/self/fd/%d", seFDCode), []string{"bacon-stub"}, &syscall.ProcAttr{
 		Env:   []string{},
-		Files: []uintptr{none, none, none, host.code.Fd(), lm.ram.Fd()},
+		Files: lm.shared.files(host.code, lm.ram),
 		Sys:   &syscall.SysProcAttr{Ptrace: true, Pdeathsig: syscall.SIGKILL},
 	})
 	if err != nil {
@@ -350,7 +355,11 @@ func (s *lxStub) setup() error {
 func (s *lxStub) kill() {
 	if !s.dead {
 		s.dead = true
-		unix.Kill(s.pid, unix.SIGKILL)
+		if err := unix.Kill(s.pid, unix.SIGKILL); err != nil && err != unix.ESRCH {
+			// It ends with the thread that traces it.
+			fmt.Fprintf(os.Stderr, "bacon: stop stub %d: %v\n", s.pid, err)
+			return
+		}
 		seWait4(s.pid) // any thread of the process may reap it
 	}
 }
@@ -467,19 +476,33 @@ func (s *lxStub) runUnmappable(c *a64.CPU) *a64.Exception {
 	return nil
 }
 
-func (s *lxStub) mapRAM(lo, hi, off uint64, prot int32) error {
+func (s *lxStub) regionOf(mem *PhysMem, pa uint64) (base, end uint64, ok bool) {
+	_, base, end, _, ok = s.lm.shared.region(mem, pa)
+	return base, end, ok
+}
+
+func (s *lxStub) mapRAM(lo, hi, pa uint64, prot int32) error {
 	if s.err != nil {
 		return s.err
 	}
+	fd, base, _, off, _ := s.lm.shared.region(s.lm.mem, pa)
 	if prot&protExec != 0 {
 		// Code that bacon wrote (a program loaded, a page copied) must be
 		// fetched as it is now.
-		b := s.lm.mem.Bytes(RAMBase+off, int(hi-lo))
-		arm64.SyncICache(unsafe.Pointer(&b[0]), uintptr(len(b)))
+		for o := uint64(0); o < hi-lo; o += blockSize {
+			b := s.lm.mem.Bytes(pa+o, blockSize)
+			arm64.SyncICache(unsafe.Pointer(&b[0]), blockSize)
+		}
+	}
+	if fd == seFDWindow {
+		if err := s.lm.shared.mapWindow(s, s.lm.mem, lo, hi, pa, uint64(prot)); err != nil {
+			return s.fail(fmt.Errorf("vm: map host memory at %#x: %w", lo, err))
+		}
+		return nil
 	}
 	// protRead, protWrite and protExec are PROT_READ, PROT_WRITE and
 	// PROT_EXEC.
-	r, err := s.call(lxTrampVA, unix.SYS_MMAP, lo, hi-lo, uint64(prot), unix.MAP_SHARED|unix.MAP_FIXED, seFDRAM, off)
+	r, err := s.call(lxTrampVA, unix.SYS_MMAP, lo, hi-lo, uint64(prot), unix.MAP_SHARED|unix.MAP_FIXED, fd, pa-base+off)
 	if err != nil {
 		return s.fail(fmt.Errorf("vm: map guest memory at %#x: %w", lo, err))
 	}
@@ -664,7 +687,7 @@ func (s *lxStub) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	if s.retryMap != 0 {
 		// The kernel has dealt with the fault there (a page filled in, a
 		// copy on write): map the block now rather than at the next fault.
-		s.mapBlock(v, p, s.retryMap)
+		s.mapBlock(v, p, s.retryMap, s.retryMap&^blockMask == c.PC&^blockMask)
 		s.retryMap = 0
 	}
 	if s.err != nil {
@@ -700,6 +723,23 @@ func (s *lxStub) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			if inTramp(c.PC) {
 				// The trampoline's: the guest's own instruction there is
 				// interpreted.
+				if x, err := s.emulate(v, p, true); err != nil || x != nil {
+					return x, err
+				}
+				continue
+			}
+			return &a64.Exception{Kind: a64.ExcSVC}, nil
+		}
+		if sig == unix.SIGSYS {
+			// The filter of bacon's own process (package lockdown), which
+			// the stub has too, trapped a system call of the guest's
+			// before the stub's saw it. The registers are as before it,
+			// but for the PC.
+			if err := s.stopped(p); err != nil {
+				return nil, err
+			}
+			c.PC -= 4
+			if inTramp(c.PC) {
 				if x, err := s.emulate(v, p, true); err != nil || x != nil {
 					return x, err
 				}
@@ -762,4 +802,13 @@ func (s *lxStub) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			return x, err
 		}
 	}
+}
+
+// sys and message implement windowStub (sewindow_linux.go).
+func (s *lxStub) sys(nr uint64, args ...uint64) (uint64, error) {
+	return s.call(lxTrampVA, nr, args...)
+}
+
+func (s *lxStub) message(size int, msg func(addr uint64) []byte) (uint64, func() error, error) {
+	return ptraceMessage(s.pid, s, msg)
 }

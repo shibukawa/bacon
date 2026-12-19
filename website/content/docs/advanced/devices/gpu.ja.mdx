@@ -1,6 +1,6 @@
 ---
 title: GPU
-description: --gpus all でコンテナにホストの GPU を渡す。Windows では CUDA、macOS では Vulkan (試作)。
+description: --gpus all でコンテナにホストの GPU を渡す。Windows では CUDA、Windows、macOS、Linux で Vulkan (実験的)。
 ---
 
 ```
@@ -10,15 +10,19 @@ bacon run --gpus all IMAGE ...
 | ホスト | コンテナが得るもの | 状態 |
 |---|---|---|
 | Windows | WSL2 と同じく、CUDA (と Windows のドライバーのほかのユーザーモードのライブラリ) | 試作。NVIDIA でテスト済み |
+| Windows | Mesa の Venus ドライバーと virglrenderer を通した Vulkan | 実験的。Adreno (ARM64) でテスト済み |
 | macOS (Apple Silicon) | Mesa の Venus ドライバー、virglrenderer、MoltenVK を通した Vulkan | 実験的 |
-| Linux | まだ何もない | — |
+| Linux | Mesa の Venus ドライバーと、ホストの virglrenderer を通した Vulkan | 実験的。ソフトウェアの描画でだけ試した |
 
 <Callout type="warn">
 `--gpus` はコンテナにホストの GPU ドライバーへのアクセスを与える。信頼できるイメージにだけ使うこと。GPU を持つコンテナは
 [fork](../memfs-and-fork.mdx) できない。
 </Callout>
 
-使える形は `--gpus all` だけで、Docker API ではまだ使えない。`bacon run` を使う。
+使える形は `--gpus all` だけで、どの GPU を求めてもコンテナはすべてを得る。Docker API でも使える (docker CLI と、
+compose ファイルの、ケーパビリティ `gpu` を付けた `devices`)。
+
+Vulkan には、イメージに Mesa が必要である (Debian と Ubuntu の `mesa-vulkan-drivers`、25.0 以降)。
 
 ## Windows: CUDA
 
@@ -73,8 +77,6 @@ bacon run --rm --gpus all ubuntu:24.04 sh -c "apt-get update; apt-get install -y
 
 ## macOS: Vulkan
 
-Mesa はイメージが持ち (Debian と Ubuntu の `mesa-vulkan-drivers`、25.0 以降)、virglrenderer は bacon が持つ:
-
 ```
 Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
   -> virglrenderer -> virgl_render_server -> Vulkan loader -> MoltenVK -> Metal
@@ -85,7 +87,8 @@ bacon は Venus が使う DRM のデバイス `/dev/dri/renderD128` を実装し
 
 ### 準備
 
-virglrenderer は bacon に含まれない。一度ビルドする:
+インストーラーと Homebrew には、virglrenderer、そのレンダーサーバー、MoltenVK が入っているので、準備はいらない。
+[ソースからビルド](../../build/index.mdx)した bacon でだけ、次が必要である:
 
 ```
 brew install molten-vk vulkan-loader vulkan-headers meson ninja
@@ -123,7 +126,57 @@ bacon からではない。
 - Vulkan 1.2 と、MoltenVK が持つ機能。イメージに Mesa 25.0 以降が必要。
 - Venus だけ。OpenGL (virgl) はなく、DRM の syncobj もない。
 
+## Windows: Vulkan
+
+コンテナは `/dev/dxg` のほかに、macOS と同じく `/dev/dri/renderD128` も得る。ドライバーに Vulkan があればどの GPU でも使え、
+ARM64 の Windows の Adreno のように `/dev/dxg` では計算できない GPU でも動く:
+
+```
+Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
+  -> virglrenderer.dll -> vulkan-1.dll -> the GPU's driver
+```
+
+インストーラーには `virglrenderer.dll` が入っている。ソースからビルドした bacon では、
+[bacon-contrib のリリース](https://github.com/shibukawa/bacon-contrib/releases)から取って `bacon.exe` の隣に置くか、
+`BACON_VIRGL_LIB` で指定する。なければ `/dev/dxg` だけになる。Windows Hypervisor Platform なしでコンテナを動かす
+スタブのプロセスでは、Vulkan は使えない。
+
+Adreno X2-45 (Snapdragon X2 Plus) と、Mesa 25.0.7 の `debian:trixie-slim` で、`vk_compute.c` の結果はすべて正しかった。
+同時に 4 つ動かしても同じである:
+
+| `vk_compute.c` | bacon の Venus から Adreno | bacon の Venus から Windows の CPU の描画 |
+|---|---|---|
+| 計算 | 28–32 Gsteps/s | 4.6 Gsteps/s |
+| 空の submit + 待ち | 48–302 µs | 32 µs |
+
+ホストで直接動かした速さは測っておらず、x64 では試していない。
+
+- macOS と同じく、計算とオフスクリーンの描画だけ。
+- ドライバーはコンテナのプロセスの中で動く。ドライバーが落ちるとコンテナも落ちるが、`bacon serve` とほかのコンテナは落ちない。
+- Windows の CPU の描画もデバイスとして見える。`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json` を設定すると、
+  Mesa 自身の CPU の描画は一覧に出ない。
+
+## Linux: Vulkan
+
+virglrenderer と GPU の Vulkan ドライバーは、ホストのものを使う:
+
+| | |
+|---|---|
+| Debian、Ubuntu | `apt install libvirglrenderer1 virgl-server mesa-vulkan-drivers` |
+| Fedora | `dnf install virglrenderer mesa-vulkan-drivers` |
+| Arch | `pacman -S virglrenderer` とドライバー (`vulkan-radeon`、`vulkan-intel` など) |
+
+virglrenderer は、Ubuntu 26.04 のもののように、Venus とレンダーサーバー付きでビルドされている必要がある。
+`/dev/dri/renderD*` を開けることも必要で、デスクトップにログインしていれば開ける。そうでなければ `render` グループに入る。
+足りないものは、コンテナの起動時に bacon が知らせる。
+
+これらのライブラリは補助のプログラム `bacon-gpu` が読み込むので、ドライバーが落ちてもコンテナは落ちない。`bacon-gpu` は
+コンテナと同じように閉じ込めてあり、届くのは GPU とそのドライバーで、利用者のファイルやネットワークには届かない。
+
+GPU のある Linux の機械は手元になかった。ホストの Mesa のソフトウェアの描画 (ARM64 の WSL2、KVM なし) では、
+`vk_compute.c` の結果はすべて正しかった。KVM、x86-64、本物の GPU では試していない。
+
 ## テスト
 
 `testdata/gpu` に上のプログラムがある: `dxg_generic.py` (どのベンダーでも)、`cuda_basic.py`、`cuda_bench.py`、
-`torch_train.py`、`vk_compute.c`。`BACON_TRACE_DXG=1` で、bacon が `/dev/dxg` で受けた呼び出しを表示する。
+`torch_train.py`、`vk_compute.c`、`vk_freed.c`。`BACON_TRACE_DXG=1` で、bacon が `/dev/dxg` で受けた呼び出しを表示する。

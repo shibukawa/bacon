@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -51,8 +52,12 @@ const (
 	SO_RCVTIMEO   = 20
 	SO_SNDTIMEO   = 21
 	SO_ACCEPTCONN = 30
+	SO_PEERSEC    = 31
 	SO_PROTOCOL   = 38
 	SO_DOMAIN     = 39
+	SO_PEERGROUPS = 59
+	SO_PASSPIDFD  = 76
+	SO_PEERPIDFD  = 77
 
 	SCM_RIGHTS      = 1
 	SCM_CREDENTIALS = 2
@@ -82,14 +87,16 @@ type NetConfig struct {
 	Publish map[uint16]string // container TCP port -> host listen address
 	// PublishUDP maps container UDP ports to host addresses to receive on.
 	PublishUDP map[uint16]string
-	Isolated   bool // no traffic leaves the container (--network=none)
+	Isolated   bool         // no traffic leaves the container (--network=none)
+	DNS        []netip.Addr // servers for other names instead of DNSServers
 	mu         sync.Mutex
 	listeners  map[uint16][]*socket // TCP listeners by port
 	bound      map[uint16]string    // published port -> host address listened on
 	boundUDP   map[uint16]string    // the same for UDP
-	udp        map[uint16]*socket   // bound UDP sockets
+	udp        map[uint16][]*socket // bound UDP sockets
 	unixAbs    map[string]*socket   // abstract unix namespace
 	nextPort   uint16
+	turn       uint32 // see turnLocked
 
 	// See JoinNetwork.
 	joined bool
@@ -99,6 +106,10 @@ type NetConfig struct {
 	names  map[string][]netip.Addr  // for the DNS server
 	links  map[*peerLink]struct{}   // open for datagrams
 	routes map[netip.Addr]*peerLink // those to send to a peer
+
+	// See shared.go.
+	shared      []Peer                 // other containers with this network
+	sharedLinks map[string]*sharedLink // by Peer.Addr
 }
 
 func NewNetConfig() *NetConfig {
@@ -109,7 +120,7 @@ func NewNetConfig() *NetConfig {
 		PublishUDP: map[uint16]string{},
 		boundUDP:   map[uint16]string{},
 		listeners:  map[uint16][]*socket{},
-		udp:        map[uint16]*socket{},
+		udp:        map[uint16][]*socket{},
 		unixAbs:    map[string]*socket{},
 		nextPort:   32768,
 	}
@@ -122,7 +133,7 @@ func (n *NetConfig) ephemeral() uint16 {
 		if n.nextPort >= 60999 {
 			n.nextPort = 32768
 		}
-		if len(n.listeners[p]) == 0 && n.udp[p] == nil {
+		if len(n.listeners[p]) == 0 && len(n.udp[p]) == 0 {
 			return p
 		}
 	}
@@ -221,7 +232,9 @@ type streamBuf struct {
 	data []byte
 	eof  bool
 	anc  []rights
-	q    *WaitQueue
+	// sizes are the lengths of the messages in data, for SOCK_SEQPACKET.
+	sizes []int
+	q     *WaitQueue
 }
 
 func (b *streamBuf) space() int {
@@ -234,6 +247,7 @@ type datagram struct {
 	data []byte
 	from sockAddr
 	anc  []*File
+	cred *[3]uint32 // of the sender, for SO_PASSCRED
 }
 
 // ---- socket ----
@@ -295,6 +309,9 @@ type socket struct {
 	peerCred [3]uint32
 	passCred bool
 	file     *File
+	rcvTimeo atomic.Int64 // SO_RCVTIMEO in ns; 0: none
+	sndTimeo atomic.Int64
+	groups   []netip.Addr // multicast; under NetConfig.mu
 }
 
 // NetConfig returns the container network configuration.
@@ -337,7 +354,7 @@ func (s *socket) Readiness(mask uint32) uint32 {
 		// not writable yet
 	case ssConnected:
 		s.rx.mu.Lock()
-		if len(s.rx.data) > 0 || s.rx.eof || s.shutRd {
+		if len(s.rx.data) > 0 || len(s.rx.sizes) > 0 || s.rx.eof || s.shutRd {
 			r |= POLLIN
 		}
 		if s.rx.eof {
@@ -386,6 +403,11 @@ func (s *socket) Readiness(mask uint32) uint32 {
 
 func (s *socket) Release() {
 	s.mu.Lock()
+	wait, linger := s.linger()
+	if linger && wait > 0 && s.state == ssConnected && s.conn != nil {
+		s.waitSent(wait)
+	}
+	abort := linger && wait <= 0 && s.state == ssConnected && s.stream() && s.family != AF_UNIX
 	st := s.state
 	s.state = ssClosed
 	peer := s.peer
@@ -406,9 +428,7 @@ func (s *socket) Release() {
 		}
 	}
 	if s.family != AF_UNIX && !s.stream() {
-		if n.udp[s.local.ap.Port()] == s {
-			delete(n.udp, s.local.ap.Port())
-		}
+		n.removeUDP(s)
 		if udp != nil && n.boundUDP[s.local.ap.Port()] == udp.LocalAddr().String() {
 			delete(n.boundUDP, s.local.ap.Port())
 		}
@@ -422,11 +442,20 @@ func (s *socket) Release() {
 	if s.bound != nil && s.bound.Socket == s {
 		s.bound.Socket = nil
 	}
-	if peer != nil {
+	if peer != nil && s.stream() {
+		if abort {
+			peer.mu.Lock()
+			peer.soErr = ECONNRESET
+			peer.mu.Unlock()
+		}
 		peer.rx.mu.Lock()
 		peer.rx.eof = true
 		peer.rx.mu.Unlock()
 		peer.q.Notify()
+	}
+	if tc, ok := conn.(*net.TCPConn); ok && abort {
+		tc.SetLinger(0) // resets the connection
+		tc.Close()
 	}
 	if tx != nil {
 		close(tx)
@@ -435,6 +464,16 @@ func (s *socket) Release() {
 	}
 	if ln != nil {
 		ln.Close()
+		n.mu.Lock()
+		rest := slices.Clone(n.listeners[s.local.ap.Port()])
+		n.mu.Unlock()
+		for _, o := range rest {
+			o.mu.Lock()
+			if o.state == ssListening && o.hostLn == nil {
+				o.publish(n)
+			}
+			o.mu.Unlock()
+		}
 	}
 	if udp != nil {
 		udp.Close()
@@ -445,12 +484,32 @@ func (s *socket) Release() {
 	s.q.Notify()
 }
 
+// waitSent waits until the host has taken the data of s, for at most d. It is
+// called with s.mu held, and gives it up meanwhile.
+func (s *socket) waitSent(d time.Duration) {
+	ch := make(chan struct{}, 1)
+	s.q.Subscribe(ch)
+	defer s.q.Unsubscribe(ch)
+	end := time.After(d)
+	for s.txLen > 0 && s.soErr == 0 {
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-end:
+			s.mu.Lock()
+			return
+		}
+		s.mu.Lock()
+	}
+}
+
 // ---- host connection plumbing ----
 
 func (s *socket) attachConn(c net.Conn) {
 	s.conn = c
 	s.tx = make(chan []byte, 64)
 	s.state = ssConnected
+	s.applyOpts()
 	go s.readLoop(c)
 	go s.writeLoop(c, s.tx)
 }
@@ -727,10 +786,14 @@ func (t *Thread) sysBind(fd int, addr, alen uint64) uint64 {
 		return errno(err)
 	}
 	n := t.P.k.net()
+	shared := s.family != AF_UNIX && n.sharedHas(s, sa.ap) // may take a moment
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state != ssNew {
 		return errno(EINVAL)
+	}
+	if shared {
+		return errno(EADDRINUSE)
 	}
 	switch s.family {
 	case AF_UNIX:
@@ -774,12 +837,12 @@ func (t *Thread) sysBind(fd int, addr, alen uint64) uint64 {
 		n.mu.Lock()
 		if port == 0 {
 			port = n.ephemeral()
-		} else if s.stream() && n.conflicts(s, sa.ap.Addr(), port) || !s.stream() && n.udp[port] != nil {
+		} else if s.stream() && n.conflicts(s, sa.ap.Addr(), port) || !s.stream() && slices.ContainsFunc(n.udp[port], func(o *socket) bool { return !s.shares(o) }) {
 			n.mu.Unlock()
 			return errno(EADDRINUSE)
 		}
 		if !s.stream() {
-			n.udp[port] = s
+			n.udp[port] = append(n.udp[port], s)
 		}
 		n.mu.Unlock()
 		s.local = sockAddr{family: s.family, ap: netip.AddrPortFrom(sa.ap.Addr(), port)}
@@ -801,6 +864,12 @@ func (t *Thread) sysListen(fd, backlog int) uint64 {
 		return errno(EOPNOTSUPP)
 	}
 	n := t.P.k.net()
+	s.mu.Lock()
+	local, listening := s.local.ap, s.state == ssListening
+	s.mu.Unlock()
+	if s.family != AF_UNIX && !listening && n.sharedHas(s, local) {
+		return errno(EADDRINUSE)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state == ssListening {
@@ -842,8 +911,9 @@ func (s *socket) publish(n *NetConfig) {
 	port := s.local.ap.Port()
 	n.mu.Lock()
 	hostAddr, published := n.Publish[port]
+	taken := n.bound[port] != ""
 	n.mu.Unlock()
-	if !published {
+	if !published || taken { // another listener on the port shares what comes in
 		return
 	}
 	ln, err := net.Listen("tcp", hostAddr)
@@ -881,7 +951,13 @@ func (s *socket) acceptLoop(ln net.Listener) {
 		if ra, ok := c.RemoteAddr().(*net.TCPAddr); ok {
 			port = ra.AddrPort().Port()
 		}
-		if !s.accepted(c, netip.AddrPortFrom(s.k.net().Gateway, port)) {
+		n := s.k.net()
+		from := netip.AddrPortFrom(n.Gateway, port)
+		l := n.findListener(netip.AddrPortFrom(n.IP, s.local.ap.Port()))
+		if l == nil || l != s && !l.sharesWith(s) {
+			l = s
+		}
+		if !l.accepted(c, from) && l == s {
 			return
 		}
 	}
@@ -895,10 +971,17 @@ func (s *socket) accepted(c net.Conn, remote netip.AddrPort) bool {
 	ns.cred = s.cred
 	ns.local = s.local
 	if s.local.ap.Addr().IsUnspecified() {
-		ns.local.ap = netip.AddrPortFrom(s.k.net().sourceFor(remote.Addr()), s.local.ap.Port())
+		at := loopback4
+		if !remote.Addr().IsLoopback() { // else from a container that shares the network
+			at = s.k.net().sourceFor(remote.Addr())
+		}
+		ns.local.ap = netip.AddrPortFrom(at, s.local.ap.Port())
 	}
 	ns.remote = sockAddr{family: s.family, ap: remote}
 	ns.incoming = s.family != AF_UNIX
+	s.mu.Lock()
+	ns.inheritOpts(s)
+	s.mu.Unlock()
 	ns.attachConn(c)
 	s.mu.Lock()
 	if s.state != ssListening {
@@ -946,8 +1029,10 @@ func (t *Thread) sysAccept(fd int, addr, lenp uint64, flags int) uint64 {
 		if f.NonBlock() {
 			return errno(EAGAIN)
 		}
-		if err := t.Block(ch, -1); err == EINTR {
+		if err := t.Block(ch, sockTimeout(s.rcvTimeo.Load())); err == EINTR {
 			return errno(ERESTARTSYS)
+		} else if err == ETIMEDOUT {
+			return errno(EAGAIN)
 		}
 	}
 }
@@ -1040,6 +1125,7 @@ func (t *Thread) connectInKernel(s, target *socket, sa sockAddr) uint64 {
 	ns.rx = &streamBuf{q: &ns.q}
 	ns.local = target.local
 	ns.cred = target.cred
+	ns.inheritOpts(target)
 	if a := sa.ap.Addr(); target.family != AF_UNIX && target.local.ap.Addr().IsUnspecified() {
 		// The connection has the address that it was made to.
 		if a.IsUnspecified() {
@@ -1089,19 +1175,26 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	s.mu.Unlock()
 	dst := sa.ap
 	dns := n.isDNS(dst)
+	var shared bool          // ask the containers that share the network
+	var serve func(net.Conn) // host code for the port
 	if n.isLocal(dst.Addr()) && !dns {
 		l := n.findListener(dst)
-		if l == nil || dst.Addr().Unmap() == RelayAddr {
-			if serve := t.P.k.hostPort(dst); serve != nil {
+		relay := dst.Addr().Unmap() == RelayAddr
+		if l == nil || relay {
+			serve = t.P.k.hostPort(dst)
+		}
+		shared = l == nil && len(n.sharers()) > 0 && !(relay && serve != nil)
+		if !shared {
+			if serve != nil {
 				return t.connectHostTCP(s, serve, sa)
 			}
+			if l == nil {
+				return errno(ECONNREFUSED)
+			}
+			return t.connectInKernel(s, l, sa)
 		}
-		if l == nil {
-			return errno(ECONNREFUSED)
-		}
-		return t.connectInKernel(s, l, sa)
 	}
-	if n.Isolated {
+	if n.Isolated && !shared {
 		return errno(ENETUNREACH)
 	}
 	// This is the only way for a guest to open a TCP connection on the host.
@@ -1112,15 +1205,18 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	}
 	hostDst := dst
 	if dns { // large answers; the names of containers never need it
-		hostDst = netip.AddrPortFrom(DNSServers[0], dnsPort)
+		hostDst = netip.AddrPortFrom(n.dnsServers()[0], dnsPort)
 	} else if n.isHost(dst.Addr()) {
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), dst.Port())
 	}
 	peer, isPeer, inNet := n.peer(dst.Addr())
-	if inNet && !isPeer {
+	if inNet && !isPeer && !shared {
 		return errno(EHOSTUNREACH)
 	}
 	own := n.sourceFor(dst.Addr())
+	if shared {
+		own = n.sharedSource(dst.Addr())
+	}
 	s.mu.Lock()
 	s.state = ssConnecting
 	s.remote = sa
@@ -1141,7 +1237,17 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	go func() {
 		var c net.Conn
 		var err error
-		if isPeer {
+		if shared {
+			if c, err = n.dialShared(netip.AddrPortFrom(own, src.Port()), dst.Port()); err != nil && serve != nil {
+				var host net.Conn
+				c, host = net.Pipe()
+				err = nil
+				s.mu.Lock()
+				s.hostPeer = true
+				s.mu.Unlock()
+				go serve(host)
+			}
+		} else if isPeer {
 			c, err = dialPeer(peer, peerTCP, netip.AddrPortFrom(own, src.Port()), dst.Port())
 		} else {
 			d := net.Dialer{Timeout: 75 * time.Second}
@@ -1174,7 +1280,11 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 		return errno(EINPROGRESS)
 	}
 	ch := make(chan struct{}, 1)
+	dl := deadlineFrom(sockTimeout(s.sndTimeo.Load()))
 	for {
+		if dl.remaining() == 0 {
+			return errno(EINPROGRESS)
+		}
 		select {
 		case <-done:
 			s.mu.Lock()
@@ -1216,7 +1326,7 @@ func (s *socket) openUDP() {
 		n := s.k.net()
 		n.mu.Lock()
 		port := n.ephemeral()
-		n.udp[port] = s
+		n.udp[port] = append(n.udp[port], s)
 		n.mu.Unlock()
 		s.local = sockAddr{family: s.family, ap: netip.AddrPortFrom(n.IP, port)}
 	}
@@ -1346,8 +1456,10 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 			if nonblock {
 				return 0, EAGAIN
 			}
-			if err := t.Block(ch, -1); err == EINTR {
+			if err := t.Block(ch, sockTimeout(s.sndTimeo.Load())); err == EINTR {
 				return 0, ERESTARTSYS
+			} else if err == ETIMEDOUT {
+				return 0, EAGAIN
 			}
 		}
 	}
@@ -1355,6 +1467,10 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 		return 0, ENOTCONN
 	}
 	rx := peer.rx
+	packets := s.typ == SOCK_SEQPACKET
+	if packets && len(data) > sockBufSize {
+		return 0, EMSGSIZE
+	}
 	ch := make(chan struct{}, 1)
 	peer.q.Subscribe(ch)
 	defer peer.q.Unsubscribe(ch)
@@ -1374,6 +1490,9 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 		}
 		rx.mu.Lock()
 		space := sockBufSize - len(rx.data)
+		if packets && space < len(data) {
+			space = 0 // a message is never split
+		}
 		if space > 0 || len(data) == 0 {
 			k := min(space, len(data)-sent)
 			if len(anc) > 0 || (s.family == AF_UNIX && peer.passCred) {
@@ -1386,6 +1505,9 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 				anc = nil
 			}
 			rx.data = append(rx.data, data[sent:sent+k]...)
+			if packets {
+				rx.sizes = append(rx.sizes, k)
+			}
 			rx.mu.Unlock()
 			sent += k
 			peer.q.Notify()
@@ -1401,9 +1523,12 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 			}
 			return 0, EAGAIN
 		}
-		if err := t.Block(ch, -1); err == EINTR {
+		if err := t.Block(ch, sockTimeout(s.sndTimeo.Load())); err != nil {
 			if sent > 0 {
 				return sent, nil
+			}
+			if err == ETIMEDOUT {
+				return 0, EAGAIN
 			}
 			return 0, ERESTARTSYS
 		}
@@ -1448,7 +1573,15 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 			return 0, ECONNREFUSED
 		}
 		peer.mu.Lock()
-		peer.dgrams = append(peer.dgrams, datagram{data: append([]byte(nil), data...), from: s.local, anc: anc})
+		if peer.state == ssClosed {
+			peer.mu.Unlock()
+			return 0, ECONNREFUSED
+		}
+		d := datagram{data: append([]byte(nil), data...), from: s.local, anc: anc}
+		if peer.passCred {
+			d.cred = &[3]uint32{uint32(t.P.PID), t.P.Creds.UID, t.P.Creds.GID}
+		}
+		peer.dgrams = append(peer.dgrams, d)
 		peer.mu.Unlock()
 		peer.q.Notify()
 		return len(data), nil
@@ -1467,10 +1600,22 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 		n.queryDNS(s, append([]byte(nil), data...))
 		return len(data), nil
 	}
+	if a := dst.ap.Addr().Unmap(); a.IsMulticast() || n.broadcast(a) {
+		err := t.sendGroup(s, dst.ap, data)
+		if err != nil || !a.IsMulticast() || a.Is6() || n.Isolated {
+			return len(data), err
+		}
+		// The host's network too, as far as it takes it.
+		t.ensureUDP(s)
+		if s.udp != nil {
+			if k, err := s.udp.WriteToUDPAddrPort(data, netip.AddrPortFrom(a, dst.ap.Port())); err == nil {
+				s.k.traffic.tx(k)
+			}
+		}
+		return len(data), nil
+	}
 	if n.isLocal(dst.ap.Addr()) {
-		n.mu.Lock()
-		target := n.udp[dst.ap.Port()]
-		n.mu.Unlock()
+		target := n.udpFor(dst.ap.Port(), netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.local.ap.Port()))
 		if target != nil {
 			if s.local.ap.Port() == 0 {
 				t.ensureUDP(s)
@@ -1479,6 +1624,10 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 			target.dgrams = append(target.dgrams, datagram{data: append([]byte(nil), data...), from: sockAddr{family: target.family, ap: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.local.ap.Port())}})
 			target.mu.Unlock()
 			target.q.Notify()
+			return len(data), nil
+		}
+		t.ensureUDP(s) // gives it a port
+		if n.sendShared(netip.AddrPortFrom(n.sharedSource(dst.ap.Addr()), s.local.ap.Port()), dst.ap, data) {
 			return len(data), nil
 		}
 	}
@@ -1508,12 +1657,47 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 	return k, nil
 }
 
-// sockRecv receives into p. Returns bytes, source address, ancillary files.
-func (t *Thread) sockRecv(s *socket, f *File, p []byte, flags int) (int, *sockAddr, []rights, int, error) {
+// received is what sockRecv returns.
+type received struct {
+	n     int       // bytes in the buffer
+	full  int       // length of the message, which may not have fit
+	from  *sockAddr // of a datagram
+	anc   []rights
+	flags int // for msg_flags
+}
+
+// sockRecv receives into p.
+func (t *Thread) sockRecv(s *socket, f *File, p []byte, flags int) (received, error) {
+	r, err := t.sockRecvSome(s, f, p, flags)
+	if flags&MSG_WAITALL == 0 || flags&MSG_PEEK != 0 || s.typ != SOCK_STREAM || err != nil || r.n == 0 {
+		return r, err
+	}
+	for r.n < len(p) && len(r.anc) == 0 {
+		more, err := t.sockRecvSome(s, f, p[r.n:], flags)
+		if err != nil || more.n == 0 {
+			break // a later call reports the error
+		}
+		r.n, r.full, r.anc = r.n+more.n, r.full+more.n, more.anc
+	}
+	return r, nil
+}
+
+func (t *Thread) sockRecvSome(s *socket, f *File, p []byte, flags int) (received, error) {
 	nonblock := f.NonBlock() || flags&MSG_DONTWAIT != 0
 	ch := make(chan struct{}, 1)
 	s.q.Subscribe(ch)
 	defer s.q.Unsubscribe(ch)
+	// Files that are only looked at get descriptors of their own.
+	peeked := func(anc []rights) []rights {
+		if flags&MSG_PEEK != 0 {
+			for _, r := range anc {
+				for _, f := range r.files {
+					f.IncRef()
+				}
+			}
+		}
+		return anc
+	}
 	for {
 		s.mu.Lock()
 		if !s.stream() {
@@ -1523,98 +1707,118 @@ func (t *Thread) sockRecv(s *socket, f *File, p []byte, flags int) (int, *sockAd
 					s.dgrams = s.dgrams[1:]
 				}
 				s.mu.Unlock()
-				n := copy(p, d.data)
-				rf := 0
-				if n < len(d.data) {
-					rf |= MSG_TRUNC
+				r := received{n: copy(p, d.data), full: len(d.data), from: &d.from}
+				if r.n < r.full {
+					r.flags |= MSG_TRUNC
 				}
-				var anc []rights
-				if len(d.anc) > 0 {
-					anc = []rights{{files: d.anc}}
+				if len(d.anc) > 0 || d.cred != nil {
+					r.anc = peeked([]rights{{files: d.anc, cred: d.cred}})
 				}
-				from := d.from
-				return n, &from, anc, rf, nil
+				return r, nil
+			}
+			if e := s.soErr; e != 0 {
+				s.soErr = 0
+				s.mu.Unlock()
+				return received{}, e
 			}
 			s.mu.Unlock()
 		} else {
 			st := s.state
+			s.mu.Unlock()
 			if st != ssConnected && st != ssClosed {
-				s.mu.Unlock()
 				if st == ssConnecting && !nonblock {
 					goto wait
 				}
 				if st == ssConnecting {
-					return 0, nil, nil, 0, EAGAIN
+					return received{}, EAGAIN
 				}
-				return 0, nil, nil, 0, ENOTCONN
+				return received{}, ENOTCONN
 			}
-			if e := s.soErr; e == ECONNRESET {
-				s.soErr = 0
-				s.mu.Unlock()
-				return 0, nil, nil, 0, e
-			}
-			s.mu.Unlock()
 			rx := s.rx
 			rx.mu.Lock()
-			if len(rx.data) > 0 {
-				n := copy(p, rx.data)
-				// Don't merge across an ancillary boundary.
-				var anc []rights
-				for len(rx.anc) > 0 && rx.anc[0].at < n {
-					if rx.anc[0].at > 0 && len(anc) == 0 {
-						n = rx.anc[0].at
-						break
+			if len(rx.data) > 0 || len(rx.sizes) > 0 {
+				var r received
+				taken := 0
+				if len(rx.sizes) > 0 { // SOCK_SEQPACKET: a message, all of it
+					taken = rx.sizes[0]
+					r.n, r.full = copy(p, rx.data[:taken]), taken
+					if r.n < taken {
+						r.flags |= MSG_TRUNC
 					}
-					anc = append(anc, rx.anc[0])
-					rx.anc = rx.anc[1:]
-					if len(rx.anc) > 0 && rx.anc[0].at < n {
-						n = rx.anc[0].at
-						break
+					k := 0
+					for k < len(rx.anc) && rx.anc[k].at == 0 {
+						k++
+					}
+					if r.anc = rx.anc[:k:k]; flags&MSG_PEEK == 0 {
+						rx.anc, rx.sizes = rx.anc[k:], rx.sizes[1:]
+					}
+				} else {
+					n := copy(p, rx.data)
+					// Don't merge across an ancillary boundary.
+					left := rx.anc
+					for len(left) > 0 && left[0].at < n {
+						if left[0].at > 0 && len(r.anc) == 0 {
+							n = left[0].at
+							break
+						}
+						r.anc = append(r.anc, left[0])
+						left = left[1:]
+						if len(left) > 0 && left[0].at < n {
+							n = left[0].at
+							break
+						}
+					}
+					r.n, r.full, taken = n, n, n
+					if flags&MSG_PEEK == 0 {
+						rx.anc = left
 					}
 				}
 				if flags&MSG_PEEK == 0 {
-					rx.data = rx.data[n:]
+					rx.data = rx.data[taken:]
 					for i := range rx.anc {
-						rx.anc[i].at -= n
+						rx.anc[i].at -= taken
 					}
 				}
+				r.anc = peeked(r.anc)
 				rx.mu.Unlock()
 				s.q.Notify()
 				if s.peer != nil {
 					s.peer.q.Notify()
 				}
-				return n, nil, anc, 0, nil
+				return r, nil
 			}
-			eof := rx.eof || s.shutRd || st == ssClosed
+			rx.mu.Unlock()
+			s.mu.Lock()
+			if e := s.soErr; e == ECONNRESET {
+				s.soErr = 0
+				s.mu.Unlock()
+				return received{}, e
+			}
+			s.mu.Unlock()
+			rx.mu.Lock()
+			eof := len(rx.data) == 0 && len(rx.sizes) == 0 && (rx.eof || s.shutRd || st == ssClosed)
 			rx.mu.Unlock()
 			if eof {
-				return 0, nil, nil, 0, nil
+				return received{}, nil
 			}
 		}
 	wait:
 		if nonblock {
-			return 0, nil, nil, 0, EAGAIN
+			return received{}, EAGAIN
 		}
-		timeout := time.Duration(-1)
-		if b, ok := s.opts[[2]int{SOL_SOCKET, SO_RCVTIMEO}]; ok && len(b) >= 16 {
-			d := time.Duration(binary.LittleEndian.Uint64(b[0:]))*time.Second + time.Duration(binary.LittleEndian.Uint64(b[8:]))*time.Microsecond
-			if d > 0 {
-				timeout = d
-			}
-		}
-		if err := t.Block(ch, timeout); err != nil {
+		if err := t.Block(ch, sockTimeout(s.rcvTimeo.Load())); err != nil {
 			if err == ETIMEDOUT {
-				return 0, nil, nil, 0, EAGAIN
+				return received{}, EAGAIN
 			}
-			return 0, nil, nil, 0, ERESTARTSYS
+			return received{}, ERESTARTSYS
 		}
 	}
 }
 
 func (s *socket) Read(t *Thread, f *File, p []byte) (int, error) {
-	n, _, anc, _, err := t.sockRecv(s, f, p, 0)
-	dropRights(anc)
-	return n, err
+	r, err := t.sockRecv(s, f, p, 0)
+	dropRights(r.anc)
+	return r.n, err
 }
 
 func (s *socket) Write(t *Thread, f *File, p []byte) (int, error) {
@@ -1681,23 +1885,23 @@ func (t *Thread) sysRecvfrom(fd int, buf, length uint64, flags int, addr, lenp u
 	}
 	defer f.DecRef()
 	p := make([]byte, min(length, 1<<20))
-	n, from, anc, rf, err := t.sockRecv(s, f, p, flags)
-	dropRights(anc)
+	r, err := t.sockRecv(s, f, p, flags)
+	dropRights(r.anc)
 	if err != nil {
 		return errno(err)
 	}
-	if err := t.P.MM.CopyOut(buf, p[:n]); err != nil {
+	if err := t.P.MM.CopyOut(buf, p[:r.n]); err != nil {
 		return errno(EFAULT)
 	}
-	if from != nil && addr != 0 {
+	if from := r.from; from != nil && addr != 0 {
 		t.writeSockaddr(addr, lenp, encodeSockaddr(from.family, from.ap, from.path))
 	} else if addr != 0 && lenp != 0 {
 		t.P.MM.CopyOut(lenp, []byte{0, 0, 0, 0})
 	}
-	if flags&MSG_TRUNC != 0 && rf&MSG_TRUNC != 0 {
-		return uint64(len(p)) // best effort
+	if flags&MSG_TRUNC != 0 {
+		return uint64(r.full)
 	}
-	return uint64(n)
+	return uint64(r.n)
 }
 
 func (t *Thread) sysSendmsg(fd int, msg uint64, flags int) uint64 {
@@ -1795,10 +1999,11 @@ func (t *Thread) sysRecvmsg(fd int, msg uint64, flags int) uint64 {
 		total += v[1]
 	}
 	p := make([]byte, min(total, 1<<20))
-	n, from, anc, rf, err := t.sockRecv(s, f, p, flags)
+	r, err := t.sockRecv(s, f, p, flags)
 	if err != nil {
 		return errno(err)
 	}
+	n, from, anc := r.n, r.from, r.anc
 	off := 0
 	for _, v := range vec {
 		if off >= n {
@@ -1858,7 +2063,7 @@ func (t *Thread) sysRecvmsg(fd int, msg uint64, flags int) uint64 {
 			cbuf = append(cbuf, c...)
 		}
 	}
-	mflags := uint32(rf)
+	mflags := uint32(r.flags)
 	if uint64(len(cbuf)) > ctllen {
 		cbuf = cbuf[:ctllen]
 		mflags |= MSG_CTRUNC
@@ -1869,7 +2074,46 @@ func (t *Thread) sysRecvmsg(fd int, msg uint64, flags int) uint64 {
 	le.PutUint64(h[40:], uint64(len(cbuf)))
 	le.PutUint32(h[48:], mflags)
 	t.P.MM.CopyOut(msg, h[:])
+	if flags&MSG_TRUNC != 0 {
+		return uint64(r.full)
+	}
 	return uint64(n)
+}
+
+// sysRecvmmsg receives several messages. The timeout is only looked at after
+// each of them, as on Linux.
+func (t *Thread) sysRecvmmsg(fd int, vec, vlen uint64, flags int, timeout uint64) uint64 {
+	d, err := t.readTimeout(timeout)
+	if err != nil {
+		return errno(err)
+	}
+	if timeout == 0 {
+		d = -1
+	}
+	dl := deadlineFrom(d)
+	one := flags&MSG_WAITFORONE != 0
+	flags &^= MSG_WAITFORONE
+	cnt := uint64(0)
+	for cnt < min(vlen, 1024) {
+		r := t.sysRecvmsg(fd, vec+cnt*64, flags)
+		if int64(r) < 0 {
+			if cnt == 0 {
+				return r
+			}
+			break
+		}
+		if t.P.MM.CopyOut(vec+cnt*64+56, binary.LittleEndian.AppendUint32(nil, uint32(r))) != nil {
+			return errno(EFAULT)
+		}
+		cnt++
+		if one {
+			flags |= MSG_DONTWAIT
+		}
+		if d >= 0 && dl.remaining() == 0 {
+			break
+		}
+	}
+	return cnt
 }
 
 func (t *Thread) sysShutdown(fd, how int) uint64 {
@@ -1938,106 +2182,6 @@ func (t *Thread) sysGetsockname(fd int, addr, lenp uint64, peer bool) uint64 {
 		b = encodeSockaddr(fam, ap, "")
 	}
 	return errno(t.writeSockaddr(addr, lenp, b))
-}
-
-func (t *Thread) sysSetsockopt(fd, level, name int, val, vlen uint64) uint64 {
-	s, f, err := t.sockFile(fd)
-	if err != nil {
-		if nl, ok := t.netlinkFile(fd); ok {
-			_ = nl
-			return 0
-		}
-		return errno(err)
-	}
-	defer f.DecRef()
-	b := make([]byte, min(vlen, 256))
-	if err := t.P.MM.CopyIn(val, b); err != nil {
-		return errno(EFAULT)
-	}
-	s.mu.Lock()
-	s.opts[[2]int{level, name}] = b
-	if level == SOL_SOCKET && name == SO_PASSCRED && len(b) >= 4 {
-		s.passCred = binary.LittleEndian.Uint32(b) != 0
-	}
-	conn := s.conn
-	s.mu.Unlock()
-	if level == IPPROTO_TCP && name == 1 && conn != nil { // TCP_NODELAY
-		if tc, ok := conn.(*net.TCPConn); ok && len(b) >= 4 {
-			tc.SetNoDelay(binary.LittleEndian.Uint32(b) != 0)
-		}
-	}
-	return 0
-}
-
-func (t *Thread) sysGetsockopt(fd, level, name int, val, lenp uint64) uint64 {
-	s, f, err := t.sockFile(fd)
-	if err != nil {
-		return errno(err)
-	}
-	defer f.DecRef()
-	var lb [4]byte
-	if err := t.P.MM.CopyIn(lenp, lb[:]); err != nil {
-		return errno(EFAULT)
-	}
-	max := int(binary.LittleEndian.Uint32(lb[:]))
-	var out []byte
-	i32 := func(v int) []byte {
-		b := make([]byte, 4)
-		binary.LittleEndian.PutUint32(b, uint32(v))
-		return b
-	}
-	s.mu.Lock()
-	switch {
-	case level == SOL_SOCKET && name == SO_ERROR:
-		e := s.soErr
-		if e == 0 {
-			e = s.connErr
-		}
-		s.soErr, s.connErr = 0, 0
-		out = i32(int(e))
-	case level == SOL_SOCKET && name == SO_TYPE:
-		out = i32(s.typ)
-	case level == SOL_SOCKET && name == SO_DOMAIN:
-		out = i32(s.family)
-	case level == SOL_SOCKET && name == SO_PROTOCOL:
-		p := s.proto
-		if p == 0 && s.family != AF_UNIX {
-			p = IPPROTO_TCP
-			if !s.stream() {
-				p = IPPROTO_UDP
-			}
-		}
-		out = i32(p)
-	case level == SOL_SOCKET && name == SO_ACCEPTCONN:
-		v := 0
-		if s.state == ssListening {
-			v = 1
-		}
-		out = i32(v)
-	case level == SOL_SOCKET && (name == SO_SNDBUF || name == SO_RCVBUF):
-		out = i32(sockBufSize)
-	case level == SOL_SOCKET && name == SO_PEERCRED:
-		out = make([]byte, 12)
-		binary.LittleEndian.PutUint32(out[0:], s.peerCred[0])
-		binary.LittleEndian.PutUint32(out[4:], s.peerCred[1])
-		binary.LittleEndian.PutUint32(out[8:], s.peerCred[2])
-	case level == 0 && name == 4: // IP_OPTIONS: none; sshd refuses connections with options
-	default:
-		if v, ok := s.opts[[2]int{level, name}]; ok {
-			out = v
-		} else {
-			out = i32(0)
-		}
-	}
-	s.mu.Unlock()
-	if len(out) > max {
-		out = out[:max]
-	}
-	if err := t.P.MM.CopyOut(val, out); err != nil {
-		return errno(EFAULT)
-	}
-	binary.LittleEndian.PutUint32(lb[:], uint32(len(out)))
-	return errno(t.P.MM.CopyOut(lenp, lb[:]))
 }
 
 func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
@@ -2116,57 +2260,31 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	return 0, false
 }
 
-// sysRecvmmsg receives up to vlen messages into the struct mmsghdr array at
-// vec (64 bytes each: a msghdr, then msg_len). With MSG_WAITFORONE only the
-// first waits. As on Linux, the timeout is looked at after each message,
-// and an error after the first message ends the call with what it got.
-func (t *Thread) sysRecvmmsg(fd int, vec, vlen uint64, flags int, timeout uint64) uint64 {
-	const maxVlen = 1024 // UIO_MAXIOV
-	vlen = min(vlen, maxVlen)
-	var deadline time.Duration
-	if timeout != 0 {
-		var b [16]byte
-		if err := t.P.MM.CopyIn(timeout, b[:]); err != nil {
-			return errno(EFAULT)
-		}
-		sec, nsec := int64(binary.LittleEndian.Uint64(b[0:])), int64(binary.LittleEndian.Uint64(b[8:]))
-		if sec < 0 || nsec < 0 || nsec >= 1e9 {
-			return errno(EINVAL)
-		}
-		deadline = t.P.k.monoNow() + time.Duration(sec)*time.Second + time.Duration(nsec)
-	}
-	cnt := uint64(0)
-	for ; cnt < vlen; cnt++ {
-		f := flags &^ MSG_WAITFORONE
-		if cnt > 0 && flags&MSG_WAITFORONE != 0 {
-			f |= MSG_DONTWAIT
-		}
-		r := t.sysRecvmsg(fd, vec+cnt*64, f)
-		if int64(r) < 0 {
-			if cnt == 0 {
-				return r
-			}
-			break
-		}
-		var b [4]byte
-		binary.LittleEndian.PutUint32(b[:], uint32(r))
-		if err := t.P.MM.CopyOut(vec+cnt*64+56, b[:]); err != nil {
-			return errno(EFAULT)
-		}
-		if timeout != 0 && t.P.k.monoNow() >= deadline {
-			cnt++
-			break
-		}
-	}
-	return cnt
-}
-
 func (s *socket) v6only() bool {
 	if s.family != AF_INET6 {
 		return false
 	}
 	b, ok := s.opts[[2]int{IPPROTO_IPV6, 26}]
 	return ok && len(b) >= 4 && binary.LittleEndian.Uint32(b) != 0
+}
+
+// sharedHas reports whether a container that shares the network uses the
+// address already. Sockets that share their port are not asked about.
+func (n *NetConfig) sharedHas(s *socket, ap netip.AddrPort) bool {
+	if ap.Port() == 0 || len(n.sharers()) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	reuse := s.opt(SOL_SOCKET, SO_REUSEPORT) != 0 || !s.stream() && s.opt(SOL_SOCKET, SO_REUSEADDR) != 0
+	s.mu.Unlock()
+	if reuse {
+		return false
+	}
+	kind := byte(sharedTCPPort)
+	if !s.stream() {
+		kind = sharedUDPPort
+	}
+	return n.takenByShared(kind, ap.Addr(), ap.Port())
 }
 
 // conflicts reports whether s may not listen on addr:port. Called with n.mu held.
@@ -2187,7 +2305,7 @@ func (n *NetConfig) conflicts(s *socket, addr netip.Addr, port uint16) bool {
 				continue
 			}
 		}
-		if oa.IsUnspecified() || addr.IsUnspecified() || oa.Unmap() == addr.Unmap() {
+		if (oa.IsUnspecified() || addr.IsUnspecified() || oa.Unmap() == addr.Unmap()) && !s.shares(o) {
 			return true
 		}
 	}
@@ -2215,20 +2333,31 @@ func (n *NetConfig) findListener(dst netip.AddrPort) *socket {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	want := dst.Addr().Unmap()
-	var fallback *socket
+	var exact, fallback []*socket
 	for _, l := range n.listeners[dst.Port()] {
 		la := l.local.ap.Addr()
 		if !la.IsUnspecified() && la.Unmap() != want && !(la.IsLoopback() && want.IsLoopback()) {
 			continue
 		}
 		if want.Is4() == (l.family == AF_INET) {
-			return l
-		}
-		if l.family == AF_INET6 && !l.v6only() {
-			fallback = l
-		} else if fallback == nil {
-			fallback = l
+			exact = append(exact, l)
+		} else if l.family == AF_INET6 && !l.v6only() {
+			fallback = append([]*socket{l}, fallback...)
+		} else {
+			fallback = append(fallback, l)
 		}
 	}
-	return fallback
+	if len(exact) > 0 {
+		return exact[n.turnLocked(len(exact))]
+	}
+	if len(fallback) > 0 {
+		return fallback[0]
+	}
+	return nil
+}
+
+// turnLocked shares connections out among listeners with SO_REUSEPORT.
+func (n *NetConfig) turnLocked(of int) int {
+	n.turn++
+	return int(n.turn % uint32(of))
 }

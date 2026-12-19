@@ -24,6 +24,7 @@ import (
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/mm"
 	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/virgl"
 	"github.com/shibukawa/bacon/internal/vm"
 )
 
@@ -33,16 +34,21 @@ const dxgMinor = 258
 // (Kernel.GPU).
 const GPUSupported = true
 
-// dxgSupported: the GPU is offered as /dev/dxg, not as a DRM render node.
+// dxgSupported: the GPU is offered as /dev/dxg. With virglrenderer beside
+// bacon there is also a DRM render node, for Vulkan (virtgpu.go).
 const dxgSupported = true
 
-// InitGPU prepares the host side of Kernel.GPU.
+// InitGPU prepares the host side of Kernel.GPU. virglrenderer is loaded when
+// a program opens the render node: those for /dev/dxg do without it.
 func InitGPU() error { return nil }
 
 func (k *Kernel) setupGPU(dev, sys *vfs.Inode) {
 	n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
 	n.Rdev = vfs.Mkdev(10, dxgMinor)
 	dev.SetChild("dxg", n)
+	if _, err := virgl.Locate(); err == nil && k.M.Mem.HasWindows() {
+		k.setupRenderNode(dev, sys)
+	}
 }
 
 var gdi32 = syscall.NewLazyDLL("gdi32.dll")

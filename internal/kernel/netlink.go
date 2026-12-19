@@ -28,6 +28,9 @@ func (k *Kernel) interfaces() []iface {
 	}
 	n.mu.Unlock()
 	ifs := []iface{{name: "lo", index: 1, flags: 0x1 | 0x8 | 0x40 | 0x10000, mtu: 65536, addr: netip.MustParseAddr("127.0.0.1"), prefix: 8}}
+	if n.Isolated {
+		return ifs
+	}
 	for i, o := range own {
 		ip := o.Addr().As4()
 		ifs = append(ifs, iface{name: "eth" + itoa(i), index: uint32(2 + i), flags: 0x1 | 0x2 | 0x40 | 0x1000 | 0x10000, mtu: 1500,

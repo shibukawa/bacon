@@ -8,7 +8,7 @@ import (
 )
 
 // /dev/dxg (WSL2's GPU interface) is only provided on Windows. Other hosts
-// offer a virtio-gpu render node for Vulkan instead (virtgpu.go).
+// offer only the virtio-gpu render node for Vulkan (virtgpu.go).
 
 const dxgMinor = 258
 
@@ -16,10 +16,11 @@ const dxgMinor = 258
 // (Kernel.GPU).
 const GPUSupported = virgl.Supported
 
-// dxgSupported: the GPU is offered as a DRM render node, not as /dev/dxg.
+// dxgSupported: the GPU is offered as a DRM render node only, not as /dev/dxg.
 const dxgSupported = false
 
-// InitGPU prepares the host side of Kernel.GPU: it loads virglrenderer.
+// InitGPU prepares the host side of Kernel.GPU: it loads virglrenderer, on
+// Linux in a helper process.
 func InitGPU() error { return virgl.Init() }
 
 func (k *Kernel) setupGPU(dev, sys *vfs.Inode) { k.setupRenderNode(dev, sys) }

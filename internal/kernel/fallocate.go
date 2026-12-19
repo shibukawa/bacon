@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"math"
+	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
 )
@@ -20,9 +21,9 @@ const (
 const fallocBlock = 4096
 
 // sysFallocate is fallocate(2). File systems here keep no record of which
-// blocks are allocated, so a punched hole or a zeroed range is written with
-// zeros, through the file's own writes (which keep mappings of the file and
-// inotify up to date). Collapsing and inserting a range move the data after
+// blocks are allocated, so a zeroed range is written with zeros, through the
+// file's own writes (which keep mappings of the file and inotify up to
+// date). A punched hole gives the space back to the host if it can. Collapsing and inserting a range move the data after
 // it.
 func (t *Thread) sysFallocate(fd, mode int, off, n int64) uint64 {
 	f, err := t.getFile(fd)
@@ -67,7 +68,7 @@ func (t *Thread) sysFallocate(fd, mode int, off, n int64) uint64 {
 	t.at = f.at
 	switch {
 	case mode&FALLOC_FL_PUNCH_HOLE != 0:
-		return errno(t.zeroRange(f, off, min(end, size)))
+		return errno(t.punchHole(f, off, min(end, size)))
 	case mode&FALLOC_FL_ZERO_RANGE != 0:
 		if mode&FALLOC_FL_KEEP_SIZE != 0 {
 			end = min(end, size)
@@ -101,6 +102,45 @@ func (t *Thread) sysFallocate(fd, mode int, off, n int64) uint64 {
 		return t.truncate(ino, end)
 	}
 	return 0
+}
+
+// punchHole makes [off, end) of f a hole in the host's file, or writes zeros
+// where that is not possible.
+func (t *Thread) punchHole(f *File, off, end int64) error {
+	if off >= end {
+		return nil
+	}
+	ino, k := f.Inode, t.P.k
+	w, err := ino.Writable()
+	if err != nil {
+		return err
+	}
+	if !inMemory(w) {
+		defer t.cpu.enter(t.cpu.enter(cpuFile))
+	}
+	o := k.sharedObject(ino)
+	if o != nil {
+		o.WriteBack() // not after the zeros
+	}
+	z, ok := w.(interface{ Zero(off, n int64) error })
+	if !ok || z.Zero(off, end-off) != nil {
+		return t.zeroRange(f, off, end)
+	}
+	if o == nil {
+		k.M.Mem.ImageInvalidate(ino.Ino, off, end-off)
+	} else {
+		zeros := make([]byte, min(end-off, 1<<20))
+		for at := off; at < end; {
+			p := zeros[:min(int64(len(zeros)), end-at)]
+			k.fileWritten(ino, p, at)
+			at += int64(len(p))
+		}
+	}
+	t.written(ino)
+	ino.Mtime = time.Now()
+	ino.Ctime = ino.Mtime
+	k.fileEvent(ino, f.at, IN_MODIFY)
+	return nil
 }
 
 // zeroRange writes zeros to [off, end) of f.

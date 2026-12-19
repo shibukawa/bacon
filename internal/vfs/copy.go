@@ -83,9 +83,7 @@ func Import(w Walker, dir *Inode, r io.Reader, o ImportOptions) error {
 		}
 	}
 	for _, d := range times {
-		d.n.mu.Lock()
-		d.n.Mtime = d.t
-		d.n.mu.Unlock()
+		d.n.SetTimes(d.n.Atime, d.t)
 	}
 	return nil
 }
@@ -144,6 +142,10 @@ func importEntry(w Walker, dir, at *Inode, base string, h *tar.Header, r io.Read
 		return nil, nil // not a file
 	}
 
+	link := "" // target of a symbolic link
+	if h.Typeflag == tar.TypeSymlink {
+		link = h.Linkname
+	}
 	var old *Inode
 	if base == "." {
 		old = cross(at)
@@ -151,9 +153,11 @@ func importEntry(w Walker, dir, at *Inode, base string, h *tar.Header, r io.Read
 		old = cross(old)
 	}
 	if old != nil && old.IsDir() && h.Typeflag == tar.TypeDir {
-		old.mu.Lock()
-		old.Mode, old.UID, old.GID, old.Ctime = mode, uid, gid, time.Now()
-		old.mu.Unlock()
+		old.ChangeMeta(func() {
+			old.mu.Lock()
+			old.Mode, old.UID, old.GID, old.Ctime = mode, uid, gid, time.Now()
+			old.mu.Unlock()
+		})
 		return old, nil
 	}
 	var target *Inode
@@ -202,13 +206,11 @@ func importEntry(w Walker, dir, at *Inode, base string, h *tar.Header, r io.Read
 		o.Notify(at, base, n, HostCreated)
 		return n, nil
 	}
-	n, err := at.Create(base, mode, uid, gid)
+	n, err := at.create(base, mode, uid, gid, link)
 	if err != nil {
 		return nil, err
 	}
 	switch h.Typeflag {
-	case tar.TypeSymlink:
-		n.Target = h.Linkname
 	case tar.TypeChar, tar.TypeBlock:
 		n.Rdev = Mkdev(uint32(h.Devmajor), uint32(h.Devminor))
 	case tar.TypeReg, tar.TypeRegA:
@@ -229,10 +231,10 @@ func importEntry(w Walker, dir, at *Inode, base string, h *tar.Header, r io.Read
 			n.Xattr[k] = []byte(v)
 		}
 	}
-	if !h.ModTime.IsZero() {
-		n.Mtime = h.ModTime
-	}
 	n.mu.Unlock()
+	if !h.ModTime.IsZero() {
+		n.SetTimes(n.Atime, h.ModTime)
+	}
 	o.Notify(at, base, n, HostCreated)
 	return n, nil
 }

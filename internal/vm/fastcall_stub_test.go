@@ -389,3 +389,94 @@ func TestStubNoHostSyscalls(t *testing.T) {
 	}
 	t.Fatal("no system call")
 }
+
+// Read-only data in an executable segment that looks like an svc is read as
+// it is, and an svc in it still goes to the kernel once the guest runs it.
+func TestStubDataLikeCode(t *testing.T) {
+	whptest.Need(t)
+	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if !vm.IsStub(m) {
+		t.Skip("for the stub backend")
+	}
+	as, err := mm.New(m.Mem, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := as.PIEBase()
+	const block = 16384
+	code := arm64.Words(
+		0x58000000|(2*block/4)<<5|9,  // ldr x9, base+2*block
+		0x18000000|(2*block/4)<<5|10, // ldr w10, base+2*block+4
+		0x94000000|(2*block-8+8)/4,   // bl base+2*block+8
+		movReg(1, 9), movReg(2, 10), movReg(3, 11),
+		arm64.MOVZ(8, 93, 0),
+		arm64.SVC(0),
+	)
+	data := arm64.Words(
+		arm64.SVC(0x1234), 0xD51BD045,
+		arm64.MOVZ(8, 172, 0), // getpid, and where it was
+		arm64.SVC(0),
+		movReg(11, 0),
+		0xD65F03C0, // ret
+	)
+	if _, err := as.MapAnon(base, 3*block, mm.PROT_READ|mm.PROT_EXEC, true, "text"); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Poke(base, code); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Poke(base+2*block, data); err != nil {
+		t.Fatal(err)
+	}
+	stack := base + 1<<20
+	if _, err := as.MapAnon(stack, 64<<10, mm.PROT_READ|mm.PROT_WRITE, true, "stack"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := m.AcquireVCPU()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Release()
+	v.TLB = as
+	if err := v.SetRoot(as.TTBR0()); err != nil {
+		t.Fatal(err)
+	}
+	var r vm.Regs
+	if err := v.GetRegs(&r); err != nil {
+		t.Fatal(err)
+	}
+	r.PC, r.SP, r.PSTATE = base, stack+64<<10, 0
+	if err := v.SetRegs(&r); err != nil {
+		t.Fatal(err)
+	}
+	pid := false
+	for range 100 {
+		var tr vm.Trap
+		if err := v.Run(false, &tr); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case tr.Kind == vm.TrapSyscall && tr.Nr == 172:
+			pid = true
+			v.ReturnSyscall(&tr, 77)
+		case tr.Kind == vm.TrapSyscall && tr.Nr == 93:
+			if want := uint64(0xD51BD045)<<32 | uint64(arm64.SVC(0x1234)); !pid || tr.Args[1] != want || tr.Args[2] != 0xD51BD045 || tr.Args[3] != 77 {
+				t.Fatalf("getpid %v; read %#x, %#x, want %#x; called %d", pid, tr.Args[1], tr.Args[2], want, tr.Args[3])
+			}
+			return
+		case tr.Kind == vm.TrapPageFault:
+			if r := as.HandleFault(tr.Addr, tr.Write, tr.Exec); r != mm.FaultHandled {
+				t.Fatalf("fault at %#x: %v", tr.Addr, r)
+			}
+		default:
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+		}
+	}
+	t.Fatal("no exit")
+}
+
+func movReg(d, n int) uint32 { return 0xAA0003E0 | uint32(n)<<16 | uint32(d) }

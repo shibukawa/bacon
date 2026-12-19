@@ -329,6 +329,7 @@ type pipe struct {
 	writers int
 	q       WaitQueue
 	id      uint64
+	limit   int // F_SETPIPE_SZ; 0: pipeBuf
 
 	// The last write and the run of quick writes before it (coalesce).
 	lastWrite    time.Time
@@ -371,6 +372,39 @@ func newPipe() *pipe {
 	return &pipe{id: id + 10000}
 }
 
+// size is how much the pipe holds, with p.mu held.
+func (p *pipe) size() int {
+	if p.limit > 0 {
+		return p.limit
+	}
+	return pipeBuf
+}
+
+// pipeMax is /proc/sys/fs/pipe-max-size.
+const pipeMax = 1 << 20
+
+// resize is F_SETPIPE_SZ. The size is a power of 2, of a page at least.
+func (p *pipe) resize(t *Thread, n int) uint64 {
+	size := 4096
+	for size < n && size < 1<<31 {
+		size *= 2
+	}
+	if size > 1<<30 {
+		return errno(EINVAL)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if size > pipeMax && size > p.size() && !t.capable(capSysResource) {
+		return errno(EPERM)
+	}
+	if size < len(p.buf) {
+		return errno(EBUSY)
+	}
+	p.limit = size
+	p.q.Notify()
+	return uint64(size)
+}
+
 type pipeEnd struct {
 	fileBase
 	p     *pipe
@@ -388,7 +422,7 @@ func (e *pipeEnd) Readiness(mask uint32) uint32 {
 	if e.write {
 		if p.readers == 0 {
 			r |= POLLERR
-		} else if len(p.buf) < pipeBuf {
+		} else if len(p.buf) < p.size() {
 			r |= POLLOUT | POLLWRNORM
 		}
 	} else {
@@ -415,9 +449,10 @@ func (e *pipeEnd) Read(t *Thread, f *File, b []byte) (int, error) {
 		p.mu.Lock()
 		if len(p.buf) > 0 && len(p.buf) < len(b) && !coalesced && !f.NonBlock() && p.streaming() {
 			coalesced = true
+			room := p.size()
 			p.mu.Unlock()
 			p.q.Unsubscribe(ch)
-			p.coalesce(t, min(len(b), pipeBuf))
+			p.coalesce(t, min(len(b), room))
 			p.q.Subscribe(ch)
 			continue
 		}
@@ -464,7 +499,7 @@ func (e *pipeEnd) Write(t *Thread, f *File, b []byte) (int, error) {
 			}
 			return 0, EPIPE
 		}
-		space := pipeBuf - len(p.buf)
+		space := p.size() - len(p.buf)
 		// Writes <= PIPE_BUF are atomic.
 		if space > 0 && (len(b)-written > 4096 || space >= len(b)-written) {
 			n := min(space, len(b)-written)

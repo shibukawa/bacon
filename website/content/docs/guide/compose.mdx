@@ -60,6 +60,7 @@ bacon compose up -d --wait
 | `build:` | Through buildx and BuildKit's frontend, see [Building images](./building-images.mdx) |
 | `healthcheck:`, `depends_on: condition: service_healthy` | Start period and start interval included |
 | `docker compose up --wait` | |
+| `network_mode: service:...` | One service shares the network of another, see [Docker commands](./docker.mdx#networks) |
 | `restart:` | `always`, `unless-stopped`, `on-failure[:N]` |
 | `ipam`, `ipv4_address` | IPv4 subnets only |
 | `extra_hosts`, `host-gateway` | |
@@ -68,8 +69,7 @@ bacon compose up -d --wait
 | Volumes and bind mounts | As in [Docker commands](./docker.mdx#volumes-and-bind-mounts) |
 
 <Callout type="warn" title="Not supported">
-  `network_mode: service:...`, IPv6 subnets, `internal` networks, and Swarm (`docker secret`,
-  `docker service`).
+  IPv6 subnets, `internal` networks, and Swarm (`docker secret`, `docker service`).
 </Callout>
 
 ## Secrets
@@ -92,7 +92,7 @@ The map of the monitor places services by who calls whom, also from `depends_on`
 
 ## Names for the services
 
-On Windows and macOS, services with a published TCP port can be opened by name:
+Services with a published TCP port can be opened by name:
 `http://SERVICE.PROJECT.bacon.local/`, and `http://SERVICE.bacon.local/` if nothing else is called
 so. See [Local names and HTTPS](../advanced/local-names.mdx).
 

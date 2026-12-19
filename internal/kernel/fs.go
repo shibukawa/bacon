@@ -127,6 +127,13 @@ func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
 		if n.Gen != nil {
 			return NewFile(&genFile{ino: n, data: n.Gen()}, n, flags, p), nil
 		}
+		if n.Dev != nil { // /proc/PID/mem
+			ops, err := n.Dev.Open(flags)
+			if err != nil {
+				return nil, err
+			}
+			return NewFile(ops.(FileOps), n, flags, p), nil
+		}
 		if n.Data == nil {
 			return nil, ENXIO
 		}
@@ -187,7 +194,7 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		return devFile{devRandom{}, n}, nil
 	case major == 10 && minor == dxgMinor && t.P.k.GPU && dxgSupported:
 		return devFile{newDxgFile(), n}, nil
-	case major == drmMajor && minor == renderMinor && t.P.k.GPU && !dxgSupported:
+	case major == drmMajor && minor == renderMinor && t.P.k.GPU:
 		ops, err := t.P.k.openRenderNode()
 		if err != nil {
 			return nil, err
@@ -460,6 +467,9 @@ func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
 	if n.IsDir() {
 		want &= 4
 	}
+	if want&2 != 0 && n.IsReg() && n.ReadOnly() {
+		return EROFS
+	}
 	return t.access(n, want)
 }
 
@@ -642,6 +652,34 @@ func (t *Thread) sysWritev(fd int, iov uint64, cnt int, off int64, positioned bo
 		return errno(err)
 	}
 	return uint64(n)
+}
+
+// sysPwritev2 is pwritev2, with the RWF flags.
+func (t *Thread) sysPwritev2(fd int, iov uint64, cnt int, off int64, flags uint64) uint64 {
+	const dsync, sync, app = 2, 4, 0x10
+	if flags&^0x1f != 0 {
+		return errno(EOPNOTSUPP)
+	}
+	cur := off == -1
+	if flags&app != 0 {
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		st, err := f.Ops.Stat(f)
+		f.DecRef()
+		if err != nil {
+			return errno(err)
+		}
+		off, cur = st.Size, false
+	}
+	r := t.sysWritev(fd, iov, cnt, max(off, 0), !cur)
+	if int64(r) >= 0 && flags&(dsync|sync) != 0 {
+		if err := t.sysFsync(fd); err != nil {
+			return errno(err)
+		}
+	}
+	return r
 }
 
 func (t *Thread) sysPread(fd int, buf, count uint64, off int64) uint64 {
@@ -1067,13 +1105,10 @@ func (t *Thread) sysSymlinkat(target uint64, dirfd int, linkpath uint64) uint64 
 		return errno(err)
 	}
 	uid, gid := t.creds()
-	if dir.Host != "" {
-		t.P.k.Unsupported("symlink on bind mount")
+	n, err := dir.Symlink(name, tg, uid, gid)
+	if err != nil {
+		return errno(err)
 	}
-	n := vfs.NewInode(dir.FS, S_IFLNK|0o777)
-	n.Target = tg
-	n.UID, n.GID = uid, gid
-	dir.SetChild(name, n)
 	t.P.k.entryEvent(dir, name, n, IN_CREATE)
 	return 0
 }
@@ -1107,7 +1142,7 @@ func (t *Thread) sysLinkat(olddirfd int, oldpath uint64, newdirfd int, newpath u
 	if err := t.mayCreate(dir); err != nil {
 		return errno(err)
 	}
-	if src.Host != "" {
+	if dir.Host != "" {
 		if err := dir.LinkHost(name, src); err != nil {
 			return errno(err)
 		}
@@ -1162,10 +1197,9 @@ func (t *Thread) sysRenameat2(olddirfd int, oldpath uint64, newdirfd int, newpat
 	if flags&RENAME_EXCHANGE != 0 {
 		a := sdir.Child(sname)
 		b := ddir.Child(dname)
-		sdir.RemoveChild(sname)
-		ddir.RemoveChild(dname)
-		sdir.SetChild(sname, b)
-		ddir.SetChild(dname, a)
+		if err := vfs.Exchange(sdir, sname, ddir, dname); err != nil {
+			return errno(err)
+		}
 		t.P.k.renamed(dirEntry{sdir, sname}, dirEntry{ddir, dname}, a, nil)
 		t.P.k.renamed(dirEntry{ddir, dname}, dirEntry{sdir, sname}, b, nil)
 		return 0
@@ -1273,6 +1307,13 @@ func (t *Thread) sysFaccessat(dirfd int, pathname uint64, mode int, flags int) u
 	return errno(t.access(n, uint32(mode&7)))
 }
 
+// changeMeta changes the mode or owner of n.
+func (t *Thread) changeMeta(n *vfs.Inode, change func()) {
+	if err := n.ChangeMeta(change); err != nil {
+		t.P.k.Unsupported("storing the mode and owner of files in this bind mount")
+	}
+}
+
 func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 	if !t.P.Creds.owns(n) {
 		return errno(EPERM)
@@ -1283,8 +1324,10 @@ func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 	if !t.P.Creds.inGroup(n.GID) && !t.capable(capFSetID) {
 		mode &^= S_ISGID
 	}
-	n.Mode = n.Mode&S_IFMT | mode&0o7777
-	n.Ctime = time.Now()
+	t.changeMeta(n, func() {
+		n.Mode = n.Mode&S_IFMT | mode&0o7777
+		n.Ctime = time.Now()
+	})
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
@@ -1293,16 +1336,18 @@ func (t *Thread) chown(n *vfs.Inode, uid, gid uint32) uint64 {
 	if !t.P.Creds.mayChown(n, uid, gid) {
 		return errno(EPERM)
 	}
-	if uid != 0xFFFFFFFF {
-		n.UID = uid
-	}
-	if gid != 0xFFFFFFFF {
-		n.GID = gid
-	}
-	if !n.IsDir() {
-		dropPrivs(n)
-	}
-	n.Ctime = time.Now()
+	t.changeMeta(n, func() {
+		if uid != 0xFFFFFFFF {
+			n.UID = uid
+		}
+		if gid != 0xFFFFFFFF {
+			n.GID = gid
+		}
+		if !n.IsDir() {
+			dropPrivs(n)
+		}
+		n.Ctime = time.Now()
+	})
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
@@ -1368,10 +1413,7 @@ func (t *Thread) sysUtimensat(dirfd int, pathname, times uint64, flags int) uint
 	if err := t.mayTouch(n, isNow); err != nil {
 		return errno(err)
 	}
-	n.Atime, n.Mtime, n.Ctime = at, mt, now
-	if h, ok := n.Data.(*vfs.HostData); ok && n.Host != "" {
-		_ = h
-	}
+	n.SetTimes(at, mt)
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
@@ -1491,9 +1533,29 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 	case F_GETOWN, F_GETSIG:
 		return 0
 	case F_GETPIPE_SZ:
-		return pipeBuf
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		e := pipeOf(f)
+		if e == nil {
+			return errno(EBADF)
+		}
+		e.p.mu.Lock()
+		defer e.p.mu.Unlock()
+		return uint64(e.p.size())
 	case F_SETPIPE_SZ:
-		return pipeBuf
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		e := pipeOf(f)
+		if e == nil {
+			return errno(EBADF)
+		}
+		return e.p.resize(t, int(uint32(arg)))
 	case F_ADD_SEALS:
 		return 0
 	case F_GET_SEALS:
@@ -1688,6 +1750,12 @@ func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
 	le.PutUint64(b[16:], 1<<26)
 	le.PutUint64(b[24:], 1<<25)
 	le.PutUint64(b[32:], 1<<25)
+	if blocks, ok := t.P.k.shmBlocks(n); ok {
+		le.PutUint64(b[0:], tmpfsMagic)
+		for _, at := range []int{16, 24, 32} {
+			le.PutUint64(b[at:], blocks)
+		}
+	}
 	le.PutUint64(b[40:], 1<<20)
 	le.PutUint64(b[48:], 1<<19)
 	le.PutUint64(b[64:], 255)
@@ -1850,6 +1918,14 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if err := t.P.MM.CopyIn(a2, b[:]); err != nil {
 			return errno(EFAULT), true
 		}
+		if a3 < 24 {
+			return errno(EINVAL), true
+		}
+		if binary.LittleEndian.Uint64(b[16:]) != 0 {
+			// RESOLVE_*: rules that are not enforced must not look as if
+			// they were. Programs do without on older kernels.
+			return errno(ENOSYS), true
+		}
 		return t.sysOpenat(i(a0), a1, int(binary.LittleEndian.Uint64(b[0:])), uint32(binary.LittleEndian.Uint64(b[8:]))), true
 	case SYS_CLOSE:
 		return t.sysClose(i(a0)), true
@@ -1872,12 +1948,22 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysPread(i(a0), a1, a2, int64(a3)), true
 	case SYS_PWRITE64:
 		return t.sysPwrite(i(a0), a1, a2, int64(a3)), true
-	case SYS_PREADV, SYS_PREADV2:
+	case SYS_PREADV2:
+		if a5&^0x1f != 0 { // RWF_*; those for reading change nothing here
+			return errno(EOPNOTSUPP), true
+		}
 		if int64(a3) == -1 {
 			return t.sysReadv(i(a0), a1, i(a2), 0, false), true
 		}
 		return t.sysReadv(i(a0), a1, i(a2), int64(a3), true), true
-	case SYS_PWRITEV, SYS_PWRITEV2:
+	case SYS_PWRITEV2:
+		return t.sysPwritev2(i(a0), a1, i(a2), int64(a3), a5), true
+	case SYS_PREADV:
+		if int64(a3) == -1 {
+			return t.sysReadv(i(a0), a1, i(a2), 0, false), true
+		}
+		return t.sysReadv(i(a0), a1, i(a2), int64(a3), true), true
+	case SYS_PWRITEV:
 		if int64(a3) == -1 {
 			return t.sysWritev(i(a0), a1, i(a2), 0, false), true
 		}
@@ -1934,6 +2020,22 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		n, err := t.lookupAt(i(a0), p, true, 0)
 		if err != nil {
 			return errno(err), true
+		}
+		return t.chmod(n, uint32(a2)), true
+	case SYS_FCHMODAT2:
+		if a3&^(AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH) != 0 {
+			return errno(EINVAL), true
+		}
+		p, err := t.str(a1)
+		if err != nil {
+			return errno(err), true
+		}
+		n, err := t.lookupAt(i(a0), p, a3&AT_SYMLINK_NOFOLLOW == 0, i(a3))
+		if err != nil {
+			return errno(err), true
+		}
+		if n.Mode&S_IFMT == S_IFLNK {
+			return errno(EOPNOTSUPP), true
 		}
 		return t.chmod(n, uint32(a2)), true
 	case SYS_FCHOWN:
@@ -2012,8 +2114,6 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendfile(i(a0), i(a1), a2, a3), true
 	case SYS_COPY_FILE_RANGE:
 		return t.sysCopyFileRange(i(a0), a1, i(a2), a3, a4), true
-	case SYS_SPLICE:
-		return errno(EINVAL), true
 	case SYS_STATFS:
 		p, err := t.str(a0)
 		if err != nil {

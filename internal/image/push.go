@@ -51,6 +51,9 @@ func (s *Store) Push(ctx context.Context, im *Image, refStr string, creds Creden
 		return nil, errors.New("cannot push to a digest reference")
 	}
 	c := newClient(ctx, ref, creds)
+	if _, err := c.base(); err != nil {
+		return nil, err
+	}
 	cfgBytes, cfgDigest := s.ConfigBytes(im)
 	var orig *manifest
 	var origBytes []byte // exact original manifest, if known
@@ -269,7 +272,7 @@ func (c *client) mountBlob(digest, from string) (bool, error) {
 }
 
 func (c *client) uploadsURL() string {
-	return fmt.Sprintf("%s://%s/v2/%s/blobs/uploads/", c.scheme(), c.ref.Registry, c.ref.Repo)
+	return fmt.Sprintf("%s/v2/%s/blobs/uploads/", c.root, c.ref.Repo)
 }
 
 // location resolves the upload URL a registry returned.

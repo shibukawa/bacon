@@ -45,9 +45,12 @@ type stubOS interface {
 	// until it reaches an address that can be (ExcReached); nil if the PC
 	// is there already.
 	runUnmappable(c *a64.CPU) *a64.Exception
-	// mapRAM maps guest RAM at off to [lo, hi); mapShadow maps the copy
+	// regionOf tells the guest physical memory [base, end) around pa that
+	// the stub can map.
+	regionOf(mem *PhysMem, pa uint64) (base, end uint64, ok bool)
+	// mapRAM maps that at pa to [lo, hi); mapShadow maps the copy
 	// of shadowCache at off to the block blk.
-	mapRAM(lo, hi, off uint64, prot int32) error
+	mapRAM(lo, hi, pa uint64, prot int32) error
 	mapShadow(blk, off uint64, prot int32) error
 	// unmapRange unmaps guest memory from [lo, hi); unmapAll, all of it.
 	unmapRange(lo, hi uint64)
@@ -272,12 +275,24 @@ type covered interface {
 // be the unused ones of the block (PhysMem.Reserved), which are then
 // mapped with the others. A page that a mapping covers but that is not
 // there yet must be faulted in first (fault > 0: its address).
-func (s *stubMaps) mapBlock(v *VCPU, p *ipVP, va uint64) (ok bool, fault uint64) {
-	ok = s.mapBlockCovered(v, p, va, &fault)
+//
+// exec says that the guest runs code there. Until it does, an executable
+// block with words that would be rewritten is mapped as it is, without
+// execute: linkers put read-only data (tables, hashes) into executable
+// segments, some of it looks like an svc, and the guest must read it as it
+// is. Once code has run in a block, reads see the rewritten words.
+func (s *stubMaps) mapBlock(v *VCPU, p *ipVP, va uint64, exec bool) (ok bool, fault uint64) {
+	blk := va &^ blockMask
+	if prot, ok := s.mapped[blk]; ok && exec && prot&(protExec|protWrite) == 0 {
+		delete(s.mapped, blk)
+		delete(s.ramOf, blk)
+		s.os.unmapRange(blk, blk+blockSize)
+	}
+	ok = s.mapBlockCovered(v, p, va, exec, &fault)
 	return ok, fault
 }
 
-func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) bool {
+func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, exec bool, fault *uint64) bool {
 	blk := va &^ blockMask
 	if !s.os.mappable(blk) {
 		return false
@@ -321,9 +336,13 @@ func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) b
 		}
 	}
 	if mixed != "" {
-		return s.mapMixed(v, p, blk, &d, &pms, mixed, fault)
+		return s.mapMixed(v, p, blk, &d, &pms, mixed, exec, fault)
 	}
-	if pa0 == ^uint64(0) || pa0&blockMask != 0 || pa0 < mem.Base || pa0+blockSize > mem.Base+mem.Size {
+	if pa0 == ^uint64(0) || pa0&blockMask != 0 {
+		return s.refuse(blk, "RAM at %#x", pa0)
+	}
+	base, end, ok := s.os.regionOf(mem, pa0)
+	if !ok || pa0+blockSize > end {
 		return s.refuse(blk, "RAM at %#x", pa0)
 	}
 	cov, _ := v.TLB.(covered)
@@ -371,6 +390,14 @@ func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) b
 		prot |= protWrite
 	} else if perm&a64.PermExec != 0 {
 		// Executable and not writable: the rewritten copy.
+		if !exec && rewritten(mem.Bytes(pa0, blockSize)) {
+			if err := s.os.mapRAM(blk, blk+blockSize, pa0, protRead); err != nil {
+				return false
+			}
+			s.mapped[blk] = protRead
+			delete(s.ramOf, blk)
+			return true
+		}
 		off, ok := s.shadow.get(mem, pa0, s.os.sites(blk))
 		if !ok {
 			return false
@@ -388,24 +415,31 @@ func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) b
 	for _, di := range d {
 		whole = whole && di != 0
 	}
+	// What a host window maps may be another's once its addresses are used
+	// again, so ramOf does not have it (see remains).
+	window := mem.window(pa0) != nil
+	run := uint64(stubRun)
+	if window {
+		run = windowRun
+	}
 	lo, hi := blk, blk+blockSize
 	if whole {
 		// The blocks around it that are just as whole, with the same
 		// protection, in the RAM that follows, at once: one mapping
 		// costs as much as many.
-		for lo > blk-stubRun*blockSize && s.sameRun(p, lo-blockSize, pa0-(blk-lo)-blockSize, perm) {
+		for lo > blk-run*blockSize && s.sameRun(p, lo-blockSize, pa0-(blk-lo)-blockSize, base, end, perm) {
 			lo -= blockSize
 		}
-		for hi < blk+(stubRun+1)*blockSize && s.sameRun(p, hi, pa0+(hi-blk), perm) {
+		for hi < blk+(run+1)*blockSize && s.sameRun(p, hi, pa0+(hi-blk), base, end, perm) {
 			hi += blockSize
 		}
 	}
-	if err := s.os.mapRAM(lo, hi, pa0-(blk-lo)-mem.Base, prot); err != nil {
+	if err := s.os.mapRAM(lo, hi, pa0-(blk-lo), prot); err != nil {
 		return false
 	}
 	for b := lo; b < hi; b += blockSize {
 		s.mapped[b] = prot
-		if whole {
+		if whole && !window {
 			s.ramOf[b] = pa0 - blk + b // see flushRanges
 		} else {
 			delete(s.ramOf, b)
@@ -418,11 +452,15 @@ func (s *stubMaps) mapBlockCovered(v *VCPU, p *ipVP, va uint64, fault *uint64) b
 // must.
 const stubRun = 15
 
+// windowRun is stubRun for host windows (GPU memory): mapping one takes the
+// stub some more system calls, and programs use most of it.
+const windowRun = 512
+
 // sameRun reports whether block b, not mapped yet, has its four pages at
-// pa on, all with perm, so that it can be mapped with its neighbor.
-func (s *stubMaps) sameRun(p *ipVP, b, pa uint64, perm a64.Perm) bool {
+// pa on, within [base, end), all with perm, so that it can be mapped with its neighbor.
+func (s *stubMaps) sameRun(p *ipVP, b, pa, base, end uint64, perm a64.Perm) bool {
 	mem := p.bus.mem
-	if !s.os.mappable(b) || pa < mem.Base || pa+blockSize > mem.Base+mem.Size {
+	if !s.os.mappable(b) || pa < base || pa+blockSize > end {
 		return false
 	}
 	if _, ok := s.mapped[b]; ok {
@@ -447,7 +485,7 @@ func (s *stubMaps) sameRun(p *ipVP, b, pa uint64, perm a64.Perm) bool {
 // MAP_SHARED pages. Read-only pages of different blocks of RAM are copied
 // alike, without execute. A store faults, and once the kernel has made
 // the page writable (a copy on write), the block is unmapped.
-func (s *stubMaps) mapMixed(v *VCPU, p *ipVP, blk uint64, d *[blockSize / a64.PageSize]uint64, pms *[blockSize / a64.PageSize]a64.Perm, why string, fault *uint64) bool {
+func (s *stubMaps) mapMixed(v *VCPU, p *ipVP, blk uint64, d *[blockSize / a64.PageSize]uint64, pms *[blockSize / a64.PageSize]a64.Perm, why string, exec bool, fault *uint64) bool {
 	var pas [blockSize / a64.PageSize]uint64
 	var code uint8
 	if s.mapPrivate(p, blk, d, pms) {
@@ -474,6 +512,14 @@ func (s *stubMaps) mapMixed(v *VCPU, p *ipVP, blk uint64, d *[blockSize / a64.Pa
 			code |= 1 << i
 		}
 		pas[i] = di & descOA
+	}
+	if !exec {
+		for i, pa := range pas {
+			if code&(1<<i) != 0 && rewritten(p.bus.mem.Bytes(pa, a64.PageSize)) {
+				code = 0 // see mapBlock
+				break
+			}
+		}
 	}
 	if code != 0 && stubNoExec || code == 0 && stubNoData {
 		return s.refuse(blk, "%s", why)
@@ -520,7 +566,7 @@ func (s *stubMaps) mapPrivate(p *ipVP, blk uint64, d *[blockSize / a64.PageSize]
 	if !write || pa0&blockMask != 0 || pa0 < mem.Base || pa0+blockSize > mem.Base+mem.Size || stubNoData {
 		return false
 	}
-	if err := s.os.mapRAM(blk, blk+blockSize, pa0-mem.Base, protRead|protWrite); err != nil {
+	if err := s.os.mapRAM(blk, blk+blockSize, pa0, protRead|protWrite); err != nil {
 		return false
 	}
 	s.mapped[blk] = protRead | protWrite
@@ -574,11 +620,11 @@ func (s *stubMaps) emulate(v *VCPU, p *ipVP, exec bool) (*a64.Exception, error) 
 			}
 			// Mapped without execute (writable code, or code with data):
 			// still interpreted.
-			if prot, ok := s.mapped[blk]; ok {
+			if prot, ok := s.mapped[blk]; ok && prot&(protExec|protWrite) != 0 {
 				if prot&protExec != 0 {
 					return nil, nil
 				}
-			} else if ok, fault := s.mapBlock(v, p, c.PC); fault != 0 || ok && s.mapped[blk]&protExec != 0 {
+			} else if ok, fault := s.mapBlock(v, p, c.PC, true); fault != 0 || ok && s.mapped[blk]&protExec != 0 {
 				return nil, nil // mapped, or the next fault fills it in
 			}
 		}
@@ -730,6 +776,20 @@ func hasSVC(b []byte) bool {
 	return false
 }
 
+// isTPIDR reports whether w is msr tpidr_el0, xN or mrs xN, tpidr_el0 (which
+// only macOS needs rewritten).
+func isTPIDR(w uint32) bool { return w&^(1<<21|31) == 0xD51BD040 }
+
+// rewritten reports whether b has words that rewriteCode changes.
+func rewritten(b []byte) bool {
+	for i := 0; i+4 <= len(b); i += 4 {
+		if w := binary.LittleEndian.Uint32(b[i:]); isSVC(w) || isTPIDR(w) {
+			return true
+		}
+	}
+	return false
+}
+
 // What stopped a stub's thread, for handleExc.
 type excKind int
 
@@ -811,7 +871,7 @@ func (s *stubMaps) handleExc(v *VCPU, p *ipVP, e stubExc) (*a64.Exception, error
 			}
 			return &a64.Exception{Kind: a64.ExcDataAbort, Addr: addr, Write: write, FSC: fsc}, nil
 		}
-		ok, fault := s.mapBlock(v, p, addr)
+		ok, fault := s.mapBlock(v, p, addr, exec)
 		if fault != 0 {
 			// Have mm fill in the block first; then it can be mapped.
 			return &a64.Exception{Kind: a64.ExcDataAbort, Addr: fault, FSC: a64.FSCTranslation}, nil

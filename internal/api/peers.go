@@ -3,8 +3,10 @@ package api
 import (
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/shim"
 )
@@ -23,7 +25,7 @@ type netRun struct {
 
 // ipLocked is the address as the API shows it. The caller holds d.mu.
 func (c *Ctr) ipLocked() string {
-	if !c.up.Load() || !c.ip.IsValid() {
+	if _, shares := c.Host.sharesNetwork(); shares || !c.up.Load() || !c.ip.IsValid() {
 		return ""
 	}
 	return c.ip.String()
@@ -35,16 +37,62 @@ func (c *Ctr) ipAddress() string {
 	return c.ipLocked()
 }
 
-// networkSpec is nil for a container that has no network with others.
+// networkSpec connects the container to others. One that has no network with
+// others can still share its loopback interface.
 func (c *Ctr) networkSpec(token string) *kernel.NetworkSpec {
 	c.d.mu.Lock()
 	defer c.d.mu.Unlock()
-	for _, ep := range c.nets {
+	s := &kernel.NetworkSpec{IP: c.ip, Token: token, Peers: c.d.peersLocked(c), Loopback: true}
+	for _, ep := range c.d.sharedWithLocked(c).nets {
 		if n := c.d.networks[ep.networkID]; n != nil && n.connects() {
-			return &kernel.NetworkSpec{IP: c.ip, Token: token, Peers: c.d.peersLocked(c)}
+			s.Loopback = false
 		}
 	}
-	return nil
+	return s
+}
+
+// sharedWithLocked returns the container whose network c uses: c itself, or
+// the one that its network mode names. The caller holds d.mu.
+func (d *Daemon) sharedWithLocked(c *Ctr) *Ctr {
+	for o, n := c, 0; n <= len(d.containers); n++ {
+		ref, ok := o.Host.sharesNetwork()
+		if !ok {
+			return o
+		}
+		next, err := d.lookupLocked(ref)
+		if err != nil {
+			break
+		}
+		o = next
+	}
+	return c // it is gone, or they name each other
+}
+
+// netOwnerLocked is sharedWithLocked for a container that starts, which needs
+// the other one to run. The caller holds d.mu.
+func (d *Daemon) netOwnerLocked(c *Ctr) (*Ctr, error) {
+	ref, ok := c.Host.sharesNetwork()
+	if !ok {
+		return c, nil
+	}
+	if _, err := d.lookupLocked(ref); err != nil {
+		return nil, err
+	}
+	o := d.sharedWithLocked(c)
+	if o == c {
+		return nil, conflict("cannot join own network")
+	}
+	if !o.up.Load() {
+		return nil, conflict("cannot join network of a non running container: " + o.ID)
+	}
+	return o, nil
+}
+
+// netOwner is netOwnerLocked for callers without d.mu.
+func (d *Daemon) netOwner(c *Ctr) (*Ctr, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.netOwnerLocked(c)
 }
 
 // connects reports whether containers on the network reach each other.
@@ -57,11 +105,18 @@ func (n *network) hasNames() bool { return n.connects() && !n.builtin }
 // peersLocked returns the running containers that c reaches, and c itself.
 // The caller holds d.mu.
 func (d *Daemon) peersLocked(c *Ctr) []kernel.Peer {
+	sharer := c
+	c = d.sharedWithLocked(sharer) // a container that shares a network sees what its owner sees
 	// The main address comes first, also after leaving its network.
 	peers := []kernel.Peer{{IP: c.ip, Bits: 32}}
+	for _, o := range d.containers {
+		if o != sharer && o.run != nil && d.sharedWithLocked(o) == c {
+			peers = append(peers, kernel.Peer{Addr: o.run.addr, Token: o.run.token, Shared: true})
+		}
+	}
 	// add returns the entry for the IP of p, which is p itself if it is new.
 	add := func(p kernel.Peer) *kernel.Peer {
-		i := slices.IndexFunc(peers, func(o kernel.Peer) bool { return o.IP == p.IP })
+		i := slices.IndexFunc(peers, func(o kernel.Peer) bool { return !o.Shared && o.IP == p.IP })
 		if i < 0 {
 			i, peers = len(peers), append(peers, p)
 		}
@@ -192,4 +247,38 @@ func (d *Daemon) updatePeersLocked() {
 		}
 		c.run.peers <- d.peersLocked(c)
 	}
+}
+
+// shareNetwork gives a container with the network of another one also its
+// host name, its DNS settings and its published ports, which the container
+// may listen on as well.
+func (c *Ctr) shareNetwork(s *container.Spec) error {
+	o, err := c.d.netOwner(c)
+	if err != nil || o == c {
+		return err
+	}
+	var of container.Spec
+	if err := o.applyResources(&of); err != nil {
+		return err
+	}
+	s.DNS, s.DNSSearch, s.DNSOptions = of.DNS, of.DNSSearch, of.DNSOptions
+	s.ExtraHosts, s.NoNetwork = o.Host.ExtraHosts, o.Host.isolated()
+	if s.Hostname = o.Config.Hostname; s.Hostname == "" {
+		s.Hostname = o.ID[:12]
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for key, addr := range o.publish {
+		p, proto, _ := strings.Cut(key, "/")
+		port, err := strconv.ParseUint(p, 10, 16)
+		if err != nil {
+			continue
+		}
+		if proto == "udp" {
+			s.PublishUDP[uint16(port)] = addr
+		} else {
+			s.Publish[uint16(port)] = addr
+		}
+	}
+	return nil
 }

@@ -22,8 +22,6 @@ import (
 // so XSAVE writes all its components, and programs that save the state with
 // it (the dynamic linker of glibc) need the sizes they really have.
 
-func hostCPUID(leaf, sub uint32) (a, b, c, d uint32)
-
 const archSetCPUID = 0x1012
 
 // CPUIDFaults reports whether CPUID can be made to fault, so that the

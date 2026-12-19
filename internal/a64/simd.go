@@ -226,10 +226,22 @@ func (c *CPU) simd(insn uint32) bool {
 		return c.undefined(insn)
 	}
 	switch {
+	case insn&0xFFFE0C00 == 0x4E280800:
+		return c.cryptoAES(insn)
+	case insn&0xFFE08C00 == 0x5E000000:
+		return c.cryptoSHA3(insn)
+	case insn&0xFFFE0C00 == 0x5E280800:
+		return c.cryptoSHA2(insn)
 	case !scalar && insn&0x9FE08400 == 0x0E000400:
 		return c.simdCopy(insn)
 	case scalar && insn&0xDFE0FC00 == 0x5E000400:
 		return c.scalarDup(insn)
+	case insn&0x0F208400 == 0x0E008400:
+		return c.threeSameExtra(insn, scalar)
+	case insn&0x0F60C400 == 0x0E400400:
+		return c.threeSameHalf(insn, scalar)
+	case insn&0x0F7E0C00 == 0x0E780800:
+		return c.twoMiscHalf(insn, scalar)
 	case insn&0x0F200400 == 0x0E200400:
 		return c.threeSame(insn, scalar)
 	case insn&0x0F3E0C00 == 0x0E200800:
@@ -493,7 +505,18 @@ func (c *CPU) modImm(insn uint32) bool {
 	op := insn >> 29 & 1
 	cmode := insn >> 12 & 15
 	if insn>>11&1 != 0 {
-		return c.undefined(insn) // FMOV (half)
+		// FMOV (half)
+		if !c.Feat.FP16 || op != 0 || cmode != 15 {
+			return c.undefined(insn)
+		}
+		v := replicate(vfpExpandImm(insn>>16&7<<5|insn>>5&31, ftHalf), 16)
+		hi := v
+		if !q {
+			hi = 0
+		}
+		c.V[insn&31] = [2]uint64{v, hi}
+		c.PC += 4
+		return true
 	}
 	imm8 := insn>>16&7<<5 | insn>>5&31
 	imm, _ := advSIMDExpandImm(op, cmode, imm8)
@@ -1136,7 +1159,10 @@ func (c *CPU) acrossLanes(insn uint32) bool {
 	rn := insn >> 5 & 31
 	rd := insn & 31
 	if opcode == 0x0C || opcode == 0x0F {
-		if !u || size&1 != 0 || !q {
+		if !u {
+			return c.acrossHalf(insn)
+		}
+		if size&1 != 0 || !q {
 			return c.undefined(insn)
 		}
 		a := c.get(rn, 32, 4)
@@ -1207,7 +1233,10 @@ func (c *CPU) scalarPairwise(insn uint32) bool {
 	rn := insn >> 5 & 31
 	rd := insn & 31
 	if !u {
-		if opcode != 0x1B || size != 3 {
+		if opcode != 0x1B {
+			return c.pairHalf(insn)
+		}
+		if size != 3 {
 			return c.undefined(insn)
 		}
 		c.V[rd] = [2]uint64{c.V[rn][0] + c.V[rn][1], 0}
@@ -1381,8 +1410,15 @@ func (c *CPU) threeDiff(insn uint32, scalar bool) bool {
 			r[i] = p
 		}
 	case 14: // PMULL
+		if size == 3 && !u && c.Feat.Crypto {
+			i := b2u(q)
+			lo, hi := clmul(c.V[rn][i], c.V[rm][i])
+			c.V[rd] = [2]uint64{lo, hi}
+			c.PC += 4
+			return true
+		}
 		if u || size != 0 {
-			return c.undefined(insn) // PMULL.1Q needs the crypto extension
+			return c.undefined(insn)
 		}
 		a, b := half(rn, 8), half(rm, 8)
 		for i := 0; i < 8; i++ {
@@ -1488,7 +1524,7 @@ func (c *CPU) shiftImm(insn uint32, scalar bool) bool {
 		c.PC += 4
 		return true
 	case 0x1C, 0x1F: // SCVTF, UCVTF, FCVTZS, FCVTZU (fixed point)
-		if esize < 32 {
+		if esize < 16 || esize == 16 && !c.Feat.FP16 {
 			return c.undefined(insn)
 		}
 		if !scalar && esize == 64 && !q {
@@ -1502,7 +1538,13 @@ func (c *CPU) shiftImm(insn uint32, scalar bool) bool {
 		a := c.get(rn, esize, n)
 		var r lanes
 		for i := 0; i < n; i++ {
-			if opcode == 0x1C {
+			if esize == 16 {
+				if opcode == 0x1C {
+					r[i] = c.half().fromInt(a[i], u, 16, fbits)
+				} else {
+					r[i] = c.half().toInt(a[i], 3, u, 16, fbits)
+				}
+			} else if opcode == 0x1C {
 				r[i] = intToFP(ft, a[i], u, esize, fbits)
 			} else {
 				r[i] = fpToInt(ft, a[i], 3, u, esize, fbits)
@@ -1596,6 +1638,14 @@ func (c *CPU) byElement(insn uint32, scalar bool) bool {
 			return c.undefined(insn) // FCMLA
 		}
 		return c.byElementFP(insn, scalar)
+	case opcode == 14: // SDOT, UDOT
+		if !c.Feat.DotProd || scalar || size != 2 {
+			return c.undefined(insn)
+		}
+		w := uint32(c.elem(mbit<<4|rm, int(h<<1|l), 32))
+		c.dot(rd, rn, [4]uint32{w, w, w, w}, q, u)
+		c.PC += 4
+		return true
 	}
 	var index int
 	switch size {
@@ -1615,13 +1665,13 @@ func (c *CPU) byElement(insn uint32, scalar bool) bool {
 	b := c.elem(rm, index, esize)
 	m := ones(esize)
 	switch {
-	case !u && opcode == 8, u && (opcode == 0 || opcode == 4), opcode == 12 || opcode == 13:
+	case !u && (opcode == 8 || opcode == 12), u && (opcode == 0 || opcode == 4 || opcode == 15), opcode == 13:
 		// MUL, MLA, MLS, SQDMULH, SQRDMULH: same-size results.
 		if scalar && opcode < 12 {
 			return c.undefined(insn)
 		}
-		if u && opcode >= 12 {
-			return c.undefined(insn) // SQRDMLAH
+		if u && opcode >= 12 && !c.Feat.RDM {
+			return c.undefined(insn) // SQRDMLAH, SQRDMLSH
 		}
 		if scalar {
 			n = 1
@@ -1637,6 +1687,8 @@ func (c *CPU) byElement(insn uint32, scalar bool) bool {
 				r[i] = (d[i] + a[i]*b) & m
 			case opcode == 4:
 				r[i] = (d[i] - a[i]*b) & m
+			case u: // SQRDMLAH, SQRDMLSH
+				r[i] = c.sqrdmla(d[i], a[i], b, esize, opcode == 15)
 			default:
 				r[i] = c.sqdmulh(a[i], b, esize, opcode == 13)
 			}

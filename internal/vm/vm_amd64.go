@@ -236,6 +236,9 @@ func (v *VCPU) decode(t *Trap, e exception) error {
 	return nil
 }
 
+// ClearTF makes the trap look as if the processor had not run step by step.
+func (t *Trap) ClearTF() { t.arch.rflags &^= 1 << 8 }
+
 // FinishSyscall moves a context read during system call t past the SYSCALL
 // instruction, as ReturnSyscall does for the live vCPU. SYSCALL is trapped as
 // #UD (a fault), so until then RIP still points at the instruction.

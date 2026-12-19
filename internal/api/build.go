@@ -86,6 +86,13 @@ func (s *Server) classicBuild(w http.ResponseWriter, r *http.Request) {
 		ContextTar: r.Body, Dockerfile: q.Get("dockerfile"), Tags: q["t"], Target: q.Get("target"),
 		NoCache: qbool(r, "nocache"), Pull: qbool(r, "pull"), ExtraHosts: q["extrahosts"],
 		Network: q.Get("networkmode"), Platform: q.Get("platform"), BuildArgs: map[string]string{},
+		Credentials: registryConfig(r),
+	}
+	if v := q.Get("cachefrom"); v != "" {
+		if err := json.Unmarshal([]byte(v), &o.CacheFrom); err != nil {
+			writeErr(w, badRequest("invalid cachefrom: "+err.Error()))
+			return
+		}
 	}
 	if remote := q.Get("remote"); remote != "" {
 		if remote == "client-session" {

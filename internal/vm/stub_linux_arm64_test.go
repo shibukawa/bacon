@@ -7,6 +7,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/arm64"
 	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/pcache"
 	"github.com/shibukawa/bacon/internal/vm"
 )
 
@@ -105,5 +106,76 @@ func TestPtraceTrampoline(t *testing.T) {
 		if tr.Kind != vm.TrapPageFault || tr.Addr != target {
 			t.Fatalf("the mmap ran: trap %v addr %#x (%s)", tr.Kind, tr.Addr, tr.Info)
 		}
+	}
+}
+
+// TestPtraceShared runs code in a page of the shared page cache, which reads
+// the pages after it; a store to one faults and changes nothing.
+func TestPtraceShared(t *testing.T) {
+	t.Setenv("BACON_BACKEND", "ptrace")
+	c, err := pcache.Open(t.TempDir(), 8<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Release()
+	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 1, Shared: c})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer m.Close()
+	tables, err := arm64.New(m.Mem, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pas [3]uint64
+	for i := range pas {
+		pa, ok := m.Mem.SharedGet(pcache.Key{Layer: 1, Off: uint64(i) << 12, N: pcache.PageSize}, func(b []byte) {
+			// ldr x0, [x9]; svc; str x0, [x10]; svc
+			copy(b, arm64.Words(0xF9400120, arm64.SVC(0), 0xF9000140, arm64.SVC(0)))
+			b[16] = byte(i) + 1
+		})
+		if !ok {
+			t.Fatal("no page from the shared cache")
+		}
+		pas[i] = pa
+		if err := tables.Map(ptraceTestBase+uint64(i)<<12, pa, arm64.ProtRead|arm64.ProtExec, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := m.AcquireVCPU()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Release()
+	if err := v.SetRoot(tables.Root); err != nil {
+		t.Fatal(err)
+	}
+	r := vm.NewUserRegs(ptraceTestBase, 0)
+	r.X[9], r.X[10] = ptraceTestBase+0x1010, ptraceTestBase+0x2010
+	if err := v.SetRegs(&r); err != nil {
+		t.Fatal(err)
+	}
+	var tr vm.Trap
+	if err := v.Run(true, &tr); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.GetRegs(&r); err != nil {
+		t.Fatal(err)
+	}
+	if tr.Kind != vm.TrapSyscall || r.X[0] != 2 {
+		t.Fatalf("trap %v (%s), x0 %d, want 2", tr.Kind, tr.Info, r.X[0])
+	}
+	r.X[0] = 99
+	if err := v.SetRegs(&r); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Run(false, &tr); err != nil {
+		t.Fatal(err)
+	}
+	if tr.Kind != vm.TrapPageFault || !tr.Write {
+		t.Errorf("store to the cache: trap %v (%s)", tr.Kind, tr.Info)
+	}
+	if b := m.Mem.Page(pas[2])[16]; b != 3 {
+		t.Errorf("the guest changed the shared cache: %d", b)
 	}
 }

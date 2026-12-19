@@ -21,6 +21,10 @@ contents:
     dst: /usr/bin/bacon
     file_info:
       mode: 0755
+  - src: packaging/linux/_stage/bacon-gpu
+    dst: /usr/lib/bacon/bacon-gpu
+    file_info:
+      mode: 0755
   - src: packaging/linux/_stage/docker-cli/
     dst: /usr/lib/bacon/docker-cli
     type: tree
@@ -28,5 +32,17 @@ contents:
     dst: /usr/share/doc/bacon/copyright
   - src: NOTICE
     dst: /usr/share/doc/bacon/NOTICE
+# For --gpus (docs/gpu.md). Only suggested: servers without a GPU do not need them.
+overrides:
+  deb:
+    suggests:
+      - libvirglrenderer1
+      - virgl-server
+      - mesa-vulkan-drivers
+  rpm:
+    suggests:
+      - virglrenderer
+      - mesa-vulkan-drivers
 scripts:
   postinstall: packaging/linux/postinstall.sh
+  preremove: packaging/linux/preremove.sh

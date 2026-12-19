@@ -53,6 +53,7 @@ type Image struct {
 	InterpBase uint64
 	Brk        uint64
 	Interp     string
+	Auxv       []byte // as BuildStack put it on the stack
 }
 
 var ErrNotELF = errors.New("exec format error")
@@ -362,5 +363,6 @@ func BuildStack(as AddressSpace, top uint64, img *Image, argv, envp []string, o 
 	if err := as.Poke(sp, buf); err != nil {
 		return 0, err
 	}
+	img.Auxv = buf[len(buf)-8*len(auxv):]
 	return sp, nil
 }

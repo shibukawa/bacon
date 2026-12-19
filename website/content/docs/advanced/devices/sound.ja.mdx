@@ -18,7 +18,10 @@ docker CLI でも使える (`bacon serve` を通した `docker run --device /dev
 |---|---|
 | Windows | 共有モードの WASAPI。Windows がコンテナの音をほかのプログラムと混ぜる |
 | macOS | Core Audio。端末がマイクを使ってよいかを macOS が一度だけ尋ねる |
-| Linux | まだない。コンテナが再生したものは捨てる |
+| Linux | デスクトップのサウンドサーバー。PulseAudio か、`pipewire-pulse` のある PipeWire |
+
+Linux では、デスクトップの利用者として `bacon serve` を動かす必要がある。サーバーは `PULSE_SERVER`、`XDG_RUNTIME_DIR` の
+`pulse/native`、WSLg のものから探す。なければ、現れるまでのあいだ、コンテナが再生したものは捨て、録音は無音になる。
 
 ## コンテナの中では
 
@@ -46,4 +49,7 @@ docker CLI でも使える (`bacon serve` を通した `docker run --device /dev
 ## テストしたもの
 
 Windows 11 x64、`debian:bookworm`: `paplay`、`parec`、`pactl`、`aplay` と `arecord` (read/write と mmap、`hw`、`plughw`、
-`default`)、sox、`ffmpeg -f alsa`。
+`default`)、sox、`ffmpeg -f alsa`。ARM64 の Windows 11: `aplay` での再生。
+
+ARM64 の Linux と WSLg の PulseAudio: `paplay`、`aplay`、`parec`。PipeWire で試したのは bacon 自身の部分だけで、
+コンテナでは試していない。

@@ -38,6 +38,8 @@ const (
 	webListen = "0.0.0.0:80"
 	tlsListen = "0.0.0.0:443"
 
+	webFallback, tlsFallback, portHint = "", "", ""
+
 	adminTerminal = "in a terminal: sudo bacon "
 	askingAdmin   = "macOS asks for an administrator: a password or Touch ID."
 	askingTrust   = "macOS asks for your password or Touch ID to change the certificates that it trusts."

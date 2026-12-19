@@ -18,6 +18,9 @@ import (
 // slot up (unbindVP), which costs some 35 us. Threads give their VP up only
 // when another thread needs one (see vpPool), so this is rare.
 
+// hasFastCalls: nothing speaks against them here, but they are not tried yet.
+const hasFastCalls = false
+
 type machState struct {
 	hv  *hvf.VM
 	ids []atomic.Uint64 // per VP index: the vCPU's ID + 1 while it is bound
@@ -44,6 +47,10 @@ func init() {
 		hvfRegs[rX(i)] = hvf.Xn(i)
 	}
 }
+
+// MayStartProcesses reports whether guest code may run in processes that
+// bacon starts.
+func MayStartProcesses() bool { return true }
 
 func NewMachine(cfg Config) (*Machine, error) {
 	if UseInterpreter() {

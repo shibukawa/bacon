@@ -59,6 +59,7 @@ type message struct {
 	Contents bool                    `json:",omitempty"` // with opKeep: also the files in the requests
 	Kept     *httptap.File           `json:",omitempty"` // with opKept
 	File     uint64                  `json:",omitempty"` // with opContent: its ID
+	Limits   *kernel.Limits          `json:",omitempty"` // with opLimits
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -98,6 +99,10 @@ const (
 	// opContent asks for a file from the byte Size on. The reply has some of
 	// it in Data, and the size of all in Size.
 	opContent = "content"
+
+	opPause   = "pause"   // stop all threads
+	opUnpause = "unpause" // let them go on
+	opLimits  = "limits"  // change them; has no reply
 
 	opKillGroup = "killgroup" // process ID, started by opExec, and its children
 

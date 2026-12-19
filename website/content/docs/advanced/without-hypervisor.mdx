@@ -74,7 +74,6 @@ execs a lot is somewhat slower: systrap starts a stub for each address space (ab
 Differences the guest can see:
 
 - `CPUID` runs on the host as it is: AVX-512 and AMX are not hidden, as they are with KVM.
-- The shared page cache is not used yet; file pages are cached in each container only.
 - The guest cannot use the page at `0x7FFF_FFFF_E000`, and calls to the fixed vsyscall address end
   the process.
 

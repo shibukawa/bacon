@@ -70,8 +70,7 @@ func newSEMachine(cfg Config, sys bool) (*Machine, error) {
 	if cfg.VCPU == 0 {
 		cfg.VCPU = 32
 	}
-	// Neither the shared page cache nor host windows (GPU memory) are
-	// memfds that a stub could map; cfg.Shared is left out.
+	// Host windows (GPU memory) are no memfds that a stub could map.
 	se, mem, err := newSE(cfg, sys)
 	if err != nil {
 		return nil, err

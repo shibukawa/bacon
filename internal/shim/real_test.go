@@ -337,6 +337,77 @@ func TestRealSubnets(t *testing.T) {
 	}
 }
 
+// TestRealSharedNetwork runs a container with the network of another one
+// (--network=container:NAME): they use the same addresses and ports.
+func TestRealSharedNetwork(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "peer")
+	t.Setenv(roleEnv, "real")
+	addr := netip.MustParseAddr("10.89.0.5")
+	token := func(id string) string { return strings.Repeat(id, 2*kernel.PeerTokenLen) }
+	var mu sync.Mutex
+	start := func(id string, peers []kernel.Peer, args ...string) (*Shim, *Process, func(string) string) {
+		t.Helper()
+		s, err := Launch(store.Root, strings.Repeat(id, 64), false, Label{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		var out bytes.Buffer
+		w := lockedWriter{&mu, &out}
+		p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/peer"}, args...), RAM: 256 << 20, Stdout: w, Stderr: w,
+			Network: &kernel.NetworkSpec{IP: peers[0].IP, Token: token(id), Peers: peers}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, p, func(want string) string {
+			t.Helper()
+			for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				mu.Lock()
+				s := out.String()
+				mu.Unlock()
+				if strings.Contains(s, want) {
+					return s
+				}
+				if time.Now().After(end) {
+					t.Fatalf("%s: no %q in %q", id, want, s)
+				}
+			}
+		}
+	}
+	self := kernel.Peer{IP: addr}
+	owner, op, oout := start("a", []kernel.Peer{self}, "serve")
+	oout("ready")
+	sharer, sp, sout := start("b", []kernel.Peer{self, {Addr: op.PeerAddr, Token: token("a"), Shared: true}},
+		"share", "127.0.0.1:7000", "10.89.0.5:7000", "127.0.0.1:7009")
+	owner.SetPeers([]kernel.Peer{self, {Addr: sp.PeerAddr, Token: token("b"), Shared: true}})
+	got := sout("ready")
+	for _, want := range []string{
+		"taken: true true\n",
+		"tcp 127.0.0.1:7000: at 127.0.0.1 from 127.0.0.1\n", "udp 127.0.0.1:7000: from 127.0.0.1\n",
+		"tcp 10.89.0.5:7000: at 10.89.0.5 from 10.89.0.5\n", "udp 10.89.0.5:7000: from 10.89.0.5\n",
+		"tcp 127.0.0.1:7009 error\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+	// What others send to the address reaches both.
+	_, cp, cout := start("c", []kernel.Peer{{IP: netip.MustParseAddr("10.89.0.6")},
+		{IP: addr, Names: []string{"app"}, Addr: op.PeerAddr, Token: token("a")}}, "ask", "app:7000", "app:7001")
+	sharer.SetPeers([]kernel.Peer{self, {Addr: op.PeerAddr, Token: token("a"), Shared: true},
+		{IP: netip.MustParseAddr("10.89.0.6"), Addr: cp.PeerAddr, Token: token("c")}})
+	if code := result(t, cp); code != 0 {
+		t.Error("exit code", code)
+	}
+	for _, want := range []string{
+		"tcp app:7000: at 10.89.0.5 from 10.89.0.6\n", "udp app:7000: from 10.89.0.6\n",
+		"tcp app:7001: at 10.89.0.5 from 10.89.0.6\n", "udp app:7001: from 10.89.0.6\n",
+	} {
+		cout(want)
+	}
+}
+
 type lockedWriter struct {
 	mu *sync.Mutex
 	w  io.Writer

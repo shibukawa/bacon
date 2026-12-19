@@ -27,6 +27,12 @@ codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$pre
 # (internal/vm/stub_darwin_arm64.go). Linked for macOS 12: see the source.
 cc -O2 -arch arm64 -Wl,-platform_version,macos,11.0,12.0 -o "$root/$prefix/bin/bacon-stub" tools/darwin/bacon-stub.c
 codesign -f -s - --entitlements tools/darwin/stub.entitlements "$root/$prefix/bin/bacon-stub"
+# virglrenderer and MoltenVK, for --gpus: bacon looks for them in lib and
+# libexec beside its bin.
+go run ./tools/package virglrenderer -goos darwin -goarch arm64 -out "$stage/virgl"
+cp -R "$stage/virgl/lib" "$stage/virgl/libexec" "$root/$prefix/"
+mkdir -p "$root/$prefix/licenses"
+cp -R "$stage/virgl/licenses" "$root/$prefix/licenses/virglrenderer"
 cp LICENSE NOTICE "$root/$prefix/"
 cp packaging/macos/uninstall.sh "$root/$prefix/uninstall"
 chmod 755 "$root/$prefix/uninstall"
@@ -75,5 +81,6 @@ productbuild --distribution "$stage/Distribution.xml" --package-path "$stage" \
 # uninstaller. Without COPYFILE_DISABLE tar adds ._ files.
 name=bacon-$VERSION
 mkdir -p "$stage/brew/$name"
-cp -R "$stage/bacon/$prefix/bin" "$stage/docker/$prefix/docker-cli" "$app" LICENSE NOTICE "$stage/brew/$name/"
+cp -R "$stage/bacon/$prefix/bin" "$stage/bacon/$prefix/lib" "$stage/bacon/$prefix/libexec" \
+	"$stage/bacon/$prefix/licenses" "$stage/docker/$prefix/docker-cli" "$app" LICENSE NOTICE "$stage/brew/$name/"
 COPYFILE_DISABLE=1 tar -C "$stage/brew" -czf "$OUT/bacon-$VERSION-macos-arm64.tar.gz" "$name"

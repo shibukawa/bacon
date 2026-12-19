@@ -19,7 +19,11 @@ name decides what the container may do:
 |---|---|
 | Windows | WASAPI in shared mode, so Windows mixes the container with other programs |
 | macOS | Core Audio. macOS asks once whether the terminal may use the microphone |
-| Linux | Not yet: what the container plays is discarded |
+| Linux | The desktop's sound server: PulseAudio, or PipeWire with `pipewire-pulse` |
+
+On Linux, `bacon serve` has to run as the user of the desktop. It finds the server by `PULSE_SERVER`, or at
+`pulse/native` in `XDG_RUNTIME_DIR`, or that of WSLg. Without one, what containers play is discarded and they
+record silence, until one starts.
 
 ## In the container
 
@@ -49,4 +53,7 @@ Recording opens the host's microphone while a program records, and only then. ba
 ## Tested
 
 Windows 11 x64, `debian:bookworm`: `paplay`, `parec`, `pactl`, `aplay` and `arecord` (read/write and mmap,
-`hw`, `plughw` and `default`), sox, `ffmpeg -f alsa`.
+`hw`, `plughw` and `default`), sox, `ffmpeg -f alsa`. Windows 11 on ARM64: playing with `aplay`.
+
+Linux on ARM64 with the PulseAudio of WSLg: `paplay`, `aplay` and `parec`. With PipeWire, only bacon's own part
+was tried, not a container.

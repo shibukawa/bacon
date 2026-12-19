@@ -10,9 +10,9 @@ cd "$(dirname "$0")/../.."
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 
 work=$(mktemp -d)
-# The archive of the other system is not here; its sum is not looked at.
+# The archives of the other systems are not here; their sums are not looked at.
 zeros=0000000000000000000000000000000000000000000000000000000000000000
-for f in "bacon-$VERSION-macos-arm64.tar.gz" "bacon-$VERSION-linux-x64.tar.gz"; do
+for f in "bacon-$VERSION-macos-arm64.tar.gz" "bacon-$VERSION-linux-x64.tar.gz" "bacon-$VERSION-linux-arm64.tar.gz"; do
 	if [ -f "$dist/$f" ]; then
 		s=$(shasum -a 256 "$dist/$f" | cut -d' ' -f1)
 	else

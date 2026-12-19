@@ -41,6 +41,7 @@ type InodeImage struct {
 	Children            map[string]int
 	HostMtime           time.Time // state of the host file last seen
 	HostSize            int64
+	HostMode, Gone      bool
 	// Ext > 0: the loader's Ext supplies the inode (kernel-generated).
 	Ext int
 }
@@ -77,6 +78,7 @@ type FSImage struct {
 	Dev      uint64
 	ReadOnly bool
 	HostPerm uint32
+	HostDir  string // of a bind mount, see hostRoot
 }
 
 // Saver saves trees. The source must not change meanwhile.
@@ -144,7 +146,7 @@ func (s *Saver) FS(fs *FS) int {
 	if u, ok := s.Upper[fs.Upper]; ok {
 		upper = s.as(u)
 	}
-	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm})
+	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm, HostDir: fs.host.path()})
 	id := len(s.img.FSs)
 	s.fss[fs] = id
 	return id
@@ -175,7 +177,7 @@ func (s *Saver) Inode(n *Inode) (int, error) {
 		Ino: n.Ino, Mode: n.Mode, UID: n.UID, GID: n.GID, Rdev: n.Rdev, Nlink: n.Nlink,
 		Atime: n.Atime, Mtime: n.Mtime, Ctime: n.Ctime,
 		Loaded: n.loaded, Target: n.Target, Host: n.Host, SelfLink: n.SelfLink,
-		HostMtime: n.host.mtime, HostSize: n.host.size,
+		HostMtime: n.host.mtime, HostSize: n.host.size, HostMode: n.hostMode, Gone: n.gone,
 	}
 	if n.Xattr != nil {
 		r.Xattr = make(map[string][]byte, len(n.Xattr))
@@ -416,6 +418,9 @@ func (l *Loader) FS(id int) *FS {
 	r := l.Img.FSs[id-1]
 	fs := &FS{Upper: r.Upper, Dev: r.Dev, ReadOnly: r.ReadOnly, HostPerm: r.HostPerm}
 	fs.seq.Store(r.Seq)
+	if r.HostDir != "" {
+		fs.host = openHostRoot(r.HostDir)
+	}
 	l.fss[id-1] = fs
 	return fs
 }
@@ -445,7 +450,7 @@ func (l *Loader) Inode(id int) (*Inode, error) {
 		Ino: r.Ino, Mode: r.Mode, UID: r.UID, GID: r.GID, Rdev: r.Rdev, Nlink: r.Nlink,
 		Atime: r.Atime, Mtime: r.Mtime, Ctime: r.Ctime,
 		loaded: r.Loaded, Target: r.Target, Host: r.Host, Xattr: r.Xattr, SelfLink: r.SelfLink,
-		host: hostState{r.HostMtime, r.HostSize},
+		host: hostState{r.HostMtime, r.HostSize}, hostMode: r.HostMode, gone: r.Gone,
 	}
 	l.inodes[id-1] = n
 	n.FS = l.FS(r.FS)
@@ -458,6 +463,8 @@ func (l *Loader) Inode(id int) (*Inode, error) {
 		if h.f != nil {
 			n.FS.track(h)
 		}
+	} else if ok && !h.private {
+		h.root = n.FS.host
 	}
 	if n.Parent, err = l.Inode(r.Parent); err != nil {
 		return nil, err

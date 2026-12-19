@@ -15,6 +15,8 @@ import (
 // the host process (an exit would need the SMCCC filter of Linux 6.4, or a
 // store to unmapped memory), and has no synchronized registers.
 
+const hasFastCalls = false // no EL1 code runs
+
 type machState struct {
 	ip *ipMachine // the interpreter's part (interp_arm64.go)
 	st *lxMachine // and the ptrace backend's, unless it only interprets

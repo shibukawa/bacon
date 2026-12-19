@@ -1,0 +1,49 @@
+# nfpm: the package bacon-desktop, the tray app. A package of its own, since it
+# needs GTK and WebKit, which servers do not have. packaging/linux/build.sh
+# makes it.
+name: bacon-desktop
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: admin
+priority: optional
+maintainer: Yoshiki Shibukawa
+homepage: https://github.com/shibukawa/bacon
+license: Apache-2.0
+description: |-
+  The app of bacon for the tray.
+  It keeps bacon serve running while it runs, shows the monitor in a window,
+  and stops the containers and bacon serve when it quits.
+contents:
+  - src: packaging/linux/_stage/bacon-desktop
+    dst: /usr/bin/bacon-desktop
+    file_info:
+      mode: 0755
+  - src: packaging/linux/bacon-desktop.desktop
+    dst: /usr/share/applications/bacon-desktop.desktop
+  - src: packaging/linux/_stage/icons/
+    dst: /usr/share/icons/hicolor
+    type: tree
+  - src: packaging/linux/bacon-desktop.apparmor
+    dst: /etc/apparmor.d/bacon-desktop
+    type: config
+    packager: deb
+  - src: LICENSE
+    dst: /usr/share/doc/bacon-desktop/copyright
+  - src: NOTICE
+    dst: /usr/share/doc/bacon-desktop/NOTICE
+scripts:
+  postinstall: packaging/linux/postinstall-desktop.sh
+  preremove: packaging/linux/preremove-desktop.sh
+# The app loads GTK 4 and WebKitGTK 6.0 when it starts.
+overrides:
+  deb:
+    depends:
+      - bacon
+      - libgtk-4-1
+      - libwebkitgtk-6.0-4
+  rpm:
+    depends:
+      - bacon
+      - gtk4
+      - webkitgtk6.0

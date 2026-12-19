@@ -9,7 +9,8 @@ import (
 
 // On Windows the service is an entry in the Run key of the user, which starts
 // "bacon service start" at login: a service of Windows would run as another
-// user, in a session of its own, without the user's files and BACON_HOME.
+// user, in a session of its own, without the user's files and BACON_HOME. That
+// keeps bacon serve running, see keep.go.
 
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 

@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +26,7 @@ type Status struct {
 
 // Names runs the DNS server and the router, and has the rule registered with
 // the system that makes it ask them. What differs between systems is in
-// nrpt_windows.go and resolver_darwin.go.
+// nrpt_windows.go, resolver_darwin.go and resolver_linux.go.
 type Names struct {
 	// List returns the running containers.
 	List func() []Service
@@ -126,6 +128,27 @@ func listen(addr string) (net.Listener, error) {
 	return loopbackOnly{ln}, nil
 }
 
+// listenOr listens on fallback if this user may not listen on addr and there
+// is a fallback.
+func listenOr(addr, fallback string) (net.Listener, error) {
+	ln, err := listen(addr)
+	if fallback != "" && errors.Is(err, os.ErrPermission) {
+		return listen(fallback)
+	}
+	return ln, err
+}
+
+// portOf is the part of a URL for the port of a listener, "" for usual.
+func portOf(ln net.Listener, usual int) string {
+	if ln == nil {
+		return ""
+	}
+	if a, ok := ln.Addr().(*net.TCPAddr); ok && a.Port != usual {
+		return ":" + strconv.Itoa(a.Port)
+	}
+	return ""
+}
+
 // inUse adds to the error of listening on addr which programs have its port.
 func inUse(err error, network, addr string) error {
 	users := portUsers(network, addr)
@@ -166,15 +189,15 @@ func (n *Names) listenLocked() error {
 	if n.dns != nil {
 		return nil
 	}
-	dnsAddr, webAddr := n.DNSAddr, n.WebAddr
+	dnsAddr, webAddr, fallback := n.DNSAddr, n.WebAddr, ""
 	if dnsAddr == "" {
-		dnsAddr, webAddr = dnsListen, webListen
+		dnsAddr, webAddr, fallback = dnsListen, webListen, webFallback
 	}
 	dns, err := ServeDNS(dnsAddr, netip.MustParseAddr(Loopback))
 	if err != nil {
 		return inUse(err, "udp", dnsAddr)
 	}
-	web, err := listen(webAddr)
+	web, err := listenOr(webAddr, fallback)
 	if err != nil {
 		dns.Close()
 		return err
@@ -192,11 +215,11 @@ func (n *Names) listenTLSLocked() error {
 	if n.tls != nil || n.dns == nil || n.ca == nil {
 		return nil
 	}
-	addr := n.TLSAddr
+	addr, fallback := n.TLSAddr, ""
 	if addr == "" {
-		addr = tlsListen
+		addr, fallback = tlsListen, tlsFallback
 	}
-	ln, err := listen(addr)
+	ln, err := listenOr(addr, fallback)
 	if err != nil {
 		return err
 	}
@@ -266,7 +289,7 @@ func (n *Names) Close() {
 
 func (n *Names) Status() Status {
 	n.mu.Lock()
-	on, pending, failed := n.on, n.pending, n.failed
+	on, pending, failed, port := n.on, n.pending, n.failed, portOf(n.web, 80)
 	n.mu.Unlock()
 	if pending {
 		return Status{"waiting", askingAdmin}
@@ -292,7 +315,11 @@ func (n *Names) Status() Status {
 		}
 		return Status{"error", d}
 	}
-	return Status{"on", "http://NAME." + Domain + "/ opens the published port of the running container NAME." + listNote}
+	d := "http://NAME." + Domain + port + "/ opens the published port of the running container NAME." + listNote
+	if port != "" {
+		d += portHint
+	}
+	return Status{"on", d}
 }
 
 // admin runs the program as administrator. If ctx ends first it returns, and
@@ -376,6 +403,7 @@ func (n *Names) Set(ctx context.Context, on bool) error {
 func (n *Names) HTTPSStatus() Status {
 	n.mu.Lock()
 	on, names, asking, failed, ca := n.https, n.on, n.asking, n.tlsFailed, n.ca
+	port := portOf(n.tls, 443)
 	n.mu.Unlock()
 	if asking {
 		return Status{"waiting", askingTrust}
@@ -401,7 +429,7 @@ func (n *Names) HTTPSStatus() Status {
 	} else if !ok {
 		return Status{"error", System + " does not trust the certificate authority of bacon. Turn this on again."}
 	}
-	return Status{"on", "https://NAME." + Domain + "/ works in programs that use the certificates of " + System + ". Others, like Node.js, need the authority as a file: " + ca.File}
+	return Status{"on", "https://NAME." + Domain + port + "/ works in programs that use the certificates of " + System + ". Others, like Node.js, need the authority as a file: " + ca.File}
 }
 
 // ask runs f, which waits for the user's answer to a question of the system
