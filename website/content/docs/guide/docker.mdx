@@ -56,7 +56,7 @@ bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `ins
 | Pseudo-terminals, `tmux`, `openpty` | ✅ | |
 | inotify on bind mounts | ✅ | Also for changes made by host programs |
 | `bacon init` | ✅ | Docker Desktop's `docker init`, see [Building images](./building-images.mdx) |
-| Dev Containers (VS Code, Zed) | ⚠️ | Worked when last tested, before the architecture changed a lot; not tested again since. See [Dev Containers](#dev-containers) |
+| Dev Containers (VS Code, Zed) | ✅ | See [Dev Containers](#dev-containers) |
 | GPU, sound, video codecs | ⚠️ | Per platform, see [GPU](../advanced/devices/gpu.mdx), [Sound](../advanced/devices/sound.mdx), [Video](../advanced/devices/video.mdx) |
 
 ## Ports
@@ -199,12 +199,6 @@ bacon has what they need: bind mounts that every user of the container can write
 labels of the image in `docker inspect`, label filters for `docker ps` and `docker events`, and
 `docker cp`. The processes of a dev container are marked in their names, as in
 `devcontainer--base@container`.
-
-<Callout type="warn" title="Not tested again yet">
-  Dev Containers worked when they were last tested. bacon's architecture has changed a lot since
-  then, and they have not been tested again. If something fails, please
-  [report it](../advanced/reference.mdx#reporting-a-problem).
-</Callout>
 
 ## The Engine API
 
