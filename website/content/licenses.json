@@ -500,6 +500,12 @@
    "version": "v1.3.0",
    "license": "MIT",
    "direct": false
+  },
+  {
+   "path": "github.com/godbus/dbus/v5",
+   "version": "v5.2.2",
+   "license": "BSD-2-Clause",
+   "direct": false
   }
  ],
  "contrib": {

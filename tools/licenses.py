@@ -25,10 +25,10 @@ import sys
 from datetime import date
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TAGS = "bdf_nowebpenc,bdf_nowoff2enc"
+TAGS = {".": "bdf_nowebpenc,bdf_nowoff2enc", "gui": "purego"}  # as the installers build them
 TARGETS = {
     ".": ["windows/arm64", "windows/amd64", "darwin/arm64", "linux/amd64", "linux/arm64"],
-    "gui": ["windows/arm64", "windows/amd64", "darwin/arm64"],
+    "gui": ["windows/arm64", "windows/amd64", "darwin/arm64", "linux/amd64"],
 }
 
 
@@ -46,7 +46,7 @@ def linked(mod):
         goos, goarch = t.split("/")
         for cgo in "01":
             try:
-                s = go(["list", "-tags", TAGS, "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}", pkgs],
+                s = go(["list", "-tags", TAGS[mod], "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}", pkgs],
                        cwd, {"GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": cgo})
             except subprocess.CalledProcessError:
                 continue
