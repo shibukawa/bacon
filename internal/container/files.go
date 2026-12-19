@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/vfs"
 )
@@ -18,7 +20,78 @@ const (
 	FilesStat = "stat" // write a FileStat as JSON
 	FilesGet  = "get"  // write a tar
 	FilesPut  = "put"  // unpack a tar into a directory
+
+	// Of the whole file system; Path is not used.
+	FilesChanges = "changes" // write the []vfs.Change against the image as JSON (docker diff)
+	FilesDiff    = "diff"    // write these changes as a layer tar (docker commit)
+	FilesExport  = "export"  // write all files as a tar (docker export)
 )
+
+// runtimeFile reports the files that belong to the running container rather
+// than to its file system, as bind mounts do in Docker: diffs leave them out.
+func runtimeFile(p string) bool {
+	switch p {
+	case "/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/proc", "/dev", "/sys":
+		return true
+	}
+	return false
+}
+
+// imageTree returns a new tree of the container's image. close releases it.
+func (c *Container) imageTree() (root *vfs.Inode, close func(), err error) {
+	var files []*os.File
+	close = func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}
+	root = vfs.NewDir(vfs.NewFS(""), 0o755)
+	for _, diff := range c.Spec.Image.Config.RootFS.DiffIDs {
+		// Files of their own: the container's are read at offsets meanwhile.
+		f, err := os.Open(filepath.Join(c.store, "layers", image.LayerName(diff)))
+		if err != nil {
+			close()
+			return nil, nil, err
+		}
+		files = append(files, f)
+		if err := vfs.ApplyLayerID(root, f, layerID(diff)); err != nil {
+			close()
+			return nil, nil, err
+		}
+	}
+	return root, close, nil
+}
+
+// wholeTree carries out the requests about the whole file system.
+func (c *Container) wholeTree(op string, out io.Writer) error {
+	if op == FilesExport {
+		tw := tar.NewWriter(out)
+		if err := vfs.WriteTar(tw, c.Root); err != nil {
+			return err
+		}
+		return tw.Close()
+	}
+	base, close, err := c.imageTree()
+	if err != nil {
+		return err
+	}
+	defer close()
+	if op == FilesChanges {
+		ch, err := vfs.Changes(base, c.Root, runtimeFile)
+		if err != nil {
+			return err
+		}
+		if ch == nil {
+			ch = []vfs.Change{}
+		}
+		return json.NewEncoder(out).Encode(ch)
+	}
+	tw := tar.NewWriter(out)
+	if _, err := vfs.WriteChanges(tw, base, c.Root, runtimeFile); err != nil {
+		return err
+	}
+	return tw.Close()
+}
 
 // FilesRequest copies files into or out of a container (docker cp).
 type FilesRequest struct {
@@ -41,6 +114,11 @@ type FileStat struct {
 // Files carries out f. live says that the container runs; else nobody may use
 // it meanwhile, and its bind mounts are mounted for that time.
 func (c *Container) Files(f FilesRequest, live bool, in io.Reader, out io.Writer) error {
+	switch f.Op {
+	case FilesChanges, FilesDiff, FilesExport:
+		// Without bind mounts, which are not part of the container.
+		return c.wholeTree(f.Op, out)
+	}
 	if !live {
 		defer c.unmountBinds()
 		if err := c.mountBinds(); err != nil {

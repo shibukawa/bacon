@@ -138,6 +138,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /containers/{id}/fork", s.containerFork)
 	m.HandleFunc("POST /containers/{id}/pause", s.containerPause)
 	m.HandleFunc("POST /containers/{id}/unpause", s.containerUnpause)
+	m.HandleFunc("GET /containers/{id}/changes", s.containerChanges)
+	m.HandleFunc("GET /containers/{id}/export", s.containerExport)
+	m.HandleFunc("POST /commit", s.commit)
 	m.HandleFunc("POST /exec/{id}/start", s.execStart)
 	m.HandleFunc("POST /exec/{id}/resize", s.execResize)
 	m.HandleFunc("GET /exec/{id}/json", s.execInspect)
@@ -280,6 +283,10 @@ func (s *Server) imagesList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if q.Get("fromSrc") != "" {
+		s.imagesImport(w, r)
+		return
+	}
 	ref := q.Get("fromImage")
 	if tag := q.Get("tag"); tag != "" {
 		if strings.HasPrefix(tag, "sha256:") {
@@ -324,8 +331,8 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(im.RawConfig, &cfg)
 		out := map[string]any{
 			"Id": im.ID, "RepoTags": sum["RepoTags"], "RepoDigests": sum["RepoDigests"],
-			"Parent": "", "Comment": "", "Created": im.Config.Created, "DockerVersion": "",
-			"Author": "", "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
+			"Parent": "", "Comment": cmp.Or(cfg["comment"], any("")), "Created": im.Config.Created, "DockerVersion": "",
+			"Author": cmp.Or(cfg["author"], any("")), "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
 			"Size": im.Size, "VirtualSize": im.Size,
 			"GraphDriver": map[string]any{"Name": "bacon-layers", "Data": map[string]string{}},
 			"RootFS":      map[string]any{"Type": "layers", "Layers": im.Config.RootFS.DiffIDs},
