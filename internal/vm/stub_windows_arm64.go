@@ -136,8 +136,10 @@ type stubMachine struct {
 	tramp    sharedMem
 	trampMem []byte
 
-	mu    sync.Mutex
-	procs []*stubSet // by VP index
+	mu     sync.Mutex
+	procs  []*stubSet // by VP index
+	closed bool
+	starts sync.WaitGroup // of the stubs that proc starts
 }
 
 // stubRAM backs guest RAM with a section for each chunk (PhysMem.ram).
@@ -224,6 +226,10 @@ func newStubMachine(cfg Config) (*Machine, error) {
 
 func (sm *stubMachine) close() {
 	sm.mu.Lock()
+	sm.closed = true
+	sm.mu.Unlock()
+	sm.starts.Wait()
+	sm.mu.Lock()
 	for i, ss := range sm.procs {
 		if ss != nil {
 			ss.kill()
@@ -248,18 +254,30 @@ func (sm *stubMachine) closeRAM() {
 }
 
 // proc returns the stubs of VP index idx, the first started on first use.
+// Only the thread that has the VP calls it. The stubs of several VPs start at
+// the same time: each takes some 10 ms, more on a busy machine, and all
+// threads of a restored container need theirs at once.
 func (sm *stubMachine) proc(idx uint32) (*stubSet, error) {
 	sm.mu.Lock()
-	defer sm.mu.Unlock()
-	if ss := sm.procs[idx]; ss != nil {
+	ss := sm.procs[idx]
+	if ss != nil || sm.closed {
+		sm.mu.Unlock()
+		if ss == nil {
+			return nil, errors.New("vm: the machine is closed")
+		}
 		return ss, nil
 	}
+	sm.starts.Add(1)
+	sm.mu.Unlock()
+	defer sm.starts.Done()
 	p, err := sm.start(idx)
 	if err != nil {
 		return nil, err
 	}
-	ss := &stubSet{sm: sm, idx: idx, procs: []*stubProc{p}, cur: p}
+	ss = &stubSet{sm: sm, idx: idx, procs: []*stubProc{p}, cur: p}
+	sm.mu.Lock()
 	sm.procs[idx] = ss
+	sm.mu.Unlock()
 	return ss, nil
 }
 
