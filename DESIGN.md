@@ -32,6 +32,9 @@ gui/               トレイのアプリ bacon-desktop (Wails の別モジュー
 internal/whp       WinHvPlatform.dll バインディング (ARM64 / x64)
 internal/hvf       Hypervisor.framework バインディング (macOS)
 internal/cfunc     macOS のライブラリの呼び出し (cgo なし、purego)
+internal/mach      Mach の呼び出し (cgo なし): スタブのプロセス、メモリ、例外 (macOS)
+internal/a64       AArch64 のインタープリター (Hypervisor.framework なしの macOS で、直接動かせないコード)
+internal/xlate     低いアドレスに固定した Go のプログラムのコードの翻訳 (同上)
 internal/kvm       /dev/kvm バインディング (Linux x86-64)
 internal/vm        パーティション・vCPU・ゲスト物理メモリ・ステージ1ページテーブル・EL1 ベクタ
 internal/loader    ELF ローダ (静的/PIE/動的 ld.so)、auxv、初期スタック
@@ -164,6 +167,18 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 - **その他の OS 依存部分**: bind mount の監視は inotify (ディレクトリごとに watch)、API への接続元は `/proc/net/tcp{,6}` のソケットの inode を `/proc/*/fd` から探して調べる。プロセスの開始時刻は `/proc/PID/stat`。
 - **KVM なし**: `/dev/kvm` を開けなければ、ゲストのコードをスタブプロセスの中で動かす (`internal/vm/systrap_linux*`、`sysemu_linux*.go`)。既定は systrap: スタブの seccomp のフィルターがゲストのシステムコールを `SIGSYS` にし、スタブの中の信号ハンドラが共有メモリで bacon に渡して待つ (gVisor と同じ)。ptrace は使わない。スタブはアドレス空間ごとにあり、マッピングを消す変更は、その場ですべてのスタブから消す (`mm.AddressSpace.Watch`)。スタブの言うことはゲストが偽れるからである。seccomp が使えなければ、ゲストのスレッドごとのスタブを `PTRACE_SYSEMU` で動かす。ゲスト RAM は memfd に置き、スタブにはページテーブルのとおりにフォルトのたびに写す (TLB の代わり)。`BACON_BACKEND=systrap|ptrace|kvm` で選べる。詳しくは [docs/linux-without-kvm.md](docs/linux-without-kvm.md)。
 - **未対応**: arm64 の Linux (KVM ではゲストの hvc が PSCI として処理されホストに来ない。Linux 6.4 の SMCCC フィルタか未割り当てアドレスへの書き込みで exit させる必要がある)、音声出力 (捨てる)、GPU とビデオコーデック、イベントログ。
+
+## macOS (Hypervisor.framework なし)
+
+- Hypervisor.framework が VM を作れない Mac (仮想マシン: GitHub のランナー) では、ゲストのコードを `bacon-stub` (`tools/darwin/bacon-stub.c`) のプロセスの中で直接動かす (`internal/vm/stub_darwin_arm64.go`)。Linux の KVM なしの版と同じ考えで、スタブのメモリ、スレッド、例外は Mach の task port で扱う (`internal/mach`)。`BACON_BACKEND=stub|interp` で選べる。
+- Mac のページは 16 KB なので、`mm` はゲストの 4 KB のページを 16 KB のブロックにまとめて置く (`vm.PhysMem.NewBlockSpace`)。システムコールは、`svc` を共有メモリで受け渡す踏み台への分岐に書き換える。448 GB より下は使えないので、そこに固定した Go のプログラムはコードを翻訳し (`internal/xlate`)、そのほかはインタープリター (`internal/a64`) で動かす。
+- 詳しくは [docs/macos-without-hvf.md](docs/macos-without-hvf.md)。イメージを作る人向けには [docs/image-authors.md](docs/image-authors.md)。
+
+## ARM64 の Windows (WHP なし)
+
+- WHP が使えない ARM64 の Windows (GitHub のランナー) では、ゲストのコードを bacon の実行ファイル自身を起動したスタブのプロセスの中で直接動かす (`internal/vm/stub_windows_arm64.go`)。スタブはローダーのブレークポイントで止めて、最初のスレッドをゲストのスレッドにする。メモリはセクションのビューをプレースホルダーに写し、例外とレジスタはスタブごとのデバッグオブジェクトで扱う (`internal/winstub`)。`BACON_BACKEND=stub|interp` で選べる。
+- macOS の版とは、ページテーブルをたどって写すこと、フォルトとトラップの扱い、システムコールのスロットを共有している (`internal/vm/stub_arm64.go`、`stub_fast_arm64.go`)。システムコールの共通コードは、NT のイベントで bacon に知らせて待つ。
+- 詳しくは [docs/windows-without-whp.md](docs/windows-without-whp.md)。
 
 ## 既知の論点
 

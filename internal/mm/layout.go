@@ -15,6 +15,7 @@ type Layout struct {
 	MmapTop     uint64 // mmap (and the ELF interpreter) grows down from here
 	StackTop    uint64 // end of the main thread's stack mapping
 	StackOffset uint64 // from StackTop to the first byte used
+	Window      uint64 // kept after the executable for the backend (windower); 0 if none
 }
 
 // defaultLayout is used without ASLR (ADDR_NO_RANDOMIZE), unless the
@@ -73,8 +74,25 @@ func (as *AddressSpace) Randomize() {
 	as.mu.Unlock()
 }
 
+// windower is implemented by a Phys whose backend keeps code of its own
+// near the program, within reach of its branches (vm's stub windows): for an
+// executable that ends at end, it gives the range to keep just after it,
+// where the heap would begin (size 0: none).
+type windower interface {
+	WindowAfter(end uint64) (addr, size uint64)
+}
+
+// Window is the range that the backend keeps after the executable
+// (windower), or 0.
+func (as *AddressSpace) Window() uint64 { return as.layout.Window }
+
 // PIEBase implements loader.AddressSpace.
 func (as *AddressSpace) PIEBase() uint64 { return as.layout.PIEBase }
+
+// MmapTop is the top of the range where mmap picks addresses. Nothing is
+// put just above it but the stack, far above: the stub backend keeps code
+// of its own there (vm's stub windows).
+func (as *AddressSpace) MmapTop() uint64 { return as.layout.MmapTop }
 
 // TrampolineVA is where the kernel maps its rt_sigreturn trampoline (used
 // when a handler is installed without SA_RESTORER).
