@@ -766,11 +766,14 @@ func (l *restorer) sock(id int) *socket {
 		s.rx.anc = append(s.rx.anc, nr)
 	}
 	for _, d := range r.Dgrams {
-		nd := datagram{data: d.Data, from: d.From.addr()}
+		nd := datagram{data: d.Data, from: d.From.addr(), cred: d.Cred}
 		for _, f := range d.Anc {
 			nd.anc = append(nd.anc, l.file(f))
 		}
 		s.dgrams = append(s.dgrams, nd)
+		if s.records() {
+			s.queued.Add(int64(len(d.Data)))
+		}
 	}
 	s.peer = l.sock(r.Peer)
 	for _, b := range r.Backlog {
@@ -778,6 +781,22 @@ func (l *restorer) sock(id int) *socket {
 	}
 	s.bound = l.ino(r.Bound)
 	s.file = l.file(r.File)
+	for _, g := range r.Groups {
+		s.groups = append(s.groups, &mcastGroup{group: g.Group, iface: g.Iface, ifindex: g.Ifindex})
+	}
+	if len(s.groups) > 0 {
+		l.post = append(l.post, func() {
+			n := l.k.Net
+			n.mu.Lock()
+			if n.mcast == nil {
+				n.mcast = map[netip.Addr]int{}
+			}
+			for _, g := range s.groups {
+				n.mcast[g.group]++
+			}
+			n.mu.Unlock()
+		})
+	}
 	if r.UDP {
 		l.post = append(l.post, func() {
 			s.mu.Lock()

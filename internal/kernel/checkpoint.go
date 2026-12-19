@@ -329,6 +329,7 @@ type ckDgram struct {
 	Data []byte
 	From ckSockAddr
 	Anc  []int
+	Cred *[3]uint32
 }
 
 type ckSocket struct {
@@ -350,6 +351,12 @@ type ckSocket struct {
 	File               int
 	UDP                bool
 	Dgrams             []ckDgram
+	Groups             []ckGroup // multicast memberships
+}
+
+type ckGroup struct {
+	Group, Iface netip.Addr
+	Ifindex      int
 }
 
 type ckTTY struct {
@@ -1235,6 +1242,9 @@ func (s *saver) sock(so *socket) int {
 	for k, v := range so.opts {
 		r.Opts[k] = append([]byte(nil), v...)
 	}
+	for _, g := range so.groups {
+		r.Groups = append(r.Groups, ckGroup{Group: g.group, Iface: g.iface, Ifindex: g.ifindex})
+	}
 	so.rx.mu.Lock()
 	r.RxData = append([]byte(nil), so.rx.data...)
 	r.RxEOF = so.rx.eof
@@ -1256,7 +1266,7 @@ func (s *saver) sock(so *socket) int {
 		r.Anc = append(r.Anc, cr)
 	}
 	for _, d := range dgrams {
-		cd := ckDgram{Data: append([]byte(nil), d.data...), From: addrRec(d.from)}
+		cd := ckDgram{Data: append([]byte(nil), d.data...), From: addrRec(d.from), Cred: d.cred}
 		for _, f := range d.anc {
 			cd.Anc = append(cd.Anc, s.fileRef(f))
 		}
