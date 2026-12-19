@@ -224,6 +224,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"status":       genText(func() string { return p.statusText(nil) }),
 			"cmdline":      genFileNode(func() []byte { return nulJoin(p.Argv) }),
 			"environ":      genFileNode(func() []byte { return nulJoin(p.Envp) }),
+			"auxv":         genFileNode(func() []byte { return p.Auxv }),
 			"comm":         genText(func() string { return p.Comm + "\n" }),
 			"maps":         genText(p.mapsText),
 			"smaps":        genText(p.smapsText),
@@ -304,10 +305,11 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			}
 			return own(nm)
 		})
-		for _, name := range []string{"environ", "maps", "smaps", "smaps_rollup", "io", "exe", "cwd", "root"} {
+		for _, name := range []string{"environ", "auxv", "maps", "smaps", "smaps_rollup", "io", "exe", "cwd", "root"} {
 			m[name].Guard = guard
 		}
 		m["environ"].Mode = S_IFREG | 0o400
+		m["auxv"].Mode = S_IFREG | 0o400
 		m["io"].Mode = S_IFREG | 0o400
 		m["fd"].Mode = S_IFDIR | 0o500
 		m["fdinfo"].Guard = guard

@@ -203,6 +203,7 @@ type Process struct {
 	Exe  string
 	Argv []string
 	Envp []string
+	Auxv []byte // the auxiliary vector of the program, for /proc/PID/auxv
 	Comm string
 	ran  bool // has run a program of its own since it was forked
 

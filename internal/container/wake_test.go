@@ -83,3 +83,9 @@ func runGuestGoWith(t *testing.T, name string, edit func(*Spec)) {
 		t.Fatalf("exit code %d, output %q", code, out.String())
 	}
 }
+
+// TestProcAuxv runs testdata/auxv: /proc/self/auxv is the auxiliary vector
+// the program started with (golang.org/x/sys/cpu reads it for HWCAP).
+func TestProcAuxv(t *testing.T) {
+	runGuestGo(t, "auxv")
+}

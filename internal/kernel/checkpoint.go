@@ -137,6 +137,7 @@ type ckProc struct {
 	Creds            ckCreds
 	Exe              string
 	Argv, Envp       []string
+	Auxv             []byte
 	Comm             string
 	Ran              bool
 	Exiting, Zombie  bool
@@ -783,7 +784,7 @@ func (s *saver) proc(p *Process) int {
 	p.mu.Lock()
 	r := ckProc{
 		PID: p.PID, PGID: p.PGID, SID: p.SID, Creds: credsRec(p.Creds),
-		Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm, Ran: p.ran,
+		Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Auxv: p.Auxv, Comm: p.Comm, Ran: p.ran,
 		Exiting: p.exiting, Zombie: p.zombie, Reaped: p.reaped, Status: p.status,
 		ExitSignal: p.exitSignal, Personality: p.personality, MMShared: p.mmShared, Start: p.start,
 		Rlimits: make(map[int][2]uint64, len(p.rlimits)),

@@ -191,7 +191,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return fail(ENOMEM)
 	}
-	sp, err := loader.BuildStack(as, top, img, argv, envp, loader.StackOptions{
+	sp, auxv, err := loader.BuildStackAuxv(as, top, img, argv, envp, loader.StackOptions{
 		UID: creds.UID, EUID: creds.EUID, GID: creds.GID, EGID: creds.EGID, Secure: secure,
 		HWCap: p.k.hwcap(), Platform: elfPlatform, ExecFn: execPath,
 		VDSO: vdsoBase,
@@ -257,6 +257,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	p.Exe = exe
 	p.Argv = argv
 	p.Envp = envp
+	p.Auxv = auxv
 	p.Comm = path.Base(execPath)
 	if len(p.Comm) > 15 {
 		p.Comm = p.Comm[:15]
@@ -460,7 +461,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			Done: make(chan struct{}),
 			k:    k, PID: tid, PGID: p.PGID, SID: p.SID, parent: p,
 			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
-			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
+			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Auxv: p.Auxv, Comm: p.Comm,
 			rlimits: map[int][2]uint64{}, start: time.Now(),
 			personality: p.personality,
 		}

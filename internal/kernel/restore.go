@@ -309,7 +309,7 @@ func (l *restorer) proc(id int) *Process {
 	r := &l.img.Procs[id-1]
 	p := &Process{
 		k: l.k, PID: r.PID, PGID: r.PGID, SID: r.SID, Creds: r.Creds.creds(),
-		Exe: r.Exe, Argv: r.Argv, Envp: r.Envp, Comm: r.Comm, ran: r.Ran,
+		Exe: r.Exe, Argv: r.Argv, Envp: r.Envp, Auxv: r.Auxv, Comm: r.Comm, ran: r.Ran,
 		exiting: r.Exiting, zombie: r.Zombie, reaped: r.Reaped, status: r.Status,
 		rlimits: r.Rlimits, start: r.Start, Done: make(chan struct{}), mmShared: r.MMShared,
 		exitSignal: r.ExitSignal, personality: r.Personality,
