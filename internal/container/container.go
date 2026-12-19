@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/shibukawa/bacon/internal/hostos"
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/linux"
@@ -918,7 +919,7 @@ func (c *Container) writeEtc() {
 	for _, h := range c.Spec.ExtraHosts {
 		hosts += extraHost(h, n.Gateway.String())
 	}
-	resolv := resolvConf(c.Spec.Network != nil && !(c.Spec.DirectDNS && len(c.Spec.DNS) > 0), c.Spec.DNS, c.Spec.DNSSearch, c.Spec.DNSOptions)
+	resolv := resolvConf(c.Spec.Network != nil && !(c.Spec.DirectDNS && len(c.Spec.DNS) > 0), c.Spec.DNS, c.Spec.DNSSearch, c.Spec.DNSOptions, hostos.HostDNS())
 	// A read-only root (restored from a checkpoint) gets them too.
 	ro := c.Root.FS.ReadOnly
 	c.Root.FS.ReadOnly = false
@@ -932,9 +933,10 @@ func (c *Container) writeEtc() {
 }
 
 // resolvConf is /etc/resolv.conf. A container on a network asks the DNS
-// server of the network, which forwards to the servers of the container (dns),
-// as in Docker.
-func resolvConf(onNetwork bool, dns, search, opts []string) string {
+// server of the network, which forwards to the servers of the container (dns)
+// or else of the host, as in Docker. As in Docker, the search domains are the
+// host's unless the container has its own.
+func resolvConf(onNetwork bool, dns, search, opts []string, host hostos.DNS) string {
 	text := ""
 	switch {
 	case onNetwork:
@@ -944,9 +946,24 @@ func resolvConf(onNetwork bool, dns, search, opts []string) string {
 			text += "nameserver " + a + "\n"
 		}
 	default:
-		for _, a := range kernel.DNSServers {
-			text += "nameserver " + a.String() + "\n"
+		// The guest asks these itself: only servers on port 53 that are not
+		// the host's loopback (which would be the container's), as Docker
+		// leaves out 127.0.0.53.
+		n := 0
+		for _, a := range host.Servers {
+			if a.Port() == 53 && !a.Addr().IsLoopback() && a.Addr().Zone() == "" && n < 3 {
+				text += "nameserver " + a.Addr().String() + "\n"
+				n++
+			}
 		}
+		if n == 0 {
+			for _, a := range kernel.DNSServers {
+				text += "nameserver " + a.String() + "\n"
+			}
+		}
+	}
+	if len(search) == 0 {
+		search = host.Search
 	}
 	if len(search) > 0 {
 		text += "search " + strings.Join(search, " ") + "\n"
