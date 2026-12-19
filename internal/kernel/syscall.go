@@ -52,6 +52,9 @@ func (t *Thread) syscall(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	if k.Trace != nil && (nr == SYS_FUTEX || nr == SYS_EPOLL_PWAIT || nr == SYS_PPOLL || nr == SYS_WAIT4 || nr == SYS_READ || nr == SYS_NANOSLEEP) {
 		fmt.Fprintf(k.Trace, "[%d] %s(%#x, %#x, %#x, %#x) ...\n", t.TID, sysName(nr), a0, a1, a2, a3)
 	}
+	if t.streamPipe != nil && nr != SYS_WRITE && nr != SYS_WRITEV {
+		t.stopStream()
+	}
 	ret = t.dispatch(nr, a0, a1, a2, a3, a4, a5)
 	t.P.countCall(nr, ret)
 	return ret

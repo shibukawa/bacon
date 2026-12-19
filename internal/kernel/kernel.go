@@ -264,7 +264,11 @@ type Thread struct {
 	wake    chan struct{}
 	inGuest atomic.Bool
 	exits   atomic.Uint64 // times the thread left the guest (see kickOthers)
-	exited  atomic.Bool
+	blocks  atomic.Uint64 // times it waited in Block (a pipe's writer streams until it does)
+	// streamPipe is the pipe that the thread last wrote to, whose reader
+	// may wait for more (pipe.coalesce). Only the thread uses it.
+	streamPipe *pipe
+	exited     atomic.Bool
 
 	start   vm.Regs
 	exc     vm.Trap
@@ -668,6 +672,7 @@ func (t *Thread) exitThread(code int) {
 	if t.exited.Swap(true) {
 		return
 	}
+	t.stopStream()
 	p := t.P
 	k := p.k
 	if t.clearTID != 0 {
@@ -850,6 +855,8 @@ func (t *Thread) Interrupted() bool {
 // returning; the token even survives execve). Callers must check what they
 // wait for again and call Block again.
 func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
+	t.blocks.Add(1)
+	t.stopStream()
 	if t.Interrupted() {
 		return EINTR
 	}
