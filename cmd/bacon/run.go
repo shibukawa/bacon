@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -55,7 +56,7 @@ func runFlags(o *runOptions) *pflag.FlagSet {
 	fs.StringVar(&o.name, "name", "", "name of the container")
 	fs.StringArrayVarP(&o.env, "env", "e", nil, "set an environment variable (KEY=VALUE, or KEY from here)")
 	fs.StringArrayVar(&o.envFile, "env-file", nil, "read environment variables from a file")
-	fs.StringArrayVarP(&o.publish, "publish", "p", nil, "publish a port: [IP:]HOSTPORT:CONTAINERPORT (127.0.0.1 if no IP)")
+	fs.StringArrayVarP(&o.publish, "publish", "p", nil, "publish a port: [IP:]HOSTPORT:CONTAINERPORT[/tcp|/udp] (127.0.0.1 if no IP)")
 	fs.StringArrayVarP(&o.volume, "volume", "v", nil, "bind mount HOSTPATH:/path[:ro] or use volume NAME:/path")
 	fs.StringVarP(&o.workdir, "workdir", "w", "", "working directory")
 	fs.StringVarP(&o.user, "user", "u", "", "user[:group]")
@@ -341,7 +342,8 @@ func (o *runOptions) createRequest(ref string, cmd []string) (*api.CreateRequest
 	return r, nil
 }
 
-// parsePublish reads [IP:][HOSTPORT:]CONTAINERPORT[/tcp].
+// parsePublish reads [IP:][HOSTPORT:]CONTAINERPORT[/tcp|/udp]. port has the
+// protocol, like 80/tcp.
 func parsePublish(p string) (ip, hostPort, port string, err error) {
 	parts := strings.Split(p, ":")
 	if strings.HasPrefix(p, "[") { // [::1]:8080:80
@@ -358,13 +360,16 @@ func parsePublish(p string) (ip, hostPort, port string, err error) {
 		return "", "", "", fmt.Errorf("invalid --publish %q", p)
 	}
 	port, proto, _ := strings.Cut(parts[0], "/")
-	if proto != "" && proto != "tcp" {
-		return "", "", "", fmt.Errorf("--publish %q: bacon publishes only TCP ports", p)
+	if proto == "" {
+		proto = "tcp"
+	}
+	if proto != "tcp" && proto != "udp" {
+		return "", "", "", fmt.Errorf("--publish %q: bacon publishes only TCP and UDP ports", p)
 	}
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 		return "", "", "", fmt.Errorf("invalid --publish %q", p)
 	}
-	return ip, hostPort, port + "/tcp", nil
+	return ip, hostPort, port + "/" + proto, nil
 }
 
 // bindFlag turns -v into an entry of Binds: a host path (absolute, or
@@ -567,21 +572,26 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 			spec.Entrypoint = []string{o.entrypoint}
 		}
 	}
-	spec.Publish = map[uint16]string{}
+	spec.Publish, spec.PublishUDP = map[uint16]string{}, map[uint16]string{}
 	for _, p := range o.publish {
 		ip, hp, cp, err := parsePublish(p)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "bacon:", err)
 			return 125
 		}
-		n, _ := strconv.Atoi(strings.TrimSuffix(cp, "/tcp"))
+		port, proto, _ := strings.Cut(cp, "/")
+		n, _ := strconv.Atoi(port)
 		if ip == "" {
 			ip = "127.0.0.1"
 		}
 		if hp == "" {
-			hp = strconv.Itoa(n)
+			hp = port
 		}
-		spec.Publish[uint16(n)] = ip + ":" + hp
+		if proto == "udp" {
+			spec.PublishUDP[uint16(n)] = net.JoinHostPort(ip, hp)
+		} else {
+			spec.Publish[uint16(n)] = net.JoinHostPort(ip, hp)
+		}
 	}
 	for _, v := range o.volume {
 		b, err := parseVolume(v)

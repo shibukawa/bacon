@@ -108,6 +108,8 @@ func cmdServe(args []string) int {
 	if err := writeEngine(root, engine); err != nil {
 		fmt.Fprintln(os.Stderr, "bacon:", err)
 	}
+	// After the hooks of the monitor are set, as the containers report to them.
+	d.StartByPolicy()
 	failed := make(chan error, len(lns))
 	for _, ln := range lns {
 		hs := &http.Server{Handler: srv, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: time.Minute}

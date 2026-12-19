@@ -12,7 +12,7 @@ func (d *Daemon) Busy() bool {
 		c.mu.Lock()
 		st := c.state
 		c.mu.Unlock()
-		if st == "running" || st == "removing" {
+		if st == "running" || st == "restarting" || st == "removing" {
 			return true
 		}
 	}
@@ -22,6 +22,7 @@ func (d *Daemon) Busy() bool {
 // StopAll stops the running containers, all at once, each as docker stop
 // would.
 func (d *Daemon) StopAll() {
+	d.closing.Store(true)
 	var wg sync.WaitGroup
 	for _, c := range d.list() {
 		wg.Go(func() { c.Stop(c.StopTimeout(), 0) })

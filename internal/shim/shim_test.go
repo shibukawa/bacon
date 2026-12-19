@@ -199,7 +199,9 @@ func (g *fakeGuest) used(a, b int64) *otlp.Used {
 	}
 	return &otlp.Used{CPU: b - a}
 }
-func (g *fakeGuest) ports() map[uint16]string { return map[uint16]string{80: "127.0.0.1:1234"} }
+func (g *fakeGuest) ports() (tcp, udp map[uint16]string) {
+	return map[uint16]string{80: "127.0.0.1:1234"}, map[uint16]string{53: "127.0.0.1:5353"}
+}
 func (g *fakeGuest) checkpoint(newID string) (uintptr, error) {
 	if newID == "bad" {
 		return 0, errors.New("cannot copy")
@@ -603,8 +605,8 @@ func TestCheckpointAndPorts(t *testing.T) {
 	if _, err := s.Start(spec("wait"), false); err != nil {
 		t.Fatal(err)
 	}
-	if m, err := s.Ports(); err != nil || m[80] != "127.0.0.1:1234" {
-		t.Errorf("ports: %v, %v", m, err)
+	if m, u, err := s.Ports(); err != nil || m[80] != "127.0.0.1:1234" || u[53] != "127.0.0.1:5353" {
+		t.Errorf("ports: %v, %v, %v", m, u, err)
 	}
 	if _, err := s.Checkpoint("c2"); err != nil {
 		t.Error(err)

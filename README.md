@@ -239,6 +239,20 @@ can have fixed addresses (`ipv4_address`, `docker run --ip`). On all other netwo
 container has one address. IPv6 subnets and `internal` of networks are ignored, and
 `network_mode: service:...` is not supported.
 
+Published ports (`-p`, `ports:`) can be TCP or UDP, also with the same number
+(`-p 5353:5353/tcp -p 5353:5353/udp`). As with TCP, the container sees datagrams to a published
+UDP port come from the host (`host.docker.internal`), and its answers go back to the sender. Ports
+are published on `127.0.0.1` unless an address is given. Each container port has one host port.
+
+Restart policies (`--restart`, `restart:`) work as in Docker: `always`, `unless-stopped` and
+`on-failure[:N]` restart a container that ends, after a delay that starts at 100 ms and doubles up
+to a minute, and starts over after a run of 10 seconds. `docker stop` and `docker kill` (with
+`SIGKILL` or the stop signal) keep it from restarting until it is started again. When `bacon serve`
+starts, it starts the containers with `always`, those with `unless-stopped` that were not stopped
+that way, and those with `on-failure` that failed. A `bacon serve` that bacon started in the
+background does not end while such a container waits to restart; use `bacon service install` to
+have them back after logging in.
+
 Containers stay until `docker rm`, also when `bacon serve` ends: the next one lists them as
 stopped, and `docker start` continues with their files. Containers that were running are killed
 when it ends. Their output (`docker logs`) is not kept, nor are containers with `--rm` and the

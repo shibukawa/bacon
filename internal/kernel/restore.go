@@ -66,6 +66,8 @@ type RestoreOptions struct {
 	Layers map[string]io.ReaderAt
 	// Publish maps container TCP ports to the host addresses to listen on.
 	Publish map[uint16]string
+	// PublishUDP does the same for UDP ports.
+	PublishUDP map[uint16]string
 	// Network has the addresses of the copy; nil: those of the checkpoint. Its
 	// sockets change with them.
 	Network *NetworkSpec
@@ -681,6 +683,9 @@ func (l *restorer) net(r *ckNet) *NetConfig {
 	n := NewNetConfig()
 	for p, a := range l.o.Publish {
 		n.Publish[p] = a
+	}
+	for p, a := range l.o.PublishUDP {
+		n.PublishUDP[p] = a
 	}
 	l.k.Net = n // sockets find the configuration through their kernel
 	if r == nil {

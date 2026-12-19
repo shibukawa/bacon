@@ -31,7 +31,7 @@ type guest interface {
 	// checkpoint returns a handle of the checkpoint file for the server
 	// to take over, or 0 (see container.Checkpoint).
 	checkpoint(newID string) (uintptr, error)
-	ports() map[uint16]string
+	ports() (tcp, udp map[uint16]string)
 	peerAddr() string
 	setPeers([]kernel.Peer)
 	// watch makes the kernel look for requests with traces for d.
@@ -179,7 +179,10 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		case opCheckpoint:
 			go s.checkpoint(m)
 		case opPorts:
-			go func() { s.conn.send(message{Op: opReply, ID: m.ID, Ports: g.ports()}) }()
+			go func() {
+				tcp, udp := g.ports()
+				s.conn.send(message{Op: opReply, ID: m.ID, Ports: tcp, UDPPorts: udp})
+			}()
 		case opUsed:
 			go func() {
 				r := message{Op: opReply, ID: m.ID}
@@ -540,13 +543,13 @@ func (g *realGuest) checkpoint(newID string) (uintptr, error) {
 	return g.c.Checkpoint(g.store, newID)
 }
 
-func (g *realGuest) ports() map[uint16]string {
+func (g *realGuest) ports() (tcp, udp map[uint16]string) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	if k := g.running(); k != nil {
 		return k.NetConfig().PublishedAddrs()
 	}
-	return nil
+	return nil, nil
 }
 
 func (g *realGuest) peerAddr() string {
