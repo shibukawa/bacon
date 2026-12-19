@@ -18,7 +18,8 @@ import (
 // DNSAddr is the address of the DNS server inside a container on a network.
 var DNSAddr = netip.MustParseAddr("127.0.0.11")
 
-// DNSServers answer queries for names outside the container network.
+// DNSServers answer queries for names outside the container network when
+// neither the container (--dns) nor the host (HostDNS) has servers.
 var DNSServers = []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}
 
 const (
@@ -56,7 +57,7 @@ func (n *NetConfig) queryDNS(s *socket, query []byte) {
 	}
 	go func() {
 		defer func() { <-dnsForwards }()
-		if r := forwardDNS(query, n.dnsServers()); r != nil {
+		if r := forwardDNS(query, n.upstreamDNS(queryName(query))); r != nil {
 			s.deliver(from, r)
 		}
 	}()
@@ -104,12 +105,12 @@ func (n *NetConfig) answerDNS(query []byte) []byte {
 }
 
 // forwardDNS asks the servers one after the other.
-func forwardDNS(query []byte, servers []netip.Addr) []byte {
+func forwardDNS(query []byte, servers []netip.AddrPort) []byte {
 	if len(query) < 12 {
 		return nil
 	}
 	for _, server := range servers {
-		if r := askDNS(netip.AddrPortFrom(server, dnsPort), query); r != nil {
+		if r := askDNS(server, query); r != nil {
 			return r
 		}
 	}

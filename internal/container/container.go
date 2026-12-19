@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/shibukawa/bacon/internal/hostos"
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/linux"
@@ -86,6 +87,9 @@ type Spec struct {
 	// kernel.DNSServers. The others go into /etc/resolv.conf.
 	DNS                   []netip.Addr `json:",omitempty"`
 	DNSSearch, DNSOptions []string     `json:",omitempty"`
+	// DirectDNS puts DNS into /etc/resolv.conf even on a network, as on
+	// Docker's default network, which has no DNS server.
+	DirectDNS bool `json:",omitempty"`
 
 	// Prepare runs after the file systems are mounted and before the first
 	// process starts (image builds add their mounts here). It is not
@@ -730,30 +734,56 @@ func (c *Container) writeEtc() {
 	for _, h := range c.Spec.ExtraHosts {
 		hosts += extraHost(h, n.Gateway.String())
 	}
-	resolv := ""
-	if c.Spec.Network != nil && !c.Spec.Network.Loopback {
-		resolv = "nameserver " + kernel.DNSAddr.String() + "\n"
-	} else {
-		servers := c.Spec.DNS
-		if len(servers) == 0 {
-			servers = kernel.DNSServers
-		}
-		for _, a := range servers {
-			resolv += "nameserver " + a.String() + "\n"
-		}
-	}
-	if l := c.Spec.DNSSearch; len(l) > 0 {
-		resolv += "search " + strings.Join(l, " ") + "\n"
-	}
-	if l := c.Spec.DNSOptions; len(l) > 0 {
-		resolv += "options " + strings.Join(l, " ") + "\n"
-	}
+	onNetwork := c.Spec.Network != nil && !c.Spec.Network.Loopback && !(c.Spec.DirectDNS && len(c.Spec.DNS) > 0)
+	resolv := resolvConf(onNetwork, c.Spec.DNS, c.Spec.DNSSearch, c.Spec.DNSOptions, hostos.HostDNS())
 	for p, text := range map[string]string{"/etc/hosts": hosts, "/etc/hostname": k.Hostname + "\n", "/etc/resolv.conf": resolv} {
 		// A file of the user that is mounted there must not be overwritten.
 		if !slices.ContainsFunc(c.Spec.Binds, func(b Bind) bool { return path.Clean(b.Guest) == p }) {
 			k.WriteFile(p, []byte(text), 0o644)
 		}
 	}
+}
+
+// resolvConf is /etc/resolv.conf. A container on a network asks the DNS
+// server of the network, which forwards to the servers of the container (dns)
+// or else of the host, as in Docker. Without a network it asks them itself.
+// As in Docker, the search domains are the host's unless the container has
+// its own.
+func resolvConf(onNetwork bool, dns []netip.Addr, search, opts []string, host hostos.DNS) string {
+	text := ""
+	switch {
+	case onNetwork:
+		text = "nameserver " + kernel.DNSAddr.String() + "\n"
+	case len(dns) > 0:
+		for _, a := range dns {
+			text += "nameserver " + a.String() + "\n"
+		}
+	default:
+		// Only servers on port 53 that are not the host's loopback (which
+		// would be the container's), as Docker leaves out 127.0.0.53.
+		n := 0
+		for _, a := range host.Servers {
+			if a.Port() == 53 && !a.Addr().IsLoopback() && a.Addr().Zone() == "" && n < 3 {
+				text += "nameserver " + a.Addr().String() + "\n"
+				n++
+			}
+		}
+		if n == 0 {
+			for _, a := range kernel.DNSServers {
+				text += "nameserver " + a.String() + "\n"
+			}
+		}
+	}
+	if len(search) == 0 {
+		search = host.Search
+	}
+	if len(search) > 0 {
+		text += "search " + strings.Join(search, " ") + "\n"
+	}
+	if len(opts) > 0 {
+		text += "options " + strings.Join(opts, " ") + "\n"
+	}
+	return text
 }
 
 // extraHost is the line in /etc/hosts for NAME:IP (docker run --add-host). The

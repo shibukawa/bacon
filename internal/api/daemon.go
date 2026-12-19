@@ -664,6 +664,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	}
 	token := container.NewID() // as long as a token has to be
 	spec.Network = c.networkSpec(token)
+	spec.DirectDNS = c.dnsDirect()
 	fresh, err := c.launchLocked()
 	if err != nil {
 		return err
