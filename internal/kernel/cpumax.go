@@ -36,24 +36,9 @@ type cpuGovernor struct {
 	throttledTime      time.Duration
 }
 
-// cpuLimits returns the CPU limits now.
-func (k *Kernel) cpuLimits() CPULimits {
-	k.cpuMu.Lock()
-	defer k.cpuMu.Unlock()
-	return k.CPU
-}
-
-// SetCPULimits changes the CPU limits of the container, also while it
-// runs (docker update): cpu.max takes effect from the next period on, a new
-// cpuset at once for sched_getaffinity and the cgroup's files.
-func (k *Kernel) SetCPULimits(l CPULimits) {
-	l.Cpus = append([]int(nil), l.Cpus...)
-	if len(l.Cpus) == 0 {
-		l.Cpus = nil
-	}
-	k.cpuMu.Lock()
-	k.CPU = l
-	k.cpuMu.Unlock()
+// cpuLimitsChanged tells govern that SetCPULimits changed the limits: a new
+// cpu.max takes effect from a new period on, which starts at once.
+func (k *Kernel) cpuLimitsChanged() {
 	g := &k.gov
 	g.mu.Lock()
 	if g.nudge != nil {

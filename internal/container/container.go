@@ -41,6 +41,10 @@ type Bind struct {
 	// CopyUp fills a volume that is empty with what the image has at Guest
 	// before it is mounted, as Docker does for a new volume.
 	CopyUp bool `json:",omitempty"`
+	// Meta is a file outside Host that keeps the owners, modes and extended
+	// attributes that the container gives the files, for the next mount (a
+	// volume; see vfs.VolumeMeta). "": they last as long as the mount.
+	Meta string `json:",omitempty"`
 }
 
 // Tmpfs is a file system in memory (docker run --tmpfs).
@@ -120,11 +124,14 @@ type Spec struct {
 	DNS        []string `json:",omitempty"`
 	DNSSearch  []string `json:",omitempty"`
 	DNSOptions []string `json:",omitempty"`
+	// DirectDNS puts the DNS servers into /etc/resolv.conf also on a network,
+	// rather than its DNS server, as on Docker's default network.
+	DirectDNS bool `json:",omitempty"`
 	// HostNetwork: kernel.NetConfig.HostNetwork (docker run --network host).
 	HostNetwork string `json:",omitempty"`
 	// ReadOnly makes the root file system read-only; mounts stay as they are.
 	ReadOnly bool `json:",omitempty"`
-	// ShmSize: kernel.Kernel.ShmSize.
+	// ShmSize: kernel.Kernel.ShmSize; 0 means DefaultShmSize, as in Docker.
 	ShmSize int64 `json:",omitempty"`
 	// Tmpfs are file systems in memory, empty at each start.
 	Tmpfs []Tmpfs `json:",omitempty"`
@@ -304,7 +311,7 @@ func (c *Container) boot() error {
 	k.Audio = spec.Audio
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
-	k.ShmSize = spec.ShmSize
+	k.ShmSize = spec.shmSize()
 	c.configure()
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
@@ -385,6 +392,51 @@ func (c *Container) mountTmpfs() error {
 		}
 	}
 	return nil
+}
+
+// findTmpfs fills kernel.Kernel.Tmpfs of a restored copy, whose tmpfs
+// mounts came with the checkpoint, sizes included.
+func (c *Container) findTmpfs() {
+	w := vfs.Walker{Root: c.Root}
+	for _, t := range c.Spec.Tmpfs {
+		p := path.Clean("/" + t.Path)
+		if p == "/" {
+			continue
+		}
+		if d, err := w.Lookup(c.Root, p, true); err == nil && d.FS != c.Root.FS {
+			if c.K.Tmpfs == nil {
+				c.K.Tmpfs = map[string]*vfs.FS{}
+			}
+			c.K.Tmpfs[p] = d.FS
+		}
+	}
+}
+
+// findVolumes makes the bind mounts of a restored copy that keep the owners
+// and modes of their files (Bind.Meta) do that again: the tree came with the
+// checkpoint, without them.
+func (c *Container) findVolumes() {
+	w := vfs.Walker{Root: c.Root}
+	for _, b := range c.Spec.Binds {
+		if b.Meta == "" {
+			continue
+		}
+		p := path.Clean("/" + b.Guest)
+		dir, err := w.Lookup(c.Root, path.Dir(p), true)
+		if err != nil {
+			continue
+		}
+		mp := dir.Child(path.Base(p))
+		if mp == nil || mp.Mounted == nil || mp.Mounted.Host != vfs.Resolve(b.Host) {
+			continue
+		}
+		m, err := vfs.LoadVolumeMeta(b.Meta, b.Host)
+		if err != nil {
+			continue
+		}
+		mp.Mounted.FS.Meta = m // not Apply: the tree has them already
+		c.mountpoints = append(c.mountpoints, mp)
+	}
 }
 
 // events says how the event log names the container.
@@ -568,8 +620,10 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		}
 	}
 	c.K.HostPorts, c.K.OnSighting, c.K.OnBurst, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
-	c.K.ShmSize = spec.ShmSize
+	c.K.ShmSize = spec.shmSize()
 	c.configure()
+	c.findTmpfs()
+	c.findVolumes()
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
 			return nil, err
@@ -581,6 +635,41 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		c.rewatch(b)
 	}
 	return c, nil
+}
+
+// Limits are the limits of a running container that can change (docker
+// update): fields of Spec.
+type Limits struct {
+	CPUQuota, CPUPeriod int64
+	CpusetCpus          string
+	PidsLimit           int
+}
+
+// SetLimits changes the limits of the running container and its spec. The
+// memory cannot change: it is the RAM of the machine.
+func (c *Container) SetLimits(l Limits) error {
+	spec := c.Spec
+	spec.CPUQuota, spec.CPUPeriod, spec.CpusetCpus, spec.PidsLimit = l.CPUQuota, l.CPUPeriod, l.CpusetCpus, l.PidsLimit
+	cpu, err := spec.cpuLimits()
+	if err != nil {
+		return err
+	}
+	c.Spec.CPUQuota, c.Spec.CPUPeriod, c.Spec.CpusetCpus, c.Spec.PidsLimit = l.CPUQuota, l.CPUPeriod, l.CpusetCpus, l.PidsLimit
+	c.K.SetCPULimits(cpu)
+	c.K.SetPidsLimit(l.PidsLimit)
+	return nil
+}
+
+// DefaultShmSize is the size of /dev/shm without docker run --shm-size, as
+// in Docker.
+const DefaultShmSize = 64 << 20
+
+// shmSize is the size of /dev/shm.
+func (spec *Spec) shmSize() int64 {
+	if spec.ShmSize > 0 {
+		return spec.ShmSize
+	}
+	return DefaultShmSize
 }
 
 // cpuLimits returns the CPU limits that the kernel shows in its cgroup.
@@ -671,9 +760,29 @@ func mountOrder(binds []Bind) []int {
 
 func (c *Container) unmountBinds() {
 	for _, mp := range c.mountpoints {
+		if top := mp.Mounted; top != nil && top.FS.Meta != nil {
+			if err := top.FS.Meta.Save(top); err != nil {
+				fmt.Fprintf(os.Stderr, "bacon: the owners and modes of the files in %s are not kept: %v\n", top.FS.Meta.Root, err)
+			}
+		}
 		vfs.Unmount(mp)
 	}
 	c.mountpoints = nil
+}
+
+// keepMeta makes the bind mount top keep the owners and modes of its files
+// in b.Meta.
+func keepMeta(b Bind, top *vfs.Inode) {
+	if b.Meta == "" {
+		return
+	}
+	m, err := vfs.LoadVolumeMeta(b.Meta, b.Host)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bacon: the owners and modes of the files in %s are lost: %v\n", b.Host, err)
+		return
+	}
+	top.FS.Meta = m
+	m.Apply(top)
 }
 
 // bind mounts b; src is its directory if mountBinds made it already.
@@ -698,6 +807,7 @@ func (c *Container) bind(b Bind, src *vfs.Inode) error {
 	if !b.OwnerOnly {
 		src.ShareHost()
 	}
+	keepMeta(b, src)
 	mp, err := c.MkdirAll(b.Guest)
 	if err != nil {
 		return fmt.Errorf("bind target %s: %w", b.Guest, err)
@@ -808,7 +918,7 @@ func (c *Container) writeEtc() {
 	for _, h := range c.Spec.ExtraHosts {
 		hosts += extraHost(h, n.Gateway.String())
 	}
-	resolv := resolvConf(c.Spec.Network != nil, c.Spec.DNS, c.Spec.DNSSearch, c.Spec.DNSOptions)
+	resolv := resolvConf(c.Spec.Network != nil && !(c.Spec.DirectDNS && len(c.Spec.DNS) > 0), c.Spec.DNS, c.Spec.DNSSearch, c.Spec.DNSOptions)
 	// A read-only root (restored from a checkpoint) gets them too.
 	ro := c.Root.FS.ReadOnly
 	c.Root.FS.ReadOnly = false

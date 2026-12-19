@@ -51,7 +51,7 @@ type Kernel struct {
 
 	// PidsLimit is how many tasks (threads) the container may have at most,
 	// 0 for no limit (docker run --pids-limit). Set it before the first
-	// process starts, like the others below.
+	// process starts, like the others below; SetPidsLimit changes it later.
 	PidsLimit int
 	// InitReaps makes the kernel act as the container's init (docker run
 	// --init): orphans are reaped rather than adopted by the main process,
@@ -68,11 +68,10 @@ type Kernel struct {
 	// /proc/mounts.
 	Tmpfs map[string]*vfs.FS
 
-	Audio AudioMode // provide /dev/snd; set before SetupMounts
-	Video bool      // provide the codec devices; set before SetupMounts
-	// CPU are the CPU limits (cgroup.go, cpumax.go). Set it before the
-	// first process starts; SetCPULimits changes it later.
-	CPU    CPULimits
+	Audio  AudioMode // provide /dev/snd; set before SetupMounts
+	Video  bool      // provide the codec devices; set before SetupMounts
+	CPU    CPULimits // the cgroup's limits, enforced by cpumax.go; set before the first process starts, then SetCPULimits
+	cpuMu  sync.Mutex
 	Boot   time.Time
 	bootID string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
@@ -107,7 +106,6 @@ type Kernel struct {
 	traffic     traffic
 	io          ioCount // only files
 	fz          freezer
-	cpuMu       sync.Mutex // guards CPU once threads run
 	gov         cpuGovernor
 	snd         *sndCard              // nil without audio
 	video       map[*vidFile]struct{} // open codec devices; nil without video

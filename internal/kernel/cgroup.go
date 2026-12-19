@@ -291,13 +291,18 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 			"cpuset.cpus.partition": val("member"),
 			"cpuset.mems":           val(""),
 			"cpuset.mems.effective": val("0"),
-			"pids.max":              val("max"),
-			"pids.current":          num(func() int64 { _, all := k.taskCounts(); return int64(all) }),
-			"pids.events":           val("max 0"),
-			"io.max":                val(""),
-			"io.stat":               val(""),
-			"io.weight":             val("default 100"),
-			"io.pressure":           val(strings.TrimSuffix(pressure, "\n")),
+			"pids.max": cgText(func() string {
+				if n := k.pidsLimit(); n > 0 {
+					return strconv.Itoa(n) + "\n"
+				}
+				return "max\n"
+			}),
+			"pids.current": num(func() int64 { _, all := k.taskCounts(); return int64(all) }),
+			"pids.events":  val("max 0"),
+			"io.max":       val(""),
+			"io.stat":      val(""),
+			"io.weight":    val("default 100"),
+			"io.pressure":  val(strings.TrimSuffix(pressure, "\n")),
 		}
 	}
 	return d

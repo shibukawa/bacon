@@ -34,6 +34,8 @@ type guest interface {
 	// pause stops all threads of the running container until resume.
 	pause() error
 	resume()
+	// setLimits changes the limits of the running container.
+	setLimits(l container.Limits) error
 	ports() (tcp, udp map[uint16]string)
 	peerAddr() string
 	setPeers([]kernel.Peer)
@@ -189,6 +191,16 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			go func() {
 				g.resume()
 				s.conn.send(message{Op: opReply, ID: m.ID})
+			}()
+		case opLimits:
+			go func() {
+				r := message{Op: opReply, ID: m.ID}
+				if m.Limits == nil {
+					r.Error = "no limits"
+				} else if err := g.setLimits(*m.Limits); err != nil {
+					r.Error = err.Error()
+				}
+				s.conn.send(r)
 			}()
 		case opPorts:
 			go func() {
@@ -576,6 +588,15 @@ func (g *realGuest) pause() error {
 		return errors.New("container is not running")
 	}
 	return k.Pause()
+}
+
+func (g *realGuest) setLimits(l container.Limits) error {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.running() == nil {
+		return errors.New("container is not running")
+	}
+	return g.c.SetLimits(l)
 }
 
 func (g *realGuest) resume() {

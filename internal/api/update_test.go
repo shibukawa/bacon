@@ -28,11 +28,23 @@ func TestUpdate(t *testing.T) {
 	}
 
 	c.state = "running"
-	r = call(t, s, "POST", path, `{"Memory":1073741824,"PidsLimit":100}`, 200)
+	r = call(t, s, "POST", path, `{"Memory":1073741824,"PidsLimit":100,"Ulimits":[{"Name":"nofile","Soft":10,"Hard":10}]}`, 200)
 	w := r["Warnings"].([]any)
-	if len(w) != 2 || !strings.Contains(w[0].(string), "started again") || !strings.Contains(w[1].(string), "PidsLimit") {
+	if len(w) != 2 || !strings.Contains(w[0].(string), "started again") || !strings.Contains(w[1].(string), "Ulimits") {
 		t.Errorf("warnings: %v", w)
 	}
+	if c.Host.PidsLimit == nil || *c.Host.PidsLimit != 100 {
+		t.Errorf("PidsLimit: %v", c.Host.PidsLimit)
+	}
+	// Only a new memory limit waits for the next start.
+	r = call(t, s, "POST", path, `{"NanoCpus":500000000,"PidsLimit":-1}`, 200)
+	if w := r["Warnings"].([]any); len(w) != 0 {
+		t.Errorf("warnings for CPU limits: %v", w)
+	}
+	if *c.Host.PidsLimit != 0 {
+		t.Errorf("PidsLimit -1: %v", *c.Host.PidsLimit)
+	}
+	call(t, s, "POST", path, `{"CpusetCpus":"999"}`, 400)
 	call(t, s, "POST", path, `{"RestartPolicy":{"Name":"sometimes"}}`, 400)
 	call(t, s, "POST", path, `{"Memory":1024}`, 400)
 	call(t, s, "POST", path, `{"NanoCpus":1000000000,"CpuQuota":1}`, 400)

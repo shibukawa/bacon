@@ -7,11 +7,15 @@ import (
 	"net/http"
 	"runtime"
 	"slices"
+
+	"github.com/shibukawa/bacon/internal/container"
 )
 
 // Resources are the limits of HostConfig that docker update changes, besides
-// Memory. bacon keeps them and shows them in docker inspect; a container gets
-// its limits when it starts.
+// Memory and PidsLimit. bacon keeps them and shows them in docker inspect. A
+// running container gets new CPU limits (cpu.max, the cpuset) and the limit
+// of processes at once; the memory is the RAM of its machine, which changes
+// when it starts again.
 type Resources struct {
 	CpuShares          int64  `json:"CpuShares"`
 	NanoCpus           int64  `json:"NanoCpus"`
@@ -31,13 +35,15 @@ type Resources struct {
 type updateConfig struct {
 	Resources
 	Memory        int64          `json:"Memory"`
+	PidsLimit     *int64         `json:"PidsLimit"` // nil: as it is; <= 0: no limit
 	RestartPolicy *RestartPolicy `json:"RestartPolicy"`
 }
 
 // unsupportedUpdates are fields of the update request that bacon does not
-// keep.
+// keep. Docker does not update Ulimits either (docker update has no
+// --ulimit).
 var unsupportedUpdates = []string{
-	"PidsLimit", "Ulimits", "Devices", "DeviceCgroupRules", "DeviceRequests", "BlkioWeightDevice",
+	"Ulimits", "Devices", "DeviceCgroupRules", "DeviceRequests", "BlkioWeightDevice",
 	"BlkioDeviceReadBps", "BlkioDeviceWriteBps", "BlkioDeviceReadIOps", "BlkioDeviceWriteIOps",
 	"MemorySwappiness", "OomKillDisable", "KernelMemoryTCP", "CgroupParent",
 }
@@ -78,8 +84,9 @@ func zeroJSON(v json.RawMessage) bool {
 	return slices.Contains([]string{"null", "0", "false", `""`, "[]", "{}"}, string(v))
 }
 
-// Update changes the restart policy and the resource limits. Limits of a
-// running container take effect at its next start; the warnings say so.
+// Update changes the restart policy and the resource limits. A running
+// container gets the CPU limits and the limit of processes at once; a new
+// memory limit takes effect at its next start, which a warning says.
 func (c *Ctr) Update(u updateConfig) (warnings []string, err error) {
 	warnings = []string{}
 	if u.Memory != 0 && u.Memory < 6<<20 {
@@ -109,10 +116,10 @@ func (c *Ctr) Update(u updateConfig) (warnings []string, err error) {
 			return nil, err
 		}
 	}
-	limits := false
+	memory := u.Memory != 0 && u.Memory != host.Memory
 	setInt := func(dst *int64, v int64) {
-		if v != 0 && *dst != v {
-			*dst, limits = v, true
+		if v != 0 {
+			*dst = v
 		}
 	}
 	setInt(&host.Memory, u.Memory)
@@ -125,27 +132,52 @@ func (c *Ctr) Update(u updateConfig) (warnings []string, err error) {
 	setInt(&host.MemoryReservation, u.MemoryReservation)
 	setInt(&host.MemorySwap, u.MemorySwap)
 	setInt(&host.KernelMemory, u.KernelMemory)
-	if u.CpusetCpus != "" && u.CpusetCpus != host.CpusetCpus {
-		host.CpusetCpus, limits = u.CpusetCpus, true
+	if u.CpusetCpus != "" {
+		host.CpusetCpus = u.CpusetCpus
 	}
-	if u.CpusetMems != "" && u.CpusetMems != host.CpusetMems {
-		host.CpusetMems, limits = u.CpusetMems, true
+	if u.CpusetMems != "" {
+		host.CpusetMems = u.CpusetMems
 	}
-	if u.BlkioWeight != 0 && u.BlkioWeight != host.BlkioWeight {
-		host.BlkioWeight, limits = u.BlkioWeight, true
+	if u.BlkioWeight != 0 {
+		host.BlkioWeight = u.BlkioWeight
 	}
 	if u.NanoCpus != 0 { // one replaces the other, as in Docker
 		host.CpuPeriod, host.CpuQuota = 0, 0
 	} else if u.CpuPeriod != 0 || u.CpuQuota != 0 {
 		host.NanoCpus = 0
 	}
+	if u.PidsLimit != nil {
+		n := max(*u.PidsLimit, 0)
+		host.PidsLimit = &n
+	}
+	var spec container.Spec
+	if err := cpuLimits(host, &spec); err != nil {
+		return nil, err
+	}
+	l := container.Limits{CPUQuota: spec.CPUQuota, CPUPeriod: spec.CPUPeriod, CpusetCpus: spec.CpusetCpus}
+	if host.PidsLimit != nil {
+		l.PidsLimit = int(*host.PidsLimit)
+	}
 	c.Host = host
-	if limits && (c.state == "running" || c.state == "restarting") {
-		warnings = append(warnings, "bacon sets the memory and CPU limits of a container when it starts: the new limits take effect when the container is started again")
+	running := c.state == "running" || c.state == "restarting"
+	if memory && running {
+		warnings = append(warnings, "bacon cannot change the memory of a running container: the new limit takes effect when the container is started again")
 	}
 	if err := c.saveLocked(); err != nil {
 		return nil, err
 	}
+	sh := c.shim
+	if c.state != "running" {
+		sh = nil
+	}
+	c.mu.Unlock()
+	// Not under mu: the shim may take a while.
+	if sh != nil {
+		if err := sh.SetLimits(l); err != nil {
+			warnings = append(warnings, "the new CPU limits and limit of processes take effect when the container is started again: "+err.Error())
+		}
+	}
+	c.mu.Lock() // for the deferred Unlock
 	c.event("update", nil)
 	return warnings, nil
 }

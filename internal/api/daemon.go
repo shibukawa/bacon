@@ -380,6 +380,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 	}
 	for _, m := range c.mounts {
 		m.OwnerOnly = m.Volume != ""
+		if m.Volume != "" {
+			m.Meta = c.d.volumeMetaFile(m.Volume)
+		}
 		spec.Binds = append(spec.Binds, m.Bind)
 	}
 	if spec.Tmpfs, err = tmpfsMounts(host); err != nil {
@@ -619,6 +622,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	}()
 	token := container.NewID() // as long as a token has to be
 	spec.Network = c.networkSpec(token)
+	spec.DirectDNS = len(spec.DNS) > 0 && c.dnsDirect()
 	fresh, err := c.launchLocked()
 	if err != nil {
 		return err

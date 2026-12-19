@@ -146,6 +146,9 @@ type FS struct {
 	// both before the file system is used.
 	Limit int64
 	Root  *Inode
+	// Meta, if set, keeps the owners and modes of the files of a host
+	// directory (a volume) across mounts. Set it before the directory is used.
+	Meta *VolumeMeta
 
 	used atomic.Int64 // an estimate; see reserve
 
@@ -303,6 +306,9 @@ func hostInode(path string, fs *FS) *Inode {
 	}
 	n.Host = path
 	n.Mtime, n.Atime, n.Ctime = fi.ModTime(), fi.ModTime(), fi.ModTime()
+	if fs.Meta != nil {
+		fs.Meta.apply(n)
+	}
 	return n
 }
 
@@ -637,8 +643,12 @@ func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
 		// A node only in the tree (a socket, or a symbolic link on Windows)
 		// has nothing to move.
 		if c.Host != "" {
+			old := c.Host
 			if err := moveHost(c, np); err != nil {
 				return hostErr(err)
+			}
+			if m := c.FS.Meta; m != nil {
+				m.moved(old, np)
 			}
 		}
 	}

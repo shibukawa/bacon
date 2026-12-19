@@ -59,6 +59,7 @@ type message struct {
 	Contents bool                    `json:",omitempty"` // with opKeep: also the files in the requests
 	Kept     *httptap.File           `json:",omitempty"` // with opKept
 	File     uint64                  `json:",omitempty"` // with opContent: its ID
+	Limits   *container.Limits       `json:",omitempty"` // with opLimits
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -103,6 +104,7 @@ const (
 
 	opPause  = "pause"  // stop all threads of the container (docker pause)
 	opResume = "resume" // let them go on
+	opLimits = "limits" // change the limits of the running container (docker update)
 
 	opData  = "data"
 	opEOF   = "eof"   // the sender has no more data
