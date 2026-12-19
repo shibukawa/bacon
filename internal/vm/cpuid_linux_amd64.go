@@ -1,7 +1,9 @@
 package vm
 
 import (
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -44,6 +46,21 @@ var CPUIDFaults = sync.OnceValue(func() bool {
 		ok <- true
 	}()
 	return <-ok
+})
+
+// TSCStable reports whether the host's TSC can keep time: it is invariant
+// (CPUID 0x80000007 EDX bit 8: the same rate in every power state) and
+// Linux keeps its own clocks by it, which it does only where the TSCs of
+// all CPUs agree.
+var TSCStable = sync.OnceValue(func() bool {
+	if max, _, _, _ := hostCPUID(0x8000_0000, 0); max < 0x8000_0007 {
+		return false
+	}
+	if _, _, _, d := hostCPUID(0x8000_0007, 0); d&(1<<8) == 0 {
+		return false
+	}
+	b, err := os.ReadFile("/sys/devices/system/clocksource/clocksource0/current_clocksource")
+	return err == nil && strings.TrimSpace(string(b)) == "tsc"
 })
 
 // guestCPUID is what CPUID leaf, sub returns to a guest whose AVX state is

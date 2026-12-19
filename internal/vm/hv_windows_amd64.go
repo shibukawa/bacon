@@ -160,6 +160,9 @@ func newXsave(size int) []byte {
 // HasAVX reports whether the guest can use AVX.
 func (m *Machine) HasAVX() bool { return m.avx }
 
+// GuestTSC reports false: the guest's TSC offset is not known here.
+func (m *Machine) GuestTSC() bool { return false }
+
 // HostCPUID reports false: the hypervisor answers CPUID as bacon says.
 func (m *Machine) HostCPUID() bool { return false }
 

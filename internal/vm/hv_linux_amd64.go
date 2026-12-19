@@ -82,6 +82,10 @@ type machState struct {
 	vps     []kvmVP
 	vpMu    sync.Mutex // creating vCPUs
 	slots   slotTable
+	// tscOff: each vCPU gets TSC offset 0 (kvm.CapVCPUAttributes), so the
+	// guest's TSC is the host's; tscBroken if that failed for one.
+	tscOff    bool
+	tscBroken atomic.Bool
 
 	se *seMachine // running without KVM
 }
@@ -199,7 +203,7 @@ func newKVMMachine(cfg Config) (*Machine, error) {
 		return nil, err
 	}
 	m := &Machine{
-		machState: machState{vm: v, cpuid: cpuid, avx: avx, vps: make([]kvmVP, cfg.VCPU)},
+		machState: machState{vm: v, cpuid: cpuid, avx: avx, vps: make([]kvmVP, cfg.VCPU), tscOff: kvm.Check(kvm.CapVCPUAttributes) > 0},
 		Mem:       mem,
 	}
 	m.slots = slotTable{next: slotFirst, byGPA: map[uint64]uint32{}}
@@ -238,6 +242,11 @@ func physBits(cpuid []kvm.CPUIDEntry) uint {
 
 // HasAVX reports whether the guest can use AVX.
 func (m *Machine) HasAVX() bool { return m.avx }
+
+// GuestTSC reports whether the guest reads the host's TSC (HostTSC), so that
+// a vDSO can tell the time from it: in a stub without KVM it runs on the
+// host, and KVM's vCPUs get offset 0.
+func (m *Machine) GuestTSC() bool { return m.se != nil || m.tscOff && !m.tscBroken.Load() }
 
 // HostCPUID reports whether the guest's CPUID is the host's, unfiltered: a
 // stub without KVM where CPUID cannot fault, or the ptrace backend.
@@ -464,6 +473,8 @@ func (m *Machine) bindVP(v *VCPU, idx uint32) error {
 			if c, err = m.vm.NewVCPU(idx); err == nil {
 				if err = c.SetCPUID(m.cpuid); err != nil {
 					c.Close()
+				} else if m.tscOff && c.SetTSCOffset(0) != nil {
+					m.tscBroken.Store(true)
 				}
 			}
 			if err != nil {
