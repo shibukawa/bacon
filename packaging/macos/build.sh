@@ -23,7 +23,7 @@ mkdir -p "$root/$prefix/bin" "$root/usr/local/bin"
 # otherwise ask for the macOS of the SDK.
 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-O2 -g -mmacosx-version-min=13.0" \
 	CGO_LDFLAGS=-mmacosx-version-min=13.0 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
-	-ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
+	-ldflags "-s -w -X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$root/$prefix/bin/bacon" ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$prefix/bin/bacon"
 # The process guest code runs in on a Mac that cannot create VMs
