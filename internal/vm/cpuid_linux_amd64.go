@@ -78,7 +78,9 @@ func insnAt(mem *PhysMem, root, va uint64, want ...byte) bool {
 	for i, w := range want {
 		at := va + uint64(i)
 		pa, prot := seLookup(mem, root, at&^pageMask)
-		if prot&unix.PROT_EXEC == 0 || pa < mem.Base || pa >= mem.Base+mem.Size {
+		// In RAM, or in the shared page cache, where the code of images is.
+		_, shared := mem.sharedIndex(pa)
+		if prot&unix.PROT_EXEC == 0 || !shared && (pa < mem.Base || pa >= mem.Base+mem.Size) {
 			return false
 		}
 		if mem.Bytes(pa+at&pageMask, 1)[0] != w {
