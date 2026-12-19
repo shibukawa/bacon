@@ -15,3 +15,12 @@ func TestImageRef(t *testing.T) {
 		t.Errorf("nothing: %q, %v", ref, err)
 	}
 }
+
+// TestUnixMode: the docker CLI sends tmpfs-mode=1777 as os.ModeSticky|0777.
+func TestUnixMode(t *testing.T) {
+	for in, want := range map[uint32]uint32{1049087: 0o1777, 0o755: 0o755, 0o1770: 0o1770} {
+		if got := unixMode(in); got != want {
+			t.Errorf("unixMode(%d) = %o, want %o", in, got, want)
+		}
+	}
+}

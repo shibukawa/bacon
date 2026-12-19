@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"os"
 	"path"
 	"regexp"
 	"runtime"
@@ -175,7 +176,19 @@ func (u Ulimit) check() (resource int, limit [2]uint64, err error) {
 }
 
 // sysctlName matches the sysctls that belong to a container, not to the host.
-var sysctlName = regexp.MustCompile(`^(net\.[\w.\-/]+|fs\.mqueue\.\w+|kernel\.(msgmax|msgmnb|msgmni|sem|shmall|shmmax|shmmni|shm_rmid_forced))$`)
+var sysctlName = regexp.MustCompile(`^(net\.[\w.\-/]+|fs\.mqueue\.\w+|kernel\.(domainname|msgmax|msgmnb|msgmni|sem|shmall|shmmax|shmmni|shm_rmid_forced))$`)
+
+// unixMode is the mode of a Go os.FileMode, which TmpfsOptions.Mode is: the
+// docker CLI sends the sticky bit of 1777 as os.ModeSticky.
+func unixMode(m uint32) uint32 {
+	out := m & 0o7777
+	for bit, unix := range map[os.FileMode]uint32{os.ModeSticky: 0o1000, os.ModeSetgid: 0o2000, os.ModeSetuid: 0o4000} {
+		if os.FileMode(m)&bit != 0 {
+			out |= unix
+		}
+	}
+	return out
+}
 
 // check refuses settings that make no sense or cannot be followed at all.
 func (h *HostConfig) check() error {
@@ -371,7 +384,7 @@ func (c *Ctr) applyResources(s *container.Spec) error {
 				opts = append(opts, "size="+strconv.FormatInt(o.SizeBytes, 10))
 			}
 			if o.Mode != 0 {
-				opts = append(opts, "mode="+strconv.FormatUint(uint64(o.Mode), 8))
+				opts = append(opts, "mode="+strconv.FormatUint(uint64(unixMode(o.Mode)), 8))
 			}
 		}
 		if err := tmpfs(m.Target, strings.Join(opts, ",")); err != nil {
