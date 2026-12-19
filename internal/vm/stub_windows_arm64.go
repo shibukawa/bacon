@@ -37,7 +37,7 @@ const (
 	blockSize = 16384 // as on macOS: fewer views to map, and runs of RAM that follows
 	blockMask = blockSize - 1
 
-	// What svc #0 becomes where no slot is in reach: a brk that Windows
+	// What svc becomes where no slot is in reach: a brk that Windows
 	// reports as an illegal instruction (only brk #0xF000 is a breakpoint).
 	insnBrkRewritten = 0xD4200000 | 0xB5C<<5
 	insnBrkF000      = 0xD43E0000
@@ -100,7 +100,7 @@ func freeSharedMem(h sharedMem, b []byte) {
 	windows.CloseHandle(h)
 }
 
-// rewriteCode turns svc #0 into a breakpoint, or, with svc, into a branch
+// rewriteCode turns svc into a breakpoint, or, with svc, into a branch
 // to its slot (fastWin), and MSR TPIDR_EL0 into a breakpoint: the thread
 // keeps TPIDR_EL0 (but across NT system calls, which only the backend's
 // own code makes), so MRS runs as it is, but bacon must know what is
@@ -109,7 +109,7 @@ func rewriteCode(b []byte, svc func(off int) (uint32, bool)) {
 	le := binary.LittleEndian
 	for i := 0; i+4 <= len(b); i += 4 {
 		switch w := le.Uint32(b[i:]); {
-		case w == insnSVC0:
+		case isSVC(w):
 			if svc != nil {
 				if br, ok := svc(i); ok {
 					le.PutUint32(b[i:], br)

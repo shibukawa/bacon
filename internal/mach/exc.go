@@ -105,6 +105,7 @@ func (e *Exception) Reply() error {
 type Stub struct {
 	Task Port
 	PID  int
+	boot Port // the stub ends when it dies (when bacon does, too)
 }
 
 // StartStub starts the stub at path and receives its task port.
@@ -113,9 +114,15 @@ func StartStub(path string) (*Stub, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer DestroyPort(boot)
 	pid, err := Spawn(path, []string{path}, boot)
 	if err != nil {
+		DestroyPort(boot)
+		return nil, err
+	}
+	fail := func(err error) (*Stub, error) {
+		syscall.Kill(pid, syscall.SIGKILL)
+		reap(pid)
+		DestroyPort(boot)
 		return nil, err
 	}
 	var buf [1024]byte
@@ -123,24 +130,24 @@ func StartStub(path string) (*Stub, error) {
 	for {
 		left := int(time.Until(deadline) / time.Millisecond)
 		if left <= 0 {
-			syscall.Kill(pid, syscall.SIGKILL)
-			reap(pid)
-			return nil, fmt.Errorf("stub %s did not report", path)
+			return fail(fmt.Errorf("stub %s did not report", path))
 		}
 		if _, err := Receive(buf[:], boot, left); err != nil {
 			if err == ErrTimedOut {
 				continue
 			}
-			syscall.Kill(pid, syscall.SIGKILL)
-			reap(pid)
-			return nil, err
+			return fail(err)
 		}
 		h := (*Header)(unsafe.Pointer(&buf[0]))
 		if h.ID == 0x0BAC0 {
 			// body (4), then the port descriptor: name first.
 			task := binary.LittleEndian.Uint32(buf[28:])
-			return &Stub{Task: task, PID: pid}, nil
+			return &Stub{Task: task, PID: pid, boot: boot}, nil
 		}
+		// The port is the stub's bootstrap port, and so where libSystem
+		// sends its requests to launchd (sandbox_init makes one): they
+		// fail, for the stub needs no services.
+		Destroy(buf[:])
 	}
 }
 
@@ -149,6 +156,7 @@ func (s *Stub) Kill() {
 	syscall.Kill(s.PID, syscall.SIGKILL)
 	reap(s.PID)
 	Deallocate(s.Task)
+	DestroyPort(s.boot)
 }
 
 func reap(pid int) {

@@ -869,21 +869,21 @@ func (s *stubProc) handle(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	return nil, fmt.Errorf("%w: exception %d at %#x (codes %#x %#x)", errStubBroken, s.exc.Type, c.PC, s.exc.Code[0], s.exc.Code[1])
 }
 
-// rewriteCode turns svc #0 and MSR TPIDR_EL0 into breakpoints, and MRS
+// rewriteCode turns svc and MSR TPIDR_EL0 into breakpoints, and MRS
 // TPIDR_EL0 into MRS TPIDRRO_EL0 (where the stub keeps the guest's TLS).
 // svc, if not nil, gives a branch to the svc's slot instead (fastWin).
 func rewriteCode(b []byte, svc func(off int) (uint32, bool)) {
 	le := binary.LittleEndian
 	for i := 0; i+4 <= len(b); i += 4 {
 		w := le.Uint32(b[i:])
-		if w == insnSVC0 && svc != nil {
+		if isSVC(w) && svc != nil {
 			if br, ok := svc(i); ok {
 				le.PutUint32(b[i:], br)
 				continue
 			}
 		}
 		switch {
-		case w == insnSVC0, w&^31 == 0xD51BD040:
+		case isSVC(w), w&^31 == 0xD51BD040:
 			le.PutUint32(b[i:], 0xD4200000|brkRewritten<<5)
 		case w&^31 == 0xD53BD040:
 			le.PutUint32(b[i:], 0xD53BD060|w&31)

@@ -317,3 +317,75 @@ func TestStubFastSyscallsCanceled(t *testing.T) {
 	}
 	t.Fatalf("stuck after %d calls, %d cancels", calls, cancels)
 }
+
+// svc #0x80 is a Linux system call too, never one of macOS's: a guest must
+// not make those (it would run them with bacon's user's rights).
+func TestStubNoHostSyscalls(t *testing.T) {
+	whptest.Need(t)
+	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if !vm.IsStub(m) {
+		t.Skip("for the stub backend")
+	}
+	as, err := mm.New(m.Mem, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := as.PIEBase()
+	code := arm64.Words(
+		arm64.MOVZ(16, 20, 0), // macOS's getpid
+		arm64.MOVZ(8, 172, 0), // Linux's getpid
+		arm64.SVC(0x80),
+		arm64.MOVZ(8, 93, 0),
+		arm64.SVC(0),
+	)
+	if _, err := as.MapAnon(base, 16384, mm.PROT_READ|mm.PROT_EXEC, true, "text"); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.Poke(base, code); err != nil {
+		t.Fatal(err)
+	}
+	stack := base + 1<<20
+	if _, err := as.MapAnon(stack, 64<<10, mm.PROT_READ|mm.PROT_WRITE, true, "stack"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := m.AcquireVCPU()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Release()
+	v.TLB = as
+	if err := v.SetRoot(as.TTBR0()); err != nil {
+		t.Fatal(err)
+	}
+	var r vm.Regs
+	if err := v.GetRegs(&r); err != nil {
+		t.Fatal(err)
+	}
+	r.PC, r.SP, r.PSTATE = base, stack+64<<10, 0
+	if err := v.SetRegs(&r); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		var tr vm.Trap
+		if err := v.Run(false, &tr); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case tr.Kind == vm.TrapSyscall && tr.Nr == 172:
+			return // to the kernel, as on Linux
+		case tr.Kind == vm.TrapSyscall && tr.Nr == 93:
+			t.Fatalf("svc #0x80 ran on the host: it returned %d", tr.Args[0])
+		case tr.Kind == vm.TrapPageFault:
+			if r := as.HandleFault(tr.Addr, tr.Write, tr.Exec); r != mm.FaultHandled {
+				t.Fatalf("fault at %#x: %v", tr.Addr, r)
+			}
+		default:
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+		}
+	}
+	t.Fatal("no system call")
+}

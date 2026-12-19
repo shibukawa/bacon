@@ -25,8 +25,6 @@ import (
 // Memory is mapped in blocks of blockSize: the host's page (16 KB on
 // macOS, 4 KB on Windows). Guest pages are 4 KB.
 
-const insnSVC0 = 0xD4000001
-
 // Protections, as the stub maps memory.
 const (
 	protRead  = 1
@@ -715,9 +713,14 @@ func (sc *shadowCache) lookup(mem *PhysMem, k shadowKey, fs *fastSites) (uint64,
 	return off, true
 }
 
+// isSVC reports whether w is an svc. Linux takes any svc #imm for a system
+// call; the host takes some for its own (svc #0x80 on macOS, svc #n on
+// Windows), which the guest must never make: every svc is rewritten.
+func isSVC(w uint32) bool { return w&0xFFE0001F == 0xD4000001 }
+
 func hasSVC(b []byte) bool {
 	for i := 0; i+4 <= len(b); i += 4 {
-		if binary.LittleEndian.Uint32(b[i:]) == insnSVC0 {
+		if isSVC(binary.LittleEndian.Uint32(b[i:])) {
 			return true
 		}
 	}
@@ -760,7 +763,7 @@ func (s *stubMaps) handleExc(v *VCPU, p *ipVP, e stubExc) (*a64.Exception, error
 			return nil, fmt.Errorf("vm: stub stopped at %#x, which is not mapped", c.PC)
 		}
 		switch {
-		case orig == insnSVC0:
+		case isSVC(orig):
 			return &a64.Exception{Kind: a64.ExcSVC}, nil
 		case orig&^31 == 0xD51BD040: // msr tpidr_el0, xN
 			if rt := orig & 31; rt == 31 {

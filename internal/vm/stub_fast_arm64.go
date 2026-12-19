@@ -18,7 +18,7 @@ import (
 
 // System calls without exceptions, the part that does not depend on the
 // host (see stub_fast_darwin_arm64.go and stub_fast_windows_arm64.go). A
-// guest's svc #0 becomes a branch to a slot of its own in a window of code
+// guest's svc becomes a branch to a slot of its own in a window of code
 // that the stub maps near the guest's code. The slot saves x16 and x30 on
 // the guest's stack, in a frame some way below SP (xlate.SyscallFrame:
 // AArch64 Linux has no red zone, but Go keeps things just below SP across a
