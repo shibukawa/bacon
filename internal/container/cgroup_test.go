@@ -3,7 +3,6 @@ package container
 import (
 	"runtime"
 	"strconv"
-	"syscall"
 	"testing"
 	"time"
 
@@ -139,11 +138,4 @@ func TestCPUMaxLive(t *testing.T) {
 	if d := time.Since(start); d > 300*time.Millisecond {
 		t.Errorf("SIGKILL took %v", d)
 	}
-}
-
-// hostCPU is the CPU time of this process.
-func hostCPU() time.Duration {
-	var ru syscall.Rusage
-	syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
-	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }
