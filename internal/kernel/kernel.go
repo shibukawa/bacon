@@ -51,6 +51,7 @@ type Kernel struct {
 
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts
+	CPU    CPULimits // what the cgroup shows (cgroup.go); set before the first process starts
 	Boot   time.Time
 	bootID string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
@@ -75,6 +76,8 @@ type Kernel struct {
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
 	procRoot    *vfs.Inode // mounted at /proc
+	mqRoot      *vfs.Inode // /dev/mqueue
+	cgroupRoot  *vfs.Inode // /sys/fs/cgroup
 	cpuGone     cpuTimes   // of processes that are no more; under mu
 	idleSeen    time.Duration
 	load        loadAvg

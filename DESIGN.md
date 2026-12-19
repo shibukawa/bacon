@@ -74,6 +74,7 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 - **時計**: `/proc/uptime`、プロセスの開始時刻、`btime` は CLOCK_MONOTONIC に合わせる。x86-64 では bacon の起動時が 1000 秒なので、`uptime` は 16 分ほど長く見える。
 - **時計の細かさ**: Windows の Go の時計は 0.5〜1 ms 刻みなので、ゲストに見せる時刻には `QueryPerformanceCounter` と `GetSystemTimePreciseAsFileTime` (100 ns 刻み) を使う (`clock.go`)。Go のタイマーは粗い時計で動き、最大 1 刻み早く鳴る。ゲストからそれが見えるので、待ちとタイマーは鳴った後に細かい時計で確かめ、早ければ待ち直す。
 - **/proc/net**: プロセスが開いているソケットから作る。通信は Windows が行うので、`dev` のパケット数は読み書きの回数で、コンテナ内の通信は数えない。`ss` が先に試す NETLINK_SOCK_DIAG はなく、`/proc/net` に切り替わる。
+- **cgroup** (`cgroup.go`): Docker が cgroup 名前空間を分けたときと同じく、`/proc/self/cgroup` は `0::/` で、`/sys/fs/cgroup` にコンテナの cgroup v2 を読み取り専用で見せる (`mountinfo` と `/proc/mounts` に cgroup2、statfs は `CGROUP2_SUPER_MAGIC`、`/proc/cgroups` の階層はすべて 0)。JVM、Go (Go 1.25 からは `cpu.max` で GOMAXPROCS を決める)、Node、.NET はこれで大きさを決める。`memory.max` はコンテナの RAM (`-m`、既定 2 GiB) で、`-m` がなくてもこれ以上は使えないので `max` ではなくその値を出す。`memory.current` と `memory.peak` はゲスト RAM の使用ページ数、`cpu.stat` は CPU 時間と同じ値。`cpu.max` は `--cpus` か `--cpu-quota`/`--cpu-period` の値を見せるだけで、その分に抑えはしない。`--cpuset-cpus` は `sched_getaffinity` (つまり `nproc` と Go) と `/proc/PID/status` の `Cpus_allowed` に出す。Linux と同じく `/proc/cpuinfo` と glibc の `sysconf` (`os.cpu_count`) は全 CPU のまま。スワップはないので `memory.swap.max` は 0。
 
 ## マイルストーン
 

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,6 +70,13 @@ type Spec struct {
 	Network     *kernel.NetworkSpec // other containers; nil = none
 	Caps        *kernel.CapSet      // nil = kernel.DefaultCaps
 	NoNewPrivs  bool
+
+	// CPUQuota and CPUPeriod are cpu.max of the container's cgroup, in µs
+	// (docker run --cpus); 0: no limit. CpusetCpus is the CPUs that it may
+	// use, like "0-3" (--cpuset-cpus); "": all. See kernel.CPULimits.
+	CPUQuota, CPUPeriod int64
+	CpusetCpus          string
+
 	// Prepare runs after the file systems are mounted and before the first
 	// process starts (image builds add their mounts here). It is not
 	// passed to a shim process (see package shim).
@@ -243,6 +251,10 @@ func (c *Container) boot() error {
 		return err
 	}
 	c.K = k
+	if k.CPU, err = spec.cpuLimits(); err != nil {
+		c.shutdownVM()
+		return err
+	}
 	k.Trace = spec.Trace
 	k.Events = c.events()
 	k.TraceFaults = os.Getenv("BACON_TRACE_FAULTS") != ""
@@ -462,6 +474,11 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		return nil, err
 	}
 	c.K, c.Root, c.Init, c.TTY = r.K, r.K.Root, r.Init, r.TTY
+	if spec.CPUQuota != 0 || spec.CPUPeriod != 0 || spec.CpusetCpus != "" {
+		if c.K.CPU, err = spec.cpuLimits(); err != nil { // the copy's own limits
+			return nil, err
+		}
+	}
 	c.K.HostPorts, c.K.OnSighting, c.K.OnBurst, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
@@ -474,6 +491,22 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		c.rewatch(b)
 	}
 	return c, nil
+}
+
+// cpuLimits returns the CPU limits that the kernel shows in its cgroup.
+func (spec *Spec) cpuLimits() (kernel.CPULimits, error) {
+	l := kernel.CPULimits{Quota: spec.CPUQuota, Period: spec.CPUPeriod}
+	if spec.CpusetCpus != "" {
+		cpus, err := kernel.ParseCPUList(spec.CpusetCpus)
+		if err != nil {
+			return l, err
+		}
+		if n := runtime.NumCPU(); cpus[len(cpus)-1] >= n {
+			return l, fmt.Errorf("requested CPUs are not available - requested %s, available: 0-%d", spec.CpusetCpus, n-1)
+		}
+		l.Cpus = cpus
+	}
+	return l, nil
 }
 
 // rewatch follows the bind mount b of a restored container again.

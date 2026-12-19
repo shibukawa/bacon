@@ -250,6 +250,9 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	if err := validateRestartPolicy(host); err != nil {
 		return nil, err
 	}
+	if err := cpuLimits(host, &container.Spec{}); err != nil {
+		return nil, err
+	}
 	cfg.Healthcheck = mergeHealthcheck(cfg.Healthcheck, im.Config.Config.Healthcheck)
 	ryuk, err := d.asRyuk(&cfg, &host)
 	if err != nil {
@@ -335,6 +338,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 		if spec.RAM < 256<<20 {
 			spec.RAM = 256 << 20
 		}
+	}
+	if err := cpuLimits(host, &spec); err != nil {
+		return spec, err
 	}
 	// A tmpfs on / (docker run --tmpfs / or --mount type=tmpfs,target=/)
 	// or the "bacon.memfs" label (-l bacon.memfs) keeps the writable layer in

@@ -28,11 +28,41 @@ func TestFutexCOW(t *testing.T) {
 }
 
 // runGuestGo builds the Go program in testdata/name for Linux, runs it alone
-// in a container and expects it to print "ok".
-func runGuestGo(t *testing.T, name string) { runGuestGoWith(t, name, nil) }
+// in a container and expects it to print "ok". opts change the container's
+// spec.
+func runGuestGo(t *testing.T, name string, opts ...func(*Spec)) {
+	store, im := guestGoImage(t, name)
+	var out syncBuf
+	spec := Spec{Image: im, Cmd: []string{"/" + name}, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out}
+	for _, o := range opts {
+		o(&spec)
+	}
+	c, err := Create(store, testID(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Remove()
+	defer c.Close()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if code := c.Wait(); code != 0 || out.String() != "ok\n" {
+		t.Fatalf("exit code %d, output %q", code, out.String())
+	}
+}
 
-// runGuestGoWith is runGuestGo with changes to the container's spec.
+// runGuestGoWith is runGuestGo with one change to the container's spec.
 func runGuestGoWith(t *testing.T, name string, edit func(*Spec)) {
+	if edit == nil {
+		runGuestGo(t, name)
+		return
+	}
+	runGuestGo(t, name, edit)
+}
+
+// guestGoImage builds the Go program in testdata/name for Linux into an
+// image of its own, as /name.
+func guestGoImage(t *testing.T, name string) (*image.Store, *image.Image) {
 	whptest.Need(t)
 	exe := filepath.Join(t.TempDir(), name)
 	cmd := exec.Command("go", "build", "-o", exe, ".")
@@ -64,24 +94,7 @@ func runGuestGoWith(t *testing.T, name string, edit func(*Spec)) {
 		t.Fatal(err)
 	}
 	im.Config.RootFS.DiffIDs = []string{diff}
-
-	var out syncBuf
-	spec := Spec{Image: im, Cmd: []string{"/" + name}, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out}
-	if edit != nil {
-		edit(&spec)
-	}
-	c, err := Create(store, testID(), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Remove()
-	defer c.Close()
-	if err := c.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if code := c.Wait(); code != 0 || out.String() != "ok\n" {
-		t.Fatalf("exit code %d, output %q", code, out.String())
-	}
+	return store, im
 }
 
 // TestProcAuxv runs testdata/auxv: /proc/self/auxv is the auxiliary vector

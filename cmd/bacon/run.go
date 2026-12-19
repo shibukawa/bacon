@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/url"
 	"os"
@@ -41,8 +42,9 @@ type runOptions struct {
 	memfs, strace, inProcess                       bool
 	name, workdir, user, hostname, entrypoint      string
 	network, restart, memory, gpus, platform, pull string
-	stopSignal                                     string
+	stopSignal, cpus, cpusetCpus                   string
 	stopTimeout                                    int
+	cpuQuota, cpuPeriod                            int64
 	env, envFile, publish, volume, addHost         []string
 	device, label, tmpfs, capAdd, capDrop, secOpt  []string
 }
@@ -63,6 +65,10 @@ func runFlags(o *runOptions) *pflag.FlagSet {
 	fs.StringVarP(&o.hostname, "hostname", "h", "", "hostname")
 	fs.StringVar(&o.entrypoint, "entrypoint", "\x00", "override the entrypoint")
 	fs.StringVarP(&o.memory, "memory", "m", "", "memory of the container, like 512m or 4g")
+	fs.StringVar(&o.cpus, "cpus", "", "number of CPUs, like 1.5 (shown in the cgroup, cpu.max)")
+	fs.Int64Var(&o.cpuQuota, "cpu-quota", 0, "CPU time per period in µs (cpu.max)")
+	fs.Int64Var(&o.cpuPeriod, "cpu-period", 0, "period of --cpu-quota in µs")
+	fs.StringVar(&o.cpusetCpus, "cpuset-cpus", "", "CPUs that the container may use, like 0-3")
 	fs.StringVar(&o.network, "network", "", "connect to a network")
 	fs.StringArrayVarP(&o.label, "label", "l", nil, "set a label KEY=VALUE")
 	fs.StringVar(&o.restart, "restart", "", "restart policy: no, always, unless-stopped, on-failure[:N]")
@@ -294,6 +300,14 @@ func (o *runOptions) createRequest(ref string, cmd []string) (*api.CreateRequest
 		}
 		h.Memory = n
 	}
+	if o.cpus != "" {
+		n, err := parseCPUs(o.cpus)
+		if err != nil {
+			return nil, err
+		}
+		h.NanoCpus = n
+	}
+	h.CpuQuota, h.CpuPeriod, h.CpusetCpus = o.cpuQuota, o.cpuPeriod, o.cpusetCpus
 	if o.restart != "" {
 		name, n, _ := strings.Cut(o.restart, ":")
 		h.RestartPolicy.Name = name
@@ -442,6 +456,20 @@ func readEnvFile(name string) ([]string, error) {
 	return resolveEnv(lines), sc.Err()
 }
 
+// parseCPUs reads --cpus as docker does: a decimal number of CPUs, in
+// billionths.
+func parseCPUs(s string) (int64, error) {
+	r, ok := new(big.Rat).SetString(strings.TrimSpace(s))
+	if !ok || r.Sign() < 0 {
+		return 0, fmt.Errorf("invalid --cpus %q", s)
+	}
+	r.Mul(r, big.NewRat(1e9, 1))
+	if !r.IsInt() {
+		return 0, fmt.Errorf("invalid --cpus %q: too precise", s)
+	}
+	return r.Num().Int64(), nil
+}
+
 // parseBytes reads sizes like docker: a number of bytes, or with b, k, m or
 // g (powers of 1024).
 func parseBytes(s string) (int64, error) {
@@ -565,6 +593,15 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 			return 125
 		}
 		spec.RAM = uint64(n)
+	}
+	spec.CPUQuota, spec.CPUPeriod, spec.CpusetCpus = o.cpuQuota, o.cpuPeriod, o.cpusetCpus
+	if o.cpus != "" {
+		n, err := parseCPUs(o.cpus)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bacon:", err)
+			return 125
+		}
+		spec.CPUQuota, spec.CPUPeriod = n*100000/1e9, 100000
 	}
 	if o.entrypoint != "\x00" {
 		spec.EntrypointSet = true

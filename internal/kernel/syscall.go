@@ -115,20 +115,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		runtime.Gosched()
 		return 0
 	case SYS_SCHED_GETAFFINITY:
-		n := runtime.NumCPU()
-		if n > 64 {
-			n = 64
-		}
-		size := int(a1)
-		if size < 8 {
-			return errno(EINVAL)
-		}
-		b := make([]byte, 8)
-		binary.LittleEndian.PutUint64(b, (1<<uint(n))-1)
-		if err := p.MM.CopyOut(a2, b); err != nil {
-			return errno(EFAULT)
-		}
-		return 8
+		return t.sysSchedGetaffinity(a1, a2)
 	case SYS_SCHED_SETAFFINITY, SYS_SCHED_SETPARAM, SYS_SCHED_SETSCHEDULER, SYS_SETPRIORITY:
 		return 0
 	case SYS_SCHED_GETSCHEDULER, SYS_SCHED_GET_PRIORITY_MIN, SYS_SCHED_GET_PRIORITY_MAX:
@@ -452,7 +439,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	if r, ok := t.timerSyscall(nr, a0, a1, a2, a3); ok {
 		return r
 	}
-	if r, ok := t.ipcSyscall(nr, a0, a1, a2, a3); ok {
+	if r, ok := t.ipcSyscall(nr, a0, a1, a2, a3, a4); ok {
 		return r
 	}
 	if r, ok := t.fsSyscall(nr, a0, a1, a2, a3, a4, a5); ok {

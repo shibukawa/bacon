@@ -100,7 +100,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 				return map[string]*vfs.Inode{"cards": genText(func() string { return sndCards })}
 			})
 		}
-		m["cgroups"] = genText(func() string { return "#subsys_name\thierarchy\tnum_cgroups\tenabled\n" })
+		m["cgroups"] = genText(procCgroups)
 		return m
 	})
 }
@@ -232,7 +232,9 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"net":          k.procNet(),
 			"mounts":       genText(k.mountsText),
 			"mountinfo": genText(func() string {
-				return "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n3 1 0:3 / /dev rw - tmpfs tmpfs rw\n"
+				return "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n3 1 0:3 / /dev rw - tmpfs tmpfs rw\n" +
+					"4 1 0:4 / /sys ro,nosuid,nodev,noexec,relatime - sysfs sysfs ro\n" +
+					"5 4 0:5 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup ro\n"
 			}),
 			"cgroup":        genText(func() string { return "0::/\n" }),
 			"limits":        genText(p.limitsText),
@@ -480,7 +482,9 @@ func (p *Process) statusText(t *Thread) string {
 	}
 	line("NoNewPrivs", "%d", nnp)
 	line("Seccomp", "0")
-	line("Cpus_allowed_list", "0-%d", runtime.NumCPU()-1)
+	cpus := p.k.allowedCPUs()
+	line("Cpus_allowed", "%s", cpusAllowed(cpus))
+	line("Cpus_allowed_list", "%s", cpuList(cpus))
 	line("voluntary_ctxt_switches", "%d", switches)
 	line("nonvoluntary_ctxt_switches", "0")
 	return sb.String()
@@ -541,7 +545,7 @@ func (p *Process) limitsText() string {
 }
 
 func (k *Kernel) mountsText() string {
-	return "overlay / overlay rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0\nsysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0\n"
+	return "overlay / overlay rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0\nsysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0\ncgroup /sys/fs/cgroup cgroup2 ro,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0\n"
 }
 
 // SetupMounts populates /proc, /dev, /sys and /dev/shm on the root.
@@ -595,8 +599,8 @@ func (k *Kernel) SetupMounts() {
 	pts := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("pts", pts)
 	vfs.Mount(pts, k.ptys.init())
-	mq := vfs.NewInode(dev.FS, S_IFDIR|0o1777)
-	dev.SetChild("mqueue", mq)
+	k.mqRoot = k.mqueueDir()
+	dev.SetChild("mqueue", k.mqRoot)
 	vfs.Mount(devMount, dev)
 
 	// /sys (mostly empty)
@@ -605,8 +609,8 @@ func (k *Kernel) SetupMounts() {
 	for _, d := range []string{"fs", "kernel", "class", "devices", "bus"} {
 		sys.SetChild(d, vfs.NewInode(sys.FS, S_IFDIR|0o555))
 	}
-	cg := vfs.NewInode(sys.FS, S_IFDIR|0o555)
-	sys.Child("fs").SetChild("cgroup", cg)
+	k.cgroupRoot = k.cgroupDir()
+	sys.Child("fs").SetChild("cgroup", k.cgroupRoot)
 	if k.Video {
 		k.setupVideo(dev, sys)
 	}

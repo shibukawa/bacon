@@ -1798,6 +1798,8 @@ func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
 	le.PutUint64(b[0:], 0x794c7630) // overlayfs magic
 	if n != nil && n.FS == t.P.k.ptys.dir.FS {
 		le.PutUint64(b[0:], ptsMag) // older C libraries check for devpts
+	} else if n != nil && n.FS == cgroupFS {
+		le.PutUint64(b[0:], cgroupMagic)
 	}
 	le.PutUint64(b[8:], 4096)
 	le.PutUint64(b[16:], 1<<26)

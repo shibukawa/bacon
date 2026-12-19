@@ -98,6 +98,8 @@ type NetConfig struct {
 	names  map[string][]netip.Addr  // for the DNS server
 	links  map[*peerLink]struct{}   // open for datagrams
 	routes map[netip.Addr]*peerLink // those to send to a peer
+
+	mcast map[netip.Addr]int // multicast groups joined, by how many sockets
 }
 
 func NewNetConfig() *NetConfig {
@@ -233,6 +235,7 @@ type datagram struct {
 	data []byte
 	from sockAddr
 	anc  []*File
+	cred *[3]uint32 // SCM_CREDENTIALS (SOCK_SEQPACKET)
 }
 
 // ---- socket ----
@@ -287,6 +290,8 @@ type socket struct {
 	// gateway address like the clients of published TCP ports. nil: the port
 	// is not published.
 	pubPeers map[uint16]netip.AddrPort
+	groups   []*mcastGroup // multicast memberships
+	queued   atomic.Int64  // bytes in dgrams of a SOCK_SEQPACKET socket
 
 	opts     map[[2]int][]byte
 	ino      atomic.Uint64 // its number; 0 until it has a descriptor
@@ -323,6 +328,13 @@ func (s *socket) Stat(*File) (Stat, error) {
 
 func (s *socket) stream() bool { return s.typ == SOCK_STREAM || s.typ == SOCK_SEQPACKET }
 
+// records reports whether a connected socket keeps the boundaries of what
+// is sent (SOCK_SEQPACKET): its data is in dgrams, not in rx.
+func (s *socket) records() bool { return s.typ == SOCK_SEQPACKET }
+
+// queuedSpace is how many bytes of records may still be queued for s.
+func (s *socket) queuedSpace() int { return sockBufSize - int(s.queued.Load()) }
+
 func (s *socket) Readiness(mask uint32) uint32 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -336,7 +348,7 @@ func (s *socket) Readiness(mask uint32) uint32 {
 		// not writable yet
 	case ssConnected:
 		s.rx.mu.Lock()
-		if len(s.rx.data) > 0 || s.rx.eof || s.shutRd {
+		if len(s.rx.data) > 0 || s.rx.eof || s.shutRd || s.records() && len(s.dgrams) > 0 {
 			r |= POLLIN
 		}
 		if s.rx.eof {
@@ -344,7 +356,11 @@ func (s *socket) Readiness(mask uint32) uint32 {
 		}
 		s.rx.mu.Unlock()
 		if !s.shutWr {
-			if s.peer != nil {
+			if s.peer != nil && s.records() {
+				if s.peer.queuedSpace() > 0 {
+					r |= POLLOUT
+				}
+			} else if s.peer != nil {
 				if s.peer.rx.space() > 0 {
 					r |= POLLOUT
 				}
@@ -395,7 +411,9 @@ func (s *socket) Release() {
 	s.backlog = nil
 	tx, sending := s.tx, s.shutWr
 	s.tx = nil
+	abort := st == ssConnected && s.abortive()
 	s.mu.Unlock()
+	s.leaveGroups()
 	n := s.k.net()
 	n.mu.Lock()
 	if st == ssListening && s.family != AF_UNIX {
@@ -422,6 +440,11 @@ func (s *socket) Release() {
 		s.bound.Socket = nil
 	}
 	if peer != nil {
+		if abort { // SO_LINGER with no time: the peer gets a reset
+			peer.mu.Lock()
+			peer.soErr = ECONNRESET
+			peer.mu.Unlock()
+		}
 		peer.rx.mu.Lock()
 		peer.rx.eof = true
 		peer.rx.mu.Unlock()
@@ -429,8 +452,12 @@ func (s *socket) Release() {
 	}
 	if tx != nil {
 		close(tx)
-	} else if conn != nil && !sending {
-		conn.Close() // else writeLoop does it, after the rest of the data
+	}
+	if conn != nil && (abort || tx == nil && !sending) {
+		// Else writeLoop closes it, after the rest of the data. A reset
+		// (SO_LINGER on with a time of 0, which the host connection has
+		// too) drops that data.
+		conn.Close()
 	}
 	if ln != nil {
 		ln.Close()
@@ -450,6 +477,7 @@ func (s *socket) attachConn(c net.Conn) {
 	s.conn = c
 	s.tx = make(chan []byte, 64)
 	s.state = ssConnected
+	s.applyConnOpts(c)
 	go s.readLoop(c)
 	go s.writeLoop(c, s.tx)
 }
@@ -898,8 +926,9 @@ func (s *socket) accepted(c net.Conn, remote netip.AddrPort) bool {
 	}
 	ns.remote = sockAddr{family: s.family, ap: remote}
 	ns.incoming = s.family != AF_UNIX
-	ns.attachConn(c)
 	s.mu.Lock()
+	ns.opts = maps.Clone(s.opts) // a connection has the options of its listener
+	ns.attachConn(c)
 	if s.state != ssListening {
 		s.mu.Unlock()
 		c.Close()
@@ -920,6 +949,7 @@ func (t *Thread) sysAccept(fd int, addr, lenp uint64, flags int) uint64 {
 	ch := make(chan struct{}, 1)
 	s.q.Subscribe(ch)
 	defer s.q.Unsubscribe(ch)
+	dl := deadlineFrom(s.sockTimeout(SO_RCVTIMEO))
 	for {
 		s.mu.Lock()
 		if s.state != ssListening {
@@ -945,8 +975,8 @@ func (t *Thread) sysAccept(fd int, addr, lenp uint64, flags int) uint64 {
 		if f.NonBlock() {
 			return errno(EAGAIN)
 		}
-		if err := t.Block(ch, -1); err == EINTR {
-			return errno(ERESTARTSYS)
+		if err := t.sockWait(ch, dl); err != nil {
+			return errno(err)
 		}
 	}
 }
@@ -1039,6 +1069,7 @@ func (t *Thread) connectInKernel(s, target *socket, sa sockAddr) uint64 {
 	ns.rx = &streamBuf{q: &ns.q}
 	ns.local = target.local
 	ns.cred = target.cred
+	ns.opts = maps.Clone(target.opts) // a connection has the options of its listener
 	if a := sa.ap.Addr(); target.family != AF_UNIX && target.local.ap.Addr().IsUnspecified() {
 		// The connection has the address that it was made to.
 		if a.IsUnspecified() {
@@ -1160,9 +1191,6 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			s.soErr = s.connErr
 			s.state = ssBound
 		} else {
-			if tc, ok := c.(*net.TCPConn); ok {
-				tc.SetNoDelay(true)
-			}
 			s.attachConn(c)
 		}
 		s.mu.Unlock()
@@ -1172,6 +1200,9 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	if f.NonBlock() {
 		return errno(EINPROGRESS)
 	}
+	// With SO_SNDTIMEO the connection goes on in the background after the
+	// time, as with a socket that does not block.
+	dl := deadlineFrom(s.sockTimeout(SO_SNDTIMEO))
 	ch := make(chan struct{}, 1)
 	for {
 		select {
@@ -1187,7 +1218,13 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			return 0
 		default:
 		}
-		if err := t.Block(ch, 50*time.Millisecond); err == EINTR {
+		wait := 50 * time.Millisecond
+		if rem := dl.remaining(); rem == 0 {
+			return errno(EINPROGRESS)
+		} else if rem > 0 {
+			wait = min(wait, rem)
+		}
+		if err := t.Block(ch, wait); err == EINTR {
 			return errno(EINTR)
 		}
 	}
@@ -1218,6 +1255,9 @@ func (s *socket) openUDP() {
 		n.udp[port] = s
 		n.mu.Unlock()
 		s.local = sockAddr{family: s.family, ap: netip.AddrPortFrom(n.IP, port)}
+	}
+	for _, g := range s.groups {
+		s.listenGroup(g)
 	}
 	go func() {
 		buf := make([]byte, 65536)
@@ -1320,6 +1360,7 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 		return 0, EPIPE
 	}
 	peer, conn := s.peer, s.conn
+	dl := deadlineFrom(s.timeoutLocked(SO_SNDTIMEO))
 	s.mu.Unlock()
 	if conn != nil {
 		ch := make(chan struct{}, 1)
@@ -1345,13 +1386,16 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 			if nonblock {
 				return 0, EAGAIN
 			}
-			if err := t.Block(ch, -1); err == EINTR {
-				return 0, ERESTARTSYS
+			if err := t.sockWait(ch, dl); err != nil {
+				return 0, err
 			}
 		}
 	}
 	if peer == nil {
 		return 0, ENOTCONN
+	}
+	if s.records() {
+		return t.sendRecord(s, peer, data, flags, anc, nonblock, dl)
 	}
 	rx := peer.rx
 	ch := make(chan struct{}, 1)
@@ -1400,11 +1444,11 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 			}
 			return 0, EAGAIN
 		}
-		if err := t.Block(ch, -1); err == EINTR {
+		if err := t.sockWait(ch, dl); err != nil {
 			if sent > 0 {
 				return sent, nil
 			}
-			return 0, ERESTARTSYS
+			return 0, err
 		}
 	}
 	return sent, nil
@@ -1461,6 +1505,9 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 		s.k.traffic.tx(k)
 		return k, nil
 	}
+	if dst.ap.Addr().IsMulticast() {
+		return t.sendMulticast(s, data, dst.ap)
+	}
 	if n.isDNS(dst.ap) {
 		t.ensureUDP(s) // gives it a port
 		n.queryDNS(s, append([]byte(nil), data...))
@@ -1513,6 +1560,7 @@ func (t *Thread) sockRecv(s *socket, f *File, p []byte, flags int) (int, *sockAd
 	ch := make(chan struct{}, 1)
 	s.q.Subscribe(ch)
 	defer s.q.Unsubscribe(ch)
+	dl := deadlineFrom(s.sockTimeout(SO_RCVTIMEO))
 	for {
 		s.mu.Lock()
 		if !s.stream() {
@@ -1522,15 +1570,7 @@ func (t *Thread) sockRecv(s *socket, f *File, p []byte, flags int) (int, *sockAd
 					s.dgrams = s.dgrams[1:]
 				}
 				s.mu.Unlock()
-				n := copy(p, d.data)
-				rf := 0
-				if n < len(d.data) {
-					rf |= MSG_TRUNC
-				}
-				var anc []rights
-				if len(d.anc) > 0 {
-					anc = []rights{{files: d.anc}}
-				}
+				n, rf, anc := takeRecord(p, d, flags)
 				from := d.from
 				return n, &from, anc, rf, nil
 			}
@@ -1551,6 +1591,21 @@ func (t *Thread) sockRecv(s *socket, f *File, p []byte, flags int) (int, *sockAd
 				s.soErr = 0
 				s.mu.Unlock()
 				return 0, nil, nil, 0, e
+			}
+			if s.records() && len(s.dgrams) > 0 {
+				d := s.dgrams[0]
+				if flags&MSG_PEEK == 0 {
+					s.dgrams = s.dgrams[1:]
+					s.queued.Add(-int64(len(d.data)))
+				}
+				peer := s.peer
+				s.mu.Unlock()
+				s.q.Notify() // room to send, for the peer
+				if peer != nil {
+					peer.q.Notify()
+				}
+				n, rf, anc := takeRecord(p, d, flags)
+				return n, nil, anc, rf, nil
 			}
 			s.mu.Unlock()
 			rx := s.rx
@@ -1594,18 +1649,8 @@ func (t *Thread) sockRecv(s *socket, f *File, p []byte, flags int) (int, *sockAd
 		if nonblock {
 			return 0, nil, nil, 0, EAGAIN
 		}
-		timeout := time.Duration(-1)
-		if b, ok := s.opts[[2]int{SOL_SOCKET, SO_RCVTIMEO}]; ok && len(b) >= 16 {
-			d := time.Duration(binary.LittleEndian.Uint64(b[0:]))*time.Second + time.Duration(binary.LittleEndian.Uint64(b[8:]))*time.Microsecond
-			if d > 0 {
-				timeout = d
-			}
-		}
-		if err := t.Block(ch, timeout); err != nil {
-			if err == ETIMEDOUT {
-				return 0, nil, nil, 0, EAGAIN
-			}
-			return 0, nil, nil, 0, ERESTARTSYS
+		if err := t.sockWait(ch, dl); err != nil {
+			return 0, nil, nil, 0, err
 		}
 	}
 }
@@ -1635,7 +1680,7 @@ func (s *socket) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 		n := len(s.rx.data)
 		s.rx.mu.Unlock()
 		s.mu.Lock()
-		if !s.stream() && len(s.dgrams) > 0 {
+		if (!s.stream() || s.records()) && len(s.dgrams) > 0 {
 			n = len(s.dgrams[0].data)
 		}
 		s.mu.Unlock()
@@ -1680,12 +1725,12 @@ func (t *Thread) sysRecvfrom(fd int, buf, length uint64, flags int, addr, lenp u
 	}
 	defer f.DecRef()
 	p := make([]byte, min(length, 1<<20))
-	n, from, anc, rf, err := t.sockRecv(s, f, p, flags)
+	n, from, anc, _, err := t.sockRecv(s, f, p, flags)
 	dropRights(anc)
 	if err != nil {
 		return errno(err)
 	}
-	if err := t.P.MM.CopyOut(buf, p[:n]); err != nil {
+	if err := t.P.MM.CopyOut(buf, p[:min(n, len(p))]); err != nil {
 		return errno(EFAULT)
 	}
 	if from != nil && addr != 0 {
@@ -1693,10 +1738,7 @@ func (t *Thread) sysRecvfrom(fd int, buf, length uint64, flags int, addr, lenp u
 	} else if addr != 0 && lenp != 0 {
 		t.P.MM.CopyOut(lenp, []byte{0, 0, 0, 0})
 	}
-	if flags&MSG_TRUNC != 0 && rf&MSG_TRUNC != 0 {
-		return uint64(len(p)) // best effort
-	}
-	return uint64(n)
+	return uint64(n) // with MSG_TRUNC, the whole length of a datagram
 }
 
 func (t *Thread) sysSendmsg(fd int, msg uint64, flags int) uint64 {
@@ -1798,12 +1840,12 @@ func (t *Thread) sysRecvmsg(fd int, msg uint64, flags int) uint64 {
 	if err != nil {
 		return errno(err)
 	}
-	off := 0
+	off, got := 0, min(n, len(p))
 	for _, v := range vec {
-		if off >= n {
+		if off >= got {
 			break
 		}
-		k := min(int(v[1]), n-off)
+		k := min(int(v[1]), got-off)
 		if err := t.P.MM.CopyOut(v[0], p[off:off+k]); err != nil {
 			dropRights(anc)
 			return errno(EFAULT)
@@ -1869,6 +1911,50 @@ func (t *Thread) sysRecvmsg(fd int, msg uint64, flags int) uint64 {
 	le.PutUint32(h[48:], mflags)
 	t.P.MM.CopyOut(msg, h[:])
 	return uint64(n)
+}
+
+// MSG_WAITFORONE makes recvmmsg wait for the first message only.
+const MSG_WAITFORONE = 0x10000
+
+// sysRecvmmsg receives up to vlen messages. As on Linux, the timeout is
+// looked at after each message: it does not end a wait for one.
+func (t *Thread) sysRecvmmsg(fd int, vec uint64, vlen uint32, flags int, timeout uint64) uint64 {
+	vlen = min(vlen, 1024) // UIO_MAXIOV
+	d, err := t.readTimeout(timeout)
+	if err != nil {
+		return errno(err)
+	}
+	dl := deadlineFrom(d)
+	cnt := uint64(0)
+	for j := uint64(0); j < uint64(vlen); j++ {
+		r := t.sysRecvmsg(fd, vec+j*64, flags&^MSG_WAITFORONE)
+		if int64(r) < 0 {
+			if cnt == 0 {
+				return r
+			}
+			break // the error comes with the next call, as on Linux
+		}
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], uint32(r))
+		if err := t.P.MM.CopyOut(vec+j*64+56, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+		cnt++
+		if flags&MSG_WAITFORONE != 0 {
+			flags |= MSG_DONTWAIT
+		}
+		if timeout != 0 && dl.remaining() == 0 {
+			break
+		}
+	}
+	if timeout != 0 {
+		left := max(dl.remaining(), 0)
+		var b [16]byte
+		binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
+		binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
+		t.P.MM.CopyOut(timeout, b[:])
+	}
+	return cnt
 }
 
 func (t *Thread) sysShutdown(fd, how int) uint64 {
@@ -1953,17 +2039,26 @@ func (t *Thread) sysSetsockopt(fd, level, name int, val, vlen uint64) uint64 {
 	if err := t.P.MM.CopyIn(val, b); err != nil {
 		return errno(EFAULT)
 	}
+	b, handled, err := t.mcastSockopt(s, level, name, b)
+	if err != nil {
+		return errno(err)
+	}
+	if handled && b == nil {
+		return 0 // memberships are not options to read back
+	}
+	if !handled {
+		if b, err = s.checkSockopt(level, name, b); err != nil {
+			return errno(err)
+		}
+	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.opts[[2]int{level, name}] = b
 	if level == SOL_SOCKET && name == SO_PASSCRED && len(b) >= 4 {
 		s.passCred = binary.LittleEndian.Uint32(b) != 0
 	}
-	conn := s.conn
-	s.mu.Unlock()
-	if level == IPPROTO_TCP && name == 1 && conn != nil { // TCP_NODELAY
-		if tc, ok := conn.(*net.TCPConn); ok && len(b) >= 4 {
-			tc.SetNoDelay(binary.LittleEndian.Uint32(b) != 0)
-		}
+	if s.conn != nil {
+		s.applyConnOpts(s.conn)
 	}
 	return 0
 }
@@ -2013,8 +2108,6 @@ func (t *Thread) sysGetsockopt(fd, level, name int, val, lenp uint64) uint64 {
 			v = 1
 		}
 		out = i32(v)
-	case level == SOL_SOCKET && (name == SO_SNDBUF || name == SO_RCVBUF):
-		out = i32(sockBufSize)
 	case level == SOL_SOCKET && name == SO_PEERCRED:
 		out = make([]byte, 12)
 		binary.LittleEndian.PutUint32(out[0:], s.peerCred[0])
@@ -2025,7 +2118,7 @@ func (t *Thread) sysGetsockopt(fd, level, name int, val, lenp uint64) uint64 {
 		if v, ok := s.opts[[2]int{level, name}]; ok {
 			out = v
 		} else {
-			out = i32(0)
+			out = s.sockoptDefault(level, name)
 		}
 	}
 	s.mu.Unlock()
@@ -2103,6 +2196,8 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 			cnt++
 		}
 		return uint64(cnt), true
+	case SYS_RECVMMSG:
+		return t.sysRecvmmsg(i(a0), a1, uint32(a2), i(a3), a4), true
 	case SYS_SHUTDOWN:
 		return t.sysShutdown(i(a0), i(a1)), true
 	case SYS_SETSOCKOPT:
