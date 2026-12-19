@@ -49,6 +49,25 @@ type Kernel struct {
 	flows      atomic.Uint64 // numbers of the connections in Burst
 	usageLog   usageLog
 
+	// PidsLimit is how many tasks (threads) the container may have at most,
+	// 0 for no limit (docker run --pids-limit). Set it before the first
+	// process starts, like the others below.
+	PidsLimit int
+	// InitReaps makes the kernel act as the container's init (docker run
+	// --init): orphans are reaped rather than adopted by the main process,
+	// and the main process gets signals from outside with their default
+	// action like any other process.
+	InitReaps bool
+	// Sysctls are values of /proc/sys by their dotted names (docker run
+	// --sysctl).
+	Sysctls map[string]string
+	// ShmSize limits the bytes in /dev/shm; 0 for no limit. Set before
+	// SetupMounts.
+	ShmSize int64
+	// Tmpfs are other file systems in memory, by mount point, for
+	// /proc/mounts.
+	Tmpfs map[string]*vfs.FS
+
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts
 	Boot   time.Time
@@ -370,12 +389,19 @@ type SpawnOptions struct {
 	Stdout     *File
 	Stderr     *File
 	TTY        *TTY
+	// Rlimits are the initial resource limits; others have their defaults.
+	Rlimits map[int][2]uint64
+	// Groups are supplementary group IDs.
+	Groups []uint32
 }
 
 // Spawn creates the init process.
 func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 	k.enter()
 	defer k.leave()
+	if !k.mayAddTask() {
+		return nil, EAGAIN
+	}
 	p := &Process{
 		Done:       make(chan struct{}),
 		exitSignal: SIGCHLD,
@@ -384,6 +410,12 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 	}
 	p.Creds = Creds{UID: o.UID, EUID: o.UID, SUID: o.UID, FSUID: o.UID, GID: o.GID, EGID: o.GID, SGID: o.GID, FSGID: o.GID}
 	p.Creds.bounding, p.Creds.noNewPrivs = o.Caps, o.NoNewPrivs
+	if len(o.Groups) > 0 {
+		p.Creds.Groups = append([]uint32(nil), o.Groups...)
+	}
+	for res, v := range o.Rlimits {
+		p.rlimits[res] = v
+	}
 	if o.UID == 0 {
 		p.Creds.permitted, p.Creds.effective = o.Caps, o.Caps
 	}
@@ -748,7 +780,18 @@ func (p *Process) exit() {
 	kids := p.children
 	p.children = map[int]*Process{}
 	p.mu.Unlock()
-	if initp != nil && initp != p {
+	if k.InitReaps && p != initp {
+		// The kernel is init: it waits for orphans as soon as they end.
+		for _, c := range kids {
+			c.mu.Lock()
+			c.parent = nil
+			z := c.zombie && !c.reaped
+			c.mu.Unlock()
+			if z {
+				c.reap()
+			}
+		}
+	} else if initp != nil && initp != p {
 		initp.mu.Lock()
 		for pid, c := range kids {
 			c.mu.Lock()

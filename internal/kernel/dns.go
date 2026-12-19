@@ -56,7 +56,7 @@ func (n *NetConfig) queryDNS(s *socket, query []byte) {
 	}
 	go func() {
 		defer func() { <-dnsForwards }()
-		if r := forwardDNS(query); r != nil {
+		if r := forwardDNS(query, n.upstreamDNS()); r != nil {
 			s.deliver(from, r)
 		}
 	}()
@@ -103,12 +103,21 @@ func (n *NetConfig) answerDNS(query []byte) []byte {
 	return b
 }
 
+// upstreamDNS returns the servers that answer for names outside the
+// container network: DNSServers unless the container has its own.
+func (n *NetConfig) upstreamDNS() []netip.Addr {
+	if len(n.DNSServers) > 0 {
+		return n.DNSServers
+	}
+	return DNSServers
+}
+
 // forwardDNS asks the servers one after the other.
-func forwardDNS(query []byte) []byte {
+func forwardDNS(query []byte, servers []netip.Addr) []byte {
 	if len(query) < 12 {
 		return nil
 	}
-	for _, server := range DNSServers {
+	for _, server := range servers {
 		if r := askDNS(netip.AddrPortFrom(server, dnsPort), query); r != nil {
 			return r
 		}

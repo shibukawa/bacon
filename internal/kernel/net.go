@@ -82,6 +82,15 @@ type NetConfig struct {
 	// PublishUDP maps container UDP ports to host addresses to receive on.
 	PublishUDP map[uint16]string
 	Isolated   bool // no traffic leaves the container (--network=none)
+	// HostNetwork is the address of the host on which every port that the
+	// container listens on is published as the same port, and connections to
+	// the loopback network that no program of the container takes go to the
+	// host's (docker run --network host); "" for none. Set before the first
+	// process starts.
+	HostNetwork string
+	// DNSServers are those of the container (docker run --dns); nil for
+	// the default ones. Set before the first process starts.
+	DNSServers []netip.Addr
 	mu         sync.Mutex
 	listeners  map[uint16][]*socket // TCP listeners by port
 	bound      map[uint16]string    // published port -> host address listened on
@@ -842,6 +851,9 @@ func (s *socket) publish(n *NetConfig) {
 	n.mu.Lock()
 	hostAddr, published := n.Publish[port]
 	n.mu.Unlock()
+	if !published && n.HostNetwork != "" {
+		hostAddr, published = net.JoinHostPort(n.HostNetwork, strconv.Itoa(int(port))), true
+	}
 	if !published {
 		return
 	}
@@ -1095,10 +1107,13 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 				return t.connectHostTCP(s, serve, sa)
 			}
 		}
-		if l == nil {
+		if l != nil {
+			return t.connectInKernel(s, l, sa)
+		}
+		// With the network of the host, its loopback is the container's.
+		if n.HostNetwork == "" || !dst.Addr().Unmap().IsLoopback() {
 			return errno(ECONNREFUSED)
 		}
-		return t.connectInKernel(s, l, sa)
 	}
 	if n.Isolated {
 		return errno(ENETUNREACH)
@@ -1111,7 +1126,7 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	}
 	hostDst := dst
 	if dns { // large answers; the names of containers never need it
-		hostDst = netip.AddrPortFrom(DNSServers[0], dnsPort)
+		hostDst = netip.AddrPortFrom(n.upstreamDNS()[0], dnsPort)
 	} else if n.isHost(dst.Addr()) {
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), dst.Port())
 	}

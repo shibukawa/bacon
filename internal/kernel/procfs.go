@@ -3,8 +3,11 @@ package kernel
 import (
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -106,56 +109,56 @@ func (k *Kernel) procDir() *vfs.Inode {
 }
 
 func (k *Kernel) procSys() *vfs.Inode {
-	val := func(s string) *vfs.Inode { return genText(func() string { return s + "\n" }) }
+	val := func(s string) func() string { return func() string { return s + "\n" } }
+	entries := map[string]func() string{
+		"kernel/hostname":               func() string { return k.Hostname + "\n" },
+		"kernel/osrelease":              val("6.12.0-bacon"),
+		"kernel/ostype":                 val("Linux"),
+		"kernel/pid_max":                val("4194304"),
+		"kernel/threads-max":            val("63508"),
+		"kernel/ngroups_max":            val("65536"),
+		"kernel/cap_last_cap":           val("40"),
+		"kernel/randomize_va_space":     val("2"),
+		"kernel/overflowuid":            val("65534"),
+		"kernel/overflowgid":            val("65534"),
+		"kernel/random/uuid":            func() string { return randomUUID() + "\n" },
+		"kernel/random/boot_id":         val(k.bootID),
+		"vm/overcommit_memory":          val("1"),
+		"vm/max_map_count":              val("65530"),
+		"fs/file-max":                   val("9223372036854775807"),
+		"fs/nr_open":                    val("1048576"),
+		"fs/inotify/max_queued_events":  val("16384"),
+		"fs/inotify/max_user_instances": val("8192"),
+		"fs/inotify/max_user_watches":   val("1048576"),
+		"net/core/somaxconn":            val("4096"),
+	}
+	// The values of docker run --sysctl, also for names that are not here.
+	for name, v := range k.Sysctls {
+		entries[strings.ReplaceAll(name, ".", "/")] = val(v)
+	}
+	return sysTree(entries, "")
+}
+
+// sysTree makes the directory prefix of /proc/sys from the files by path.
+func sysTree(entries map[string]func() string, prefix string) *vfs.Inode {
 	return dirNode(func() map[string]*vfs.Inode {
-		return map[string]*vfs.Inode{
-			"kernel": dirNode(func() map[string]*vfs.Inode {
-				return map[string]*vfs.Inode{
-					"hostname":           genText(func() string { return k.Hostname + "\n" }),
-					"osrelease":          val("6.12.0-bacon"),
-					"ostype":             val("Linux"),
-					"pid_max":            val("4194304"),
-					"threads-max":        val("63508"),
-					"ngroups_max":        val("65536"),
-					"cap_last_cap":       val("40"),
-					"randomize_va_space": val("2"),
-					"overflowuid":        val("65534"),
-					"overflowgid":        val("65534"),
-					"random": dirNode(func() map[string]*vfs.Inode {
-						return map[string]*vfs.Inode{
-							"uuid":    genText(func() string { return randomUUID() + "\n" }),
-							"boot_id": val(k.bootID),
-						}
-					}),
-				}
-			}),
-			"vm": dirNode(func() map[string]*vfs.Inode {
-				return map[string]*vfs.Inode{
-					"overcommit_memory": val("1"),
-					"max_map_count":     val("65530"),
-				}
-			}),
-			"fs": dirNode(func() map[string]*vfs.Inode {
-				return map[string]*vfs.Inode{
-					"file-max": val("9223372036854775807"),
-					"nr_open":  val("1048576"),
-					"inotify": dirNode(func() map[string]*vfs.Inode {
-						return map[string]*vfs.Inode{
-							"max_queued_events":  val("16384"),
-							"max_user_instances": val("8192"),
-							"max_user_watches":   val("1048576"),
-						}
-					}),
-				}
-			}),
-			"net": dirNode(func() map[string]*vfs.Inode {
-				return map[string]*vfs.Inode{
-					"core": dirNode(func() map[string]*vfs.Inode {
-						return map[string]*vfs.Inode{"somaxconn": val("4096")}
-					}),
-				}
-			}),
+		out := map[string]*vfs.Inode{}
+		for p, gen := range entries {
+			rest, ok := strings.CutPrefix(p, prefix)
+			if !ok || rest == "" {
+				continue
+			}
+			name, _, isDir := strings.Cut(rest, "/")
+			if _, done := out[name]; done || name == "" {
+				continue
+			}
+			if isDir {
+				out[name] = sysTree(entries, prefix+name+"/")
+			} else {
+				out[name] = genText(gen)
+			}
 		}
+		return out
 	})
 }
 
@@ -539,7 +542,23 @@ func (p *Process) limitsText() string {
 }
 
 func (k *Kernel) mountsText() string {
-	return "overlay / overlay rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0\nsysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0\n"
+	root := "rw"
+	if k.Root.ReadOnly() {
+		root = "ro"
+	}
+	shm := "65536k"
+	if k.ShmSize > 0 {
+		shm = strconv.FormatInt(k.ShmSize/1024, 10) + "k"
+	}
+	text := "overlay / overlay " + root + ",relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0\nsysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=" + shm + " 0 0\n"
+	for _, p := range slices.Sorted(maps.Keys(k.Tmpfs)) {
+		opts := "rw,nosuid,nodev,noexec,relatime"
+		if l := k.Tmpfs[p].Limit; l > 0 {
+			opts += ",size=" + strconv.FormatInt(l/1024, 10) + "k"
+		}
+		text += "tmpfs " + p + " tmpfs " + opts + " 0 0\n"
+	}
+	return text
 }
 
 // SetupMounts populates /proc, /dev, /sys and /dev/shm on the root.
@@ -589,6 +608,7 @@ func (k *Kernel) SetupMounts() {
 	link("ptmx", "pts/ptmx")
 	link("core", "/proc/kcore")
 	shm := vfs.NewInode(vfs.NewFS(""), S_IFDIR|0o1777)
+	shm.FS.Limit, shm.FS.Root = k.ShmSize, shm
 	dev.SetChild("shm", shm)
 	pts := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("pts", pts)
