@@ -1,0 +1,61 @@
+name: homebrew
+
+# Writes the formula of a release, bacon-engine, to the tap
+# shibukawa/homebrew-tap, once the draft that release.yml made is published:
+# until then nobody can download its files. By hand, for a release that is out
+# already.
+#
+# Needs the secret HOMEBREW_TAP_TOKEN: a token with "Contents: Read and write"
+# on the tap.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A published release (v1.2.3)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew
+  cancel-in-progress: false
+
+jobs:
+  tap:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
+          persist-credentials: false
+      - name: Write the formula to the tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAP: ${{ github.repository_owner }}/homebrew-tap
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          [ -n "$TAP_TOKEN" ] || { echo "::error::the secret HOMEBREW_TAP_TOKEN is not set; set it and run this workflow by hand with $TAG"; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D "$RUNNER_TEMP"
+          git clone --depth 1 "https://x-access-token:$TAP_TOKEN@github.com/$TAP.git" "$RUNNER_TEMP/tap"
+          sh packaging/homebrew/formula.sh "${TAG#v}" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            "$RUNNER_TEMP/SHA256SUMS" >"$RUNNER_TEMP/bacon-engine.rb"
+          cd "$RUNNER_TEMP/tap"
+          mkdir -p Formula
+          mv "$RUNNER_TEMP/bacon-engine.rb" Formula/bacon-engine.rb
+          git add Formula/bacon-engine.rb
+          if git diff --cached --quiet; then
+            echo "the tap has the formula of $TAG already"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "bacon-engine ${TAG#v}"
+          git push -q origin HEAD

@@ -19,8 +19,8 @@ runs Vulkan on Windows): `tools/package` fetches and checks them, and the instal
 | System | Script | Tools | Result |
 |---|---|---|---|
 | Windows | `windows/build.ps1 -Arch x64\|arm64 -Version X.Y.Z` | Go, [WiX 5](https://wixtoolset.org) | `dist/bacon-X.Y.Z-windows-ARCH.msi` |
-| macOS | `VERSION=X.Y.Z macos/build.sh` | Go, Xcode command line tools | `dist/bacon-X.Y.Z-macos-arm64.pkg` |
-| Linux | `VERSION=X.Y.Z linux/build.sh` | Go ([nfpm](https://nfpm.goreleaser.com) is run with `go run`) | `dist/bacon_X.Y.Z_amd64.deb`, `dist/bacon-X.Y.Z-1.x86_64.rpm` |
+| macOS | `VERSION=X.Y.Z macos/build.sh` | Go, Xcode command line tools | `dist/bacon-X.Y.Z-macos-arm64.pkg`, `.tar.gz` for Homebrew |
+| Linux | `VERSION=X.Y.Z linux/build.sh` | Go ([nfpm](https://nfpm.goreleaser.com) is run with `go run`) | `dist/bacon_X.Y.Z_amd64.deb`, `dist/bacon-X.Y.Z-1.x86_64.rpm`, `dist/bacon-X.Y.Z-linux-x64.tar.gz` for Homebrew |
 
 Each script builds bacon with the version (`-X …/internal/api.Version`), which `bacon version` and
 the Engine API report. The scripts download bacon-docker for the system that they run on, so build
@@ -71,3 +71,23 @@ not notarized, since there is no Developer ID.
 One package, `bacon`, as `.deb` and `.rpm`: `/usr/bin/bacon`, and bacon-docker in
 `/usr/lib/bacon/docker-cli`. Only x64: there is no package for arm64 yet, though
 bacon runs there. `postinstall.sh` says how to get access to `/dev/kvm` and changes nothing.
+
+## Homebrew
+
+`brew install shibukawa/tap/bacon-engine`, on macOS (Apple Silicon) and Linux x64. The formula is
+called bacon-engine since Homebrew has a `bacon`, a checker for Rust; the command is `bacon` all the
+same, so the two conflict. It installs the `.tar.gz` that the scripts above make, with the files of
+the packages: `bin` and `docker-cli` go to `libexec`, only `bacon` is linked into Homebrew's `bin`,
+and `bacon.app` stays in the formula's directory. It is a formula and not a cask of the `.pkg`, since
+Homebrew does not quarantine what formulas download: the programs run though they are not notarized.
+
+`homebrew/formula.sh` writes the formula from a release's `SHA256SUMS`. Publishing the draft release
+runs `.github/workflows/homebrew.yml`, which commits it to
+[homebrew-tap](https://github.com/shibukawa/homebrew-tap); that needs the secret
+`HOMEBREW_TAP_TOKEN`, a token with "Contents: Read and write" on the tap. If it failed, run the
+workflow by hand with the tag. `homebrew/test-install.sh` installs the archive from a tap of its own;
+`release.yml` runs it.
+
+`brew upgrade` removes the directory of the version before (`Cellar/bacon-engine/VERSION`), so
+`bacon service` and `bacon install docker` use the path through `opt/bacon-engine`
+(`internal/brewpath`).

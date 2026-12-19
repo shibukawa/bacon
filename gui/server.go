@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shibukawa/bacon/internal/apisock"
+	"github.com/shibukawa/bacon/internal/brewpath"
 )
 
 // The app does what bacon does from a terminal: it runs the bacon command
@@ -22,7 +23,7 @@ import (
 // Engine API only to watch it.
 
 // findBacon returns the bacon command: beside the app (Windows, and builds
-// next to each other), where the macOS package puts it, or on PATH.
+// next to each other), where Homebrew or the macOS package puts it, or on PATH.
 func findBacon() (string, error) {
 	name := "bacon"
 	if runtime.GOOS == "windows" {
@@ -33,7 +34,12 @@ func findBacon() (string, error) {
 		if real, err := filepath.EvalSymlinks(self); err == nil {
 			self = real
 		}
+		self = brewpath.Stable(self) // brew upgrade may remove the version that runs
 		dirs = append(dirs, filepath.Dir(self))
+		if runtime.GOOS == "darwin" {
+			// Homebrew: bacon.app/Contents/MacOS and libexec/bin.
+			dirs = append(dirs, filepath.Join(filepath.Dir(self), "..", "..", "..", "libexec", "bin"))
+		}
 	}
 	if runtime.GOOS == "darwin" {
 		dirs = append(dirs, "/usr/local/bacon/bin")

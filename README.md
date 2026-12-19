@@ -37,6 +37,17 @@ tray: bacon in the Start menu, `/Applications/bacon.app`.
 | macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`, as `/usr/local/bin/bacon` |
 | Linux x64 | `bacon_VERSION_amd64.deb`, `bacon-VERSION-1.x86_64.rpm` | `/usr/bin/bacon`, `/usr/lib/bacon` |
 
+On macOS (Apple Silicon) and Linux x64, [Homebrew](https://brew.sh) installs the same, and macOS has
+nothing to allow first:
+
+```
+brew install shibukawa/tap/bacon-engine
+```
+
+The command is `bacon`. Homebrew's own `bacon` is another program, a checker for Rust with a command
+of the same name, so the two cannot be installed together. Homebrew does not put the app into
+Applications; it says how to.
+
 The installers are not signed yet. Windows SmartScreen warns about the MSI ("More info", then "Run
 anyway"); macOS refuses to open the package until you allow it in System Settings > Privacy &
 Security ("Open Anyway"). The `bacon` command of the macOS package is signed ad hoc with the
@@ -47,7 +58,9 @@ Without the dialogs: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=
 Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `apt remove`) stops
 `bacon serve` with its containers and the app and, on Windows and macOS, removes the name `docker` and
 `bacon service` of the user who removes it. It leaves `~/.bacon` with your images and containers,
-and what `bacon install events` and `bacon install names` registered: undo those first. [packaging](packaging/README.md) tells how the installers are built.
+and what `bacon install events` and `bacon install names` registered: undo those first. `brew uninstall`
+removes only the programs: run `bacon serve stop`, `bacon service uninstall` and `bacon uninstall docker`
+before it. [packaging](packaging/README.md) tells how the installers are built.
 
 ## Build
 
