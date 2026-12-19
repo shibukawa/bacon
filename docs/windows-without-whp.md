@@ -139,7 +139,7 @@ macOS の版と同じく、ゲストのコードはホストの普通のプロ�
   |---|---|---|
   | スロットのシステムコール (`TestStubFastSyscalls`) | 1.7〜3.2 µs | 0.5〜0.9 µs |
   | デバッグのイベントの往復 (`brk`、続ける) | 8.5 µs | 6.4 µs |
-  | 往復と、レジスタの読み書き | 115 µs | 23 µs |
+  | 往復と、レジスタの読み書き | 48〜115 µs | 23 µs |
   | kernel が扱うフォルト (`TestStubFaultCost`) | 73 µs | 20 µs |
 
   遅いのは往復ではなく、`GetThreadContext` と `SetThreadContext` である。省ける `SetThreadContext` は省いた。読む方 (`GetThreadContext`) も、kernel がレジスタを要らないフォルトでは省けるかもしれない。
