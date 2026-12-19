@@ -136,6 +136,9 @@ func (c *CPU) Cancel() { c.cancel.Store(true) }
 // TakeCancel), and clears the request.
 func (c *CPU) TakeCancel() bool { return c.cancel.Swap(false) }
 
+// CancelPending reports whether a cancel waits to be taken.
+func (c *CPU) CancelPending() bool { return c.cancel.Load() }
+
 // Flush forgets all cached translations (TLB maintenance, a new TTBR0).
 func (c *CPU) Flush() {
 	c.tlb = [tlbSize]tlbEntry{}
@@ -179,6 +182,32 @@ func (c *CPU) RunOutside(lo, hi uint64) *Exception {
 	n := checkEvery
 	for {
 		if c.PC >= lo && c.PC < hi {
+			c.exc = Exception{Kind: ExcReached}
+			return &c.exc
+		}
+		if n--; n == 0 {
+			n = checkEvery
+			if c.cancel.Swap(false) {
+				c.exc = Exception{Kind: ExcCanceled}
+				return &c.exc
+			}
+		}
+		insn, ok := c.fetch()
+		if !ok {
+			return &c.exc
+		}
+		if !c.step(insn) {
+			return &c.exc
+		}
+	}
+}
+
+// RunWithin is Run, but also stops (ExcReached) before an instruction
+// outside [lo, hi): for a caller that runs code elsewhere by other means.
+func (c *CPU) RunWithin(lo, hi uint64) *Exception {
+	n := checkEvery
+	for {
+		if c.PC < lo || c.PC >= hi {
 			c.exc = Exception{Kind: ExcReached}
 			return &c.exc
 		}

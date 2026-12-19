@@ -174,6 +174,43 @@ func (m *PhysMem) AllocBlock() (uint64, error) {
 	return m.allocBlock(func() *pageOwner { return m.chunks.anon })
 }
 
+// AllocPageAlone returns a zeroed page with one reference. For memory mapped
+// in blocks, it is page slot of a block of its own, whose other pages stay
+// unused, so that it can be mapped by itself: the vvar page, which no copy
+// may stand for, and the vDSO.
+func (m *PhysMem) AllocPageAlone(slot int) (uint64, error) {
+	if !m.blocks {
+		return m.AllocPage()
+	}
+	pa, err := m.AllocBlock()
+	if err != nil {
+		return 0, err
+	}
+	pa += uint64(slot) * arm64.PageSize
+	m.Alone(pa)
+	return pa, nil
+}
+
+// Alone marks the other pages of the block of a page from AllocPageAlone as
+// unused (Reserved), as after a restore.
+func (m *PhysMem) Alone(pa uint64) {
+	if !m.blocks {
+		return
+	}
+	m.initBlocks()
+	blk := pa &^ (blockPages*arm64.PageSize - 1)
+	for k := uint64(0); k < blockPages; k++ {
+		if q := blk + k*arm64.PageSize; q != pa {
+			m.setReserved(q, true)
+		}
+	}
+}
+
+// Blocks reports whether memory is mapped in blocks of 16 KB (the stub
+// backend's): address spaces then keep what is mapped alone in blocks of
+// its own.
+func (m *PhysMem) Blocks() bool { return m.blocks }
+
 // blockSpace reserves a block of RAM for each virtual block that an address
 // space takes pages for. The reservation holds the references of the pages
 // it has not given out yet.

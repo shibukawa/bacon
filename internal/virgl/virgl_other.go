@@ -5,6 +5,7 @@ package virgl
 // Supported reports whether this build can drive virglrenderer.
 const Supported = false
 
+func Locate() (string, error)                                          { return "", ErrUnavailable }
 func Init() error                                                      { return ErrUnavailable }
 func Capset(uint32) []byte                                             { return nil }
 func CreateContext(uint32, uint32, string, func(uint32, uint64)) error { return ErrUnavailable }
