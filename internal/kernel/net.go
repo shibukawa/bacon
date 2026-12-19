@@ -278,6 +278,7 @@ type socket struct {
 	conn           net.Conn   // host connection
 	tx             chan []byte
 	txLen          int
+	txDone         chan struct{} // closed when writeLoop has written all and ended
 	connErr        Errno
 	shutRd, shutWr bool
 	soErr          Errno
@@ -486,10 +487,11 @@ func (s *socket) Release() {
 func (s *socket) attachConn(c net.Conn) {
 	s.conn = c
 	s.tx = make(chan []byte, 64)
+	s.txDone = make(chan struct{})
 	s.state = ssConnected
 	s.applyConnOpts(c)
 	go s.readLoop(c)
-	go s.writeLoop(c, s.tx)
+	go s.writeLoop(c, s.tx, s.txDone)
 }
 
 func (s *socket) readLoop(c net.Conn) {
@@ -561,7 +563,8 @@ func (s *socket) readLoop(c net.Conn) {
 	}
 }
 
-func (s *socket) writeLoop(c net.Conn, tx chan []byte) {
+func (s *socket) writeLoop(c net.Conn, tx chan []byte, done chan struct{}) {
+	defer close(done)
 	for b := range tx {
 		s.tapSent(b)
 		start := preciseNow()

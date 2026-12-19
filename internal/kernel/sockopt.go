@@ -112,6 +112,51 @@ func (s *socket) linger() (on bool, secs int) {
 	return binary.LittleEndian.Uint32(b) != 0, int(int32(binary.LittleEndian.Uint32(b[4:])))
 }
 
+// lingerTime is how long close waits for the data of s to go out: the time
+// of SO_LINGER if it is on, for a TCP connection to the host or another
+// container. 0: it does not wait.
+func (s *socket) lingerTime() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	on, secs := s.linger()
+	if !on || secs <= 0 || s.family == AF_UNIX || !s.stream() || s.conn == nil || s.txDone == nil {
+		return 0
+	}
+	return time.Duration(secs) * time.Second
+}
+
+// linger is close of a socket with SO_LINGER on, as on Linux: if this was
+// the last reference, it waits until all the data is sent, the host's
+// socket included (hostUnsent), until the time is up or a signal comes. The
+// descriptor is gone either way, and close succeeds.
+func (t *Thread) linger(s *socket, d time.Duration) {
+	s.mu.Lock()
+	closed, conn, done := s.state == ssClosed, s.conn, s.txDone
+	s.mu.Unlock()
+	if !closed {
+		return // another descriptor still has it
+	}
+	end := time.Now().Add(d)
+	ch := done
+	for {
+		select {
+		case <-done:
+			ch = nil // from now on, poll the host's socket
+			if n, ok := hostUnsent(conn); !ok || n == 0 {
+				return
+			}
+		default:
+		}
+		left := time.Until(end)
+		if left <= 0 {
+			return
+		}
+		if err := t.Block(ch, min(left, 2*time.Millisecond)); err == EINTR {
+			return
+		}
+	}
+}
+
 // abortive reports whether closing s resets the connection (SO_LINGER on
 // with a time of 0). Called with s.mu held.
 func (s *socket) abortive() bool {
