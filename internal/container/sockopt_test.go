@@ -1,9 +1,11 @@
 package container
 
 import (
+	"context"
 	"io"
 	"net"
 	"strconv"
+	"syscall"
 	"testing"
 )
 
@@ -18,7 +20,18 @@ func TestSockopt(t *testing.T) {
 // second of three connections only: close with SO_LINGER waits for the
 // data that is still to go to the host.
 func TestLinger(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// A small receive buffer of its own, which accepted connections take:
+	// the host grows buffers that are not set (macOS up to several MB), and
+	// a connection that is not read could then take all the data, so that
+	// nothing waits to go out and close rightly returns at once.
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) { serr = setRcvBuf(fd, 64<<10) }); err != nil {
+			return err
+		}
+		return serr
+	}}
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
