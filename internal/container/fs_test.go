@@ -35,6 +35,9 @@ func TestHostMeta(t *testing.T) {
 	}
 }
 
+// TestSplice runs testdata/splice: splice, tee and vmsplice.
+func TestSplice(t *testing.T) { runGuestGo(t, "splice") }
+
 // TestFallocate runs testdata/fallocate on a file in memory, in the
 // container's writable layer on disk and in a bind mount.
 func TestFallocate(t *testing.T) {

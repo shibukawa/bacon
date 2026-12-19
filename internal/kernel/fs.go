@@ -2128,7 +2128,11 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_COPY_FILE_RANGE:
 		return t.sysCopyFileRange(i(a0), a1, i(a2), a3, a4), true
 	case SYS_SPLICE:
-		return errno(EINVAL), true
+		return t.sysSplice(i(a0), a1, i(a2), a3, a4, i(a5)), true
+	case SYS_TEE:
+		return t.sysTee(i(a0), i(a1), a2, i(a3)), true
+	case SYS_VMSPLICE:
+		return t.sysVmsplice(i(a0), a1, i(a2), i(a3)), true
 	case SYS_STATFS:
 		p, err := t.str(a0)
 		if err != nil {
