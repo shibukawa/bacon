@@ -814,7 +814,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 					toThreadState(c, st)
 				}
 				fromThreadState(st, c)
-				s.toGuest(c)
+				s.toGuest(c, p)
 				if err := s.getV(c); err != nil {
 					return nil, err
 				}
@@ -828,7 +828,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 		}
 		if ev == evExc {
 			fromThreadState(s.exc.State, c)
-			s.toGuest(c)
+			s.toGuest(c, p)
 		}
 		x, err := s.handle(v, p)
 		if x != nil && (x.Kind == a64.ExcDataAbort || x.Kind == a64.ExcInstAbort) {
