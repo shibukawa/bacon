@@ -44,7 +44,7 @@ func TestSaveRoot(t *testing.T) {
 	dev := create(root, "dev0", S_IFCHR|0o600, "")
 	dev.Rdev = 0x103
 	mem := create(root, "mem", S_IFREG|0o644, "")
-	mem.Data = &MemData{buf: []byte("memory")}
+	mem.Data = newMemData([]byte("memory"))
 	lay := create(root, "layer", S_IFREG|0o644, "")
 	lay.Data = &BlobData{R: blob, Off: 4, N: 5, Layer: 77}
 	// Neither mounts nor bind mounts of a single file are part of the tree.
