@@ -4,3 +4,4 @@
 /dist/
 # Below the module, so that go ignores the files there (some are named .go).
 /packaging/*/_stage*/
+/packaging/*/_virgl*/
