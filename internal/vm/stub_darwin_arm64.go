@@ -45,7 +45,6 @@ const (
 	stubCancelID = 0xCA9 // our message to a stub's exception port
 	brkTLSDone   = 0x2FF // the trampoline's breakpoint
 	brkRewritten = 0xB5C // what svc and MSR TPIDR_EL0 became
-	insnSVC0     = 0xD4000001
 )
 
 // stubLayout keeps address spaces where the stub can map them.
@@ -1221,7 +1220,7 @@ func (s *stubProc) handle(v *VCPU, p *ipVP) (*a64.Exception, error) {
 			return nil, fmt.Errorf("vm: stub stopped at %#x, which is not mapped", c.PC)
 		}
 		switch {
-		case orig == insnSVC0:
+		case isSVC(orig):
 			return &a64.Exception{Kind: a64.ExcSVC}, nil
 		case orig&^31 == 0xD51BD040: // msr tpidr_el0, xN
 			if rt := orig & 31; rt == 31 {
@@ -1473,28 +1472,33 @@ func (sc *shadowCache) lookup(mem *PhysMem, k shadowKey, fs *fastSites) (uint64,
 
 func hasSVC(b []byte) bool {
 	for i := 0; i+4 <= len(b); i += 4 {
-		if binary.LittleEndian.Uint32(b[i:]) == insnSVC0 {
+		if isSVC(binary.LittleEndian.Uint32(b[i:])) {
 			return true
 		}
 	}
 	return false
 }
 
-// rewriteCode turns svc #0 and MSR TPIDR_EL0 into breakpoints, and MRS
+// isSVC reports whether w is an svc. Linux takes any svc #imm for a system
+// call; macOS takes svc #0x80 for one of its own, which the guest must
+// never make: every svc is rewritten.
+func isSVC(w uint32) bool { return w&0xFFE0001F == 0xD4000001 }
+
+// rewriteCode turns svc and MSR TPIDR_EL0 into breakpoints, and MRS
 // TPIDR_EL0 into MRS TPIDRRO_EL0 (where the stub keeps the guest's TLS).
 // svc, if not nil, gives a branch to the svc's slot instead (fastWin).
 func rewriteCode(b []byte, svc func(off int) (uint32, bool)) {
 	le := binary.LittleEndian
 	for i := 0; i+4 <= len(b); i += 4 {
 		w := le.Uint32(b[i:])
-		if w == insnSVC0 && svc != nil {
+		if isSVC(w) && svc != nil {
 			if br, ok := svc(i); ok {
 				le.PutUint32(b[i:], br)
 				continue
 			}
 		}
 		switch {
-		case w == insnSVC0, w&^31 == 0xD51BD040:
+		case isSVC(w), w&^31 == 0xD51BD040:
 			le.PutUint32(b[i:], 0xD4200000|brkRewritten<<5)
 		case w&^31 == 0xD53BD040:
 			le.PutUint32(b[i:], 0xD53BD060|w&31)
