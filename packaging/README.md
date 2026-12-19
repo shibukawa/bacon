@@ -71,3 +71,8 @@ not notarized, since there is no Developer ID.
 One package, `bacon`, as `.deb` and `.rpm`: `/usr/bin/bacon`, and bacon-docker in
 `/usr/lib/bacon/docker-cli`. Only x64: there is no package for arm64 yet, though
 bacon runs there. `postinstall.sh` says how to get access to `/dev/kvm` and changes nothing.
+`preremove.sh` runs when the package is removed, not when it is upgraded (deb's prerm with `remove`,
+rpm's `%preun` with 0): as the user who ran sudo or pkexec (`SUDO_USER`, `PKEXEC_UID`), it runs
+`bacon serve stop`, `bacon service uninstall` and `bacon uninstall docker`, with `XDG_RUNTIME_DIR`
+set for `systemctl --user`. Other users' `bacon serve` go on with the removed program until they
+end. Nothing is needed after removal, so there is no postremove script.

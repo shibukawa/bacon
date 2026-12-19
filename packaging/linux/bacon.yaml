@@ -30,3 +30,6 @@ contents:
     dst: /usr/share/doc/bacon/NOTICE
 scripts:
   postinstall: packaging/linux/postinstall.sh
+  # Stops bacon serve of the user who removes the package, and removes
+  # bacon service and the name docker; nothing on upgrades.
+  preremove: packaging/linux/preremove.sh

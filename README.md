@@ -44,9 +44,10 @@ hypervisor entitlement, which it needs.
 
 Without the dialogs: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2` installs for you,
 `ALLUSERS=1` (as administrator) for all users.
-Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `apt remove`) stops
-`bacon serve` with its containers and the app and, on Windows and macOS, removes the name `docker` and
-`bacon service` of the user who removes it. It leaves `~/.bacon` with your images and containers,
+Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `sudo apt remove`,
+`sudo dnf remove`) stops `bacon serve` with its containers and the app, and removes the name `docker`
+and `bacon service` of the user who removes it (on Linux, the user who ran sudo or pkexec; upgrades
+leave them). It leaves `~/.bacon` with your images and containers,
 and what `bacon install events` and `bacon install names` registered: undo those first. [packaging](packaging/README.md) tells how the installers are built.
 
 ## Build
