@@ -120,17 +120,26 @@ func checkpointRestore(t *testing.T, memfs bool) {
 	if _, err := os.Stat(CheckpointPath(store, nid)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("checkpoint file left after restore: %v", err)
 	}
-	time.Sleep(time.Second)
-	after := counter(t, r)
+	// The copy should go on at once, but runners can be slow to start it
+	// (macOS on GitHub took more than a second): wait until it has written a
+	// line and gone past the checkpoint, up to a deadline.
+	start := time.Now()
+	var after int
+	var o string
+	for end := start.Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		after, o = counter(t, r), out2.String()
+		if after > before && strings.Contains(o, "\n") || time.Now().After(end) {
+			break
+		}
+	}
 	if after <= before-1 {
 		t.Fatalf("copy did not continue: n=%d after restore, %d at checkpoint", after, before)
 	}
-	o := out2.String()
 	if !strings.Contains(o, "n=") {
-		t.Fatalf("no output from the copy: %q", o)
+		t.Fatalf("no output from the copy after %v (n=%d, %d at checkpoint): %q", time.Since(start).Round(time.Millisecond), after, before, o)
 	}
 	first := strings.SplitN(o, "\n", 2)[0]
-	t.Logf("copy continued: first line %q, n=%d after 1s", first, after)
+	t.Logf("copy continued: first line %q, n=%d after %v", first, after, time.Since(start).Round(time.Millisecond))
 	if n, _ := strconv.Atoi(strings.TrimPrefix(first, "n=")); n < before-2 || n > before+3 {
 		t.Fatalf("copy started at %s, checkpoint was at n=%d", first, before)
 	}
