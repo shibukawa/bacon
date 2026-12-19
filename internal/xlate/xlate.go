@@ -16,8 +16,10 @@
 //   - A direct branch goes to the translation of its target. A call puts
 //     the program's return address in x30 itself.
 //   - An indirect branch (BR, BLR, RET) looks the translation of its
-//     target up in a table, TableBase + 2*target. A target that has none
-//     (the vDSO) faults there; the stub then branches to it as it is.
+//     target up in a table, TableBase + 2*target, but for a target with
+//     NativeBit set, code that runs as it is (shared libraries, the vDSO):
+//     it branches there itself. Another target without a translation
+//     faults at the table; the stub then branches to it as it is.
 //   - PC-relative addresses (ADR, ADRP, literal loads) become constants.
 //   - svc #0 and writes of TPIDR_EL0 become breakpoints, reads of
 //     TPIDR_EL0 read TPIDRRO_EL0, as for code that runs as it is.
@@ -29,6 +31,8 @@
 // and loads back after. An indirect branch borrows x17 so, and goes
 // through a pad per target that loads it back. A thread stopped by an
 // exception with a register borrowed has it back first (Image.Spilled).
+// A program of both (Go's, with cgo) has its Go functions translated as
+// Go's (Options.Go).
 //
 // Each instruction becomes a short sequence; an exception in one comes
 // from an instruction that changes nothing the program sees before it
@@ -47,6 +51,7 @@ import (
 const (
 	AliasBit  = 46
 	AliasBase = 1 << AliasBit    // + address, for addresses below 4 GB
+	NativeBit = 46               // set in the addresses of code that runs as it is
 	TableBase = 0x3000_0000_0000 // + 2*address: the translation (8 bytes)
 	CodeVA    = 0x3800_0000_0000 // the translated code
 	SyscallVA = CodeVA - 4<<20   // the stub's code for system calls (Options.FastSVC)
@@ -71,7 +76,7 @@ const (
 )
 
 // Version changes with what Translate makes (for caches of translations).
-const Version = 5
+const Version = 6
 
 // Options say how to translate.
 type Options struct {
@@ -82,6 +87,9 @@ type Options struct {
 	// AllRegs is for code that may use every register, x18 included (all
 	// but Go's): registers are borrowed and given back (see above).
 	AllRegs bool
+	// Go, with AllRegs, are ranges [start, end) of the text that are Go's
+	// code all the same, translated as without AllRegs.
+	Go [][2]uint64
 }
 
 // Image is the translation of the code of a program.
@@ -97,6 +105,28 @@ type Image struct {
 
 	live  []uint32 // per instruction: the registers live after it (AllRegs, Translate; nil if not known)
 	short []bool   // per instruction: a conditional branch to the translation (Translate)
+	goIns []uint64 // a bit per instruction in Opts.Go
+}
+
+// all reports whether instruction i is translated with AllRegs.
+func (im *Image) all(i int) bool {
+	return im.Opts.AllRegs && (im.goIns == nil || im.goIns[i/64]&(1<<(i%64)) == 0)
+}
+
+// setGo marks the instructions of Opts.Go.
+func (im *Image) setGo() {
+	if !im.Opts.AllRegs || len(im.Opts.Go) == 0 {
+		return
+	}
+	n := len(im.Text) / 4
+	im.goIns = make([]uint64, (n+63)/64)
+	for _, r := range im.Opts.Go {
+		lo, hi := max(r[0], im.TextVA), min(r[1], im.TextVA+uint64(len(im.Text)))
+		for va := (lo + 3) &^ 3; va < hi; va += 4 {
+			i := (va - im.TextVA) / 4
+			im.goIns[i/64] |= 1 << (i % 64)
+		}
+	}
 }
 
 // pads is where the pads start in Code (AllRegs): padWords per instruction.
@@ -108,13 +138,14 @@ func Translate(text []byte, textVA uint64, opts Options) (*Image, error) {
 		return nil, errors.New("xlate: text not translatable")
 	}
 	im := &Image{TextVA: textVA, Text: text, Starts: make([]uint32, len(text)/4+1), Opts: opts}
+	im.setGo()
 	n := len(text) / 4
 	if opts.AllRegs {
 		var liveIn []uint32
 		im.live, liveIn = liveness(text)
 		im.Direct = make([]uint32, (n+31)/32)
 		for i := range liveIn {
-			if liveIn[i]&(1<<17) == 0 {
+			if liveIn[i]&(1<<17) == 0 || !im.all(i) {
 				im.Direct[i/32] |= 1 << (i % 32)
 			}
 		}
@@ -184,7 +215,9 @@ func Load(text []byte, textVA uint64, opts Options, code, starts, direct []uint3
 	if !opts.AllRegs {
 		direct = nil
 	}
-	return &Image{TextVA: textVA, Text: text, Code: code, Starts: starts, Opts: opts, Direct: direct}, nil
+	im := &Image{TextVA: textVA, Text: text, Code: code, Starts: starts, Opts: opts, Direct: direct}
+	im.setGo()
+	return im, nil
 }
 
 // Table returns the table of translations, for TableBase + 2*TextVA on.
@@ -249,12 +282,8 @@ func (im *Image) Dispatch(npc uint64) (rn int, call bool, ok bool) {
 	if !k {
 		return 0, false, false
 	}
-	start := im.Starts[(pc-im.TextVA)/4]
-	at := uint64(2) // after add and orr
-	if im.Opts.AllRegs && im.Code[start]&^31 == spill(0) {
-		at++ // and the spill
-	}
-	if npc != CodeVA+4*(uint64(start)+at) {
+	// The load from the table: the translation's only ldr xs, [xs].
+	if ld := im.Code[(npc-CodeVA)/4]; ld&^(31<<5|31) != ldrImm(0, 0) || ld&31 != ld>>5&31 {
 		return 0, false, false
 	}
 	return rn, call, true
@@ -272,7 +301,7 @@ func (im *Image) Spilled(npc uint64) (r int, ok bool) {
 		return 17, (w-im.pads())%padWords == 0 // before the pad's load
 	}
 	pc, start, ok := im.ToGuest(npc)
-	if !ok || start {
+	if !ok || start || !im.all(int(pc-im.TextVA)/4) {
 		return 0, false
 	}
 	first := im.Code[im.Starts[(pc-im.TextVA)/4]]
@@ -280,6 +309,55 @@ func (im *Image) Spilled(npc uint64) (r int, ok bool) {
 		return 0, false
 	}
 	return int(first & 31), true
+}
+
+// Access returns code for code that runs as it is (a shared library of a
+// translated program) to make the load or store w at an address below 4 GB:
+// w with its base register's address aliased, as with AllRegs, which
+// leaves addresses with AliasBit set alone. It borrows a register, kept at
+// SP+SpillOff until the code ends (spilled), not the load's destination as
+// the translation does: with that, code in the shared libraries (cc1's,
+// glibc's) went wrong now and then, which was not tracked down. ok is false
+// for anything else, and for w based on SP.
+func Access(w uint32) (code []uint32, spilled int, ok bool) {
+	rn, wb, ok := loadStore(w)
+	if !ok || rn == 31 {
+		return nil, 0, false
+	}
+	// A register offset may be what holds the address (x0 + x5, x5 the
+	// difference of two pointers): the address is made whole first.
+	addr := func(out []uint32, s int) []uint32 { return aliasOf(out, rn, s) }
+	if add, plain, ok := regOffset(w); ok {
+		w = plain
+		addr = func(out []uint32, s int) []uint32 {
+			return aliasOf(append(out, add|uint32(s)), s, s)
+		}
+	}
+	s := scratch(w)
+	code = append(addr([]uint32{spill(s)}, s), w&^(31<<5)|uint32(s)<<5)
+	code = writeback(code, w, rn, wb)
+	return append(code, unspill(s)), s, true
+}
+
+// regOffset reports whether w is a load or store of one register at a
+// register offset, [xn, xm, extend #amount]: add makes that address (but
+// for its destination, to be set), and plain is w at [its base].
+func regOffset(w uint32) (add, plain uint32, ok bool) {
+	if w&0x3B200C00 != 0x38200800 {
+		return 0, 0, false
+	}
+	size := w >> 30
+	if w>>26&1 == 1 { // SIMD and FP: Q in opc's high bit
+		size |= w >> 23 & 1 << 2
+	}
+	amount := uint32(0)
+	if w>>12&1 == 1 {
+		amount = size
+	}
+	rm, option, rn := w>>16&31, w>>13&7, w>>5&31
+	add = 0x8B200000 | rm<<16 | option<<13 | amount<<10 | rn<<5 // add xd, xn, rm, extend #amount
+	plain = w&^(1<<21|0x1F<<16|0x3F<<10) | 1<<24
+	return add, plain, true
 }
 
 func branchReg(w uint32) (ok bool, rn int, call bool) {
@@ -296,7 +374,7 @@ func branchReg(w uint32) (ok bool, rn int, call bool) {
 func (im *Image) one(i int, out []uint32) []uint32 {
 	w := binary.LittleEndian.Uint32(im.Text[4*i:])
 	pc := im.TextVA + 4*uint64(i)
-	if im.Opts.AllRegs {
+	if im.all(i) {
 		if out, ok := im.oneAll(out, i, w, pc); ok {
 			return out
 		}
@@ -328,11 +406,12 @@ func (im *Image) one(i int, out []uint32) []uint32 {
 	}
 	if ok, rn, call := branchReg(w); ok {
 		// x18 = table entry of the target; then the call's return address.
-		out = append(out, addReg(18, rn, rn), orrImm(18, 18, TableBase), ldrImm(18, 18))
+		lookup := []uint32{addReg(18, rn, rn), orrImm(18, 18, TableBase), ldrImm(18, 18)}
 		if call {
-			out = movConst(out, 30, pc+4)
+			lookup = movConst(lookup, 30, pc+4)
 		}
-		return append(out, 0xD61F0000|18<<5) // br x18
+		lookup = append(lookup, 0xD61F0000|18<<5) // br x18
+		return native(out, lookup, w, pc, rn, 18, call)
 	}
 	switch {
 	case w&0x9F000000 == 0x10000000: // ADR
@@ -376,7 +455,7 @@ func (im *Image) one(i int, out []uint32) []uint32 {
 // jump branches to the translation of target, or to target itself if it
 // has none; call puts the return address in x30 first.
 func (im *Image) jump(out []uint32, pc, target uint64, call bool) []uint32 {
-	if im.Opts.AllRegs && !im.InText(target) {
+	if im.all(int(pc-im.TextVA)/4) && !im.InText(target) {
 		// No register to spare: the stub interprets the branch.
 		return append(out, 0xD4200000|BrkSVC<<5)
 	}
@@ -393,6 +472,34 @@ func (im *Image) jump(out []uint32, pc, target uint64, call bool) []uint32 {
 	out = movConst(out, 18, target)
 	return append(out, 0xD61F0000|18<<5)
 }
+
+// native appends the translation of the indirect branch w at pc, to xrn:
+// lookup, the way through the table, unless the target has NativeBit set.
+// Code there runs as it is: the branch goes there itself, a call with the
+// program's return address in x30 (s holds the target of BLR x30).
+func native(out, lookup []uint32, w uint32, pc uint64, rn, s int, call bool) []uint32 {
+	var nat []uint32
+	switch {
+	case call && rn == 30:
+		nat = append(nat, orrReg(s, 30))
+		nat = movConst(nat, 30, pc+4)
+		nat = append(nat, 0xD61F0000|uint32(s)<<5) // br xs
+	case call:
+		nat = movConst(nat, 30, pc+4)
+		nat = append(nat, 0xD61F0000|uint32(rn)<<5) // br xn
+	default:
+		nat = append(nat, w) // ret xn, br xn
+	}
+	out = append(out, tbnz(rn, NativeBit, len(lookup)+1))
+	return append(append(out, lookup...), nat...)
+}
+
+// tbnz tests bit (32 or more) of xt, and branches words ahead if it is set.
+func tbnz(t, bit, words int) uint32 {
+	return 0xB7000000 | uint32(bit-32)<<19 | uint32(words)&0x3FFF<<5 | uint32(t)
+}
+
+func orrReg(d, m int) uint32 { return 0xAA0003E0 | uint32(m)<<16 | uint32(d) } // mov xd, xm
 
 // condTarget reports whether w is a conditional branch, and its target
 // and how many bits its offset has (at bit 5).
@@ -425,19 +532,25 @@ func (im *Image) oneAll(out []uint32, i int, w uint32, pc uint64) (_ []uint32, o
 		// need not keep x16 or x17 (AAPCS64: veneers and PLTs change them),
 		// other branches (jump tables) keep x17 below SP.
 		s := 17
-		switch {
-		case w&0xFFFFFC1F != 0xD61F0000: // BLR, RET
+		br := w&0xFFFFFC1F == 0xD61F0000
+		if !br { // BLR, RET
 			if rn == 17 {
 				s = 16 // keep the target for Dispatch
 			}
-		default:
+		} else {
 			out = append(out, spill(17))
 		}
-		out = append(out, addReg(s, rn, rn), orrImm(s, s, TableBase), ldrImm(s, s))
+		lookup := []uint32{addReg(s, rn, rn), orrImm(s, s, TableBase), ldrImm(s, s)}
 		if call {
-			out = movConst(out, 30, pc+4)
+			lookup = movConst(lookup, 30, pc+4)
 		}
-		return append(out, 0xD61F0000|uint32(s)<<5), true // br xs
+		lookup = append(lookup, 0xD61F0000|uint32(s)<<5) // br xs
+		if br {
+			// To native code with x17 loaded back.
+			out = append(out, tbnz(rn, NativeBit, len(lookup)+1))
+			return append(append(out, lookup...), unspill(17), w), true
+		}
+		return native(out, lookup, w, pc, rn, s, call), true
 	}
 	switch {
 	case w&0x3B000000 == 0x18000000: // load literal

@@ -348,3 +348,109 @@ func TestLoad(t *testing.T) {
 		}
 	}
 }
+
+// Indirect branches to code that runs as it is (NativeBit set) go there
+// themselves, with the program's return address; that code returns, and
+// calls back, through the table (as the stub's thunks do).
+func TestTranslateNative(t *testing.T) {
+	const natVA = 0x7200_0000_0000
+	text := assemble(t, `
+	ldr x15, nat
+	blr x15
+	bl tail
+	ldr x15, nat3
+	adr x14, cb
+	blr x15
+	mov x13, x30
+	svc #0
+tail:
+	ldr x16, nat
+	br x16
+cb:
+	add x2, x2, #3
+	ret
+nat:
+	.quad 0x720000000000
+nat3:
+	.quad 0x720000000100
+`)
+	le := binary.LittleEndian
+	// toTable branches to the translation of the guest address in xr.
+	toTable := func(r uint32) []uint32 {
+		return []uint32{
+			0x8B000000 | r<<16 | r<<5 | 17,           // add x17, xr, xr
+			0xB2400000 | 20<<16 | 1<<10 | 17<<5 | 17, // orr x17, x17, #TableBase
+			0xF9400000 | 17<<5 | 17,                  // ldr x17, [x17]
+			0xD61F0000 | 17<<5,                       // br x17
+		}
+	}
+	tbz46 := func(r uint32, words int) uint32 { return 0xB6000000 | 14<<19 | uint32(words)<<5 | r }
+	ret := func(thunk bool) []uint32 { // ret, or the stub's thunk for it
+		if !thunk {
+			return []uint32{0xD65F03C0}
+		}
+		return append([]uint32{tbz46(30, 2), 0xD65F03C0}, toTable(30)...)
+	}
+	native := func(thunk bool) []byte {
+		w := make([]uint32, 0x100/4)
+		copy(w, append([]uint32{0x91000400}, ret(thunk)...)) // add x0, x0, #1
+		f := []uint32{0xA9BF7BFD}                            // stp x29, x30, [sp, #-16]!
+		if thunk {
+			f = append(f, 0x94000000|9) // bl the thunk for x14, 9 words on
+		} else {
+			f = append(f, 0xD63F0000|14<<5) // blr x14
+		}
+		f = append(f, 0xA8C17BFD, 0x91000821) // ldp x29, x30, [sp], #16; add x1, x1, #2
+		f = append(f, ret(thunk)...)
+		for len(f) < 10 {
+			f = append(f, 0xD4200000)
+		}
+		f = append(f, tbz46(14, 2), 0xD61F0000|14<<5) // the thunk: br x14 ...
+		f = append(f, toTable(14)...)                 // ... or its translation
+		w = append(w, f...)
+		b := make([]byte, 4*len(w))
+		for i, x := range w {
+			le.PutUint32(b[4*i:], x)
+		}
+		return b
+	}
+	init := func(c *a64.CPU) { c.SP = stackVA + 0x800 }
+	orig := pages{}
+	orig.put(textVA, text)
+	orig.put(natVA, native(false))
+	orig.put(stackVA, make([]byte, 4096))
+	want, x := run(t, orig, textVA, init)
+	if x.Kind != a64.ExcSVC || want.X[0] != 2 || want.X[1] != 2 || want.X[2] != 3 {
+		t.Fatalf("program: exception %d at %#x, x0..x2 %d %d %d", x.Kind, want.PC, want.X[0], want.X[1], want.X[2])
+	}
+	for _, opts := range []Options{{}, {AllRegs: true}, {AllRegs: true, Go: [][2]uint64{{textVA, textVA + 0x1000}}}} {
+		im, err := Translate(text, textVA, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := pages{}
+		tr.put(textVA, text)
+		tr[textVA+AliasBase] = tr[textVA]
+		tr.put(natVA, native(true))
+		tr.put(stackVA, make([]byte, 4096))
+		code := make([]byte, 4*len(im.Code))
+		for i, w := range im.Code {
+			le.PutUint32(code[4*i:], w)
+		}
+		tr.put(CodeVA, code)
+		tr.put(TableBase+2*textVA, im.Table())
+		entry, _ := im.ToNative(textVA)
+		got, x := run(t, tr, entry, init)
+		if x.Kind != a64.ExcBRK || x.Imm != BrkSVC {
+			t.Fatalf("%+v: exception %d (%#x) at %#x", opts, x.Kind, x.Imm, got.PC)
+		}
+		for _, r := range []int{0, 1, 2, 13, 14, 15, 29, 30} {
+			if got.X[r] != want.X[r] {
+				t.Errorf("%+v: x%d = %#x, want %#x", opts, r, got.X[r], want.X[r])
+			}
+		}
+		if got.SP != want.SP {
+			t.Errorf("%+v: sp %#x, want %#x", opts, got.SP, want.SP)
+		}
+	}
+}
