@@ -27,6 +27,7 @@ type http2Sniffer struct {
 	// had some before it. Headers after the body have the stream again.
 	stream, last uint32
 	table        []http2Field // the newest is the last
+	all          bool         // see sniffer.all
 }
 
 // http2Field is what matters of a header.
@@ -172,7 +173,7 @@ func (h *http2Sniffer) endPart(found func(Sighting)) bool {
 	if cap(h.block) > 4<<10 {
 		h.block = nil
 	}
-	if ok && x.Trace != "" && h.stream > h.last {
+	if ok && (x.Trace != "" || h.all) && h.stream > h.last {
 		found(x)
 	}
 	h.last = max(h.last, h.stream)

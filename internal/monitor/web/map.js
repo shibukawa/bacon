@@ -8,6 +8,8 @@ import { HealthBox, healthQuery } from "./health.js";
 import { KeepBox } from "./files.js";
 
 // The colours have no meaning. They only let the eye follow a request.
+// Requests without a trace, which bacon saw, are grey: one hop each.
+const UNTRACED = "#a4adb8";
 const COLORS = ["#ff5d5d", "#ff9f1c", "#ffd60a", "#8ac926", "#1fc98b", "#19c3e6", "#4d8dff", "#9b6bff", "#f45bd0", "#c98b5b"];
 const SHOWN = 10; // requests that move at the same time
 const PATIENCE = 6000; // ms to wait for missing spans; SDKs send every 5 s
@@ -194,7 +196,7 @@ export class ServiceMap {
 
   start(m, forced) {
     const used = new Set(this.plays.map(p => p.color)), free = COLORS.filter(c => !used.has(c)), from = free.length ? free : COLORS;
-    const old = this.colors?.get(m.ID), color = old && !used.has(old) ? old : from[Math.floor(Math.random() * from.length)];
+    const old = this.colors?.get(m.ID), color = m.Untraced ? UNTRACED : old && !used.has(old) ? old : from[Math.floor(Math.random() * from.length)];
     if (forced && this.plays.length >= SHOWN) this.plays.splice(this.plays.findIndex(p => p.id !== this.selected), 1);
     const p = { id: m.ID, no: this.no++, m, color, rgb: rgb(color), w: warp(m, this.slow), s: 0 };
     this.plays.push(p);
@@ -272,7 +274,7 @@ export class ServiceMap {
     const rows = this.latest.map(t => {
       const dot = h("span", { className: "map-dot" }), play = this.plays.find(p => p.id === t.ID);
       const b = h("button", { ariaPressed: String(t.ID === this.selected), onclick: () => this.select(t.ID, true) }, dot,
-        h("span", { className: "map-name" }, (t.Errors > 0 || t.Failed) && h("span", { className: "state bad", title: "With errors" }, "✕"), t.Name || "(no name)", h("small", {}, clock(t.Start), " · ", t.Services.join(", "))),
+        h("span", { className: "map-name" }, (t.Errors > 0 || t.Failed) && h("span", { className: "state bad", title: "With errors" }, "✕"), t.Name || "(no name)", h("small", {}, clock(t.Start), " · ", t.Services.join(", "), t.Untraced && " · without a trace")),
         h("span", { className: "num" }, span(t.Ms)));
       b.dataset.trace = t.ID;
       if (play) dot.style.background = play.color;

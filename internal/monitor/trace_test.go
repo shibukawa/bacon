@@ -61,7 +61,7 @@ func TestTraceList(t *testing.T) {
 	if len(l.Traces) != 2 || l.Total != 2 || l.Dropped != 3 || fmt.Sprint(l.Services) != "[api db web]" {
 		t.Fatalf("list %+v", l)
 	}
-	if got, want := fmt.Sprintf("%+v", *l.Traces[1]), "{ID:t1 Name:op a Service:web Start:1000 Ms:30 Spans:3 Errors:1 Services:[api db web] Missing:1 Health:false Failed:false}"; got != want {
+	if got, want := fmt.Sprintf("%+v", *l.Traces[1]), "{ID:t1 Name:op a Service:web Start:1000 Ms:30 Spans:3 Errors:1 Services:[api db web] Missing:1 Health:false Untraced:false Failed:false}"; got != want {
 		t.Errorf("summary\n%s, want\n%s", got, want)
 	}
 	for name, c := range map[string]struct {

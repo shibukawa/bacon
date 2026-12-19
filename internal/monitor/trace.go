@@ -134,6 +134,7 @@ type Summary struct {
 	Services []string // sorted
 	Missing  int      // parents that were not received
 	Health   bool     `json:",omitempty"` // a health check
+	Untraced bool     `json:",omitempty"` // a request without a trace, which bacon saw
 	Failed   bool     `json:",omitempty"` // and it did not succeed
 }
 
@@ -264,6 +265,7 @@ func (t *trace) summary() *Summary {
 			missing[r.Parent] = true
 		}
 		s.Services = append(s.Services, r.service())
+		s.Untraced = s.Untraced || r.attr(untracedAttr) != ""
 	}
 	slices.Sort(s.Services)
 	s.Services = slices.Compact(s.Services)

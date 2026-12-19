@@ -170,6 +170,14 @@ func (t *trace) moves(resolve resolver) Moves {
 				}
 			}
 			visit[r.ID] = enter(v, p.from.key(), p, sent, done, false, r.Parent)
+		case r.Kind == "server" && r.attr(untracedAttr) != "":
+			// bacon saw the request: it knows the sender.
+			from := resolve(node, peer{addr: r.attr("client.address")})
+			if !inside(from) {
+				from = outsideKey + r.from.Project
+			}
+			// Its connection is known by the ID of the span, see untraced.
+			visit[r.ID] = enter(v, from, nil, v.Start, v.End, false, r.ID)
 		case r.Kind == "server":
 			visit[r.ID] = enter(v, outsideKey+r.from.Project, nil, v.Start, v.End, r.Parent != "", r.Parent)
 		default:

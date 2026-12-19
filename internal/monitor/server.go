@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,12 +43,13 @@ type Server struct {
 	About    About
 	Features []Feature
 
-	hub    *hub
-	traces *traces
-	sights sights
-	flows  flows
-	files  filestore
-	mux    *http.ServeMux
+	hub      *hub
+	traces   *traces
+	sights   sights
+	flows    flows
+	untraced untraced
+	files    filestore
+	mux      *http.ServeMux
 
 	relayed chan relayed
 
@@ -63,8 +65,18 @@ func New(d *api.Daemon) *Server {
 	v := make([]byte, 32)
 	rand.Read(v)
 	s := &Server{Token: hex.EncodeToString(b), ViewToken: hex.EncodeToString(v), hub: &hub{d: d, series: map[string]*series{}}, traces: newTraces(), mux: http.NewServeMux(), relayed: make(chan relayed, 16), converting: make(chan struct{}, 1)}
-	d.OnSpans, d.OnCheck, d.OnBursts = s.receive, s.checked, s.flows.receive
-	d.OnSightings = func(c *api.Ctr, l []kernel.Sighting) { s.sights.receive(c, l); s.flows.saw(c, l) }
+	d.OnSpans, d.OnCheck = s.receive, s.checked
+	d.OnBursts = func(c *api.Ctr, l []kernel.Burst) {
+		s.flows.receive(c, l)
+		s.untraced.check() // answers of requests without a trace
+	}
+	d.OnSightings = func(c *api.Ctr, l []kernel.Sighting) {
+		traced := slices.DeleteFunc(slices.Clone(l), func(x kernel.Sighting) bool { return x.Trace == "" })
+		s.sights.receive(c, traced)
+		s.flows.saw(c, traced)
+		s.untraced.saw(originOf(c), l)
+	}
+	s.untraced.flows, s.untraced.add, s.untraced.now = &s.flows, s.traces.add, time.Now
 	s.traces.flows = &s.flows
 	d.OnFile = func(c *api.Ctr, f httptap.File) { s.files.add(originOf(c), f) }
 	s.hub.keep = s.files.keep
@@ -161,6 +173,7 @@ func New(d *api.Daemon) *Server {
 func (s *Server) Run(ctx context.Context) {
 	go s.sortRelayed(ctx)
 	go s.expireFiles(ctx)
+	go s.untraced.run(ctx)
 	s.hub.run(ctx)
 }
 

@@ -463,7 +463,7 @@ func (s *socket) readLoop(c net.Conn) {
 			(*t).EndReceived()
 		}
 	}()
-	var sn sniffer
+	sn := sniffer{all: true}
 	for {
 		// Back-pressure.
 		for s.rx.space() <= 0 {
