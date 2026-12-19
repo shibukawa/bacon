@@ -371,6 +371,10 @@ type client struct {
 	scopes []string // token scopes besides the challenge's (cross-repository mounts)
 
 	rawManifest []byte // the platform manifest resolve found
+
+	terr        error   // from Transport
+	forceScheme string  // of a mirror
+	fallback    *client // of the registry, for a mirror: blobs that it does not have
 }
 
 // Credentials returns the login for a registry host, or empty strings. An
@@ -378,7 +382,12 @@ type client struct {
 type Credentials func(host string) (user, secret string, err error)
 
 func newClient(ctx context.Context, ref Ref, creds Credentials) *client {
-	return &client{ctx: ctx, http: &http.Client{}, ref: ref, creds: creds}
+	t, err := Transport(ref.Registry)
+	c := &client{ctx: ctx, http: &http.Client{}, ref: ref, creds: creds, terr: err}
+	if t != nil {
+		c.http.Transport = t
+	}
+	return c
 }
 
 const (
@@ -389,11 +398,10 @@ const (
 )
 
 func (c *client) scheme() string {
-	h := c.ref.Registry
-	if strings.HasPrefix(h, "localhost") || strings.HasPrefix(h, "127.0.0.1") {
-		return "http"
+	if c.forceScheme != "" {
+		return c.forceScheme
 	}
-	return "https"
+	return schemeFor(c.ctx, c.ref.Registry, c.http.Transport)
 }
 
 func (c *client) url(kind, ref string) string {
@@ -401,6 +409,9 @@ func (c *client) url(kind, ref string) string {
 }
 
 func (c *client) do(req *http.Request) (*http.Response, error) {
+	if c.terr != nil {
+		return nil, c.terr
+	}
 	req = req.WithContext(c.ctx)
 	if c.auth != "" {
 		req.Header.Set("Authorization", c.auth)
@@ -586,12 +597,15 @@ func (c *client) getManifest(ref string) (*manifest, string, []byte, error) {
 func (c *client) blob(digest string) (io.ReadCloser, error) {
 	req, _ := http.NewRequest("GET", c.url("blobs", digest), nil)
 	resp, err := c.do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != 200 {
+	if err == nil && resp.StatusCode != 200 {
 		resp.Body.Close()
-		return nil, fmt.Errorf("blob %s: %s", digest, resp.Status)
+		err = fmt.Errorf("blob %s: %s", digest, resp.Status)
+	}
+	if err != nil {
+		if c.fallback != nil && c.ctx.Err() == nil {
+			return c.fallback.blob(digest)
+		}
+		return nil, err
 	}
 	return resp.Body, nil
 }
@@ -663,7 +677,7 @@ func (c *client) resolve() (m *manifest, digest string, rawCfg []byte, cfg Confi
 
 // Resolve looks an image up in its registry without downloading layers.
 func (s *Store) Resolve(ctx context.Context, refStr string, creds Credentials) (digest string, rawConfig []byte, err error) {
-	_, digest, rawConfig, _, err = newClient(ctx, ParseRef(refStr), creds).resolve()
+	_, _, digest, rawConfig, _, err = resolveMirrored(ctx, ParseRef(refStr), creds)
 	return
 }
 
@@ -674,10 +688,9 @@ func (s *Store) PullWith(ctx context.Context, refStr string, opt PullOptions) (*
 		progress = func(string, string, int64, int64) {}
 	}
 	ref := ParseRef(refStr)
-	c := newClient(ctx, ref, opt.Creds)
 	s.importing.Add(1)
 	defer s.importing.Add(-1)
-	m, digest, rawCfg, cfg, err := c.resolve()
+	c, m, digest, rawCfg, cfg, err := resolveMirrored(ctx, ref, opt.Creds)
 	if err != nil {
 		return nil, err
 	}

@@ -96,6 +96,9 @@ func (d *Daemon) PublishAll() bool { return d.publishAll.Load() }
 
 func NewDaemon(store *image.Store) (*Daemon, error) {
 	d := &Daemon{Store: store, containers: map[string]*Ctr{}, execs: map[string]*Exec{}, ports: map[string]string{}, networks: builtinNetworks(), ips: map[netip.Addr]*Ctr{}, events: newBroadcaster()}
+	if err := loadDaemonConfig(store.Root); err != nil {
+		return nil, err
+	}
 	if err := d.openState(); err != nil {
 		return nil, err
 	}

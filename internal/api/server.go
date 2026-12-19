@@ -229,7 +229,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		"SecurityOptions": []string{}, "Runtimes": map[string]any{"bacon": map[string]string{"path": "bacon"}},
 		"DefaultRuntime": "bacon", "Swarm": map[string]any{"LocalNodeState": "inactive"},
 		"Plugins":        map[string]any{"Volume": []string{"local"}, "Network": []string{"bridge"}, "Log": []string{"json-file"}},
-		"RegistryConfig": map[string]any{"IndexConfigs": map[string]any{}, "InsecureRegistryCIDRs": []string{}},
+		"RegistryConfig": registryInfo(),
 	})
 }
 
