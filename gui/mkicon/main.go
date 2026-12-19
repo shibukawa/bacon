@@ -1,7 +1,8 @@
 // Command mkicon writes the icon of the app for packages: PNGs of an
-// .iconset for macOS's iconutil, and an .ico for Windows.
+// .iconset for macOS's iconutil, an .ico for Windows, and PNGs in the
+// directories of an icon theme for Linux.
 //
-//	go run ./mkicon -iconset bacon.iconset -ico bacon.ico
+//	go run ./mkicon -iconset bacon.iconset -ico bacon.ico -hicolor icons
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 func main() {
 	iconset := flag.String("iconset", "", "directory for an .iconset")
 	ico := flag.String("ico", "", "file for an .ico")
+	hicolor := flag.String("hicolor", "", "directory for SIZExSIZE/apps/bacon-desktop.png")
 	flag.Parse()
 	if *iconset != "" {
 		if err := os.MkdirAll(*iconset, 0o755); err != nil {
@@ -26,6 +28,15 @@ func main() {
 		for _, s := range []int{16, 32, 128, 256, 512} {
 			write(filepath.Join(*iconset, fmt.Sprintf("icon_%dx%d.png", s, s)), icon.App(s))
 			write(filepath.Join(*iconset, fmt.Sprintf("icon_%dx%d@2x.png", s, s)), icon.App(2*s))
+		}
+	}
+	if *hicolor != "" {
+		for _, s := range []int{16, 24, 32, 48, 64, 128, 256, 512} {
+			dir := filepath.Join(*hicolor, fmt.Sprintf("%dx%d", s, s), "apps")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				fail(err)
+			}
+			write(filepath.Join(dir, "bacon-desktop.png"), icon.App(s))
 		}
 	}
 	if *ico != "" {

@@ -7,8 +7,10 @@ package vfs
 
 import (
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,13 +32,6 @@ type WritableData interface {
 	Data
 	WriteAt(p []byte, off int64) (int, error)
 	Truncate(size int64) error
-}
-
-// Zeroer is WritableData that can make a range read as zeros (and free its
-// blocks) faster than by writing zeros: fallocate's FALLOC_FL_PUNCH_HOLE and
-// FALLOC_FL_ZERO_RANGE. The range lies within the file; the size stays.
-type Zeroer interface {
-	Zero(off, n int64) error
 }
 
 // Device is a character device implementation.
@@ -73,13 +68,16 @@ type Inode struct {
 
 	Host string // backing host path (bind mounts); "" for virtual nodes
 	FS   *FS
-	host hostState // of a regular file in a bind mount, as last seen
+	// Of a file in a bind mount:
+	host     hostState // of a regular file, as last seen
+	hostMode bool      // the mode is stored on the host
+	gone     bool      // Host does not name it any more
+
 	// Proc nodes generate their content and children dynamically.
 	Gen     func() []byte
 	GenDir  func() map[string]*Inode
 	GenLink func() string
 	Pipe    any // FIFO state, owned by the kernel
-	Locks   any // flock and record locks, owned by the kernel
 	Socket  any // bound unix socket
 
 	// SelfLink makes a symlink point at the calling process (/proc/self), or
@@ -140,23 +138,12 @@ type FS struct {
 	// HostPerm is the mode that files and directories of the host appear with
 	// until the container changes it; 0 means 0755. See ShareHost.
 	HostPerm uint32
-	// Limit is how many bytes the files of a file system in memory may hold
-	// (the size of a tmpfs), 0 for no limit. Writes beyond it fail with
-	// ENOSPC. Root is the top directory, by which the bytes are counted. Set
-	// both before the file system is used.
-	Limit int64
-	Root  *Inode
-	// Meta, if set, keeps the owners and modes of the files of a host
-	// directory (a volume) across mounts. Set it before the directory is used.
-	Meta *VolumeMeta
-
-	used atomic.Int64 // an estimate; see reserve
 
 	mu   sync.Mutex
 	open map[*HostData]struct{} // open files in Upper
 
-	hostMu   sync.Mutex               // see lockHost
-	hostSync atomic.Pointer[hostSync] // of the bind mount, for Recheck
+	host   *hostRoot  // of a bind mount
+	hostMu sync.Mutex // see lockHost
 }
 
 // CloseFiles closes the host files backing fs. They are reopened on use, so
@@ -205,9 +192,6 @@ func NewFS(upper string) *FS {
 // newData allocates storage for a new regular file.
 func (fs *FS) newData() (WritableData, error) {
 	if fs == nil || fs.Upper == "" {
-		if fs != nil && fs.Limit > 0 {
-			return &MemData{fs: fs}, nil
-		}
 		return &MemData{}, nil
 	}
 	id := fs.seq.Add(1)
@@ -260,57 +244,18 @@ func (n *Inode) load() {
 	if n.Host == "" {
 		return
 	}
-	ents, err := os.ReadDir(n.Host)
+	ents, err := n.FS.host.readDir(n.Host)
 	if err != nil {
 		return
 	}
-	for _, e := range ents {
-		c := hostInode(filepath.Join(n.Host, e.Name()), n.FS)
-		if c == nil {
-			continue
-		}
+	for i := range ents {
+		c := n.FS.node(&ents[i])
 		if c.IsDir() {
 			c.Parent = n
+			n.Nlink++
 		}
-		n.children[e.Name()] = c
+		n.children[ents[i].name] = c
 	}
-}
-
-// hostInode creates a node mirroring a host path.
-func hostInode(path string, fs *FS) *Inode {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return nil
-	}
-	perm := uint32(0o755)
-	if fs.HostPerm != 0 {
-		perm = fs.HostPerm
-	}
-	var n *Inode
-	switch {
-	case fi.Mode()&os.ModeSymlink != 0:
-		t, err := os.Readlink(path)
-		if err != nil {
-			return nil
-		}
-		n = NewInode(fs, S_IFLNK|0o777)
-		n.Target = filepath.ToSlash(t)
-	case fi.IsDir():
-		n = NewInode(fs, S_IFDIR|perm)
-		n.loaded = false
-	case fi.Mode()&os.ModeNamedPipe != 0:
-		n = NewInode(fs, S_IFIFO|perm)
-	default:
-		n = NewInode(fs, S_IFREG|perm)
-		n.Data = &HostData{Path: path, size: fi.Size()}
-		n.host = stateOf(fi)
-	}
-	n.Host = path
-	n.Mtime, n.Atime, n.Ctime = fi.ModTime(), fi.ModTime(), fi.ModTime()
-	if fs.Meta != nil {
-		fs.Meta.apply(n)
-	}
-	return n
 }
 
 // NewHostDir returns a directory node mirroring a host directory (bind mount).
@@ -323,7 +268,13 @@ func NewHostDir(path string) (*Inode, error) {
 	if err != nil || !fi.IsDir() {
 		return nil, ENOENT
 	}
-	n := hostInode(path, NewFS(""))
+	f := NewFS("")
+	f.host = openHostRoot(path)
+	e, err := f.host.stat(path)
+	if err != nil {
+		return nil, ENOENT
+	}
+	n := f.node(e)
 	n.Parent = n
 	return n, nil
 }
@@ -338,11 +289,14 @@ func Resolve(path string) string {
 }
 
 // ShareHost lets all users of the container write to the host directory n and
-// what is in it. Windows files have no Linux owner, so any other mode would
-// lock out everyone but root. Call it before the directory is used.
+// what is in it, except for files that a container gave a mode. Windows files
+// have no Linux owner, so any other mode would lock out everyone but root.
+// Call it before the directory is used.
 func (n *Inode) ShareHost() {
 	n.FS.HostPerm = 0o777
-	n.Mode |= 0o777
+	if !n.hostMode {
+		n.Mode |= 0o777
+	}
 }
 
 // Child looks up one name in a directory (no mount crossing).
@@ -479,6 +433,10 @@ func (n *Inode) Writable() (WritableData, error) {
 
 // Create makes a new child of type mode in directory n.
 func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error) {
+	return n.create(name, mode, uid, gid, "")
+}
+
+func (n *Inode) create(name string, mode, uid, gid uint32, target string) (*Inode, error) {
 	if !n.IsDir() {
 		return nil, ENOTDIR
 	}
@@ -493,52 +451,20 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 		return nil, EROFS
 	}
 	c := NewInode(n.FS, mode)
-	c.UID, c.GID = uid, gid
-	switch mode & S_IFMT {
-	case S_IFREG:
-		if n.Host != "" {
-			p := filepath.Join(n.Host, name)
-			f, err := openHost(p, os.O_RDWR|os.O_CREATE|os.O_EXCL)
-			if err != nil {
-				if os.IsExist(err) {
-					// Another container or a host program made it since
-					// the directory was read; the host watcher may not have
-					// told yet. Take it in, so an open without O_EXCL finds
-					// it when it tries again.
-					if h := hostInode(p, n.FS); h != nil {
-						n.SetChild(name, h)
-					}
-				}
-				return nil, hostErr(err)
-			}
-			c.Data = newHostData(f, p)
-			c.Host = p
-		} else {
-			d, err := n.FS.newData()
-			if err != nil {
-				return nil, err
-			}
-			c.Data = d
+	c.UID, c.GID, c.Target = uid, gid, target
+	if n.Host != "" {
+		if n.gone {
+			return nil, ENOENT
 		}
-	case S_IFDIR:
-		if n.Host != "" {
-			p := filepath.Join(n.Host, name)
-			if err := os.Mkdir(p, 0o755); err != nil {
-				return nil, hostErr(err)
-			}
-			c.Host = p
+		if err := n.makeHost(c, name); err != nil {
+			return nil, err
 		}
-	default:
-		if n.Host != "" {
-			p := filepath.Join(n.Host, name)
-			ok, err := createHostSpecial(c, p, mode)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				c.Host = p
-			}
+	} else if c.IsReg() {
+		d, err := n.FS.newData()
+		if err != nil {
+			return nil, err
 		}
+		c.Data = d
 	}
 	n.SetChild(name, c)
 	return c, nil
@@ -559,10 +485,11 @@ func (n *Inode) Unlink(name string) error {
 	}
 	if c.Host != "" && n.Host != "" {
 		undo := c.detach()
-		if err := os.Remove(c.Host); err != nil {
+		if err := n.FS.host.remove(c.Host); err != nil {
 			undo()
 			return hostErr(err)
 		}
+		c.gone = true
 	}
 	n.RemoveChild(name)
 	c.mu.Lock()
@@ -592,9 +519,10 @@ func (n *Inode) Rmdir(name string) error {
 		return EBUSY
 	}
 	if c.Host != "" && n.Host != "" {
-		if err := os.Remove(c.Host); err != nil {
+		if err := n.FS.host.remove(c.Host); err != nil {
 			return hostErr(err)
 		}
+		c.gone = true
 	}
 	n.RemoveChild(name)
 	return nil
@@ -610,7 +538,7 @@ func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
 	if src.ReadOnly() || dst.ReadOnly() {
 		return EROFS
 	}
-	if (src.Host != "") != (dst.Host != "") || (src.Host == "" && src.FS != dst.FS) {
+	if src.FS != dst.FS {
 		return EXDEV
 	}
 	if old := dst.Child(newName); old != nil {
@@ -640,26 +568,19 @@ func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
 		}
 	}
 	if src.Host != "" {
-		np := filepath.Join(dst.Host, newName)
+		np := filepath.Join(dst.Host, hostName(newName))
 		// Only for a real target: when just the case of the name changes,
 		// np is the source itself.
 		if old := dst.Child(newName); old != nil {
 			undo := old.detach()
-			if err := os.Remove(np); err != nil && !os.IsNotExist(err) {
+			if err := src.FS.host.remove(np); err != nil && !os.IsNotExist(err) {
 				undo()
 				return hostErr(err)
 			}
+			old.gone = true
 		}
-		// A node only in the tree (a socket, or a symbolic link on Windows)
-		// has nothing to move.
-		if c.Host != "" {
-			old := c.Host
-			if err := moveHost(c, np); err != nil {
-				return hostErr(err)
-			}
-			if m := c.FS.Meta; m != nil {
-				m.moved(old, np)
-			}
+		if err := moveHost(c, np); err != nil {
+			return hostErr(err)
 		}
 	}
 	src.RemoveChild(oldName)
@@ -675,6 +596,9 @@ var moveHostMu sync.Mutex
 // file below it is open, so such files are closed and opened again; they stay
 // locked in between and guests using them only wait.
 func moveHost(n *Inode, path string) error {
+	if n.Host == "" {
+		return nil // only in the container
+	}
 	moveHostMu.Lock()
 	defer moveHostMu.Unlock()
 	old := n.Host
@@ -711,7 +635,7 @@ func moveHost(n *Inode, path string) error {
 			defer h.open(w)
 		}
 	}
-	if err := os.Rename(old, path); err != nil {
+	if err := n.FS.host.rename(old, path); err != nil {
 		return err
 	}
 	for c := range nodes {
@@ -739,124 +663,103 @@ func hostErr(err error) error {
 
 // ---- Data implementations ----
 
-// MemData is an in-memory file (tmpfs).
+// memChunk is the size of the pieces that MemData keeps its contents in.
+const memChunk = 64 << 10
+
+// MemData is an in-memory file (tmpfs, memfd). It is sparse: holes take no
+// memory, as programs make files far larger than what they write (.NET makes a
+// memfd of 2 TB for the code that it compiles).
 type MemData struct {
-	mu  sync.RWMutex
-	buf []byte
-	fs  *FS // for its Limit; nil without one
+	mu   sync.RWMutex
+	size int64
+	// chunks has the contents by offset/memChunk. A chunk may be shorter than
+	// memChunk; what it lacks, like a chunk that is missing, reads as zeros.
+	// None has anything after size.
+	chunks map[int64][]byte
 }
 
-// Usage counts the bytes of the files of fs below its Root.
-func (fs *FS) Usage() int64 {
-	if fs.Root == nil {
-		return fs.used.Load()
-	}
-	var n int64
-	var walk func(d *Inode)
-	walk = func(d *Inode) {
-		for _, c := range d.Entries() {
-			switch {
-			case c.FS != fs:
-			case c.IsDir():
-				walk(c)
-			case c.IsReg():
-				n += c.Size()
-			}
-		}
-	}
-	walk(fs.Root)
-	return n
-}
-
-// reserve accounts for n more bytes, or fails if they would exceed the limit.
-// Files that were removed are only noticed by counting again, which is done
-// when the estimate is over the limit.
-func (fs *FS) reserve(n int64) error {
-	if fs.used.Add(n) <= fs.Limit {
-		return nil
-	}
-	used := fs.Usage()
-	if used+n > fs.Limit {
-		fs.used.Store(used)
-		return ENOSPC
-	}
-	fs.used.Store(used + n)
-	return nil
-}
-
-// grow reserves the bytes that a write or truncation to size end adds.
-func (m *MemData) grow(end int64) error {
-	if m.fs == nil {
-		return nil
-	}
-	if d := end - m.Size(); d > 0 {
-		return m.fs.reserve(d)
-	}
-	return nil
+// newMemData returns a file with the contents b, which it does not keep.
+func newMemData(b []byte) *MemData {
+	m := &MemData{}
+	m.WriteAt(b, 0)
+	return m
 }
 
 func (m *MemData) ReadAt(p []byte, off int64) (int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if off >= int64(len(m.buf)) {
+	if off >= m.size {
 		return 0, io.EOF
 	}
-	n := copy(p, m.buf[off:])
-	return n, nil
+	p = p[:min(int64(len(p)), m.size-off)]
+	for n := 0; n < len(p); {
+		at := off + int64(n)
+		in := int(at % memChunk)
+		dst := p[n:min(len(p), n+memChunk-in)]
+		c := m.chunks[at/memChunk]
+		clear(dst[copy(dst, c[min(in, len(c)):]):])
+		n += len(dst)
+	}
+	return len(p), nil
 }
 
 func (m *MemData) WriteAt(p []byte, off int64) (int, error) {
-	if err := m.grow(off + int64(len(p))); err != nil {
-		return 0, err
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if end := off + int64(len(p)); end > int64(len(m.buf)) {
-		if end > int64(cap(m.buf)) {
-			nb := make([]byte, end, max(end, 2*int64(cap(m.buf))))
-			copy(nb, m.buf)
-			m.buf = nb
-		} else {
-			m.buf = m.buf[:end]
-		}
+	if m.chunks == nil {
+		m.chunks = map[int64][]byte{}
 	}
-	copy(m.buf[off:], p)
+	for n := 0; n < len(p); {
+		at := off + int64(n)
+		in := int(at % memChunk)
+		src := p[n:min(len(p), n+memChunk-in)]
+		c := m.chunks[at/memChunk]
+		if end := in + len(src); end > len(c) {
+			if end > cap(c) {
+				c = append(make([]byte, 0, min(memChunk, max(end, 2*cap(c)))), c...)
+			}
+			c = c[:end] // zero up to here: see Truncate
+			m.chunks[at/memChunk] = c
+		}
+		n += copy(c[in:], src)
+	}
+	if len(p) > 0 {
+		m.size = max(m.size, off+int64(len(p)))
+	}
 	return len(p), nil
 }
 
 func (m *MemData) Size() int64 {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return int64(len(m.buf))
+	return m.size
 }
 
 func (m *MemData) Truncate(size int64) error {
-	if err := m.grow(size); err != nil {
-		return err
-	}
-	if m.fs != nil {
-		if d := m.Size() - size; d > 0 {
-			m.fs.used.Add(-d)
-		}
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if size <= int64(len(m.buf)) {
-		clear(m.buf[size:]) // growing again must expose zeros
-		m.buf = m.buf[:size]
-	} else {
-		nb := make([]byte, size)
-		copy(nb, m.buf)
-		m.buf = nb
+	if size < m.size {
+		last, in := size/memChunk, size%memChunk
+		for i, c := range m.chunks {
+			if i > last || i == last && in == 0 {
+				delete(m.chunks, i)
+			} else if i == last && int64(len(c)) > in {
+				clear(c[in:]) // growing again must expose zeros
+				m.chunks[i] = c[:in]
+			}
+		}
 	}
+	m.size = size
 	return nil
 }
 
-func (m *MemData) Zero(off, n int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if off < int64(len(m.buf)) {
-		clear(m.buf[off:min(off+n, int64(len(m.buf)))])
+// each calls fn for the pieces of the contents in order, without the holes.
+// The caller holds mu.
+func (m *MemData) each(fn func(off int64, b []byte) error) error {
+	for _, i := range slices.Sorted(maps.Keys(m.chunks)) {
+		if err := fn(i*memChunk, m.chunks[i]); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -1,0 +1,114 @@
+---
+title: Monitor
+description: Containers, logs and graphs, a map of the requests between services, traces, and the HTTP requests and files they exchange.
+---
+
+<Media name="map" alt="The service map of bacon ui with requests moving between containers" />
+
+The monitor is the main part of the [bacon UI](./index.mdx): the containers, and what the services
+say to each other.
+
+## Containers
+
+<Media name="containers" alt="The list of containers in bacon ui, with their state and graphs of CPU and memory" still />
+
+For each container the page has its logs, its process tree, its settings, and graphs of CPU, memory, file
+I/O and network use over the last hour. Values of environment variables are hidden until you show them;
+logs and command lines appear as they are.
+
+The page can start, stop, restart and remove containers, pull and remove images, and remove volumes and
+networks. It asks before it removes something. It cannot create containers or run programs in them: that
+takes the docker CLI. Images that need a login also come with `docker pull`.
+
+A [docker compose](../compose.mdx) project has buttons for all its containers:
+
+- start, stop and restart them in the order of `depends_on` (those that others depend on start first and
+  stop last);
+- remove the project like `docker compose down`, with its networks and, if you say so, its volumes
+  (`down -v`). A removed project comes back with `docker compose up`.
+
+Containers never wait for the page: if it cannot keep up with their output, it says where some is missing.
+Measurements are kept in memory only.
+
+## Map
+
+The services stand on an isometric map, placed by who calls whom: from traces, and from `depends_on` and
+`links`. Requests move between them as coloured cubes in slow motion, 1/100 of the real speed unless you
+change it, up to 10 at a time.
+
+- Click a request to see its spans below the map, and drag along their axis to move it back and forth.
+- A service that sends no traces, such as a database, is found by the address in the caller's span.
+- A request appears at once when it goes from one container to another with HTTP or gRPC and a
+  `traceparent` header, and waits there until its spans arrive. bacon looks for that header, and the
+  method and path next to it, only while the page is open.
+- Buildings can be dragged.
+
+The label `bacon.ui.shape` chooses how a service's building looks: `app`, `db`, `cache`, `queue` or `gate`.
+
+```yaml title="compose.yaml"
+services:
+  db:
+    image: postgres:17-alpine
+    labels:
+      bacon.ui.shape: db
+```
+
+### Programs without OpenTelemetry
+
+Programs without OpenTelemetry are shown too, one hop at a time. While the page is open, bacon sees the HTTP
+requests that arrive in containers (HTTP/1, and HTTP/2 and gRPC without the time of the answer). Each
+becomes a grey cube from the container that sent it, or from outside, to the one that got it, and a trace
+of one span in the list, marked "without a trace", which ends when the answer went out.
+
+What a request caused further is not known: `web` calling `api` while it handles a request from `client`
+shows as two requests that stand alone. TCP connections between containers that carried data, such as to a
+database, show as roads. At most 100 such requests a second become traces.
+
+## Traces
+
+<Media name="traces" alt="The Traces page of bacon ui, with the spans of one request across several services" still />
+
+Programs that use OpenTelemetry appear under Traces: each request with the services it went through and the
+time spent in each. No collector is needed: bacon receives what the SDKs send to their default address
+inside the container. [OpenTelemetry](../../advanced/opentelemetry.mdx) tells how to set the programs up, how
+to send the traces to another tool as well, and what the spans show beside the time.
+
+## HTTP and files
+
+<Media name="http" alt="An HTTP request kept by bacon ui, with its headers, body and the file it uploaded" still />
+
+With **Keep HTTP** on the Map or Traces page, bacon keeps the HTTP/1 requests that containers receive from
+then on, as long as the page is open, with their answers: the query, the headers, form fields and the start
+of the bodies. A span that handled one has 🌏, which shows the request over the page, with the parameters
+of its route. Values of headers like `Authorization` and `Cookie` are hidden until you click them.
+
+With **Keep files** as well, bacon also keeps the files in them (📎): uploads (also of forms and to
+S3-compatible storage) and downloads, of up to 100 MB each.
+
+- Word, Excel, PowerPoint, PDF, CSV and Parquet files are shown as they look, with
+  [bdf](https://github.com/shibukawa/bdf); Markdown, JSON, HTML, CSS, text and images as well.
+- Any file can be saved. HTML is shown as text and never runs.
+
+<Callout type="warn">
+Both are off by default, since such requests and files may have private data. They stay on this machine,
+in memory and in a temporary directory, and are deleted with the log of the container from that time, with
+the container, or when `bacon serve` ends. Connections with TLS are not read, and neither are the requests
+and files of HTTP/2.
+</Callout>
+
+[examples/share](https://github.com/shibukawa/bacon/blob/main/examples/share) is a small file sharing
+service to try this with: a compose project with Redis, a gRPC service, an HTTP storage service and
+visitors that use it all the time.
+
+## Health checks
+
+The Health tab of a container says why a check fails: the command, its settings and the latest runs with
+duration, exit code and output. It tells a timeout from a command that is not in the image. Equal results
+in a row are one line (`ok × 120`), and failures are kept for longer than successes.
+
+Traces of health checks are left out of the map and the list of traces unless you tick **Show health
+checks**. Next to it stands how many there are and which one failed last. These are requests that start a
+trace and ask for a path like `/healthz`, `/livez`, `/readyz`, `/health` or `/actuator/health`, or for
+`grpc.health.v1.Health`, and those that the container's own check sends to a URL in its command, such as
+`curl -f http://localhost:8080/up`, if the span has the address of the client. Others, like `/ping`, are
+shown as usual.

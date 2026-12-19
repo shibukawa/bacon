@@ -11,8 +11,7 @@ bacon run --rm --device /dev/video10 -v C:\video:/v my-ffmpeg \
 ## How it works
 
 ```
-ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC, Media Foundation
-                                                                          or VideoToolbox (macOS)
+ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC, Media Foundation or VideoToolbox
 ```
 
 The container sees a V4L2 memory-to-memory decoder (`/dev/video10`) and encoder (`/dev/video11`), the
@@ -25,8 +24,12 @@ and the container gets no access to one.
 | NVIDIA (x64) | NVDEC, NVENC | tested: RTX 2060 Max-Q |
 | AMD | Media Foundation | tested: Radeon of a Ryzen 9 4900HS |
 | Intel | Media Foundation | not tested in bacon |
-| Qualcomm (ARM64) | Media Foundation | not tested; builds |
-| Apple Silicon (macOS) | VideoToolbox | tested: M1 |
+| Qualcomm (ARM64) | Media Foundation | tested: Adreno X2-45 (H.264 both ways, HEVC encoder; that Windows offered no HEVC decoder) |
+| Apple Silicon (macOS) | VideoToolbox | not tested in bacon; hwmediacodec was tested on an M3 |
+
+The devices offer only the codecs that the host has in hardware. On Linux hosts
+hwmediacodec uses VA-API, Intel's VPL or NVIDIA's libraries; a container with the device may load them and open
+`/dev/dri` and `/dev/nvidia*`, but no codec has been tried there yet.
 
 With several GPUs NVIDIA comes first. Set `HWMEDIACODEC_BACKENDS=mediafoundation` in the environment
 of bacon (not of the container) to skip it.

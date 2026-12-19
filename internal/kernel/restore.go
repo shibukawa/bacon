@@ -123,20 +123,20 @@ type restorer struct {
 	moved map[uint64]uint64
 	newIP map[netip.Addr]netip.Addr // by address in the checkpoint, if the copy has others
 
-	procs   []*Process
-	threads []*Thread
-	files   []*File
-	fdts    []*FDTable
-	fsctx   []*FSContext
-	sighs   []*SigHand
-	mms     []*mm.AddressSpace
-	objs    []*mm.SharedObject
-	pipes   []*pipe
-	socks   []*socket
-	ttys    []*TTY
-	shms    []*shmSeg
-	mqs     []*mqueue
-	filters map[int]*seccompFilter // made when needed
+	procs    []*Process
+	threads  []*Thread
+	files    []*File
+	fdts     []*FDTable
+	fsctx    []*FSContext
+	sighs    []*SigHand
+	mms      []*mm.AddressSpace
+	objs     []*mm.SharedObject
+	pipes    []*pipe
+	socks    []*socket
+	ttys     []*TTY
+	shms     []*shmSeg
+	seccomps []*seccomp
+	mqs      []*posixMQ
 
 	post []func()
 }
@@ -151,7 +151,7 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 		mms: make([]*mm.AddressSpace, len(img.MMs)), objs: make([]*mm.SharedObject, len(img.Shared)),
 		pipes: make([]*pipe, len(img.Pipes)), socks: make([]*socket, len(img.Sockets)),
 		ttys: make([]*TTY, len(img.TTYs)), shms: make([]*shmSeg, len(img.Shm)),
-		mqs: make([]*mqueue, len(img.Mqueues)),
+		seccomps: make([]*seccomp, len(img.Seccomps)), mqs: make([]*posixMQ, len(img.MQs)),
 	}
 	l.fs = &vfs.Loader{
 		Img: img.FS, Layers: o.Layers,
@@ -160,14 +160,16 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 			_, err := c.r.ReadAt(b, c.blobOff+off)
 			return b, err
 		},
-		Ext: func(id int) *vfs.Inode {
-			switch id {
-			case 2:
-				return l.k.mqRoot
-			case 3:
-				return l.k.cgroupRoot
+		Ext: func(ext int) *vfs.Inode {
+			switch names := cgroupNames(l.k.cgRoot); {
+			case ext == extProc:
+				return l.k.procRoot
+			case ext == extCgroup:
+				return l.k.cgRoot
+			case ext-extCgroup-1 < len(names):
+				return l.k.cgRoot.Child(names[ext-extCgroup-1])
 			}
-			return l.k.procRoot
+			return nil
 		},
 	}
 	return l
@@ -202,9 +204,9 @@ func (l *restorer) kernel() {
 	k.fz.cond.L = &k.fz.mu
 	l.k = k
 	k.procRoot = k.procDir()
-	k.mqRoot, k.cgroupRoot = k.mqueueDir(), k.cgroupDir()
-	k.CPU = img.CPU
-	k.gov.periods, k.gov.throttled, k.gov.throttledTime = img.CPUStat.Periods, img.CPUStat.Throttled, img.CPUStat.ThrottledTime
+	k.cgRoot = k.cgroupDir()
+	k.shmFS = l.fs.FS(img.ShmFS)
+	k.loadUsed(img.Used)
 	l.post = append(l.post, func() { k.restoreClock(img.Clock) })
 	k.Net = l.net(img.Net)
 	k.Root = l.ino(img.Root)
@@ -224,6 +226,23 @@ func (l *restorer) kernel() {
 		}
 	}
 	k.init = l.proc(img.Init)
+	for _, r := range img.Locks {
+		n := fileLock{kind: lockKind(r.Kind), write: r.Write, start: r.Start, end: r.End, pid: r.PID}
+		if r.FDTable != 0 {
+			t := l.fdts[r.FDTable-1]
+			if t == nil {
+				continue
+			}
+			n.owner = t
+			k.locks.posix.Add(1)
+		} else {
+			f := l.file(r.File)
+			f.locks.Store(&k.locks)
+			n.owner = f
+		}
+		il := k.locks.get(l.ino(r.Inode))
+		il.locks = append(il.locks, n)
+	}
 	if img.IPC != nil {
 		k.ipcs = l.ipc(img.IPC)
 	}
@@ -242,9 +261,6 @@ func (l *restorer) kernel() {
 	for n, s := range img.InodeSock {
 		l.ino(n).Socket = l.sock(s)
 	}
-	for _, r := range img.Locks {
-		l.lock(r)
-	}
 	for i, f := range l.files {
 		if f != nil {
 			f.refs.Store(img.Files[i].Refs)
@@ -258,40 +274,6 @@ func (l *restorer) kernel() {
 			}
 		}
 	}
-}
-
-func (l *restorer) lock(r ckLock) {
-	n := l.ino(r.Inode)
-	il, _ := n.Locks.(*inodeLocks)
-	if il == nil {
-		il = &inodeLocks{host: n.HostLock()}
-		n.Locks = il
-		if il.host != nil {
-			// Before the threads run: see inodeLocks.retake.
-			l.post = append(l.post, func() {
-				il.mu.Lock()
-				il.retake()
-				il.mu.Unlock()
-			})
-		}
-	}
-	if r.Flock {
-		f := l.file(r.File)
-		f.locked.Store(true)
-		il.flocks = append(il.flocks, flockHold{f, r.Write})
-		return
-	}
-	rl := rangeLock{write: r.Write, start: r.Start, end: r.End, pid: r.PID}
-	if r.File != 0 {
-		f := l.file(r.File)
-		f.locked.Store(true)
-		rl.owner = f
-	} else {
-		t := l.fdTable(r.FDs, false)
-		t.locked.Store(true)
-		rl.owner = t
-	}
-	il.ranges = append(il.ranges, rl)
 }
 
 func (q *sigQueue) load(r ckSigQ) {
@@ -312,15 +294,14 @@ func (l *restorer) thread(id int) *Thread {
 		start: r.Regs, name: r.Name,
 	}
 	t.sigmask.Store(r.Sigmask)
-	t.pdeathSig.Store(int32(r.PdeathSig))
-	if r.Affinity != nil {
-		a := r.Affinity
-		t.affinity.Store(&a)
-	}
-	if r.SeccompMode != 0 {
-		t.seccomp.Store(&seccompState{mode: r.SeccompMode, filter: l.seccomp(r.Seccomp)})
-	}
 	t.pending.load(r.Pending)
+	t.seccomp.Store(l.seccomp(r.Seccomp))
+	t.sched = sched{r.Sched.Policy, r.Sched.Priority, r.Sched.Nice, r.Sched.Affinity}
+	t.cpu.spent = loadTimes(r.CPU)
+	if r.Waiting {
+		t.resumed = true
+		l.post = append(l.post, func() { t.until = deadlineFrom(r.Left) })
+	}
 	l.threads[id-1] = t
 	t.P = l.proc(r.P)
 	if r.VforkChild != 0 {
@@ -339,19 +320,22 @@ func (l *restorer) proc(id int) *Process {
 	r := &l.img.Procs[id-1]
 	p := &Process{
 		k: l.k, PID: r.PID, PGID: r.PGID, SID: r.SID, Creds: r.Creds.creds(),
-		Exe: r.Exe, Argv: r.Argv, Envp: r.Envp, Auxv: r.Auxv, Comm: r.Comm, ran: r.Ran,
+		Exe: r.Exe, Argv: r.Argv, Envp: r.Envp, Comm: r.Comm, ran: r.Ran,
 		exiting: r.Exiting, zombie: r.Zombie, reaped: r.Reaped, status: r.Status,
 		rlimits: r.Rlimits, start: r.Start, Done: make(chan struct{}), mmShared: r.MMShared,
 		exitSignal: r.ExitSignal, personality: r.Personality,
 		threads: map[int]*Thread{}, children: map[int]*Process{},
 		stopReport: r.StopReport, contReport: r.ContReport,
-		parentTID: r.ParentTID, subreaper: r.Subreaper, adoptOff: r.AdoptOff,
 	}
 	if p.rlimits == nil {
 		p.rlimits = map[int][2]uint64{}
 	}
 	l.procs[id-1] = p
-	p.cpuGone, p.cpuKids = cpuTimes{user: r.CPU[0], sys: r.CPU[1]}, cpuTimes{user: r.KidsCPU[0], sys: r.KidsCPU[1]}
+	p.cpuGone, p.cpuKids = loadTimes(r.CPU), loadTimes(r.KidsCPU)
+	p.deathSig.Store(r.DeathSig)
+	p.stopSig.Store(r.StopSig)
+	p.undumpable.Store(r.Undumpable)
+	p.subreaper, p.auxv = r.Subreaper, r.Auxv
 	p.sharedPending.load(r.SharedPending)
 	if p.zombie {
 		close(p.Done)
@@ -364,6 +348,8 @@ func (l *restorer) proc(id int) *Process {
 		p.stoppedFlag.Store(true)
 	}
 	p.parent = l.proc(r.Parent)
+	p.initFor = l.proc(r.InitFor)
+	p.maker.Store(l.thread(r.Maker))
 	p.ctty.Store(l.tty(r.Ctty))
 	for _, t := range r.Threads {
 		nt := l.thread(t)
@@ -385,14 +371,14 @@ func (l *restorer) proc(id int) *Process {
 			p.shmAtt[a] = l.shm(s)
 		}
 	}
+	for i, a := range r.CPUItimers {
+		l.alarm(a, func() *cpuAlarm { return p.cpuItimer(ITIMER_VIRTUAL + i) })
+	}
+	if len(r.Threads) > 0 {
+		l.post = append(l.post, p.limitCPU)
+	}
 	if r.Timers != nil {
 		p.timers = l.timerTable(r.Timers, p)
-	}
-	for i, it := range r.CPUItimers {
-		if it[0] > 0 && len(r.Threads) > 0 {
-			which := ITIMER_VIRTUAL + i
-			l.post = append(l.post, func() { p.setItimer(which, it[0], it[1]) })
-		}
 	}
 	if r.ItimerLeft > 0 && len(r.Threads) > 0 {
 		left, ival := r.ItimerLeft, r.ItimerIval
@@ -411,7 +397,7 @@ func (l *restorer) fdTable(id int, live bool) *FDTable {
 	}
 	t := l.fdts[id-1]
 	if t == nil {
-		t = &FDTable{fds: map[int]fdEntry{}}
+		t = &FDTable{fds: map[int]fdEntry{}, locks: &l.k.locks}
 		l.fdts[id-1] = t
 		for fd, e := range l.img.FDTables[id-1].FDs {
 			t.fds[fd] = fdEntry{l.file(e.File), e.CloExec}
@@ -454,24 +440,12 @@ func (l *restorer) timerTable(r *ckTimerTab, p *Process) *timerTable {
 	for _, ct := range r.Timers {
 		pt := &posixTimer{
 			id: ct.ID, p: p, clock: ct.Clock, signo: ct.Signo, notify: ct.Notify, tid: ct.TID,
-			value: ct.Value, interval: ct.Interval, overrun: ct.Overrun, armed: ct.Armed,
+			value: ct.Value, interval: ct.Interval, overrun: ct.Overrun, missed: ct.Missed, armed: ct.Armed,
 		}
 		t.timers[ct.ID] = pt
-		if ct.CPU {
-			l.post = append(l.post, func() {
-				k := l.k
-				th, q := k.threads[ct.CPUTID], k.procs[ct.CPUPID]
-				if th == nil && q == nil {
-					// What it counted is gone: it never fires again.
-					th = &Thread{TID: ct.CPUTID, P: p}
-					th.exited.Store(true)
-				}
-				pt.onCPU(th, q, ct.CPUUser)
-				if pt.armed {
-					pt.cpu.set(max(ct.Left, 1), pt.interval)
-				}
-			})
-			continue
+		if c := ct.OnCPU; c != nil {
+			pt.alarm = &cpuAlarm{p: l.proc(c.P), t: l.thread(c.T), user: c.User, fire: pt.expired}
+			l.alarm(ckAlarm{ct.Left, ct.Interval}, func() *cpuAlarm { return pt.alarm })
 		}
 		if pt.armed {
 			left := ct.Left
@@ -552,53 +526,33 @@ func (l *restorer) releaseShared() {
 }
 
 func (l *restorer) ipc(r *ckIPC) *ipcState {
-	st := &ipcState{shm: map[int]*shmSeg{}, sem: map[int]*semSet{}, msg: map[int]*msgQueue{}, nextID: r.NextID}
-	for _, q := range r.Msg {
-		mq := &msgQueue{id: q.ID, key: int32(q.Key), mode: q.Mode, uid: q.UID, gid: q.GID, cuid: q.CUID, cgid: q.CGID,
-			qbytes: q.QBytes, lspid: q.LSPID, lrpid: q.LRPID, stime: q.Stime, rtime: q.Rtime, ctime: q.Ctime}
-		for i, typ := range q.Types {
-			mq.msgs = append(mq.msgs, sysvMsg{typ: typ, data: q.Texts[i]})
-			mq.bytes += len(q.Texts[i])
-		}
-		st.msg[q.ID] = mq
-	}
-	if len(r.MQ) > 0 {
-		st.mq = make(map[string]*mqueue, len(r.MQ))
-		for n, id := range r.MQ {
-			st.mq[n] = l.mqueue(id)
-		}
-	}
+	st := &ipcState{shm: map[int]*shmSeg{}, sem: map[int]*semSet{}, nextID: r.NextID}
 	for id, s := range r.Shm {
 		st.shm[id] = l.shm(s)
 	}
+	for i := range r.Msg {
+		if st.msg == nil {
+			st.msg = map[int]*msgQueue{}
+		}
+		st.msg[r.Msg[i].ID] = r.Msg[i].queue()
+	}
+	for name, q := range r.MQ {
+		if st.mq == nil {
+			st.mq = map[string]*posixMQ{}
+		}
+		st.mq[name] = l.mq(q)
+	}
 	for _, s := range r.Sem {
+		undo := make(map[*Process][]int, len(s.Undo))
+		for p, u := range s.Undo {
+			undo[l.proc(p)] = u
+		}
 		st.sem[s.ID] = &semSet{
 			id: s.ID, key: int32(s.Key), vals: s.Vals, pids: s.PIDs, mode: s.Mode, uid: s.UID, gid: s.GID,
-			ctime: s.Ctime, otime: s.Otime, removed: s.Removed,
+			ctime: s.Ctime, otime: s.Otime, removed: s.Removed, undo: undo,
 		}
 	}
 	return st
-}
-
-func (l *restorer) mqueue(id int) *mqueue {
-	if q := l.mqs[id-1]; q != nil {
-		return q
-	}
-	r := l.img.Mqueues[id-1]
-	q := &mqueue{name: r.Name, mode: r.Mode, uid: r.UID, gid: r.GID, maxmsg: r.MaxMsg, msgsize: r.MsgSize,
-		notifySig: r.NotifySig, notifyValue: r.NotifyValue, notifyHow: r.NotifyHow}
-	l.mqs[id-1] = q
-	for i, p := range r.Prios {
-		q.msgs = append(q.msgs, mqMsg{prio: p, data: r.Texts[i]})
-		q.bytes += len(r.Texts[i])
-	}
-	if r.NotifyP != 0 {
-		q.notifyP = l.proc(r.NotifyP)
-	}
-	if r.NotifySock != 0 {
-		q.notifySock, q.notifyKey = l.file(r.NotifySock), r.NotifyKey
-	}
-	return q
 }
 
 func (l *restorer) shm(id int) *shmSeg {
@@ -680,8 +634,6 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 		return &rdwrFifo{pipeEnd{p: p, ino: l.ino(r.Ino)}}
 	case okSocket:
 		return l.sock(r.Socket)
-	case okMqueue:
-		return &mqFile{mq: l.mqueue(r.Mqueue)}
 	case okNetlink:
 		return &netlinkSock{proto: r.Netlink.Proto, resp: r.Netlink.Resp, pid: r.Netlink.PID}
 	case okEpoll:
@@ -738,30 +690,15 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 		return o
 	case okOutput:
 		return &hostOutput{w: l.out(r.Output)}
-	case okPidfd:
-		return l.pidfd(r.Pidfd)
+	case okPidFD:
+		return &pidFD{p: l.proc(r.P)}
+	case okMQ:
+		return &mqFile{mq: l.mq(r.MQ)}
+	case okMem:
+		return &memFile{ino: l.ino(r.Ino), mem: l.mm(r.MM)}
 	}
 	l.fail("unknown file kind %d (%s)", r.Kind, f.Path)
 	return nil
-}
-
-func (l *restorer) pidfd(r *ckPidfd) *pidFD {
-	o := &pidFD{p: l.proc(r.P)}
-	if o.p == nil {
-		o.p = &Process{k: l.k, PID: r.PID, zombie: true, reaped: true, Done: make(chan struct{})}
-		close(o.p.Done)
-	}
-	if r.TID != 0 {
-		// The thread, if it is still there, else one that has exited.
-		o.t = &Thread{TID: r.TID, P: o.p}
-		o.t.exited.Store(true)
-		l.post = append(l.post, func() { // once the process has its threads
-			if t := o.p.threads[r.TID]; t != nil {
-				o.t = t
-			}
-		})
-	}
-	return o
 }
 
 // doneReader blocks until the kernel is done, then reports EOF.
@@ -779,7 +716,7 @@ func (l *restorer) pipe(id int) *pipe {
 	r := l.img.Pipes[id-1]
 	// Reader and writer counts are rebuilt from the ends restored: an end
 	// counted by an open(2) that the copy runs again is not counted twice.
-	p := &pipe{buf: r.Buf, id: r.ID}
+	p := &pipe{buf: r.Buf, id: r.ID, limit: r.Limit}
 	l.pipes[id-1] = p
 	return p
 }
@@ -855,8 +792,10 @@ func (l *restorer) net(r *ckNet) *NetConfig {
 			n.listeners[p] = append(n.listeners[p], l.sock(s))
 		}
 	}
-	for p, s := range r.UDP {
-		n.udp[p] = l.sock(s)
+	for p, ss := range r.UDP {
+		for _, s := range ss {
+			n.udp[p] = append(n.udp[p], l.sock(s))
+		}
 	}
 	for p, s := range r.Abs {
 		n.unixAbs[p] = l.sock(s)
@@ -897,7 +836,10 @@ func (l *restorer) sock(id int) *socket {
 	if s.opts == nil {
 		s.opts = map[[2]int][]byte{}
 	}
-	s.rx = &streamBuf{q: &s.q, data: r.RxData, eof: r.RxEOF}
+	s.rx = &streamBuf{q: &s.q, data: r.RxData, eof: r.RxEOF, sizes: r.RxSizes}
+	s.rcvTimeo.Store(r.RcvTimeo)
+	s.sndTimeo.Store(r.SndTimeo)
+	s.groups = r.Groups
 	l.socks[id-1] = s
 	for _, a := range r.Anc {
 		nr := rights{at: a.At, cred: a.Cred}
@@ -912,9 +854,6 @@ func (l *restorer) sock(id int) *socket {
 			nd.anc = append(nd.anc, l.file(f))
 		}
 		s.dgrams = append(s.dgrams, nd)
-		if s.records() {
-			s.queued.Add(int64(len(d.Data)))
-		}
 	}
 	s.peer = l.sock(r.Peer)
 	for _, b := range r.Backlog {
@@ -922,22 +861,6 @@ func (l *restorer) sock(id int) *socket {
 	}
 	s.bound = l.ino(r.Bound)
 	s.file = l.file(r.File)
-	for _, g := range r.Groups {
-		s.groups = append(s.groups, &mcastGroup{group: g.Group, iface: g.Iface, ifindex: g.Ifindex})
-	}
-	if len(s.groups) > 0 {
-		l.post = append(l.post, func() {
-			n := l.k.Net
-			n.mu.Lock()
-			if n.mcast == nil {
-				n.mcast = map[netip.Addr]int{}
-			}
-			for _, g := range s.groups {
-				n.mcast[g.group]++
-			}
-			n.mu.Unlock()
-		})
-	}
 	if r.UDP {
 		l.post = append(l.post, func() {
 			s.mu.Lock()

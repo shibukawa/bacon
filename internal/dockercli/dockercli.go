@@ -24,7 +24,7 @@ import (
 )
 
 // Release is the release of bacon-contrib that this bacon installs.
-const Release = "docker-29.10.2-1"
+const Release = "docker-29.10.2-2"
 
 // URL is where the packages of the release are.
 const URL = "https://github.com/shibukawa/bacon-contrib/releases/download/" + Release + "/"
@@ -36,10 +36,11 @@ type Package struct {
 }
 
 var packages = map[string]Package{
-	"windows/arm64": {Release + "-windows-arm64.zip", "d2ef9f8e8e5a011c2cac9b1c7adb02328cd9daf5903bc12e192131e70454ef52"},
-	"windows/amd64": {Release + "-windows-x64.zip", "a04bdaa4302a5c8e7a5bdb2acbcb80eadf287e481d5d0cec70776ad947aec5c9"},
-	"linux/amd64":   {Release + "-linux-x64.tar.gz", "df30b6543e9376350604c8af9534e614c473d445a13a141bd5998a0ca9ce92c9"},
-	"darwin/arm64":  {Release + "-macos-arm64.tar.gz", "7c8dda53265d79bd3fd2a94296ab44bf28268f08f9d5f27a80d7d6387acadd8e"},
+	"windows/arm64": {Release + "-windows-arm64.zip", "64551b1fbbcabfc565edad1d109a697a1cb0bd7fa22c867ec60f627827e4cd3d"},
+	"windows/amd64": {Release + "-windows-x64.zip", "856ec45a8c0963d343347ddffb5a832302b788ca7d8e8946714ea33c35ad8247"},
+	"linux/arm64":   {Release + "-linux-arm64.tar.gz", "e0fca66864f95146070fe21f35eff398a0e51350ef2e95adf3634e9fee3267bc"},
+	"linux/amd64":   {Release + "-linux-x64.tar.gz", "6e06aca28d8e38ec3daec42d0f135e3b0f934373483ed2986897463978bc889c"},
+	"darwin/arm64":  {Release + "-macos-arm64.tar.gz", "c0fc2aa1946ab7a598931d26169ff081e35b42ba1c429f9eeec025336005bd48"},
 }
 
 // ForThisMachine returns the package for the platform that bacon runs on.
@@ -112,37 +113,11 @@ func (i *Installer) Install(ctx context.Context) error {
 	if base == "" {
 		base = URL
 	}
-	parent := filepath.Dir(i.Dir)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return err
-	}
-	archive, err := os.CreateTemp(parent, "docker-download-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(archive.Name())
-	defer archive.Close()
-	if err := download(ctx, base+pkg.File, archive, pkg.SHA256); err != nil {
-		return fmt.Errorf("%s: %w", pkg.File, err)
-	}
-	fresh, err := os.MkdirTemp(parent, "docker-unpack-*")
+	fresh, err := fetch(ctx, base, pkg, filepath.Dir(i.Dir))
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(fresh)
-	// It becomes the directory of the command, which installers of bacon
-	// put where every user runs it from; MkdirTemp makes it 0700.
-	if err := os.Chmod(fresh, 0o755); err != nil {
-		return err
-	}
-	if strings.HasSuffix(pkg.File, ".zip") {
-		err = unzip(archive, fresh)
-	} else {
-		err = untar(archive, fresh)
-	}
-	if err != nil {
-		return fmt.Errorf("%s: %w", pkg.File, err)
-	}
 	if _, err := os.Stat(filepath.Join(fresh, "bacon-docker"+exe())); err != nil {
 		return fmt.Errorf("%s has no bacon-docker", pkg.File)
 	}
@@ -153,6 +128,53 @@ func (i *Installer) Install(ctx context.Context) error {
 		return fmt.Errorf("the docker command that is there cannot be replaced (is it running?): %w", err)
 	}
 	return os.Rename(fresh, i.Dir)
+}
+
+// Fetch downloads the package from base, checks it and unpacks it as the
+// directory dir, which must not exist. The installers of bacon take other
+// packages of bacon-contrib with it.
+func Fetch(ctx context.Context, base string, pkg Package, dir string) error {
+	fresh, err := fetch(ctx, base, pkg, filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(fresh)
+	return os.Rename(fresh, dir)
+}
+
+// fetch unpacks the package into a new directory in parent.
+func fetch(ctx context.Context, base string, pkg Package, parent string) (string, error) {
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	archive, err := os.CreateTemp(parent, "docker-download-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(archive.Name())
+	defer archive.Close()
+	if err := download(ctx, base+pkg.File, archive, pkg.SHA256); err != nil {
+		return "", fmt.Errorf("%s: %w", pkg.File, err)
+	}
+	fresh, err := os.MkdirTemp(parent, "docker-unpack-*")
+	if err != nil {
+		return "", err
+	}
+	// It becomes the directory of the command, which installers of bacon
+	// put where every user runs it from; MkdirTemp makes it 0700.
+	err = os.Chmod(fresh, 0o755)
+	if err == nil {
+		if strings.HasSuffix(pkg.File, ".zip") {
+			err = unzip(archive, fresh)
+		} else {
+			err = untar(archive, fresh)
+		}
+	}
+	if err != nil {
+		os.RemoveAll(fresh)
+		return "", fmt.Errorf("%s: %w", pkg.File, err)
+	}
+	return fresh, nil
 }
 
 // Remove deletes the directory with the package.

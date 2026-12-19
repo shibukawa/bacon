@@ -34,7 +34,11 @@ func RegistryHost(server string) string {
 func Login(ctx context.Context, server, user, secret string) error {
 	host := RegistryHost(server)
 	c := newClient(ctx, Ref{Registry: host}, func(string) (string, string, error) { return user, secret, nil })
-	req, err := http.NewRequest("GET", c.scheme()+"://"+host+"/v2/", nil)
+	base, err := c.base()
+	if err != nil {
+		return fmt.Errorf("login to %s: %w", host, err)
+	}
+	req, err := http.NewRequest("GET", base+"/v2/", nil)
 	if err != nil {
 		return err
 	}

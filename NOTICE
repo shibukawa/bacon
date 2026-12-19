@@ -30,4 +30,4 @@ internal/monitor/web/bdf/LICENSE).
 
 The macOS package also contains virglrenderer (MIT) and MoltenVK (Apache-2.0),
 built by bacon-contrib (https://github.com/shibukawa/bacon-contrib); their
-licenses are installed in share/licenses.
+licenses are installed in licenses/virglrenderer.

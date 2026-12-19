@@ -49,29 +49,16 @@ type Kernel struct {
 	flows      atomic.Uint64 // numbers of the connections in Burst
 	usageLog   usageLog
 
-	// PidsLimit is how many tasks (threads) the container may have at most,
-	// 0 for no limit (docker run --pids-limit). Set it before the first
-	// process starts, like the others below; SetPidsLimit changes it later.
-	PidsLimit int
-	// InitReaps makes the kernel act as the container's init (docker run
-	// --init): orphans are reaped rather than adopted by the main process,
-	// and the main process gets signals from outside with their default
-	// action like any other process.
-	InitReaps bool
-	// Sysctls are values of /proc/sys by their dotted names (docker run
-	// --sysctl).
-	Sysctls map[string]string
-	// ShmSize limits the bytes in /dev/shm; 0 for no limit. Set before
-	// SetupMounts.
-	ShmSize int64
-	// Tmpfs are other file systems in memory, by mount point, for
-	// /proc/mounts.
-	Tmpfs map[string]*vfs.FS
+	// Privileged is docker run --privileged (SetPrivileged). HostDial, which only such
+	// containers have, connects c to a part of bacon serve (see package nest)
+	// and returns when both directions have ended.
+	Privileged bool
+	HostDial   func(what string, c net.Conn)
 
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts
-	CPU    CPULimits // the cgroup's limits, enforced by cpumax.go; set before the first process starts, then SetCPULimits
-	cpuMu  sync.Mutex
+	Limits Limits    // set before SetupMounts
+	Conf   HostConf  // likewise
 	Boot   time.Time
 	bootID string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
@@ -85,20 +72,32 @@ type Kernel struct {
 	exit    int
 
 	futex       futexTable
+	alarms      cpuAlarms
+	throttle    throttle
+	traceMu     sync.Mutex // guards who traces whom, see tracee
+	memPeak     maxUint64  // as far as anybody has looked
+	oomKills    atomic.Uint64
 	ptys        ptyTable
 	watches     fileWatches
 	ipcs        *ipcState
 	running     sync.WaitGroup // thread goroutines (each owns a vCPU)
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page (amd64)
 	clock       kclock         // CLOCK_MONOTONIC/REALTIME, vDSO data
+	locks       lockTable      // file locks (locks.go)
+	mountMu     sync.Mutex
+	mounts      []dynMount // under mountMu
+	cgroupMu    sync.Mutex
+	cgroups     map[*vfs.Inode]map[string]*vfs.Inode // the groups in each; under cgroupMu
+	dockerds    atomic.Int32                         // see dockerd.go
 	unsupported sync.Map
 	Net         *NetConfig
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
 	procRoot    *vfs.Inode // mounted at /proc
-	mqRoot      *vfs.Inode // /dev/mqueue
-	cgroupRoot  *vfs.Inode // /sys/fs/cgroup
+	cgRoot      *vfs.Inode // mounted at /sys/fs/cgroup
+	shmFS       *vfs.FS    // of /dev/shm
 	cpuGone     cpuTimes   // of processes that are no more; under mu
+	pidsMax     uint64     // times Limits.Pids was reached; under mu
 	idleSeen    time.Duration
 	load        loadAvg
 	bootOnce    sync.Once
@@ -106,7 +105,8 @@ type Kernel struct {
 	traffic     traffic
 	io          ioCount // only files
 	fz          freezer
-	gov         cpuGovernor
+	paused      atomic.Bool // see Pause
+	killed      atomic.Bool
 	snd         *sndCard              // nil without audio
 	video       map[*vidFile]struct{} // open codec devices; nil without video
 }
@@ -210,6 +210,7 @@ func (c *FSContext) clone() *FSContext {
 
 type Process struct {
 	k         *Kernel
+	builtin   func(*Thread) int // runs in place of the program; see builtinFor
 	PID       int
 	mu        sync.Mutex
 	parent    *Process
@@ -227,7 +228,6 @@ type Process struct {
 	Exe  string
 	Argv []string
 	Envp []string
-	Auxv []byte // the auxiliary vector of the program, for /proc/PID/auxv
 	Comm string
 	ran  bool // has run a program of its own since it was forked
 
@@ -237,7 +237,6 @@ type Process struct {
 	status        int // wait status
 	reaped        bool
 	childEv       WaitQueue // children changed state
-	exitQ         WaitQueue // it or one of its threads exited, or it was reaped (pidfds)
 	sharedPending sigQueue
 	vforkDone     chan struct{}
 	rlimits       map[int][2]uint64
@@ -245,8 +244,8 @@ type Process struct {
 	itimerGen     uint64        // identifies the current itimer
 	itimerNext    time.Duration // when it fires next
 	itimerIval    time.Duration // its interval
-	itimerVirt    *cpuAlarm     // ITIMER_VIRTUAL, nil until armed; the pointer under mu
-	itimerProf    *cpuAlarm     // ITIMER_PROF, likewise
+	cpuItimers    [2]*cpuAlarm  // ITIMER_VIRTUAL, ITIMER_PROF; under mu
+	cpuLimit      *cpuAlarm     // RLIMIT_CPU; under mu
 	start         time.Time
 	ctty          atomic.Pointer[TTY] // controlling terminal
 	cpuGone       cpuTimes            // of ended threads
@@ -258,24 +257,34 @@ type Process struct {
 	timers        *timerTable
 	mmShared      bool // vfork child borrowing the parent's address space
 	exitSignal    int
-	personality   uint32 // only ADDR_NO_RANDOMIZE has an effect, at exec
-	parentTID     int    // the thread of parent that created it (PR_SET_PDEATHSIG); under mu
-	subreaper     bool   // PR_SET_CHILD_SUBREAPER; under mu
-	adoptOff      bool   // its children were handed on: it takes no more; under mu
+	exitQ         WaitQueue              // notified when Done is closed (pidfd)
+	maker         atomic.Pointer[Thread] // thread of the parent that made it; nil if gone
+	deathSig      atomic.Int32           // PR_SET_PDEATHSIG
+	subreaper     bool                   // PR_SET_CHILD_SUBREAPER, under mu
+	undumpable    atomic.Bool            // PR_SET_DUMPABLE 0
+	auxv          []byte
+	tracees       map[int]*tracee // threads that threads of this one trace; under k.traceMu
+	leadTrace     *tracee         // of the first thread, which ended before the others; likewise
+	held          bool            // a zombie that the tracer has to wait for first; under mu
+	personality   uint32          // only ADDR_NO_RANDOMIZE has an effect, at exec
+	initFor       *Process        // in process 1 of docker run --init, see init.go
 
 	// Job control (see jobctl.go), under mu except stoppedFlag.
 	stoppedFlag atomic.Bool   // group stop in effect
 	stopCh      chan struct{} // closed by SIGCONT
+	stopGen     atomic.Uint64 // counts the stops
+	stopSig     atomic.Int32  // what stopped it
 	stopReport  int           // stop signal not yet reported to wait (WUNTRACED)
 	contReport  bool          // continue not yet reported to wait (WCONTINUED)
 }
 
 type Thread struct {
-	TID  int
-	P    *Process
-	vcpu *vm.VCPU
-	cpu  cpuClock
-	name string // set with prctl; empty: the process's. Under P.mu
+	TID   int
+	P     *Process
+	vcpu  *vm.VCPU
+	cpu   cpuClock
+	name  string // set with prctl; empty: the process's. Under P.mu
+	sched sched  // under P.mu
 
 	at dirEntry // where lookupAt or fileInode last found its result
 
@@ -290,9 +299,8 @@ type Thread struct {
 	altFlags       int
 	clearTID       uint64
 	robust         uint64
-	pdeathSig      atomic.Int32                 // PR_SET_PDEATHSIG
-	affinity       atomic.Pointer[[]int]        // sched_setaffinity, ascending; nil: all (cgroup.go)
-	seccomp        atomic.Pointer[seccompState] // nil: no filter (seccomp.go)
+	seccomp        atomic.Pointer[seccomp] // nil: not restricted
+	trace          atomic.Pointer[tracee]  // nil: nobody traces it
 
 	// wake is signalled when a signal arrives so blocking syscalls return.
 	wake    chan struct{}
@@ -311,6 +319,9 @@ type Thread struct {
 	kill    atomic.Bool
 	// For restart after signal.
 	restartCode uint64
+	// until is when the wait of the current system call ends, see waitUntil.
+	until   deadline
+	resumed bool // the system call runs again although no handler ran
 
 	snap      *threadSnap // context while stopped for a fork (under k.fz.mu)
 	vforkWait *Process    // forked copy of a vfork parent: child to wait for
@@ -342,6 +353,9 @@ func (q *sigQueue) pop(blocked uint64) (SigInfo, bool) {
 	avail := q.mask &^ blocked
 	if avail == 0 {
 		return SigInfo{}, false
+	}
+	if sync := avail & syncSignals; sync != 0 {
+		avail = sync // first what is about the current instruction
 	}
 	sig := 1
 	for avail&1 == 0 {
@@ -404,32 +418,27 @@ type SpawnOptions struct {
 	Stdout     *File
 	Stderr     *File
 	TTY        *TTY
-	// Rlimits are the initial resource limits; others have their defaults.
-	Rlimits map[int][2]uint64
-	// Groups are supplementary group IDs.
-	Groups []uint32
+	Groups     []uint32          // supplementary
+	Rlimits    map[int][2]uint64 // by resource: soft, hard
+	// Init puts a process 1 before the container's first process (init.go).
+	Init bool
 }
 
 // Spawn creates the init process.
 func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 	k.enter()
 	defer k.leave()
-	if !k.mayAddTask() {
-		return nil, EAGAIN
-	}
 	p := &Process{
 		Done:       make(chan struct{}),
 		exitSignal: SIGCHLD,
 		k:          k, threads: map[int]*Thread{}, children: map[int]*Process{},
 		FDs: NewFDTable(), Sig: newSigHand(), rlimits: map[int][2]uint64{}, start: time.Now(),
 	}
+	p.FDs.locks = &k.locks
 	p.Creds = Creds{UID: o.UID, EUID: o.UID, SUID: o.UID, FSUID: o.UID, GID: o.GID, EGID: o.GID, SGID: o.GID, FSGID: o.GID}
-	p.Creds.bounding, p.Creds.noNewPrivs = o.Caps, o.NoNewPrivs
-	if len(o.Groups) > 0 {
-		p.Creds.Groups = append([]uint32(nil), o.Groups...)
-	}
-	for res, v := range o.Rlimits {
-		p.rlimits[res] = v
+	p.Creds.bounding, p.Creds.noNewPrivs, p.Creds.Groups = o.Caps, o.NoNewPrivs, o.Groups
+	for res, l := range o.Rlimits {
+		p.rlimits[res] = l
 	}
 	if o.UID == 0 {
 		p.Creds.permitted, p.Creds.effective = o.Caps, o.Caps
@@ -441,8 +450,16 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 			p.FS.Cwd = d
 		}
 	}
+	if o.Init {
+		if err := k.spawnInit(p, o.Argv); err != nil {
+			return nil, err
+		}
+	}
 	p.PID = k.allocID()
 	p.PGID, p.SID = p.PID, p.PID
+	if o.Init {
+		p.parent.children[p.PID] = p
+	}
 	if o.TTY != nil {
 		p.ctty.Store(o.TTY)
 		o.TTY.setSession(p.SID, p.PGID)
@@ -469,6 +486,9 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 			k.init = nil
 		}
 		k.mu.Unlock()
+		if o.Init {
+			k.dropInit(p.parent)
+		}
 		if o.TTY != nil {
 			k.ptys.unlink(o.TTY)
 			k.ptys.free(o.TTY)
@@ -488,11 +508,13 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 
 // startThread runs t on its own goroutine.
 func (k *Kernel) startThread(t *Thread) {
+	if k.throttle.on() {
+		t.cpu.watch.Store(&k.alarms)
+	}
 	k.running.Add(1)
 	k.fz.mu.Lock()
 	k.fz.active++
 	k.fz.mu.Unlock()
-	k.startGovernor()
 	go t.run()
 }
 
@@ -542,6 +564,12 @@ func (t *Thread) run() {
 			t.exitThread(0)
 			return
 		}
+		if b := t.P.builtin; b != nil {
+			code := b(t)
+			t.P.exitGroup(code, false)
+			t.exitThread(0)
+			return
+		}
 		if v.ShouldYield() {
 			// More runnable threads than VPs: let another one run.
 			if err := v.Park(); err != nil {
@@ -561,16 +589,14 @@ func (t *Thread) run() {
 		if t.deliverSignals() {
 			continue
 		}
-		if t.P.k.fz.requested() {
-			t.freezePoint(freezeUser, nil)
-			if t.unpark(nil) != nil {
+		if t.P.k.throttle.gate.Load() != nil {
+			if t.throttled() != nil {
 				return
 			}
 			continue
 		}
-		if t.P.k.gov.on.Load() {
-			// cpu.max: the container used its quota for this period.
-			t.throttleWait()
+		if t.P.k.fz.requested() {
+			t.freezePoint(freezeUser, nil)
 			if t.unpark(nil) != nil {
 				return
 			}
@@ -586,9 +612,19 @@ func (t *Thread) run() {
 			flush = true
 			v.FlushGen = gen
 		}
-		if t.kill.Load() || t.signalPending() || t.P.stoppedFlag.Load() || t.P.k.fz.requested() || t.P.k.gov.on.Load() {
+		if t.kill.Load() || t.signalPending() || t.mustStop() || t.P.k.fz.requested() || t.P.k.throttle.gate.Load() != nil {
 			t.inGuest.Store(false)
 			continue
+		}
+		if t.stepping() {
+			t.inGuest.Store(false)
+			if t.singleStep() {
+				if t.exited.Load() {
+					return
+				}
+				continue
+			}
+			t.inGuest.Store(true)
 		}
 		fast := v.Fast()
 		if fast != nil {
@@ -611,6 +647,7 @@ func (t *Thread) run() {
 			t.P.k.clock.sample(v)
 		}
 		flush = false
+		t.stepDone()
 		if errors.Is(err, vm.ErrCanceled) {
 			if dbg {
 				fmt.Fprintf(os.Stderr, "thread %d canceled: %s"+NL, t.TID, v.DebugState())
@@ -626,10 +663,11 @@ func (t *Thread) run() {
 		}
 		// Shootdown: if this exception changed mappings, kick the other
 		// threads sharing the address space so they flush their TLBs.
-		if as.TLBGen.Load() != gen {
+		now := as.TLBGen.Load()
+		if now != gen {
 			t.P.kickOthers(t, as)
 		}
-		as.ReleasePending()
+		as.ReleasePendingAt(now)
 	}
 }
 
@@ -652,28 +690,31 @@ func (t *Thread) handleException() bool {
 	switch e.Kind {
 	case vm.TrapSyscall:
 		t.regsSet = false
-		a := e.Args
-		var ret uint64
-		run := true
-		if sc := t.seccomp.Load(); sc != nil {
-			ret, run = t.seccompEnter(sc, e)
+		ret, run := uint64(0), true
+		if tr := t.trace.Load(); tr != nil {
+			ret, run = t.traceEnter(tr)
 		}
 		if run {
+			a := e.Args
 			ret = t.syscall(e.Nr, a[0], a[1], a[2], a[3], a[4], a[5])
 		}
+		t.resumed = false
 		if t.exited.Load() {
 			return true
 		}
-		if t.regsSet {
-			return false
+		if !t.regsSet {
+			switch ret {
+			case errno(ERESTARTSYS), errno(ERESTARTNOINTR), errno(ERESTARTNOHAND):
+				// Interrupted: if a handler runs, decide restart in signal delivery.
+				t.restartCode = ret
+			}
+			if err := t.vcpu.ReturnSyscall(e, ret); err != nil {
+				t.fatal(err)
+				return true
+			}
 		}
-		if ret == errno(ERESTARTSYS) || ret == errno(ERESTARTNOINTR) {
-			// Interrupted: if a handler runs, decide restart in signal delivery.
-			t.restartCode = ret
-		}
-		if err := t.vcpu.ReturnSyscall(e, ret); err != nil {
-			t.fatal(err)
-			return true
+		if tr := t.trace.Load(); tr != nil {
+			t.traceLeave(tr, ret)
 		}
 		return false
 	case vm.TrapPageFault, vm.TrapSegv:
@@ -690,6 +731,7 @@ func (t *Thread) handleException() bool {
 		case mm.FaultAccess:
 			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 2, Addr: e.Addr, Sync: true})
 		case mm.FaultOOM:
+			t.P.k.oomKills.Add(1)
 			t.forceSignal(SigInfo{Signo: SIGKILL})
 		default:
 			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: trapCode(e, 1), Addr: e.Addr, Sync: true})
@@ -739,7 +781,8 @@ func (t *Thread) exitThread(code int) {
 	t.stopStream()
 	p := t.P
 	k := p.k
-	t.exitRobustList()
+	t.dropTracees()
+	t.releaseRobust()
 	if t.clearTID != 0 {
 		var z [4]byte
 		if p.MM.CopyOut(t.clearTID, z[:]) == nil {
@@ -753,15 +796,18 @@ func (t *Thread) exitThread(code int) {
 	delete(p.threads, t.TID)
 	p.cpuGone = p.cpuGone.add(t.cpu.read())
 	last := len(p.threads) == 0
-	if !p.exiting {
-		p.status = code << 8
+	status := code << 8
+	if p.exiting {
+		status = p.status
 	}
+	p.status = status
 	p.mu.Unlock()
+	k.alarms.drop(p, t)
+	t.traceEnd(status)
 	if last {
 		p.exit()
 	} else {
-		p.orphanThreadKids(t)
-		p.exitQ.Notify()
+		t.threadGone()
 	}
 }
 
@@ -795,7 +841,10 @@ func (p *Process) exit() {
 	p.FDs.Release()
 	p.leaveTTY(true)
 	p.detachAllShm()
+	p.undoSems()
+	p.forgetMQs()
 	p.stopTimers()
+	k.alarms.drop(p, nil)
 	if !p.mmShared {
 		p.MM.Release()
 		k.freeASID(p.MM.ASID)
@@ -803,44 +852,25 @@ func (p *Process) exit() {
 	if p.itimer != nil {
 		p.itimer.Stop()
 	}
-	p.stopCPUItimers()
 	if p.vforkDone != nil {
 		close(p.vforkDone)
 		p.vforkDone = nil
 	}
-	k.mu.Lock()
-	initp := k.init
-	k.mu.Unlock()
+	p.giveAway()
 	p.mu.Lock()
-	kids := p.children
-	p.children = map[int]*Process{}
-	p.adoptOff = true
-	p.mu.Unlock()
-	if k.InitReaps && p != initp && p.reaper(initp) == initp {
-		// The kernel is init: it waits for orphans as soon as they end.
-		for _, c := range kids {
-			c.mu.Lock()
-			c.parent = nil
-			z := c.zombie && !c.reaped
-			c.mu.Unlock()
-			c.parentDied(p)
-			if z {
-				c.reap()
-			}
-		}
-	} else if initp != nil && initp != p {
-		p.orphan(kids, initp)
-	}
-	p.mu.Lock()
-	p.zombie = true
 	parent := p.parent
-	status := p.status
+	p.held = p.tracedByOther(parent)
+	p.zombie = true
+	status, held := p.status, p.held
 	p.mu.Unlock()
 	if p.ran { // subshells and the like would only add noise
 		winevent.ProcessExited(&k.Events, p.PID, p.Exe, status>>8&0xff, status&0x7f)
 	}
 	close(p.Done)
 	p.exitQ.Notify()
+	k.mu.Lock()
+	initp := k.init
+	k.mu.Unlock()
 	if p == initp {
 		// Container ends: kill everything else.
 		k.mu.Lock()
@@ -862,31 +892,19 @@ func (p *Process) exit() {
 		close(k.done)
 		return
 	}
-	if parent != nil {
-		p.notifyExit(parent, status)
+	if held {
+		p.tellTracer(status)
 	} else {
-		p.reap()
+		p.traceDone()
+		if parent != nil {
+			p.tellExit(parent)
+		} else {
+			p.reap()
+		}
 	}
-}
-
-// notifyExit tells parent that its child p, a zombie with status, has
-// exited, or reaps p if parent does not want to wait for it.
-func (p *Process) notifyExit(parent *Process, status int) {
-	code := int32(1) // CLD_EXITED
-	st := int32(status >> 8 & 0xff)
-	if status&0x7f != 0 {
-		code = 2 // CLD_KILLED
-		st = int32(status & 0x7f)
+	if initp != nil && initp.initFor == p {
+		initp.endInit(status)
 	}
-	parent.Sig.mu.Lock()
-	act := parent.Sig.act[SIGCHLD-1]
-	parent.Sig.mu.Unlock()
-	if p.exitSignal == SIGCHLD && (act.Handler == sigIgn || act.Flags&SA_NOCLDWAIT != 0) {
-		p.reap()
-	} else if p.exitSignal != 0 {
-		parent.signal(SigInfo{Signo: p.exitSignal, Code: code, PID: int32(p.PID), UID: p.Creds.UID, Status: st})
-	}
-	parent.childEv.Notify()
 }
 
 func (p *Process) reap() {
@@ -907,7 +925,6 @@ func (p *Process) reap() {
 		k.cpuGone = k.cpuGone.add(cpu)
 	}
 	k.mu.Unlock()
-	p.exitQ.Notify()
 }
 
 // interrupt wakes the thread from a blocking syscall or kicks it out of the guest.
@@ -923,7 +940,7 @@ func (t *Thread) interrupt() {
 
 // Interrupted reports whether the thread should abandon a blocking call.
 func (t *Thread) Interrupted() bool {
-	return t.kill.Load() || t.signalPending()
+	return t.kill.Load() || t.signalPending() || t.trace.Load() != nil && t.mustStop()
 }
 
 // Block waits on any of chans or a wake. It returns EINTR if a signal
@@ -990,12 +1007,13 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 }
 
 // setFast tells the guest's fast path of system calls (vm.Fast) what it
-// answers with. Traced threads have none: every system call is shown. Nor
-// have threads with seccomp filters: every system call is filtered.
+// answers with. Traced threads (by bacon or by a debugger) have none: every
+// system call is shown. Neither have those with seccomp filters, which decide
+// about every one.
 func (t *Thread) setFast(f *vm.Fast) {
 	p := t.P
 	c := p.Creds
-	f.Set(p.k.Trace == nil && t.seccomp.Load() == nil, vm.FastIDs{
+	f.Set(p.k.Trace == nil && t.seccomp.Load() == nil && t.trace.Load() == nil, vm.FastIDs{
 		PID: uint64(p.PID), TID: uint64(t.TID),
 		UID: uint64(c.UID), EUID: uint64(c.EUID), GID: uint64(c.GID), EGID: uint64(c.EGID),
 	}, t.sigmask.Load(), t.pending.pending()|p.sharedPending.pending())
@@ -1164,6 +1182,7 @@ func (k *Kernel) Kill() {
 	for _, p := range ps {
 		p.exitGroup(SIGKILL, true)
 	}
+	k.endPause()
 }
 
 // KillGroup kills every process in p's process group and waits for them to

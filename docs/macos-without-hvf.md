@@ -229,7 +229,19 @@ Hypervisor.framework と、前 (インタープリター) と今のスタブで�
 
 ### インタープリター
 
-`internal/a64` は、ARMv8.0 の整数、浮動小数点、Advanced SIMD に、LSE、CRC32、LRCPC、暗号 (AES、PMULL、SHA1、SHA256、SHA512、SHA3)、半精度 (FP16、FHM)、RDM (`SQRDMLAH`)、内積 (`SDOT`、`UDOT`) を足したものを解釈する。ゲストに見せる CPU の機能 (HWCAP) は、インタープリターとスタブでも Hypervisor.framework と同じである (スタブが動かせない命令をインタープリターで実行することがあるので、HWCAP は `vm.InterpFeatures` から作り、インタープリターにない機能は見せない)。半精度は、FPCR (丸めの向き、FZ16、DN、変換の AHP) にしたがい、FPSR の例外のフラグも立てる。単精度と倍精度は Go の演算を使うので、最近接への丸めだけである。`BACON_BACKEND=interp` ですべてのプロセスをインタープリターで動かせる (スタブの不具合を切り分けるため)。正しさは、arm64 のホストで同じ命令を本物の CPU で実行して比べて確かめた (`internal/a64/diff_test.go`)。速さは単純なループで約 90 MIPS (M1)、Hypervisor.framework の 15〜90 分の 1 である。
+`internal/a64` は、ARMv8.0 の整数、浮動小数点、Advanced SIMD に、LSE、CRC32、LRCPC、暗号 (AES、PMULL、SHA1、SHA256)、RDM、DotProd、FP16 を足したものを解釈する。bacon がゲストに見せる機能 (HWCAP) はこれですべてなので、どの backend でも HWCAP は同じになる。`BACON_BACKEND=interp` ですべてのプロセスをインタープリターで動かせる (スタブの不具合を切り分けるため)。正しさは、arm64 のホストで同じ命令を本物の CPU で実行して比べて確かめた (`internal/a64/diff_test.go`)。速さは単純なループで約 90 MIPS (M1)、Hypervisor.framework の 15〜90 分の 1 である。
+
+丸めのモードや DN、FZ16 といった FPCR の設定に従うのは半精度だけで、単精度と倍精度は既定の設定で計算する。FPSR の例外のフラグは、どの精度でも立てない。
+
+以前は暗号の命令を解釈できず、HWCAP から外していたので、スタブで直接動くプログラムまで TLS をソフトウェアの実装で処理していた。入れる前と後の速さ (Snapdragon X2 Plus、Windows、Alpine の `openssl speed -bytes 16384`。TLS は Python の `ssl` で同じコンテナの中を送った速さ):
+
+| 処理 | スタブ 前 | スタブ 後 | インタープリター 前 | インタープリター 後 |
+|---|---|---|---|---|
+| SHA-1 | 1050 MB/s | 2970 MB/s | 9.6 MB/s | 33 MB/s |
+| SHA-256 | 563 MB/s | 3040 MB/s | 3.0 MB/s | 22 MB/s |
+| AES-128-GCM | 278 MB/s | 8030 MB/s | 2.0 MB/s | 25 MB/s |
+| AES-256-CBC | 177 MB/s | 1380 MB/s | 1.0 MB/s | 23 MB/s |
+| TLS 1.3 (AES-256-GCM) | 169 MB/s | 737 MB/s | 1.6 MB/s | 13 MB/s |
 
 ## Apple の互換レイヤー向けの機能 (未確認)
 

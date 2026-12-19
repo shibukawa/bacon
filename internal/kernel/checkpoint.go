@@ -41,7 +41,7 @@ import (
 const ckMagic = "BACONCK1"
 
 // ckVersion changes whenever the records change incompatibly.
-const ckVersion = 5
+const ckVersion = 6
 
 // Output streams of checkpointed host output (ckOps.Output).
 const (
@@ -59,8 +59,6 @@ type ckImage struct {
 	Mem      *vm.MemImage
 	FS       *vfs.Image
 	Hostname string
-	CPU      CPULimits
-	CPUStat  ckCPUStat
 	Boot     time.Time
 	NextID   int
 	ASIDs    [256]bool
@@ -84,21 +82,29 @@ type ckImage struct {
 	Sockets    []ckSocket
 	TTYs       []ckTTY
 	Shm        []ckShm
-	Mqueues    []ckMqueue
 	IPC        *ckIPC
 	Net        *ckNet
 	SharedObjs map[int]int // inode -> shared object
 	InodePipe  map[int]int // inode -> pipe (FIFOs)
 	InodeSock  map[int]int // inode -> socket (bound unix sockets)
-	Locks      []ckLock    // file locks
+	Locks      []ckLock
 	Unsupp     []string
-	Seccomp    []ckSeccomp // filters, which threads share
+	Seccomps   []ckSeccomp
+	MQs        []ckMQ
+	ShmFS      int // file system of /dev/shm
+	Used       ckUsed
 }
 
-// ckCPUStat is what cpu.stat counts of throttling (cpumax.go).
-type ckCPUStat struct {
-	Periods, Throttled uint64
-	ThrottledTime      time.Duration
+// ckLock is a file lock (locks.go). FDTable owns a POSIX lock, File the
+// others.
+type ckLock struct {
+	Inode      int
+	Kind       uint8
+	FDTable    int
+	File       int
+	Write      bool
+	Start, End int64
+	PID        int
 }
 
 // ckClock is the arch-specific clock state (clock_*.go).
@@ -108,17 +114,6 @@ type ckClock struct {
 	RealOff               int64
 	VvarPA, VdsoPA        uint64
 	Sigtramp              uint64
-}
-
-// ckLock is a flock lock (Flock) or a record lock. Its owner is the open
-// file File (flock and OFD locks) or the descriptor table FDs (POSIX locks).
-type ckLock struct {
-	Inode      int
-	Flock      bool
-	Write      bool // flock: exclusive
-	File, FDs  int
-	Start, End int64
-	PID        int
 }
 
 type ckSigQ struct {
@@ -139,10 +134,11 @@ type ckThread struct {
 	Kind               int
 	VforkChild         int
 	Name               string
-	PdeathSig          int
-	Affinity           []int // nil: all CPUs
-	SeccompMode        int
-	Seccomp            int // filter
+	Seccomp            int
+	Sched              ckSched
+	CPU                [3]time.Duration // user, system, files
+	Waiting            bool             // Left is what is left of the wait of the system call; -1: forever
+	Left               time.Duration
 }
 
 type ckProc struct {
@@ -151,7 +147,6 @@ type ckProc struct {
 	Creds            ckCreds
 	Exe              string
 	Argv, Envp       []string
-	Auxv             []byte
 	Comm             string
 	Ran              bool
 	Exiting, Zombie  bool
@@ -162,7 +157,7 @@ type ckProc struct {
 	MMShared         bool
 	Start            time.Time
 	Rlimits          map[int][2]uint64
-	CPU, KidsCPU     [2]time.Duration // user, system
+	CPU, KidsCPU     [3]time.Duration // user, system, files; CPU without the threads
 	SharedPending    ckSigQ
 	Threads          []int
 	Children         []int
@@ -176,10 +171,14 @@ type ckProc struct {
 	Stopped          bool
 	StopReport       int
 	ContReport       bool
-	ParentTID        int
+	InitFor          int // see init.go
+	DeathSig         int32
 	Subreaper        bool
-	AdoptOff         bool
-	CPUItimers       [2][2]time.Duration // ITIMER_VIRTUAL, ITIMER_PROF: CPU time left (> 0: armed), interval
+	Undumpable       bool
+	Maker            int // thread
+	Auxv             []byte
+	StopSig          int32
+	CPUItimers       [2]ckAlarm
 }
 
 // ckCreds adds what Creds does not export, which gob would leave out.
@@ -212,13 +211,9 @@ type ckTimer struct {
 	Value                         uint64
 	Interval                      time.Duration
 	Left                          time.Duration
-	Overrun                       int
+	Overrun, Missed               int
 	Armed                         bool
-	// On a CPU clock (Left is CPU time then): of the thread CPUTID, else of
-	// the process CPUPID.
-	CPU            bool
-	CPUTID, CPUPID int
-	CPUUser        bool
+	OnCPU                         *ckAlarmClock // of a CPU clock; then Left is in CPU time
 }
 
 type ckFD struct {
@@ -278,8 +273,9 @@ const (
 	okInput
 	okOutput
 	okPtmx
-	okMqueue
-	okPidfd
+	okPidFD
+	okMQ
+	okMem
 )
 
 type ckOps struct {
@@ -302,14 +298,8 @@ type ckOps struct {
 	EOF     bool
 	Output  int
 	Inotify *ckInotify
-	Mqueue  int
-	Pidfd   *ckPidfd
-}
-
-// ckPidfd is a pidfd. P is 0 for a process that was reaped, which the copy
-// only knows by its ID.
-type ckPidfd struct {
-	P, PID, TID int // TID: of a thread's pidfd (PIDFD_THREAD), else 0
+	MQ      int
+	MM      int
 }
 
 type ckInotify struct {
@@ -354,8 +344,9 @@ type ckTimerFD struct {
 }
 
 type ckPipe struct {
-	Buf []byte
-	ID  uint64
+	Buf   []byte
+	ID    uint64
+	Limit int
 }
 
 type ckSockAddr struct {
@@ -397,12 +388,9 @@ type ckSocket struct {
 	File               int
 	UDP                bool
 	Dgrams             []ckDgram
-	Groups             []ckGroup // multicast memberships
-}
-
-type ckGroup struct {
-	Group, Iface netip.Addr
-	Ifindex      int
+	RxSizes            []int
+	RcvTimeo, SndTimeo int64
+	Groups             []netip.Addr
 }
 
 type ckTTY struct {
@@ -442,6 +430,7 @@ type ckSem struct {
 	GID          uint32
 	Ctime, Otime time.Time
 	Removed      bool
+	Undo         map[int][]int // by process
 }
 
 type ckIPC struct {
@@ -449,32 +438,7 @@ type ckIPC struct {
 	Shm    map[int]int // id -> ckShm
 	Sem    []ckSem
 	Msg    []ckMsgQueue
-	MQ     map[string]int // name -> ckMqueue
-}
-
-type ckMqueue struct {
-	Name            string
-	Mode, UID, GID  uint32
-	MaxMsg, MsgSize int
-	Prios           []uint32
-	Texts           [][]byte
-	NotifyP         int // proc
-	NotifySig       int
-	NotifyValue     uint64
-	NotifyHow       int
-	NotifySock      int // file: SIGEV_THREAD's netlink socket
-	NotifyKey       []byte
-}
-
-type ckMsgQueue struct {
-	ID, Key             int
-	Mode, UID, GID      uint32
-	CUID, CGID          uint32
-	Types               []int64
-	Texts               [][]byte
-	QBytes              int
-	LSPID, LRPID        int32
-	Stime, Rtime, Ctime time.Time
+	MQ     map[string]int
 }
 
 type ckNet struct {
@@ -483,7 +447,7 @@ type ckNet struct {
 	Isolated    bool
 	NextPort    uint16
 	Listeners   map[uint16][]int
-	UDP         map[uint16]int
+	UDP         map[uint16][]int
 	Abs         map[string]int
 }
 
@@ -531,11 +495,17 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 	if k.Audio != AudioNone || k.Video {
 		return errors.New("kernel: a container using sound or video devices cannot be checkpointed")
 	}
+	if k.dockerds.Load() > 0 {
+		return errors.New("kernel: a container that runs a Docker daemon cannot be checkpointed")
+	}
+	if len(k.dynMounts()) > 0 {
+		return errors.New("kernel: a container that mounted file systems cannot be checkpointed")
+	}
 	if !k.Running() {
 		return errors.New("kernel: the container is not running")
 	}
-	if k.Paused() {
-		return errors.New("kernel: the container is paused")
+	if k.anyTraced() {
+		return errors.New("kernel: a process is being debugged (ptrace)")
 	}
 	if err := k.freeze(); err != nil {
 		return err
@@ -611,21 +581,21 @@ type saver struct {
 	fs   *vfs.Saver
 	blob int64 // where the blob area starts in the output
 
-	procs   map[*Process]int
-	threads map[*Thread]int
-	files   map[*File]int
-	fdts    map[*FDTable]int
-	fsctx   map[*FSContext]int
-	sighs   map[*SigHand]int
-	mms     map[*mm.AddressSpace]int
-	objs    map[*mm.SharedObject]int
-	pipes   map[*pipe]int
-	socks   map[*socket]int
-	ttys    map[*TTY]int
-	shms    map[*shmSeg]int
-	mqs     map[*mqueue]int
-	filters map[*seccompFilter]int // made when needed
-	fixups  []func()
+	procs    map[*Process]int
+	threads  map[*Thread]int
+	files    map[*File]int
+	fdts     map[*FDTable]int
+	fsctx    map[*FSContext]int
+	sighs    map[*SigHand]int
+	mms      map[*mm.AddressSpace]int
+	objs     map[*mm.SharedObject]int
+	pipes    map[*pipe]int
+	socks    map[*socket]int
+	ttys     map[*TTY]int
+	shms     map[*shmSeg]int
+	seccomps map[*seccomp]int
+	mqs      map[*posixMQ]int
+	fixups   []func()
 }
 
 func newSaver(k *Kernel, o CheckpointOptions, cw *countWriter) *saver {
@@ -635,7 +605,7 @@ func newSaver(k *Kernel, o CheckpointOptions, cw *countWriter) *saver {
 		fdts: map[*FDTable]int{}, fsctx: map[*FSContext]int{}, sighs: map[*SigHand]int{},
 		mms: map[*mm.AddressSpace]int{}, objs: map[*mm.SharedObject]int{}, pipes: map[*pipe]int{},
 		socks: map[*socket]int{}, ttys: map[*TTY]int{}, shms: map[*shmSeg]int{},
-		mqs: map[*mqueue]int{},
+		seccomps: map[*seccomp]int{}, mqs: map[*posixMQ]int{},
 	}
 	s.fs = &vfs.Saver{
 		Upper: o.Upper, As: o.UpperAs, Layers: o.Layers,
@@ -647,11 +617,12 @@ func newSaver(k *Kernel, o CheckpointOptions, cw *countWriter) *saver {
 		Ext: func(n *vfs.Inode) (int, bool) {
 			switch {
 			case n == k.procRoot:
-				return 1, false
-			case n == k.mqRoot && n != nil:
-				return 2, false
-			case n == k.cgroupRoot && n != nil:
-				return 3, false
+				return extProc, false
+			case n == k.cgRoot:
+				return extCgroup, false
+			case k.cgRoot != nil && n.FS == k.cgRoot.FS:
+				id := s.cgroupFile(n)
+				return id, id == 0 // one that a program made: a plain node
 			case n.FS == procFS:
 				return 0, true // generated by this kernel: saved as a plain node
 			}
@@ -660,6 +631,12 @@ func newSaver(k *Kernel, o CheckpointOptions, cw *countWriter) *saver {
 	}
 	return s
 }
+
+// Numbers of vfs.Saver.Ext: what this kernel has in every container.
+const (
+	extProc   = 1
+	extCgroup = 2 // and what is in it, by name
+)
 
 func (s *saver) fail(format string, args ...any) {
 	panic(errSave{fmt.Errorf("kernel: checkpoint: "+format, args...)})
@@ -696,10 +673,9 @@ func (s *saver) kernel(mem *vm.MemImage) {
 	img.Mem = mem
 	img.RAM = k.M.Mem.Size
 	img.VCPUs = k.M.NumVP()
-	img.Hostname, img.Boot, img.CPU = k.Hostname, k.Boot, k.cpuLimits()
-	g := &k.gov
-	img.CPUStat.Periods, img.CPUStat.Throttled, img.CPUStat.ThrottledTime = g.stat()
+	img.Hostname, img.Boot = k.Hostname, k.Boot
 	img.Clock = k.saveClock()
+	img.Used = s.used()
 	k.mu.Lock()
 	img.NextID, img.ASIDs = k.nextID, k.asids
 	procs := make([]*Process, 0, len(k.procs))
@@ -728,10 +704,12 @@ func (s *saver) kernel(mem *vm.MemImage) {
 		s.proc(p)
 	}
 	img.Init = s.proc(initp)
+	img.Locks = s.locks(&k.locks)
 	if ipcs != nil {
 		img.IPC = s.ipc(ipcs)
 	}
 	img.MainTTY = s.tty(s.o.TTY)
+	img.ShmFS = s.fs.FS(k.shmFS)
 	k.sharedMu.Lock()
 	objs := make(map[*vfs.Inode]*mm.SharedObject, len(k.sharedObjs))
 	for n, o := range k.sharedObjs {
@@ -776,37 +754,13 @@ func (s *saver) kernel(mem *vm.MemImage) {
 			if p, ok := x.n.Pipe.(*pipe); ok && p != nil {
 				img.InodePipe[x.id] = s.pipe(p)
 			}
-			if so, ok := x.n.Socket.(*socket); ok && so != nil {
+			// Those that host code answers are made again for the copy.
+			if so, ok := x.n.Socket.(*socket); ok && so != nil && so.hostServe == nil {
 				img.InodeSock[x.id] = s.sock(so)
-			}
-			if l, ok := x.n.Locks.(*inodeLocks); ok && l != nil {
-				s.locks(x.id, l)
 			}
 		}
 	}
 	img.FS = s.fs.Image()
-}
-
-// locks saves the locks of the inode id. Threads waiting for a lock are not
-// saved: they run the system call again after a restore.
-func (s *saver) locks(id int, l *inodeLocks) {
-	l.mu.Lock()
-	flocks := append([]flockHold(nil), l.flocks...)
-	ranges := append([]rangeLock(nil), l.ranges...)
-	l.mu.Unlock()
-	for _, h := range flocks {
-		s.img.Locks = append(s.img.Locks, ckLock{Inode: id, Flock: true, Write: h.excl, File: s.file(h.f)})
-	}
-	for _, r := range ranges {
-		c := ckLock{Inode: id, Write: r.write, Start: r.start, End: r.end, PID: r.pid}
-		switch o := r.owner.(type) {
-		case *File:
-			c.File = s.file(o)
-		case *FDTable:
-			c.FDs = s.fdTable(o)
-		}
-		s.img.Locks = append(s.img.Locks, c)
-	}
 }
 
 func (q *sigQueue) save() ckSigQ {
@@ -835,13 +789,11 @@ func (s *saver) thread(t *Thread) int {
 		TID: t.TID, Sigmask: t.sigmask.Load(), SavedMask: t.savedMask, HasSaved: t.hasSaved,
 		Pending: t.pending.save(), AltSP: t.altSP, AltSize: t.altSize, AltFlags: t.altFlags,
 		ClearTID: t.clearTID, Robust: t.robust, Regs: snap.regs, Kind: snap.kind,
-		Name: t.name, PdeathSig: int(t.pdeathSig.Load()),
+		Name: t.name, Seccomp: s.seccomp(t.seccomp.Load()), CPU: t.cpu.read().save(),
+		Sched: ckSched{t.sched.policy, t.sched.priority, t.sched.nice, t.sched.affinity},
 	}
-	if a := t.affinity.Load(); a != nil {
-		r.Affinity = append([]int{}, *a...)
-	}
-	if sc := t.seccomp.Load(); sc != nil {
-		r.SeccompMode, r.Seccomp = sc.mode, s.seccomp(sc.filter)
+	if snap.kind == freezeSyscall {
+		r.Waiting, r.Left = true, t.until.remaining()
 	}
 	if snap.kind == freezeSyscall && r.HasSaved {
 		// The call (sigsuspend, ppoll, pselect) runs again and swaps the
@@ -869,12 +821,11 @@ func (s *saver) proc(p *Process) int {
 	p.mu.Lock()
 	r := ckProc{
 		PID: p.PID, PGID: p.PGID, SID: p.SID, Creds: credsRec(p.Creds),
-		Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Auxv: p.Auxv, Comm: p.Comm, Ran: p.ran,
+		Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm, Ran: p.ran,
 		Exiting: p.exiting, Zombie: p.zombie, Reaped: p.reaped, Status: p.status,
 		ExitSignal: p.exitSignal, Personality: p.personality, MMShared: p.mmShared, Start: p.start,
 		Rlimits: make(map[int][2]uint64, len(p.rlimits)),
 		Vfork:   p.vforkDone != nil, Stopped: p.stoppedFlag.Load(), StopReport: p.stopReport, ContReport: p.contReport,
-		ParentTID: p.parentTID, Subreaper: p.subreaper, AdoptOff: p.adoptOff,
 	}
 	for k, v := range p.rlimits {
 		r.Rlimits[k] = v
@@ -894,21 +845,26 @@ func (s *saver) proc(p *Process) int {
 		shmAtt[a] = sg
 	}
 	timers := p.timers
+	maker := p.maker.Load()
+	r.DeathSig, r.Subreaper, r.Undumpable, r.Auxv = p.deathSig.Load(), p.subreaper, p.undumpable.Load(), p.auxv
+	r.StopSig = p.stopSig.Load()
+	r.CPU = p.cpuGone.save()
+	itimers := p.cpuItimers
 	if p.itimer != nil {
 		r.ItimerLeft = max(p.itimerNext-monotonicNow(), time.Nanosecond)
 		r.ItimerIval = p.itimerIval
 	}
-	cpuAlarms := [2]*cpuAlarm{p.itimerVirt, p.itimerProf}
 	p.mu.Unlock()
-	for i, a := range cpuAlarms {
-		if a != nil {
-			r.CPUItimers[i][0], r.CPUItimers[i][1] = a.get()
-		}
+	r.KidsCPU = p.childTimes().save()
+	for i, a := range itimers {
+		r.CPUItimers[i] = s.alarm(a)
 	}
-	cpu, kids := p.cpuTimes(), p.childTimes()
-	r.CPU, r.KidsCPU = [2]time.Duration{cpu.user, cpu.sys}, [2]time.Duration{kids.user, kids.sys}
+	if maker != nil && !maker.exited.Load() {
+		r.Maker = s.thread(maker)
+	}
 	r.SharedPending = p.sharedPending.save()
 	r.Parent = s.proc(parent)
+	r.InitFor = s.proc(p.initFor)
 	r.Ctty = s.tty(ctty)
 	for _, t := range threads {
 		r.Threads = append(r.Threads, s.thread(t))
@@ -957,6 +913,39 @@ func (s *saver) fdTable(t *FDTable) int {
 	return id
 }
 
+// locks records the file locks of the descriptor tables and files saved.
+func (s *saver) locks(lt *lockTable) []ckLock {
+	type held struct {
+		n *vfs.Inode
+		l fileLock
+	}
+	var all []held
+	lt.mu.Lock()
+	for n, il := range lt.inodes {
+		for _, l := range il.locks {
+			all = append(all, held{n, l})
+		}
+	}
+	lt.mu.Unlock()
+	var out []ckLock
+	for _, h := range all {
+		r := ckLock{Kind: uint8(h.l.kind), Write: h.l.write, Start: h.l.start, End: h.l.end, PID: h.l.pid}
+		switch o := h.l.owner.(type) {
+		case *FDTable:
+			id, ok := s.fdts[o]
+			if !ok {
+				continue // of a process that is gone
+			}
+			r.FDTable = id
+		case *File:
+			r.File = s.file(o) // a lock does not keep the file open
+		}
+		r.Inode = s.ino(h.n)
+		out = append(out, r)
+	}
+	return out
+}
+
 func (s *saver) fsContext(f *FSContext) int {
 	if f == nil {
 		return 0
@@ -998,19 +987,13 @@ func (s *saver) timerTable(t *timerTable) *ckTimerTab {
 		pt.mu.Lock()
 		ct := ckTimer{
 			ID: pt.id, Clock: pt.clock, Signo: pt.signo, Notify: pt.notify, TID: pt.tid,
-			Value: pt.value, Interval: pt.interval, Overrun: pt.overrun, Armed: pt.armed,
+			Value: pt.value, Interval: pt.interval, Overrun: pt.overrun, Missed: pt.missed, Armed: pt.armed,
 		}
-		if pt.cpu != nil {
-			ct.CPU, ct.CPUUser = true, pt.cpuUser
-			if pt.cpuThread != nil {
-				ct.CPUTID = pt.cpuThread.TID
-			} else {
-				ct.CPUPID = pt.cpuProc.PID
-			}
-			if pt.armed {
-				ct.Left, _ = pt.cpu.get()
-			}
-		} else if pt.armed {
+		if pt.alarm != nil {
+			a := s.alarm(pt.alarm)
+			ct.OnCPU, ct.Left, ct.Interval = s.alarmClock(pt.alarm), a.Left, a.Interval
+		}
+		if pt.armed {
 			ct.Left = max(pt.next-monotonicNow(), 0)
 		}
 		pt.mu.Unlock()
@@ -1089,65 +1072,36 @@ func (s *saver) ipc(st *ipcState) *ckIPC {
 	for id, sg := range st.shm {
 		shm[id] = sg
 	}
-	r := &ckIPC{NextID: st.nextID, Shm: map[int]int{}}
+	r := &ckIPC{NextID: st.nextID, Shm: map[int]int{}, MQ: map[string]int{}}
+	undo := make([]map[*Process][]int, 0, len(st.sem))
 	for _, sm := range st.sem {
 		r.Sem = append(r.Sem, ckSem{
 			ID: sm.id, Key: int(sm.key), Vals: append([]int(nil), sm.vals...), PIDs: append([]int32(nil), sm.pids...),
 			Mode: sm.mode, UID: sm.uid, GID: sm.gid, Ctime: sm.ctime, Otime: sm.otime, Removed: sm.removed,
 		})
+		undo = append(undo, sm.undo)
 	}
 	for _, q := range st.msg {
-		cq := ckMsgQueue{ID: q.id, Key: int(q.key), Mode: q.mode, UID: q.uid, GID: q.gid, CUID: q.cuid, CGID: q.cgid,
-			QBytes: q.qbytes, LSPID: q.lspid, LRPID: q.lrpid, Stime: q.stime, Rtime: q.rtime, Ctime: q.ctime}
-		for _, m := range q.msgs {
-			cq.Types = append(cq.Types, m.typ)
-			cq.Texts = append(cq.Texts, append([]byte(nil), m.data...))
-		}
-		r.Msg = append(r.Msg, cq)
+		r.Msg = append(r.Msg, q.save())
 	}
-	mqs := make(map[string]*mqueue, len(st.mq))
-	for n, q := range st.mq {
-		mqs[n] = q
+	mqs := make(map[string]*posixMQ, len(st.mq))
+	for name, q := range st.mq {
+		mqs[name] = q
 	}
 	st.mu.Unlock()
+	for i, m := range undo {
+		r.Sem[i].Undo = make(map[int][]int, len(m))
+		for p, u := range m {
+			r.Sem[i].Undo[s.proc(p)] = append([]int(nil), u...)
+		}
+	}
+	for name, q := range mqs {
+		r.MQ[name] = s.mq(q)
+	}
 	for id, sg := range shm {
 		r.Shm[id] = s.shm(sg)
 	}
-	if len(mqs) > 0 {
-		r.MQ = make(map[string]int, len(mqs))
-		for n, q := range mqs {
-			r.MQ[n] = s.mqueue(q)
-		}
-	}
 	return r
-}
-
-// mqueue saves a POSIX message queue, named or open only.
-func (s *saver) mqueue(q *mqueue) int {
-	if id, ok := s.mqs[q]; ok {
-		return id
-	}
-	s.img.Mqueues = append(s.img.Mqueues, ckMqueue{})
-	id := len(s.img.Mqueues)
-	s.mqs[q] = id
-	q.mu.Lock()
-	r := ckMqueue{Name: q.name, Mode: q.mode, UID: q.uid, GID: q.gid, MaxMsg: q.maxmsg, MsgSize: q.msgsize,
-		NotifySig: q.notifySig, NotifyValue: q.notifyValue, NotifyHow: q.notifyHow}
-	for _, m := range q.msgs {
-		r.Prios = append(r.Prios, m.prio)
-		r.Texts = append(r.Texts, append([]byte(nil), m.data...))
-	}
-	np, ns := q.notifyP, q.notifySock
-	r.NotifyKey = append([]byte(nil), q.notifyKey...)
-	q.mu.Unlock()
-	if np != nil {
-		r.NotifyP = s.proc(np)
-	}
-	if ns != nil {
-		r.NotifySock = s.fileRef(ns)
-	}
-	s.img.Mqueues[id-1] = r
-	return id
 }
 
 // shm saves a segment. Its fields are guarded by the IPC state's mu, which
@@ -1231,8 +1185,6 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 		return ckOps{Kind: okFifoRW, Pipe: s.pipe(o.p), Ino: s.ino(o.ino)}
 	case *socket:
 		return ckOps{Kind: okSocket, Socket: s.sock(o)}
-	case *mqFile:
-		return ckOps{Kind: okMqueue, Mqueue: s.mqueue(o.mq)}
 	case *netlinkSock:
 		o.mu.Lock()
 		defer o.mu.Unlock()
@@ -1273,14 +1225,15 @@ func (s *saver) ops(f *File, ops FileOps) ckOps {
 	case *hostOutput:
 		return ckOps{Kind: okOutput, Output: s.output(o.w)}
 	case *pidFD:
-		r := &ckPidfd{PID: o.p.PID}
-		if o.t != nil {
-			r.TID = o.t.TID
+		return ckOps{Kind: okPidFD, P: s.proc(o.p)}
+	case *mqFile:
+		return ckOps{Kind: okMQ, MQ: s.mq(o.mq)}
+	case *memFile:
+		r := ckOps{Kind: okMem, Ino: s.ino(o.ino)}
+		if o.mem != nil && !o.mem.Released() {
+			r.MM = s.mm(o.mem)
 		}
-		if _, reaped := o.exited(); !reaped {
-			r.P = s.proc(o.p)
-		}
-		return ckOps{Kind: okPidfd, Pidfd: r}
+		return r
 	}
 	s.fail("cannot save an open %T (%s)", ops, f.Path)
 	return ckOps{}
@@ -1313,7 +1266,7 @@ func (s *saver) pipe(p *pipe) int {
 		return id
 	}
 	p.mu.Lock()
-	s.img.Pipes = append(s.img.Pipes, ckPipe{Buf: append([]byte(nil), p.buf...), ID: p.id})
+	s.img.Pipes = append(s.img.Pipes, ckPipe{Buf: append([]byte(nil), p.buf...), ID: p.id, Limit: p.limit})
 	p.mu.Unlock()
 	id := len(s.img.Pipes)
 	s.pipes[p] = id
@@ -1384,7 +1337,7 @@ func (s *saver) tty(t *TTY) int {
 func (s *saver) net(n *NetConfig) *ckNet {
 	n.mu.Lock()
 	r := &ckNet{IP: n.IP.String(), Gateway: n.Gateway.String(), Isolated: n.Isolated, NextPort: n.nextPort,
-		Listeners: map[uint16][]int{}, UDP: map[uint16]int{}, Abs: map[string]int{}}
+		Listeners: map[uint16][]int{}, UDP: map[uint16][]int{}, Abs: map[string]int{}}
 	for _, o := range n.own {
 		r.Own = append(r.Own, o.Prefix)
 	}
@@ -1392,9 +1345,9 @@ func (s *saver) net(n *NetConfig) *ckNet {
 	for p, ls := range n.listeners {
 		listeners[p] = append([]*socket(nil), ls...)
 	}
-	udp := make(map[uint16]*socket, len(n.udp))
-	for p, so := range n.udp {
-		udp[p] = so
+	udp := make(map[uint16][]*socket, len(n.udp))
+	for p, ss := range n.udp {
+		udp[p] = append([]*socket(nil), ss...)
 	}
 	abs := make(map[string]*socket, len(n.unixAbs))
 	for p, so := range n.unixAbs {
@@ -1406,8 +1359,10 @@ func (s *saver) net(n *NetConfig) *ckNet {
 			r.Listeners[p] = append(r.Listeners[p], s.sock(so))
 		}
 	}
-	for p, so := range udp {
-		r.UDP[p] = s.sock(so)
+	for p, ss := range udp {
+		for _, so := range ss {
+			r.UDP[p] = append(r.UDP[p], s.sock(so))
+		}
 	}
 	for p, so := range abs {
 		r.Abs[p] = s.sock(so)
@@ -1436,12 +1391,10 @@ func (s *saver) sock(so *socket) int {
 	for k, v := range so.opts {
 		r.Opts[k] = append([]byte(nil), v...)
 	}
-	for _, g := range so.groups {
-		r.Groups = append(r.Groups, ckGroup{Group: g.group, Iface: g.iface, Ifindex: g.ifindex})
-	}
 	so.rx.mu.Lock()
 	r.RxData = append([]byte(nil), so.rx.data...)
 	r.RxEOF = so.rx.eof
+	r.RxSizes = append([]int(nil), so.rx.sizes...)
 	anc := append([]rights(nil), so.rx.anc...)
 	so.rx.mu.Unlock()
 	peer, conn, bound, file := so.peer, so.conn, so.bound, so.file
@@ -1483,6 +1436,8 @@ func (s *saver) sock(so *socket) int {
 		}
 		r.Backlog = append(r.Backlog, s.sock(b))
 	}
+	r.RcvTimeo, r.SndTimeo = so.rcvTimeo.Load(), so.sndTimeo.Load()
+	r.Groups = so.groups
 	r.Bound = s.ino(bound)
 	r.File = s.file(file)
 	s.img.Sockets[id-1] = r

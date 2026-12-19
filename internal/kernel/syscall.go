@@ -55,6 +55,14 @@ func (t *Thread) syscall(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	if t.streamPipe != nil && nr != SYS_WRITE && nr != SYS_WRITEV {
 		t.stopStream()
 	}
+	if s := t.seccomp.Load(); s != nil {
+		if r, ok := t.checkSeccomp(s, nr, [6]uint64{a0, a1, a2, a3, a4, a5}); !ok {
+			ret = r
+			return ret
+		}
+		a := t.exc.Args
+		nr, a0, a1, a2, a3, a4, a5 = t.exc.Nr, a[0], a[1], a[2], a[3], a[4], a[5]
+	}
 	ret = t.dispatch(nr, a0, a1, a2, a3, a4, a5)
 	t.P.countCall(nr, ret)
 	return ret
@@ -93,9 +101,16 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		t.clearTID = a0
 		return uint64(t.TID)
 	case SYS_SET_ROBUST_LIST:
-		return t.sysSetRobustList(a0, a1)
+		t.robust = a0
+		return 0
 	case SYS_GET_ROBUST_LIST:
 		return t.sysGetRobustList(i(a0), a1, a2)
+	case SYS_PIDFD_OPEN:
+		return t.sysPidfdOpen(i(a0), i(a1))
+	case SYS_PIDFD_SEND_SIGNAL:
+		return t.sysPidfdSendSignal(i(a0), i(a1), a2, i(a3))
+	case SYS_PIDFD_GETFD:
+		return t.sysPidfdGetfd(i(a0), i(a1), i(a2))
 	case SYS_CLONE:
 		return t.archClone(a0, a1, a2, a3, a4)
 	case SYS_CLONE3:
@@ -108,30 +123,11 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		return t.sysWait4(i(a0), a1, i(a2), a3)
 	case SYS_WAITID:
 		return t.sysWaitid(i(a0), i(a1), a2, i(a3), a4)
-	case SYS_PIDFD_OPEN:
-		return t.sysPidfdOpen(i(a0), i(a1))
-	case SYS_PIDFD_SEND_SIGNAL:
-		return t.sysPidfdSendSignal(i(a0), i(a1), a2, uint32(a3))
-	case SYS_PIDFD_GETFD:
-		return t.sysPidfdGetfd(i(a0), i(a1), uint32(a2))
 	case SYS_FUTEX:
 		return t.sysFutex(a0, i(a1), uint32(a2), a3, a4, uint32(a5))
 	case SYS_SCHED_YIELD:
 		runtime.Gosched()
 		return 0
-	case SYS_SCHED_GETAFFINITY:
-		return t.sysSchedGetaffinity(i(a0), a1, a2)
-	case SYS_SCHED_SETAFFINITY:
-		return t.sysSchedSetaffinity(i(a0), a1, a2)
-	case SYS_SCHED_SETPARAM, SYS_SCHED_SETSCHEDULER, SYS_SETPRIORITY:
-		return 0
-	case SYS_SCHED_GETSCHEDULER, SYS_SCHED_GET_PRIORITY_MIN, SYS_SCHED_GET_PRIORITY_MAX:
-		return 0
-	case SYS_SCHED_GETPARAM:
-		p.MM.CopyOut(a1, make([]byte, 4))
-		return 0
-	case SYS_GETPRIORITY:
-		return 20
 	case SYS_GETCPU:
 		if a0 != 0 {
 			p.MM.CopyOut(a0, make([]byte, 4))
@@ -140,6 +136,8 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 			p.MM.CopyOut(a1, make([]byte, 4))
 		}
 		return 0
+	case SYS_PTRACE:
+		return t.sysPtrace(int64(a0), i(a1), a2, a3)
 	case SYS_PRCTL:
 		return t.sysPrctl(i(a0), a1, a2, a3, a4)
 	case SYS_PERSONALITY:
@@ -433,7 +431,7 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		p.FS.mu.Unlock()
 		return uint64(old)
 	case SYS_SECCOMP:
-		return t.sysSeccomp(uint32(a0), uint32(a1), a2)
+		return t.sysSeccomp(i(a0), i(a1), a2)
 	case SYS_UNSHARE:
 		p.k.Unsupported("unshare")
 		return errno(EPERM)
@@ -446,6 +444,12 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		return r
 	}
 	if r, ok := t.ipcSyscall(nr, a0, a1, a2, a3, a4); ok {
+		return r
+	}
+	if r, ok := t.schedSyscall(nr, a0, a1, a2, a3); ok {
+		return r
+	}
+	if r, ok := t.miscSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
 		return r
 	}
 	if r, ok := t.fsSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
@@ -501,16 +505,52 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		b := make([]byte, 16)
 		copy(b, t.comm())
 		return errno(p.MM.CopyOut(a1, b))
-	case PR_SET_PDEATHSIG, PR_GET_PDEATHSIG:
-		return t.prctlPdeathsig(op == PR_SET_PDEATHSIG, a1)
-	case PR_SET_CHILD_SUBREAPER, PR_GET_CHILD_SUBREAPER:
-		return t.prctlSubreaper(op == PR_SET_CHILD_SUBREAPER, a1)
-	case PR_SET_DUMPABLE, PR_SET_VMA:
+	case PR_SET_VMA:
+		return 0
+	case PR_SET_PDEATHSIG:
+		if a1 > NSIG {
+			return errno(EINVAL)
+		}
+		p.deathSig.Store(int32(a1))
+		return 0
+	case PR_GET_PDEATHSIG:
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], uint32(p.deathSig.Load()))
+		return errno(p.MM.CopyOut(a1, b[:]))
+	case PR_SET_DUMPABLE:
+		if a1 > 1 {
+			return errno(EINVAL)
+		}
+		p.undumpable.Store(a1 == 0)
 		return 0
 	case PR_GET_DUMPABLE:
+		if p.undumpable.Load() {
+			return 0
+		}
 		return 1
-	case PR_SET_SECCOMP, PR_GET_SECCOMP:
-		return t.prctlSeccomp(op == PR_SET_SECCOMP, a1, a2)
+	case PR_SET_CHILD_SUBREAPER:
+		p.mu.Lock()
+		p.subreaper = a1 != 0
+		p.mu.Unlock()
+		return 0
+	case PR_GET_CHILD_SUBREAPER:
+		var b [4]byte
+		p.mu.Lock()
+		if p.subreaper {
+			b[0] = 1
+		}
+		p.mu.Unlock()
+		return errno(p.MM.CopyOut(a1, b[:]))
+	case PR_GET_SECCOMP:
+		return uint64(t.seccomp.Load().mode())
+	case PR_SET_SECCOMP:
+		switch a1 {
+		case seccompModeStrict:
+			return t.setSeccompStrict()
+		case seccompModeFilter:
+			return t.sysSeccomp(1, 0, a2)
+		}
+		return errno(EINVAL)
 	case PR_SET_TAGGED_ADDR_CTRL, PR_GET_TAGGED_ADDR_CTRL:
 		return errno(EINVAL)
 	}
@@ -645,12 +685,12 @@ func (t *Thread) sysClockGettime(clock int, ts uint64) uint64 {
 		d = t.P.k.realNow()
 	case 1, 4, 6, 7, 9: // MONOTONIC, RAW, COARSE, BOOTTIME, BOOTTIME_ALARM
 		d = t.P.k.monoNow()
-	default: // CPU clocks
-		th, p, user, err := t.cpuClockOf(clock)
-		if err != nil {
-			return errno(err)
+	default:
+		a, ok, err := t.cpuClockOf(clock)
+		if !ok || err != nil {
+			return errno(EINVAL)
 		}
-		d = cpuClockRead(th, p, user)
+		d = a.now()
 	}
 	var b [16]byte
 	binary.LittleEndian.PutUint64(b[0:], uint64(d/time.Second))
@@ -677,24 +717,20 @@ func rusageBytes(cpu cpuTimes, faults uint64, peak int) []byte {
 }
 
 func (t *Thread) sleep(d time.Duration, rem uint64) uint64 {
-	start := time.Now()
-	dl := deadlineFrom(d)
-	err := t.Block(nil, d)
+	dl := t.waitUntil(d)
+	err := t.Block(nil, dl.remaining())
 	for err == nil { // spurious wake
 		err = t.Block(nil, dl.remaining())
 	}
 	if err == EINTR {
 		if rem != 0 {
-			left := d - time.Since(start)
-			if left < 0 {
-				left = 0
-			}
+			left := dl.remaining()
 			var b [16]byte
 			binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
 			binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
 			t.P.MM.CopyOut(rem, b[:])
 		}
-		return errno(EINTR)
+		return errno(ERESTARTNOHAND)
 	}
 	return 0
 }
@@ -712,8 +748,10 @@ func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
-	if clock < 0 || clock == 2 || clock == 3 {
-		return t.cpuSleep(clock, flags&1 != 0, d, rem)
+	if a, ok, err := t.cpuClockOf(clock); err != nil {
+		return errno(err)
+	} else if ok {
+		return t.sleepCPU(a, flags&1 != 0, d, rem)
 	}
 	if flags&1 != 0 { // TIMER_ABSTIME
 		now := t.P.k.clockNow(clock)
@@ -821,6 +859,12 @@ func defaultRlimit(res int) [2]uint64 {
 		return [2]uint64{0, rlimInfinity}
 	case 8: // MEMLOCK
 		return [2]uint64{8 << 20, 8 << 20}
+	case 11: // RLIMIT_SIGPENDING
+		return [2]uint64{63508, 63508}
+	case 12: // RLIMIT_MSGQUEUE
+		return [2]uint64{819200, 819200}
+	case 13, 14: // RLIMIT_NICE, RLIMIT_RTPRIO
+		return [2]uint64{0, 0}
 	}
 	return [2]uint64{rlimInfinity, rlimInfinity}
 }
@@ -861,6 +905,9 @@ func (t *Thread) sysPrlimit(pid, res int, newp, oldp uint64) uint64 {
 		p.mu.Lock()
 		p.rlimits[res] = [2]uint64{binary.LittleEndian.Uint64(b[0:]), binary.LittleEndian.Uint64(b[8:])}
 		p.mu.Unlock()
+		if res == 0 { // RLIMIT_CPU
+			p.limitCPU()
+		}
 	}
 	return 0
 }

@@ -53,6 +53,7 @@ type Image struct {
 	InterpBase uint64
 	Brk        uint64
 	Interp     string
+	Auxv       []byte // as BuildStack put it on the stack
 }
 
 var ErrNotELF = errors.New("exec format error")
@@ -294,13 +295,6 @@ func setPHDR(b []byte, phent int, at uint64) {
 
 // BuildStack writes argv/envp/auxv below top and returns the initial SP.
 func BuildStack(as AddressSpace, top uint64, img *Image, argv, envp []string, o StackOptions) (uint64, error) {
-	sp, _, err := BuildStackAuxv(as, top, img, argv, envp, o)
-	return sp, err
-}
-
-// BuildStackAuxv is BuildStack that also returns the auxiliary vector as
-// written (little-endian words, AT_NULL included), for /proc/PID/auxv.
-func BuildStackAuxv(as AddressSpace, top uint64, img *Image, argv, envp []string, o StackOptions) (uint64, []byte, error) {
 	var strs []byte
 	strOff := func(s string) uint64 {
 		off := uint64(len(strs))
@@ -345,7 +339,7 @@ func BuildStackAuxv(as AddressSpace, top uint64, img *Image, argv, envp []string
 		setPHDR(strs[phdrOff:], int(img.Phent), phdr)
 	}
 	if err := as.Poke(strBase, strs); err != nil {
-		return 0, nil, err
+		return 0, err
 	}
 
 	secure := uint64(0)
@@ -396,8 +390,8 @@ func BuildStackAuxv(as AddressSpace, top uint64, img *Image, argv, envp []string
 		binary.LittleEndian.PutUint64(buf[8*i:], w)
 	}
 	if err := as.Poke(sp, buf); err != nil {
-		return 0, nil, err
+		return 0, err
 	}
-	aux := append([]byte(nil), buf[8*(len(words)-len(auxv)):]...)
-	return sp, aux, nil
+	img.Auxv = buf[len(buf)-8*len(auxv):]
+	return sp, nil
 }

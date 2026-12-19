@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -42,8 +43,9 @@ type savedNode struct {
 	Layer   int // savedBlob: index of the image layer
 	LayerID uint64
 	Off, N  int64
-	File    string // savedUpper: name in the writable layer
-	Mem     []byte // savedMem
+	File    string           // savedUpper: name in the writable layer
+	Mem     []byte           // savedMem: the contents, or of a file with holes:
+	Pieces  map[int64][]byte // by offset; N is the size
 }
 
 const (
@@ -97,7 +99,23 @@ func SaveRoot(w io.Writer, root *Inode, layers []io.ReaderAt) error {
 			}
 			r.Kind, r.File = savedUpper, filepath.Base(d.Path)
 		case *MemData:
-			r.Kind, r.Mem = savedMem, d.buf
+			r.Kind = savedMem
+			d.mu.RLock()
+			var dense int64
+			d.each(func(off int64, b []byte) error {
+				if off == dense {
+					dense += int64(len(b))
+				}
+				return nil
+			})
+			if dense == d.size {
+				r.Mem = make([]byte, d.size)
+				d.each(func(off int64, b []byte) error { copy(r.Mem[off:], b); return nil })
+			} else {
+				r.N, r.Pieces = d.size, map[int64][]byte{}
+				d.each(func(off int64, b []byte) error { r.Pieces[off] = slices.Clone(b); return nil })
+			}
+			d.mu.RUnlock()
 		default:
 			return fmt.Errorf("vfs: cannot save %s of type %T", name, d)
 		}
@@ -161,7 +179,12 @@ func LoadRoot(r io.Reader, upper string, layers []io.ReaderAt) (*Inode, error) {
 				used[e.File] = true
 				n.Data = &HostData{Path: filepath.Join(upper, e.File), private: true, fs: fs}
 			case savedMem:
-				n.Data = &MemData{buf: e.Mem}
+				m := newMemData(e.Mem)
+				for off, b := range e.Pieces {
+					m.WriteAt(b, off)
+				}
+				m.size = max(m.size, e.N)
+				n.Data = m
 			}
 			if n.IsDir() {
 				n.children, n.loaded = map[string]*Inode{}, true

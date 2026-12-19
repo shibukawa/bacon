@@ -129,18 +129,7 @@ func (t *Thread) sysSetid(nr, a0, a1, a2 uint64) uint64 {
 	p := t.P
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	old := p.Creds
-	ret := p.Creds.setID(nr, uint32(a0), uint32(a1), uint32(a2))
-	c := &p.Creds
-	if c.EUID != old.EUID || c.EGID != old.EGID || c.FSUID != old.FSUID || c.FSGID != old.FSGID {
-		// As commit_creds does. Linux clears it for the thread that
-		// changed its credentials, and libc has every thread repeat the
-		// call; here only the first call changes them, for all.
-		for _, th := range p.threads {
-			th.pdeathSig.Store(0)
-		}
-	}
-	return ret
+	return p.Creds.setID(nr, uint32(a0), uint32(a1), uint32(a2))
 }
 
 func (t *Thread) sysSetgroups(size, list uint64) uint64 {

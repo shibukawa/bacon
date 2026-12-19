@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the package bacon, with bacon-docker, as .deb and .rpm, into $OUT.
+# Builds the package bacon, with bacon-docker, as .deb and .rpm, and as .tar.gz
+# for Homebrew, and the package bacon-desktop, the tray app, into $OUT.
 #
 #   VERSION=1.2.3 packaging/linux/build.sh
 #
@@ -20,8 +21,28 @@ mkdir -p "$stage" "$OUT"
 CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -tags bdf_nowebpenc,bdf_nowoff2enc \
 	-ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$stage/bacon" ./cmd/bacon
+# The helper for --gpus, which loads the GPU drivers of the distribution.
+CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -ldflags "-s -w" -o "$stage/bacon-gpu" ./cmd/bacon-gpu
 go run ./tools/package contrib -goos linux -goarch "$ARCH" -out "$stage/docker-cli"
+# purego: Wails loads GTK and WebKit when the app starts, so building needs
+# neither them nor a C compiler.
+CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -C gui -tags purego -trimpath -ldflags "-s -w" \
+	-o "../$stage/bacon-desktop" .
+go run -C gui ./mkicon -hicolor "../$stage/icons"
 
-for f in deb rpm; do
-	go run "$NFPM" package -f packaging/linux/bacon.yaml -p "$f" -t "$OUT"
+for p in bacon bacon-desktop; do
+	for f in deb rpm; do
+		go run "$NFPM" package -f "packaging/linux/$p.yaml" -p "$f" -t "$OUT"
+	done
 done
+
+# The archive for Homebrew (packaging/homebrew).
+case $ARCH in
+amd64) arch=x64 ;;
+*) arch=$ARCH ;;
+esac
+name=bacon-$VERSION
+mkdir -p "$stage/brew/$name/bin"
+cp "$stage/bacon" "$stage/bacon-gpu" "$stage/brew/$name/bin/"
+cp -R "$stage/docker-cli" LICENSE NOTICE "$stage/brew/$name/"
+tar -C "$stage/brew" -czf "$OUT/bacon-$VERSION-linux-$arch.tar.gz" "$name"

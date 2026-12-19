@@ -196,12 +196,10 @@ func (c *control) Solve(ctx context.Context, req *controlapi.SolveRequest) (*con
 	if err := checkExporters(exps); err != nil {
 		return nil, err
 	}
-	inline := truthy(req.FrontendAttrs["build-arg:BUILDKIT_INLINE_CACHE"])
 	for _, ce := range req.GetCache().GetExports() {
 		if ce.Type != "inline" {
-			return nil, fmt.Errorf("the cache export type %q is not supported (only inline)", ce.Type)
+			return nil, fmt.Errorf("the cache export type %q is not supported", ce.Type)
 		}
-		inline = true
 	}
 	e := c.e
 	e.begin()
@@ -214,18 +212,8 @@ func (c *control) Solve(ctx context.Context, req *controlapi.SolveRequest) (*con
 	}
 	defer e.unregister(j)
 	defer j.close()
-	j.cache.inline = inline
-	var from []string
-	for _, ci := range req.GetCache().GetImports() {
-		switch ref := ci.Attrs["ref"]; {
-		case ci.Type == "registry" && ref != "":
-			from = append(from, ref)
-		default:
-			j.warn(&controlapi.VertexWarning{Short: []byte(fmt.Sprintf("--cache-from type=%s is not supported (only images: type=registry,ref=IMAGE); ignored", ci.Type))})
-		}
-	}
-	j.importCache(from)
 
+	j.ignoreCaches(cacheRefs(req.GetCache()))
 	var res *buildResult
 	var err error
 	if req.Frontend == "" && (req.Definition == nil || len(req.Definition.Def) == 0) {
@@ -351,6 +339,11 @@ func (g *gateway) Solve(ctx context.Context, req *gwpb.SolveRequest) (*gwpb.Solv
 	if err != nil {
 		return nil, err
 	}
+	var caches []string
+	for _, c := range req.CacheImports {
+		caches = append(caches, cacheRef(c.Type, c.Attrs))
+	}
+	j.ignoreCaches(caches)
 	res, err := j.solve(ctx, gwclient.SolveRequest{
 		Evaluate: req.Evaluate, Definition: req.Definition, Frontend: req.Frontend, FrontendOpt: req.FrontendOpt, FrontendInputs: req.FrontendInputs,
 	})

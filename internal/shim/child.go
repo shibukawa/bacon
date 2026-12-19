@@ -31,11 +31,9 @@ type guest interface {
 	// checkpoint returns a handle of the checkpoint file for the server
 	// to take over, or 0 (see container.Checkpoint).
 	checkpoint(newID string) (uintptr, error)
-	// pause stops all threads of the running container until resume.
-	pause() error
-	resume()
-	// setLimits changes the limits of the running container.
-	setLimits(l container.Limits) error
+	// pause stops all threads of the container, or lets them go on.
+	pause(on bool) error
+	setLimits(l kernel.Limits)
 	ports() (tcp, udp map[uint16]string)
 	peerAddr() string
 	setPeers([]kernel.Peer)
@@ -88,6 +86,7 @@ type server struct {
 	burst chan kernel.Burst
 	spans bool // the server wants them
 	files httptap.Store
+	dials tunnels
 }
 
 // receive makes the receivers for traces, for all runs of the container.
@@ -144,6 +143,7 @@ type servedProcess struct {
 // called in between.
 func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 	s := &server{conn: &conn{w: out}, g: g, procs: map[uint64]*servedProcess{}, sight: make(chan kernel.Sighting, maxSights), burst: make(chan kernel.Burst, maxBursts)}
+	s.dials.c = s.conn
 	go pass(s.conn, s.sight, func(l []kernel.Sighting) message { return message{Op: opSeen, Seen: l} })
 	go pass(s.conn, s.burst, func(l []kernel.Burst) message { return message{Op: opFlow, Flow: l} })
 	s.files.Found = func(f httptap.File) { s.conn.send(message{Op: opKept, Kept: &f}) }
@@ -162,6 +162,10 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		m, err := receive(r)
 		if err != nil {
 			break
+		}
+		if m.ID&dialID != 0 {
+			s.dials.handle(m)
+			continue
 		}
 		s.mu.Lock()
 		p := s.procs[m.ID]
@@ -183,25 +187,12 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			}()
 		case opCheckpoint:
 			go s.checkpoint(m)
-		case opPause:
+		case opPause, opUnpause:
 			go s.pause(m)
-		case opResume:
-			// Not through control, where a signal may wait for the
-			// threads that this resumes.
-			go func() {
-				g.resume()
-				s.conn.send(message{Op: opReply, ID: m.ID})
-			}()
 		case opLimits:
-			go func() {
-				r := message{Op: opReply, ID: m.ID}
-				if m.Limits == nil {
-					r.Error = "no limits"
-				} else if err := g.setLimits(*m.Limits); err != nil {
-					r.Error = err.Error()
-				}
-				s.conn.send(r)
-			}()
+			if m.Limits != nil {
+				f = func() { g.setLimits(*m.Limits) }
+			}
 		case opPorts:
 			go func() {
 				tcp, udp := g.ports()
@@ -266,6 +257,7 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		}
 	}
 	closing()
+	s.dials.end()
 	s.stopOutput(false)
 	s.stopFiles()
 	g.end(remove)
@@ -295,11 +287,11 @@ func (s *server) checkpoint(m message) {
 	s.conn.send(r)
 }
 
-// pause stops the container's threads. Like a checkpoint, that would fail
-// with one that waits for a slow reader of its output.
+// pause stops or continues the container. As with checkpoint, no thread may
+// wait for a slow reader meanwhile.
 func (s *server) pause(m message) {
 	s.freeOutput(true)
-	err := s.g.pause()
+	err := s.g.pause(m.Op == opPause)
 	s.freeOutput(false)
 	r := message{Op: opReply, ID: m.ID}
 	if err != nil {
@@ -368,6 +360,8 @@ func (s *server) run(m message) {
 			}
 			return nil
 		}
+		sp.Docker = func(c net.Conn) { s.dials.dial(DialDocker, c) }
+		sp.HostDial = s.dials.dial
 		if m.Start.Spans || m.Start.ForwardTo != "" {
 			s.receive(m.Start)
 			sp.HostPorts = s.hostPorts
@@ -464,7 +458,7 @@ func (g *realGuest) open(r *startRequest) error {
 	}
 	g.store = store
 	if !g.confined {
-		if err := container.Confine(store, r.ID, r.Spec.Binds, nil); err != nil {
+		if err := container.Confine(store, r.ID, r.Spec.Binds, nil, r.Spec.Uses()); err != nil {
 			return err
 		}
 		g.confined = true
@@ -580,30 +574,25 @@ func (g *realGuest) checkpoint(newID string) (uintptr, error) {
 	return g.c.Checkpoint(g.store, newID)
 }
 
-func (g *realGuest) pause() error {
+func (g *realGuest) pause(on bool) error {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	k := g.running()
 	if k == nil {
 		return errors.New("container is not running")
 	}
-	return k.Pause()
-}
-
-func (g *realGuest) setLimits(l container.Limits) error {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	if g.running() == nil {
-		return errors.New("container is not running")
+	if on {
+		return k.Pause()
 	}
-	return g.c.SetLimits(l)
+	k.Unpause()
+	return nil
 }
 
-func (g *realGuest) resume() {
+func (g *realGuest) setLimits(l kernel.Limits) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	if g.c != nil && g.c.K != nil {
-		g.c.K.Resume()
+	if k := g.running(); k != nil {
+		k.SetLimits(l)
 	}
 }
 
@@ -654,7 +643,6 @@ func (g *realGuest) end(remove bool) {
 	}
 	g.mu.RUnlock()
 	if k != nil {
-		k.Resume() // a paused container would never end
 		k.Kill()
 		k.Wait()
 	}
@@ -709,7 +697,6 @@ func (p *mainProcess) wait() int {
 	// An exec may have started its process after the end of the container
 	// killed the others. No more can start once it is out of the way.
 	p.g.mu.Lock()
-	p.k.Resume()
 	p.k.Kill()
 	p.g.mu.Unlock()
 	code := p.k.Wait()

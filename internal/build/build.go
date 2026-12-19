@@ -41,13 +41,9 @@ type Options struct {
 	Network    string
 	Platform   string
 	Secrets    map[string][]byte
-	// Creds has the logins for pulling base images (X-Registry-Config).
-	Creds image.Credentials
-	// CacheFrom are images whose cache keys the build may use (see
-	// cachefrom.go); InlineCache puts the keys into the new image, as the
-	// build argument BUILDKIT_INLINE_CACHE does.
-	CacheFrom   []string
-	InlineCache bool
+	CacheFrom  []string // only for a warning
+	// Credentials are the logins for registries, or nil.
+	Credentials image.Credentials
 	// Progress receives the output in a plain, line-oriented form.
 	Progress io.Writer
 }
@@ -57,8 +53,7 @@ func (e *Engine) Build(ctx context.Context, o Options) (*image.Image, error) {
 	e.begin()
 	defer e.end()
 	j := e.newJob(ctx, newID())
-	j.secrets, j.creds = o.Secrets, o.Creds
-	j.cache.inline = o.InlineCache || truthy(o.BuildArgs["BUILDKIT_INLINE_CACHE"])
+	j.secrets, j.creds = o.Secrets, o.Credentials
 	defer j.close()
 
 	opts := map[string]string{"filename": "Dockerfile"}
@@ -138,8 +133,8 @@ func (e *Engine) Build(ctx context.Context, o Options) (*image.Image, error) {
 	}
 	defer wg.Wait()
 	defer j.progress.close()
-	j.importCache(o.CacheFrom)
 
+	j.ignoreCaches(o.CacheFrom)
 	res, err := j.solve(j.ctx, gwclient.SolveRequest{Frontend: "dockerfile.v0", FrontendOpt: opts})
 	if err != nil {
 		return nil, err

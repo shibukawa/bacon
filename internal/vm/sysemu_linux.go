@@ -60,8 +60,8 @@ const (
 // seTrampIP is where the trampoline's system call instruction is.
 const seTrampIP = seTrampVA + seCodeOff
 
-// seFilter is the stub's seccomp filter: mmap, munmap and mprotect from the
-// trampoline, nothing else. (Under PTRACE_SYSEMU, system calls stop before
+// seFilter is the stub's seccomp filter: mmap, munmap, mprotect, and recvmsg
+// and close for host windows, from the trampoline, nothing else. (Under PTRACE_SYSEMU, system calls stop before
 // the filter, so it only sees those that would run.)
 func seFilter() []unix.SockFilter {
 	ip := uint64(seTrampIP + len(seSyscallInsn)) // the instruction after it
@@ -74,10 +74,11 @@ func seFilter() []unix.SockFilter {
 	ret := func(k uint32) unix.SockFilter { return unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: k} }
 	// struct seccomp_data: nr at 0, arch at 4, instruction_pointer at 8.
 	return []unix.SockFilter{
-		ld(4), jeq(seAuditArch, 0, 8),
-		ld(8), jeq(uint32(ip), 0, 6),
-		ld(12), jeq(uint32(ip>>32), 0, 4),
-		ld(0), jeq(unix.SYS_MMAP, 3, 0), jeq(unix.SYS_MUNMAP, 2, 0), jeq(unix.SYS_MPROTECT, 1, 0),
+		ld(4), jeq(seAuditArch, 0, 10),
+		ld(8), jeq(uint32(ip), 0, 8),
+		ld(12), jeq(uint32(ip>>32), 0, 6),
+		ld(0), jeq(unix.SYS_MMAP, 5, 0), jeq(unix.SYS_MUNMAP, 4, 0), jeq(unix.SYS_MPROTECT, 3, 0),
+		jeq(unix.SYS_RECVMSG, 2, 0), jeq(unix.SYS_CLOSE, 1, 0),
 		ret(unix.SECCOMP_RET_KILL_PROCESS),
 		ret(unix.SECCOMP_RET_ALLOW),
 	}
@@ -91,14 +92,22 @@ var seCode = sync.OnceValues(func() (*os.File, error) {
 
 // seMachine is the part of a Machine without a hypervisor.
 type seMachine struct {
-	ram   *os.File
-	mu    sync.Mutex
-	stubs map[int]*seStub // by the thread that traces them
-	vps   []atomic.Pointer[seStub]
+	ram    *os.File
+	shared seShared
+	mu     sync.Mutex
+	stubs  map[int]*seStub // by the thread that traces them
+	vps    []atomic.Pointer[seStub]
 
 	st  *stMachine // systrap (systrap_linux.go); nil: ptrace
 	ctx []*seStub  // systrap: the VPs' registers
+	// cpuid: CPUID faults in the stubs, and bacon answers it
+	// (cpuid_linux_amd64.go).
+	cpuid bool
 }
+
+// seTopPA ends the guest physical address space, which only page tables that
+// bacon itself reads have.
+const seTopPA = 1 << 46
 
 // newSE prepares guest RAM in a memfd.
 // With sys, guest code runs under systrap rather than ptrace.
@@ -110,10 +119,17 @@ func newSE(cfg Config, sys bool) (*seMachine, *PhysMem, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	sm := &seMachine{ram: f, stubs: map[int]*seStub{}, vps: make([]atomic.Pointer[seStub], cfg.VCPU)}
+	shared, err := mem.attachSE(cfg.Shared, seTopPA)
+	if err != nil {
+		mem.Close()
+		f.Close()
+		return nil, nil, err
+	}
+	sm := &seMachine{ram: f, shared: shared, stubs: map[int]*seStub{}, vps: make([]atomic.Pointer[seStub], cfg.VCPU)}
 	if sys {
 		sm.ctx = make([]*seStub, cfg.VCPU)
 		if err := newST(sm); err != nil {
+			shared.win.close()
 			f.Close()
 			return nil, nil, err
 		}
@@ -131,6 +147,7 @@ func (sm *seMachine) close() {
 	}
 	sm.stubs = nil
 	sm.mu.Unlock()
+	sm.shared.win.close()
 	sm.ram.Close()
 }
 
@@ -211,10 +228,9 @@ type seStub struct {
 // newStub starts a stub, traced by the calling thread.
 func (sm *seMachine) newStub() (*seStub, error) {
 	code, _ := seCode()
-	none := ^uintptr(0)
 	pid, err := syscall.ForkExec(fmt.Sprintf("/proc/self/fd/%d", seFDCode), []string{"bacon-stub"}, &syscall.ProcAttr{
 		Env:   []string{},
-		Files: []uintptr{none, none, none, code.Fd(), sm.ram.Fd()},
+		Files: sm.shared.files(code, sm.ram),
 		Sys:   &syscall.SysProcAttr{Ptrace: true, Pdeathsig: syscall.SIGKILL},
 	})
 	if err != nil {
@@ -271,7 +287,11 @@ func (s *seStub) setup() error {
 func (s *seStub) kill() {
 	if !s.dead {
 		s.dead = true
-		unix.Kill(s.pid, unix.SIGKILL)
+		if err := unix.Kill(s.pid, unix.SIGKILL); err != nil && err != unix.ESRCH {
+			// It ends with the thread that traces it.
+			fmt.Fprintf(os.Stderr, "bacon: stop stub %d: %v\n", s.pid, err)
+			return
+		}
 		// Any thread of the process may reap it.
 		var ws unix.WaitStatus
 		for {
@@ -379,6 +399,17 @@ func (s *seStub) call(ip, nr uint64, args ...uint64) (uint64, error) {
 	}
 }
 
+// ptraceWindowStub is a seStub as a windowStub (sewindow_linux.go).
+type ptraceWindowStub struct{ *seStub }
+
+func (s ptraceWindowStub) sys(nr uint64, args ...uint64) (uint64, error) {
+	return s.call(seTrampIP, nr, args...)
+}
+
+func (s ptraceWindowStub) message(size int, msg func(addr uint64) []byte) (uint64, func() error, error) {
+	return ptraceMessage(s.pid, s, msg)
+}
+
 // unmapAll removes the guest's pages.
 func (s *seStub) unmapAll() error {
 	if len(s.mapped) == 0 {
@@ -462,6 +493,10 @@ type seStop struct {
 // seMapAround is how many pages around a fault are mapped with it if the
 // page tables have them, in each direction.
 const seMapAround = 16
+
+// seWindowAround is seMapAround for host windows (GPU memory): mapping one
+// takes the stub some more system calls, and programs use most of it.
+const seWindowAround = 512
 
 // seRun runs v's guest code in its stub until a system call or an exception
 // that bacon handles. Faults of pages that the guest's page tables allow are
@@ -580,7 +615,8 @@ func (v *VCPU) seFault(st *seStop) (bool, error) {
 // with the same rights to the pages next to pa.
 func (v *VCPU) seMap(page, pa uint64, prot int) error {
 	s, mem := v.stub, v.m.Mem
-	if pa < mem.Base || pa >= mem.Base+mem.Size {
+	fd, base, end, fileOff, ok := v.m.se.shared.region(mem, pa)
+	if !ok {
 		return fmt.Errorf("vm: guest page %#x is at PA %#x, outside RAM (not supported without KVM)", page, pa)
 	}
 	same := func(va, want uint64) bool {
@@ -591,19 +627,29 @@ func (v *VCPU) seMap(page, pa uint64, prot int) error {
 		return r == prot && p == want
 	}
 	lo, hi := page, page+pageSize
-	for n := 0; n < seMapAround && lo >= pageSize && pa-(page-lo) > mem.Base && same(lo-pageSize, pa-(page-lo)-pageSize); n++ {
+	around := seMapAround
+	if fd == seFDWindow {
+		around = seWindowAround
+	}
+	for n := 0; n < around && lo >= pageSize && pa-(page-lo) > base && same(lo-pageSize, pa-(page-lo)-pageSize); n++ {
 		lo -= pageSize
 	}
-	for n := 0; n < seMapAround && pa+(hi-page) < mem.Base+mem.Size && same(hi, pa+(hi-page)); n++ {
+	for n := 0; n < around && pa+(hi-page) < end && same(hi, pa+(hi-page)); n++ {
 		hi += pageSize
 	}
-	off := pa - (page - lo) - mem.Base
-	r, err := s.call(seTrampIP, unix.SYS_MMAP, lo, hi-lo, uint64(prot), unix.MAP_SHARED|unix.MAP_FIXED, seFDRAM, off)
-	if err != nil {
-		return fmt.Errorf("vm: map guest page %#x: %w", page, err)
-	}
-	if r != lo {
-		return fmt.Errorf("vm: guest page %#x mapped at %#x", lo, r)
+	if fd == seFDWindow {
+		if err := v.m.se.shared.mapWindow(ptraceWindowStub{s}, mem, lo, hi, pa-(page-lo), uint64(prot)); err != nil {
+			return fmt.Errorf("vm: map host memory at guest page %#x: %w", page, err)
+		}
+	} else {
+		off := pa - (page - lo) - base + fileOff
+		r, err := s.call(seTrampIP, unix.SYS_MMAP, lo, hi-lo, uint64(prot), unix.MAP_SHARED|unix.MAP_FIXED, fd, off)
+		if err != nil {
+			return fmt.Errorf("vm: map guest page %#x: %w", page, err)
+		}
+		if r != lo {
+			return fmt.Errorf("vm: guest page %#x mapped at %#x", lo, r)
+		}
 	}
 	for va := lo; va < hi; va += pageSize {
 		s.mapped[va] = prot

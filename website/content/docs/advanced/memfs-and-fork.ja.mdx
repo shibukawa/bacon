@@ -1,0 +1,114 @@
+---
+title: オンメモリのコンテナと fork
+description: コンテナの書き込み可能な層をメモリに置き、動いているコンテナを同じ状態から続く新しいコンテナに写す。
+---
+
+bacon には Docker にない機能が 2 つある。メモリの中にだけある書き込み可能な層と、**動いている**
+コンテナを写す `bacon fork` である。組み合わせると、データを入れたデータベースをひな形にして、
+テストごとに数十ミリ秒で写せる。
+
+## メモリ上の書き込み可能な層
+
+```
+bacon run -d --name pg --memfs -e POSTGRES_PASSWORD=pw postgres:alpine
+```
+
+`--memfs` はコンテナの書き込み可能な層をメモリに置き、コンテナが止まるとすべての変更を捨てる。
+Docker API から (つまり compose からも) は、ラベル `bacon.memfs` (`0` と `false` 以外の値) か、
+`/` への tmpfs (`--tmpfs /` または `--mount type=tmpfs,target=/`) で同じことを頼める:
+
+```yaml
+services:
+  db:
+    image: postgres:17-alpine
+    labels:
+      bacon.memfs: "true"
+```
+
+プログラムが書くものはすべてメモリに行く。イメージが `VOLUME` と宣言するデータのディレクトリも、
+bacon は書き込み可能な層に置くので同じである。ディスクの I/O はなく、このようなコンテナの fork は
+速くなる。コンテナの設定は、ほかのコンテナと同じく `docker rm` まで残る。ファイルだけがイメージから
+やり直しになる。
+
+## 動いているコンテナの fork
+
+`bacon fork` は、動いているコンテナを、同じ状態から続く新しい動いているコンテナに写す。写すのは
+プロセス、メモリ、開いているファイル、書き込み可能な層である。データベースを 1 度起動してデータを
+入れ、テストごとに fork して並行に動かせる:
+
+```
+bacon run -d --name pg --memfs -e POSTGRES_PASSWORD=pw postgres:alpine
+bacon exec pg psql -U postgres -f seed.sql
+bacon fork --name test1 -p 0:5432 pg      # prints the ID; stderr: 5432/tcp -> 127.0.0.1:56269
+bacon fork --name test2 -p 0:5432 --rm pg
+```
+
+`-p HOSTPORT:CONTAINERPORT` で写しのポートを公開する。ホストのポートを 0 にすると空いているものを選び、
+`docker port` と `docker ps` に出る。元のコンテナのポートの割り当ては引き継がない。
+
+### API
+
+bacon は Docker Engine API に呼び出しを 1 つ足す:
+
+```
+POST /containers/{id}/fork?name=NAME
+```
+
+本文はなくてもよい:
+
+```json
+{"HostConfig":{"PortBindings":{"5432/tcp":[{"HostPort":"0"}]},"AutoRemove":true},"Labels":{"k":"v"}}
+```
+
+写しの `Id` と `Ports` を返す。Go のテストでは [bacontest](./go-testing.mdx) がこれを使う。
+
+### 写しが受け取るもの
+
+- 元のコンテナが止まるのは、状態を書き出すあいだだけである。書き込み可能な層がメモリにある Redis や
+  PostgreSQL なら数十ミリ秒になる。ディスクにある書き込み可能な層は、その間に写す。
+- 写しは、そのチェックポイントから新しいプロセスで動く。ハイパーバイザーはゲストのメモリを
+  プロセスごとに 1 つの VM に写すので、写しは必ず別のプロセスで動く。
+- 写しでは、ホストとの接続 (公開したポートのクライアント、外への接続) はリセットされ、標準入力は
+  何も読めず、`docker exec` のセッションは引き継がない。
+- bind mount は元のコンテナと共有する。
+
+<Callout type="warn">
+GPU (`--gpus`)、サウンド (`/dev/snd`)、ビデオコーデックのデバイス (`/dev/video10`、`/dev/video11`)
+を使うコンテナは fork できない。
+</Callout>
+
+### かかる時間
+
+10 万行を入れた `postgres:17-alpine`、約 1,000 ファイルの書き込み可能な層で、API を curl で呼び、
+安定した状態で測った
+([fork-performance.md](https://github.com/shibukawa/bacon/blob/main/docs/fork-performance.md)):
+
+| ホスト | ゲストの RAM | API での fork |
+|---|---|---|
+| macOS、Apple M2 | 24 MB | 45〜47 ms (CLI の `bacon fork` では約 70 ms) |
+| Linux、AMD Ryzen AI、KVM、NVMe 上の ext4 | 35 MB | 66〜74 ms |
+| Windows 11 arm64、Snapdragon X2 Plus、NTFS、Defender 有効 | 24 MB | 220〜300 ms (中央値は約 265 ms) |
+
+元のコンテナがたくさん書いた直後の最初の fork は遅い (macOS で約 95 ms)。ファイルシステムが、
+複製する前に汚れたデータを書き出すからである。
+
+時間の内訳:
+
+- macOS は書き込み可能な層を APFS の `clonefile` で一度に複製する。
+- Linux は `copy_file_range` で 4 ファイルずつ写し (btrfs と XFS では reflink)、チェックポイントは
+  メモリ (`/dev/shm`) に置く。
+- Windows は層をファイルごとに 8 つずつ写す。この複製が残っている最大の費用である。Defender の
+  ある NTFS ではファイルの作成に 1 つあたり約 80 µs かかる。
+- どの OS でも、写しはゲストの RAM を読まずに、チェックポイントから写す。
+
+## 共有ページキャッシュ
+
+変更していないイメージのファイルのページ (実行ファイル、ライブラリ) のメモリは、共有メモリの
+ページキャッシュでコンテナ間で共有する。どのコンテナの VM もこれを読み取り専用で写すので、同じ
+イメージのコンテナはライブラリのコピーを 1 つだけメモリに持つ。
+
+- 既定では最大 1 GiB を持つ。`BACON_PAGECACHE_MB` で大きさを MB で決め、0 で使わない。モニターの
+  Settings の画面にも同じ設定があり、環境変数が優先する。変更は `bacon serve` を起動し直すと効く。
+- どれかの bacon のプロセスが開いているあいだ残り、`bacon serve` は開いたままにする。Linux では
+  memfd で、使っている最後の bacon のプロセスが終わるとカーネルが解放する。
+- Linux で [ハイパーバイザーなし](./without-hypervisor.mdx) で動かすときは、まだ使わない。

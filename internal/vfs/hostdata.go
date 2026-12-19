@@ -28,27 +28,37 @@ type HostData struct {
 	unlinked bool      // Path no longer names this file
 	private  bool      // in the container's writable layer; stays open
 	fs       *FS       // of a private file, for FS.CloseFiles
-	lock     *HostLock // made by Inode.HostLock
+	root     *hostRoot // of a file in a bind mount
 
 	mapped atomic.Bool // a mapping may read the file without a user
 	used   atomic.Bool // used since the idle timer last looked
 	dirty  atomic.Bool // written since the last Sync
+	fixed  atomic.Bool // writing through f does not change the time, see setTimes
 
-	touched atomic.Int64 // time after the last change by a guest (Unix ns)
+	touched atomic.Int64 // file time after the last change by a guest (Unix ns)
 }
 
 // newHostData wraps a file that was just created.
 func newHostData(f *os.File, path string) *HostData {
 	h := &HostData{f: f, Path: path, writable: true}
 	h.dirty.Store(true) // the new directory entry
-	h.touch()
+	h.touch(f)
 	h.closeWhenIdle()
 	return h
 }
 
-// touch notes that a guest changed the file until now. The file system may
-// stamp a change later than the clock reads then (see clockStep).
-func (h *HostData) touch() { h.touched.Store(time.Now().Add(clockStep).UnixNano()) }
+// touch notes that a guest changed the file f until now.
+func (h *HostData) touch(f *os.File) {
+	if h.private {
+		return // nobody else does
+	}
+	for now := changeTime(f); ; {
+		old := h.touched.Load()
+		if now <= old || h.touched.CompareAndSwap(old, now) {
+			return
+		}
+	}
+}
 
 // Open registers a guest file using h. Release must be called for it.
 func (h *HostData) Open(write bool) error {
@@ -116,7 +126,7 @@ func (h *HostData) open(write bool) error {
 	if write {
 		flag = os.O_RDWR
 	}
-	f, err := openHost(h.Path, flag)
+	f, err := h.root.open(h.Path, flag)
 	if err != nil {
 		return hostErr(err)
 	}
@@ -124,6 +134,7 @@ func (h *HostData) open(write bool) error {
 		h.f.Close()
 	}
 	h.f, h.writable = f, write
+	h.fixed.Store(false)
 	if h.fs != nil {
 		h.fs.track(h)
 	}
@@ -188,14 +199,22 @@ func (h *HostData) ReadAt(p []byte, off int64) (int, error) {
 	return f.ReadAt(p, off)
 }
 
+// writing is called before f changes.
+func (h *HostData) writing(f *os.File) {
+	h.dirty.Store(true)
+	if h.fixed.Load() && h.fixed.Swap(false) {
+		resumeFileTimes(f)
+	}
+}
+
 func (h *HostData) WriteAt(p []byte, off int64) (int, error) {
 	f, err := h.acquire(true)
 	if err != nil {
 		return 0, err
 	}
 	defer h.mu.RUnlock()
-	h.dirty.Store(true)
-	defer h.touch()
+	h.writing(f)
+	defer h.touch(f)
 	return f.WriteAt(p, off)
 }
 
@@ -205,50 +224,25 @@ func (h *HostData) Truncate(size int64) error {
 		return err
 	}
 	defer h.mu.RUnlock()
-	h.dirty.Store(true)
-	defer h.touch()
+	h.writing(f)
+	defer h.touch(f)
 	if err := f.Truncate(size); err != nil {
 		return EIO
 	}
 	return nil
 }
 
-// Zero makes off..off+n read as zeros, freeing the blocks where the host can,
-// without changing the size. The range lies within the file.
+// Zero makes a range within the file zeros and gives its space back. If the
+// host cannot do that, it fails and the file is as it was.
 func (h *HostData) Zero(off, n int64) error {
 	f, err := h.acquire(true)
 	if err != nil {
 		return err
 	}
 	defer h.mu.RUnlock()
-	h.dirty.Store(true)
-	defer h.touch()
-	end := off + n
-	a := (off + punchBlock - 1) / punchBlock * punchBlock
-	b := end / punchBlock * punchBlock
-	if b > a && punchHole(f, a, b-a) == nil {
-		if err := writeZeros(f, off, a); err != nil {
-			return err
-		}
-		return writeZeros(f, b, end)
-	}
-	return writeZeros(f, off, end)
-}
-
-// writeZeros writes zeros to off..end of f.
-func writeZeros(f *os.File, off, end int64) error {
-	if off >= end {
-		return nil
-	}
-	buf := make([]byte, min(end-off, 1<<20))
-	for off < end {
-		k := min(int64(len(buf)), end-off)
-		if _, err := f.WriteAt(buf[:k], off); err != nil {
-			return EIO
-		}
-		off += k
-	}
-	return nil
+	h.writing(f)
+	defer h.touch(f)
+	return punchHost(f, off, n)
 }
 
 func (h *HostData) Size() int64 {
@@ -259,7 +253,7 @@ func (h *HostData) Size() int64 {
 	if h.f != nil {
 		fi, err = h.f.Stat()
 	} else if !h.unlinked {
-		fi, err = os.Lstat(h.Path) // it may have changed on the host
+		fi, err = h.root.lstat(h.Path) // it may have changed on the host
 	}
 	if fi == nil || err != nil {
 		return h.size
@@ -318,18 +312,33 @@ func (n *Inode) detach() func() {
 	return h.attach
 }
 
-// LinkHost makes a hard link to the host file c as name in n. The new name
-// gets its own inode, because each one tracks a single host path.
+// LinkHost makes a hard link to the file c as name in the host directory n.
+// The new name gets its own inode, because each one tracks a single host
+// path.
 func (n *Inode) LinkHost(name string, c *Inode) error {
 	defer lockHost(n)()
-	p := filepath.Join(n.Host, name)
-	if err := os.Link(c.Host, p); err != nil {
+	if c.Host == "" {
+		if c.IsReg() && c.Nlink == 0 {
+			if err := n.settle(name, c); err != nil {
+				return err
+			}
+		}
+		c.Nlink++
+		n.SetChild(name, c)
+		return nil
+	}
+	if c.gone {
+		return ENOENT
+	}
+	p := filepath.Join(n.Host, hostName(name))
+	if err := n.FS.host.link(c.Host, p); err != nil {
 		return hostErr(err)
 	}
-	l := hostInode(p, n.FS)
-	if l == nil {
+	e, err := n.FS.host.stat(p)
+	if err != nil {
 		return EIO
 	}
+	l := n.FS.node(e)
 	l.Mode, l.UID, l.GID = c.Mode, c.UID, c.GID
 	n.SetChild(name, l)
 	return nil

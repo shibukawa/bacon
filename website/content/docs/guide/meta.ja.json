@@ -1,0 +1,12 @@
+{
+  "title": "利用ガイド",
+  "pages": [
+    "index",
+    "installation",
+    "docker",
+    "building-images",
+    "compose",
+    "ui",
+    "platforms"
+  ]
+}

@@ -1,13 +1,15 @@
 name: release
 
 # Builds the installers and installs them to check them. A tag vX.Y.Z also
-# makes a draft release with them, to be looked at and published by hand.
+# makes a draft release with them, to be looked at and published by hand; then
+# homebrew.yml writes the formula to the tap.
 on:
   push:
     tags: ['v*']
   pull_request:
     paths:
       - packaging/**
+      - internal/brewpath/**
       - tools/package/**
       - tools/darwin/bacon-stub.c
       - internal/dockercli/**
@@ -87,7 +89,17 @@ jobs:
 
   linux:
     needs: version
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            rpm: x86_64
+            os: ubuntu-24.04
+          - arch: arm64
+            rpm: aarch64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -98,6 +110,7 @@ jobs:
           go-version-file: go.mod
       - run: packaging/linux/build.sh
         env:
+          ARCH: ${{ matrix.arch }}
           VERSION: ${{ needs.version.outputs.version }}
       - run: ls -l dist
       - name: Install the .deb package
@@ -109,24 +122,55 @@ jobs:
           bacon compose version
           ! command -v bacon-docker
           dpkg -L bacon | grep -v /licenses/
+          test -x /usr/lib/bacon/bacon-gpu
           # The name docker stays Docker's own.
           ! dpkg -L bacon | grep -E '^/usr/s?bin/docker$|/docker-cli/docker$'
           bacon serve stop
           sudo apt-get remove -y bacon
           ! test -e /usr/bin/bacon
           ! test -e /usr/lib/bacon
+      - name: Install the app's .deb package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/bacon_*.deb ./dist/bacon-desktop_*.deb xvfb desktop-file-utils
+          desktop-file-validate /usr/share/applications/bacon-desktop.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/bacon-desktop.png
+          # It finds GTK and WebKit, starts bacon serve, and stops it when it ends.
+          dbus-run-session -- xvfb-run -a bacon-desktop &
+          for i in $(seq 60); do test -e ~/.bacon/serve.json && break; sleep 1; done
+          docker_host=$(sed -n 's/.*"Host": *"unix:\/\/\([^"]*\)".*/\1/p' ~/.bacon/serve.json)
+          curl -fsS --unix-socket "$docker_host" http://docker/_ping
+          # WebKit's own process runs, in its sandbox.
+          for i in $(seq 30); do pgrep -f WebKitWebProcess && break; sleep 1; done
+          pgrep -f WebKitWebProcess
+          pkill -TERM -x bacon-desktop
+          for i in $(seq 30); do pgrep -x bacon-desktop || break; sleep 1; done
+          test -z "$(pgrep -x bacon-desktop)"
+          test -z "$(pgrep -f 'bacon serve')"
+          sudo apt-get remove -y bacon bacon-desktop
+          ! test -e /usr/bin/bacon-desktop
       - name: Install the .rpm package
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -euxc '
-            dnf install -y /dist/bacon-*.x86_64.rpm
+            dnf install -y /dist/bacon-[0-9]*.${{ matrix.rpm }}.rpm
             bacon version
             bacon compose version
             bacon serve stop
             dnf remove -y bacon
-            ! test -e /usr/bin/bacon'
+            ! test -e /usr/bin/bacon
+            # The app, with the packages that it needs.
+            dnf install -y /dist/bacon-*.${{ matrix.rpm }}.rpm
+            test -x /usr/bin/bacon-desktop'
+      - name: Install with Homebrew
+        if: matrix.arch == 'amd64' # the runners for arm64 have no Homebrew
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          sh packaging/homebrew/test-install.sh dist
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v7
         with:
-          name: linux
+          name: linux-${{ matrix.arch }}
           path: dist/*
           retention-days: 7
 
@@ -156,6 +200,10 @@ jobs:
           ! command -v bacon-docker
           # The name docker stays Docker's own.
           ! pkgutil --files io.github.shibukawa.bacon.docker | grep -E '^usr/local/bin/docker$|/docker-cli/docker$'
+          # For --gpus, with nothing else installed.
+          test -f /usr/local/bacon/lib/libvirglrenderer.1.dylib
+          test -f /usr/local/bacon/lib/libvulkan.dylib
+          test -x /usr/local/bacon/libexec/virgl_render_server
           # The tray app, in /Applications.
           test -x /Applications/bacon.app/Contents/MacOS/bacon-desktop
           test -f /Applications/bacon.app/Contents/Resources/bacon.icns
@@ -164,10 +212,14 @@ jobs:
           ! test -e /usr/local/bin/bacon
           ! test -e /usr/local/bacon
           ! test -e /Applications/bacon.app
+      - name: Install with Homebrew
+        run: sh packaging/homebrew/test-install.sh dist
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v7
         with:
           name: macos
-          path: dist/*.pkg
+          path: dist/*
           retention-days: 7
 
   release:
@@ -186,6 +238,6 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           mkdir dist
-          find artifacts -type f \( -name '*.msi' -o -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' \) -exec cp {} dist/ \;
+          find artifacts -type f \( -name '*.msi' -o -name '*.pkg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' \) -exec cp {} dist/ \;
           (cd dist && sha256sum * >SHA256SUMS && cat SHA256SUMS)
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "bacon ${TAG#v}" --generate-notes

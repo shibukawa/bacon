@@ -28,8 +28,8 @@ import (
 //	func (*VCPU) setQ(*[32][2]uint64) error
 //	func (*VCPU) GuestCounter() (uint64, error)
 //	func (*VCPU) hvPastHvc()                          // resume after the stub's hvc (resumeStub)
-//	func (*VCPU) hvKick() bool                        // make the run leave once it is back at EL0 (Run)
 //	func (*VCPU) hvRun(*vpExit) error
+//	const hasFastCalls                                // see fast_arm64.go
 //
 // The guest physical memory of PhysMem is the host memory of hostmem_*.go.
 
@@ -90,12 +90,6 @@ type Machine struct {
 	vpPool
 	scratchPA []uint64 // per-vCPU scratch page physical address
 	vecPA     []uint64 // per-vCPU vector page physical address
-
-	// fastPath puts the fast path of system calls into the vector pages
-	// (arm64.VCPUVectors); the hypervisor's part sets it before
-	// buildKernel.
-	fastPath bool
-	sctlr    uint64 // SCTLR_EL1, if not arm64.SCTLR
 }
 
 // buildKernel creates the TTBR1 tables with the vector/flush page and an
@@ -140,7 +134,12 @@ func (m *Machine) buildKernel(nvp uint32) error {
 	}
 	m.scratchPA = make([]uint64, nvp)
 	m.vecPA = make([]uint64, nvp)
-	vectors := arm64.VCPUVectors(m.fastPath)
+	vectors := arm64.VCPUVectors()
+	if hasFastCalls {
+		if err := arm64.AddFast(vectors); err != nil {
+			return err
+		}
+	}
 	for i := uint32(0); i < nvp; i++ {
 		vec, err := m.Mem.AllocPage()
 		if err != nil {
@@ -186,9 +185,6 @@ type VCPU struct {
 	TLB    TLBLog
 	parked bool // holds no VP; the context is in saved
 	saved  Regs
-	// kicked: the run was canceled in the EL1 code, which may go back to
-	// EL0 rather than leave, and an IRQ makes it leave there (hvKick).
-	kicked bool
 }
 
 var modeNames = []reg{rSCTLR1, rTCR1, rMAIR1, rCPACR1, rTTBR1, rVBAR1, rSP1, rTPIDR1, rCNTKCTL1}
@@ -204,12 +200,8 @@ func (v *VCPU) initMode() error {
 	if err := v.hvInit(); err != nil {
 		return err
 	}
-	sctlr := m.sctlr
-	if sctlr == 0 {
-		sctlr = arm64.SCTLR
-	}
 	return v.setRegs(modeNames,
-		[]uint64{sctlr, m.tcr, arm64.MAIR, arm64.CPACR, m.ktabs.Root, perVCPUVA(v.Index), perVCPUVA(v.Index) + perVCPUSize, perVCPUVA(v.Index) + scratchOff, 0x3})
+		[]uint64{arm64.SCTLR, m.tcr, arm64.MAIR, arm64.CPACR, m.ktabs.Root, perVCPUVA(v.Index), perVCPUVA(v.Index) + perVCPUSize, perVCPUVA(v.Index) + scratchOff, 0x3})
 }
 
 // SetRoot switches the address space (TTBR0_EL1 value from mm).
@@ -346,7 +338,6 @@ type vpExit struct {
 // Run enters the guest. flush requests a TLB/I-cache invalidation first.
 // It returns the next trap taken from EL0.
 func (v *VCPU) Run(flush bool, t *Trap) error {
-	v.kicked = false
 	if v.stubbed {
 		v.resumeStub(flush)
 		flush = false
@@ -369,13 +360,6 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 		}
 		switch e.kind {
 		case exitHvc:
-			if e.imm == arm64.VecLowerA64IRQ && v.kicked {
-				// The IRQ of hvKick, taken on the way back to EL0:
-				// ELR and SPSR hold the EL0 state, to which the
-				// vector's eret after the hvc returns.
-				v.kicked = false
-				return ErrCanceled
-			}
 			if e.imm != arm64.VecLowerA64Sync {
 				// An exception from inside the EL1 stub itself: unexpected.
 				var vals [4]uint64
@@ -412,14 +396,15 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 				return err
 			}
 			if st[1]&0xF != 0 {
+				if ok, err := v.leaveFast(st[0]); ok || err != nil {
+					if err == nil {
+						err = ErrCanceled
+					}
+					return err
+				}
 				// Stopped inside our EL1 stub (vector entry before its hvc,
 				// or the TLB flush routine). Let it finish: interrupting
-				// here would lose a pending syscall or a TLB flush. The
-				// fast path of system calls goes back to EL0 instead of
-				// leaving: an IRQ makes the vCPU leave once it has.
-				if v.hvKick() {
-					v.kicked = true
-				}
+				// here would lose a pending syscall or a TLB flush.
 				continue
 			}
 			if err := v.setRegs([]reg{rELR1, rSPSR1}, st[:]); err != nil {

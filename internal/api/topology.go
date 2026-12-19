@@ -48,7 +48,9 @@ func (d *Daemon) Places() []Place {
 			}
 		}
 		d.mu.Lock()
-		p.IP = c.ip
+		if d.sharedWithLocked(c) == c { // the address leads to the owner of the network
+			p.IP = c.ip
+		}
 		for _, ep := range c.nets {
 			n := d.networks[ep.networkID]
 			if n == nil || !n.connects() {

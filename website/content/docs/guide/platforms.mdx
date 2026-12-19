@@ -1,0 +1,65 @@
+---
+title: Platforms
+description: Which systems bacon runs on, how it runs guest code on each, and which features each has.
+---
+
+bacon runs Linux images of the host's architecture: linux/arm64 images on ARM64 hosts, linux/amd64
+images on x86-64 hosts. On each system it uses the hypervisor when it can, and otherwise runs guest
+code in ordinary processes ([Running without a hypervisor](../advanced/without-hypervisor.mdx)).
+It chooses by itself; `BACON_BACKEND` forces one.
+
+## Hosts and backends
+
+| Host | Images | With a hypervisor | Without one |
+|---|---|---|---|
+| Windows 11 on ARM64 | linux/arm64 | Windows Hypervisor Platform | Processes that bacon debugs (`stub`), such as on GitHub's windows-11-arm runners |
+| Windows 10/11 x64 | linux/amd64 | Windows Hypervisor Platform (tested on one AMD Zen 2 machine so far) | — |
+| macOS 13+ on Apple Silicon (experimental) | linux/arm64 | Hypervisor.framework | `bacon-stub`, where Hypervisor.framework cannot create VMs (a Mac that is itself a VM, such as a GitHub runner) |
+| Linux x86-64 (experimental) | linux/amd64 | KVM, as an ordinary user with access to `/dev/kvm` | `systrap` (seccomp), or `ptrace` where seccomp cannot be used: cloud VMs without nested virtualization, CI containers |
+| Linux arm64 (WSL2 on Windows on ARM, for one) | linux/arm64 | — (no KVM backend yet) | Traced processes; the kernel must have 4 KB pages |
+
+Installers exist for Windows ARM64 and x64, macOS on Apple Silicon and Linux x64 and ARM64; see
+[Installation](./installation.mdx). Other hosts need a [build from source](../build/index.mdx).
+
+## Features
+
+With the hypervisor of each system:
+
+| Feature | Windows | macOS | Linux |
+|---|---|---|---|
+| `run`, `build`, `bacon serve` with the Docker API, compose | ✅ | ✅ | ✅ |
+| [`bacon fork`](../advanced/memfs-and-fork.mdx) | ✅ | ✅ | ✅ |
+| Shared page cache | ✅ | ✅ | ✅ |
+| Bind mounts following host changes | ✅ | ✅ | ✅ (inotify) |
+| Processes shown as `IMAGE@container` | ✅ Task Manager | ✅ `ps`, Activity Monitor | ✅ `ps`, `top` |
+| [Sound](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio; recording what the host plays gives silence | ✅ PulseAudio, PipeWire |
+| [GPU](../advanced/devices/gpu.mdx) | ⚠️ CUDA, prototype; Vulkan, experimental | ⚠️ Vulkan, experimental | ⚠️ Vulkan, experimental |
+| [Video codecs](../advanced/devices/video.mdx) | ✅ H.264, HEVC | — | ❌ |
+| [`.bacon.local` names and HTTPS](../advanced/local-names.mdx) | ✅ experimental | ✅ experimental | ✅ experimental, systemd 258 or newer |
+| Event log (`bacon install events`) | ✅ | ❌ | ❌ |
+| [Tray app](./ui/index.mdx#open-it-in-the-app) | ✅ | ✅ | ✅ package `bacon-desktop` |
+| Confinement of container processes (Landlock, seccomp) | — | — | ✅ |
+| [Monitor](./ui/index.mdx) (`bacon ui`) | ✅ | ✅ | ✅ |
+
+On macOS, sound and the GPU need a build with cgo; the installers have it. A build with
+`CGO_ENABLED=0` plays silence and has no Vulkan.
+
+## Speed
+
+Each exit from the guest to bacon costs what the host's CPU and mitigations make it cost. On Linux,
+a system call took 7 µs with KVM on a Zen 5 laptop whose kernel puts an IBPB on every VM exit.
+Without a hypervisor, system calls can be cheaper and starting programs slower: on macOS,
+postgres:17-alpine starts in 3.7 seconds with `bacon-stub` rather than 1.4 with
+Hypervisor.framework, and runs about as fast. See
+[Running without a hypervisor](../advanced/without-hypervisor.mdx) for the numbers of each system.
+
+## Choosing a backend
+
+```
+BACON_BACKEND=kvm        # Linux: only KVM
+BACON_BACKEND=systrap    # Linux: seccomp, without KVM
+BACON_BACKEND=ptrace     # Linux: ptrace (PTRACE_SYSEMU)
+BACON_BACKEND=stub       # macOS, Windows on ARM64: without the hypervisor
+```
+
+Without it, bacon uses the hypervisor if it can, and falls back by itself.

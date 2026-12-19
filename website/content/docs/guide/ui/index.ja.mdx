@@ -1,0 +1,57 @@
+---
+title: bacon UI
+description: bacon の Web の画面を開く方法 (ブラウザ、トレイのアプリ、ほかの機械から) と、その中身。
+---
+
+`bacon serve` には Web ページが組み込まれている。コンテナの[モニター](./monitor.mdx)、イメージ、ボリューム、
+ネットワーク、そして bacon の[設定](./settings.mdx)である。コンテナに何かを入れる必要はなく、そのために
+Docker API に触れられるコンテナもいらない。
+
+<Media name="containers" alt="bacon ui のコンテナの一覧。状態と、CPU とメモリのグラフ" still />
+
+## ブラウザで開く
+
+```
+bacon ui
+```
+
+`bacon ui` はブラウザでページを開く。`bacon serve` が動いていなければ起動し、ページが開いているあいだは残る。
+
+ページは `127.0.0.1:2370` で待ち受ける。`bacon serve --ui HOST:PORT` で変えられ (この機械のアドレスだけ)、
+`--ui off` で止まる。この機械からはトークンはいらない。Docker API と同じく、コンテナからはつながらず、ほかのサイトのページからも使えない。
+
+## アプリで開く
+
+Windows と macOS では、インストーラーにアプリ bacon も入っている。Linux ではパッケージ `bacon-desktop` である。
+Docker Desktop のようにトレイ (macOS ではメニューバー) に残る。
+`bacon serve` を起動し、アプリが動いているあいだ残す。モニターをウィンドウで表示し、ウィンドウを閉じてもトレイに残る。
+
+- メニューの **Quit bacon** は、`bacon serve` をコンテナとともに止める。
+- **Open at Login** で、ログインしたときに起動する。
+
+GNOME は拡張 (AppIndicator。Ubuntu にはある) がないとトレイを表示しない。その場合は、bacon をもう一度起動すると
+ウィンドウが戻る。
+
+アプリがなくてもすべて動く。アプリは `bacon ui` が見せるものの窓にすぎない。
+
+## ほかの機械から開く
+
+```
+bacon serve --ui-remote 100.64.1.2:2371     # an address of Tailscale, or 0.0.0.0:2371
+bacon ui --remote                           # prints its addresses with the token
+```
+
+`--ui-remote HOST:PORT` は、そこでもページを出す。トークンは別のものである。そのページには、地図、トレース、ログ、プロセス、
+グラフ、ヘルス、保持した HTTP のリクエストとファイルがあるが、環境変数の値はない。コンテナ、イメージ、ボリューム、
+ネットワーク、設定は変えられない。
+
+<Callout type="warn">
+ほかの機械向けのページは平文の HTTP で、IP アドレスで開く必要がある。VPN のような信頼できるネットワークで使うこと。
+</Callout>
+
+## 中身
+
+| ページ | 見せるもの |
+|---|---|
+| [モニター](./monitor.mdx) | コンテナとそのログ、プロセス、グラフ。リクエストの地図、トレース、HTTP のリクエストとファイル、ヘルスチェック |
+| [設定](./settings.mdx) | すべてのアドレスでのポート、トレースの送り先、共有ページキャッシュ、コンテナの名前と HTTPS、`docker` という名前 |

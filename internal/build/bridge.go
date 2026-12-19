@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"path"
+	"slices"
 	"strings"
 
 	controlapi "github.com/moby/buildkit/api/services/control"
@@ -115,6 +116,50 @@ func (j *job) warn(w *controlapi.VertexWarning) {
 	j.progress.add(&controlapi.StatusResponse{Warnings: []*controlapi.VertexWarning{w}})
 }
 
+// warnOnce shows a warning below a step of its own: buildx drops those that
+// belong to none.
+func (j *job) warnOnce(step, msg string) {
+	j.mu.Lock()
+	seen := j.warned[msg]
+	if j.warned == nil {
+		j.warned = map[string]bool{}
+	}
+	j.warned[msg] = true
+	j.mu.Unlock()
+	if seen {
+		return
+	}
+	t := j.newTask(digest.FromString(step+msg), step, nil)
+	t.start()
+	j.warn(&controlapi.VertexWarning{Vertex: t.v.Digest, Level: 1, Short: []byte(msg)})
+	t.finish(false, nil)
+}
+
+// ignoreCaches warns that --cache-from has no effect: steps are looked up
+// only in the cache of this machine.
+func (j *job) ignoreCaches(refs []string) {
+	for _, r := range refs {
+		j.warnOnce("importing cache manifest from "+r, "--cache-from "+r+" was ignored: bacon uses only the build cache of this machine")
+	}
+}
+
+func cacheRef(typ string, attrs map[string]string) string {
+	for _, k := range []string{"ref", "src", "url"} {
+		if v := attrs[k]; v != "" {
+			return v
+		}
+	}
+	return typ
+}
+
+func cacheRefs(o *controlapi.CacheOptions) []string {
+	out := slices.Clone(o.GetImportRefsDeprecated())
+	for _, c := range o.GetImports() {
+		out = append(out, cacheRef(c.Type, c.Attrs))
+	}
+	return out
+}
+
 func (b *bridge) ResolveImageConfig(ctx context.Context, ref string, opt sourceresolver.Opt) (string, digest.Digest, []byte, error) {
 	if opt.OCILayoutOpt != nil {
 		return "", "", nil, errors.New("OCI layouts are not supported")
@@ -196,12 +241,10 @@ func (j *job) solve(ctx context.Context, req gwclient.SolveRequest) (*buildResul
 		// served by the one compiled in.
 		src := image.ParseRef(opts["source"])
 		if src.Registry != image.ParseRef("docker/dockerfile").Registry || src.Repo != "docker/dockerfile" && src.Repo != "docker/dockerfile-upstream" {
-			return nil, fmt.Errorf("the frontend %q is not supported: bacon cannot run frontend images and only has the Dockerfile frontend of BuildKit %s compiled in (# syntax=docker/dockerfile:1)", opts["source"], version().Version)
+			return nil, fmt.Errorf("the frontend %q is not supported (only docker/dockerfile)", opts["source"])
 		}
-		// Any version of it is served by the one compiled in, which has the
-		// features of the stable channel: not those of labs.
 		if strings.Contains(src.Tag, "labs") {
-			j.warn(&controlapi.VertexWarning{Short: []byte(fmt.Sprintf("%s: the Dockerfile frontend compiled into bacon (BuildKit %s) is used, without the labs features", opts["source"], version().Version))})
+			j.warnOnce("load the frontend "+opts["source"], "the experimental features of "+opts["source"]+" are not available: bacon builds with its own stable Dockerfile frontend")
 		}
 		if _, ok := opts["cmdline"]; !ok {
 			opts["cmdline"] = opts["source"] // keeps the frontend from looking at "# syntax=" again

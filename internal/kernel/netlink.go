@@ -28,7 +28,7 @@ func (k *Kernel) interfaces() []iface {
 	}
 	n.mu.Unlock()
 	ifs := []iface{{name: "lo", index: 1, flags: 0x1 | 0x8 | 0x40 | 0x10000, mtu: 65536, addr: netip.MustParseAddr("127.0.0.1"), prefix: 8}}
-	if n.Isolated { // --network none: only the loopback interface
+	if n.Isolated {
 		return ifs
 	}
 	for i, o := range own {
@@ -65,7 +65,9 @@ func (nl *netlinkSock) Stat(*File) (Stat, error) {
 }
 
 func (t *Thread) newNetlink(typ, proto, flags int) uint64 {
-	if proto != 0 { // NETLINK_ROUTE only
+	// NETLINK_ROUTE. Privileged containers also get NETLINK_NETFILTER, which
+	// refuses all requests: iptables --version needs the socket.
+	if proto != 0 && !(proto == 12 && t.P.k.Privileged) {
 		t.P.k.Unsupported("netlink protocol " + itoa(proto))
 		return errno(EPROTONOSUPPORT)
 	}
@@ -169,7 +171,7 @@ func (nl *netlinkSock) handle(t *Thread, req []byte) {
 			nl.mu.Lock()
 			nl.resp = append(nl.resp, out)
 			nl.mu.Unlock()
-			req = req[(l+3)&^3:]
+			req = req[min((l+3)&^3, len(req)):]
 			continue
 		}
 		var done [4]byte
@@ -213,49 +215,21 @@ func (nl *netlinkSock) sendmsg(t *Thread, msg uint64) uint64 {
 	return uint64(len(data))
 }
 
-// next takes the next message. It waits for one unless nonblock: answers
-// to requests are there at once, but the thread of a C library that serves
-// mq_notify with SIGEV_THREAD waits for its cookie (mqueue.go).
-func (nl *netlinkSock) next(t *Thread, peek, nonblock bool) ([]byte, error) {
-	var ch chan struct{}
-	for {
-		nl.mu.Lock()
-		if len(nl.resp) > 0 {
-			r := nl.resp[0]
-			if !peek {
-				nl.resp = nl.resp[1:]
-			}
-			nl.mu.Unlock()
-			return r, nil
-		}
-		nl.mu.Unlock()
-		if nonblock {
-			return nil, EAGAIN
-		}
-		if ch == nil {
-			ch = make(chan struct{}, 1)
-			nl.q.Subscribe(ch)
-			defer nl.q.Unsubscribe(ch)
-			continue // look again, subscribed
-		}
-		if err := t.Block(ch, -1); err == EINTR {
-			return nil, ERESTARTSYS
-		}
+func (nl *netlinkSock) next(t *Thread, peek bool) ([]byte, error) {
+	nl.mu.Lock()
+	defer nl.mu.Unlock()
+	if len(nl.resp) == 0 {
+		return nil, EAGAIN
 	}
+	r := nl.resp[0]
+	if !peek {
+		nl.resp = nl.resp[1:]
+	}
+	return r, nil
 }
 
-// fdNonBlock reports whether the file of fd is O_NONBLOCK.
-func (t *Thread) fdNonBlock(fd int) bool {
-	f, err := t.getFile(fd)
-	if err != nil {
-		return false
-	}
-	defer f.DecRef()
-	return f.NonBlock()
-}
-
-func (nl *netlinkSock) recvfrom(t *Thread, nonblock bool, flags int, buf, length, addr, lenp uint64) uint64 {
-	r, err := nl.next(t, flags&MSG_PEEK != 0, nonblock || flags&MSG_DONTWAIT != 0)
+func (nl *netlinkSock) recvfrom(t *Thread, buf, length, addr, lenp uint64) uint64 {
+	r, err := nl.next(t, false)
 	if err != nil {
 		return errno(err)
 	}
@@ -271,7 +245,7 @@ func (nl *netlinkSock) recvfrom(t *Thread, nonblock bool, flags int, buf, length
 	return n
 }
 
-func (nl *netlinkSock) recvmsg(t *Thread, nonblock bool, flags int, msg uint64) uint64 {
+func (nl *netlinkSock) recvmsg(t *Thread, msg uint64) uint64 {
 	var h [56]byte
 	if err := t.P.MM.CopyIn(msg, h[:]); err != nil {
 		return errno(EFAULT)
@@ -280,8 +254,9 @@ func (nl *netlinkSock) recvmsg(t *Thread, nonblock bool, flags int, msg uint64) 
 	if err != nil || len(vec) == 0 {
 		return errno(EINVAL)
 	}
+	peek := false
 	// MSG_PEEK|MSG_TRUNC probing (glibc): report full length.
-	r, err := nl.next(t, false, nonblock || flags&MSG_DONTWAIT != 0)
+	r, err := nl.next(t, peek)
 	if err != nil {
 		return errno(err)
 	}
@@ -300,7 +275,7 @@ func (nl *netlinkSock) recvmsg(t *Thread, nonblock bool, flags int, msg uint64) 
 }
 
 func (nl *netlinkSock) Read(t *Thread, f *File, p []byte) (int, error) {
-	r, err := nl.next(t, false, f.NonBlock())
+	r, err := nl.next(t, false)
 	if err != nil {
 		return 0, err
 	}

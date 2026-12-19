@@ -147,18 +147,21 @@ ptrace だけで作った。単純で、止まった相手の状態をすべて�
 
 ### ゲストから見える違い
 
-- **CPUID**: KVM 版は、ゲストに見せる CPUID を bacon が決めている (AVX-512 と AMX を隠し、`NoAVX` なら AVX も隠す)。こちらでは CPUID はホストでそのまま実行され、隠せない。`Machine.HasAVX` はホストのとおりになり、`Config.NoAVX` は効かない。`TestX64CPUIDTellsTheTruth` はこのため飛ばす。CPU によっては `arch_prctl(ARCH_SET_CPUID)` で CPUID を例外にできるが、使っていない。
-- **AVX-512**: ホストにあればゲストも使う。しかし `Regs` は YMM までしか持たないので、bacon が作る信号の枠にも、fork や clone で写すレジスタにも、ZMM の上半分、ZMM16〜31、マスクレジスタは入らない。同じスレッドの中ではスタブに残るので普段は困らないが、信号ハンドラがそれらを壊すと、戻った先では壊れたままになる。
+- **CPUID**: KVM 版は、ゲストに見せる CPUID を bacon が決めている (AVX-512、AMX、AVX10、APX を隠し、`NoAVX` なら AVX も隠す)。systrap のスタブは、CPU が許せば (`cpuid_fault`。Intel は Ivy Bridge から、AMD は最近のもの) `arch_prctl(ARCH_SET_CPUID, 0)` で CPUID を例外にし、bacon が同じ規則で答える (`internal/vm/cpuid_linux_amd64.go`、`hideVector`)。`Config.NoAVX` も効く。ただし XCR0 はホストのままなので、XSAVE の葉 (0xD) はホストの値を返す。glibc の動的リンカーはその大きさで XSAVEC の置き場所を取るので、隠すと溢れる。CPUID を例外にできない CPU と ptrace の方式では、CPUID はホストでそのまま実行され、`Machine.HasAVX` はホストのとおりになる。`TestX64CPUIDTellsTheTruth` はそのときだけ飛ばす。
+- **AVX-512**: CPUID を例外にできれば隠れるので、ゲストは使わない (glibc も x86-64-v3 を選ぶ)。できないときは、ホストにあればゲストも使う。しかし `Regs` は YMM までしか持たないので、bacon が作る信号の枠にも、fork や clone で写すレジスタにも、ZMM の上半分、ZMM16〜31、マスクレジスタは入らない。同じスレッドの中ではスタブに残るので普段は困らないが、信号ハンドラがそれらを壊すと、戻った先では壊れたままになる。
 - **ページフォルトのエラーコード**: 写していないページへの書き込みは、読み込みとして報告される (上)。`mm` が直せない場合 (どこにも写っていないアドレス) はそのまま `SIGSEGV` になり、sigcontext の `err` に書き込みのビットが立たない。`stress.c` の「segv: trapno/err」はこのため失敗する。
 - **`int 0x80`**: `PTRACE_SYSEMU` では `syscall` と同じように止まり、区別していない。64 ビットのシステムコールとして処理される (KVM 版では #GP になる)。
 - **vsyscall**: 固定アドレス (`0xffffffffff600000`) の呼び出しは、ホストのカーネルがエミュレートしようとし、seccomp のフィルターでスタブが殺される。KVM 版ではページフォルトになる。
 - **時刻**: `rdtsc` はそのまま実行される。
 - **アドレスの広さ**: ゲストは踏み台のページ (`0x7FFF_FFFF_E000`) を使えない。そこへのアクセスは `SIGSEGV` になる。
 
+### 共有ページキャッシュ
+
+`internal/pcache` の memfd を、RAM とは別の記述子 (`seFDShared`) でスタブに渡し、そのページを直接写す (`seShared`)。物理アドレスの上では、KVM と同じく RAM の後ろに置く。記述子は `/proc/self/fd` から読み取り専用で開き直したものなので、スタブが乗っ取られても、ほかのコンテナと共有するページには書けない。3 つの方式 (x86-64 の ptrace と systrap、arm64) に共通である。WSL2 (arm64) で Python を動かすと、コンテナ 1 個の使うメモリが 16.6 MB から 10.4 MB になった。起動の速さは変わらない。x86-64 は CI のテスト (`TestSharedExec`) だけが頼りで、手元では測っていない。
+
 ### まだないもの
 
-- **共有ページキャッシュ** (`internal/pcache`): memfd なので写せるはずだが、fd を `vm` に渡す道がまだない。`cfg.Shared` は使わず、ファイルのページはコンテナの中のキャッシュだけになる。
-- **ホストのウィンドウ** (GPU のメモリ): memfd ではないので写せない。
+- **ホストのウィンドウ** (GPU のメモリ): それぞれ別のファイル (共有メモリか dma-buf)。スタブは写すたびに記述子を Unix ソケットで受け取り、写したら閉じる (`sewindow_linux.go`、[gpu.md](gpu.md))。
 - **チェックポイントからの読み込み** (`commitFile`): ファイルを `MAP_PRIVATE` で写すと他のプロセスから見えないので、使わずに読み込む。
 
 ## systrap
@@ -200,7 +203,7 @@ ptrace の方式のように、止まっているスタブのマッピングを�
 | 計算だけ (awk のループ) | 8.32 s | 8.42 s | 8.36 s | 8.33 s | 8.40 s |
 | `gcc -O2 stress.c` (3 回の最も速いもの) | 0.27 s | | 0.24 s | | |
 
-systrap では `testdata/x64` の `stress.c` がすべて通る (ptrace の方式で失敗する「segv: trapno/err」も)。`avx.c` の「cpuid: avx needs osxsave」は、CPUID がホストのものなので失敗する (ptrace と同じ)。
+systrap では `testdata/x64` の `stress.c` がすべて通る (ptrace の方式で失敗する「segv: trapno/err」も)。`avx.c` の「cpuid: avx needs osxsave」は、CPUID を例外にできない CPU と ptrace の方式では、CPUID がホストのものなので失敗する。
 
 gvx の KVM が速いのは、Sentry を VM の中で動かし、システムコールのたびに VM から出ないからである。bacon の KVM は出るたびに IBPB を払う。
 
@@ -260,7 +263,7 @@ x86-64 と違うところ:
 - **ポインター認証 (PAC) を切る。** 鍵はプロセスごとに違うので、あるスタブで署名した戻りアドレスは、fork した子のスタブでは検証に失敗する。`PR_PAC_SET_ENABLED_KEYS` で切ると、`PACIASP` と `AUTIASP` は何もしない。
 - **命令キャッシュ。** bacon が書いたコードをスタブに実行可能で写す前に、キャッシュをそろえる (`arm64.SyncICache`)。
 - **コードは書き換えない。** macOS と Windows のスタブと違い、`svc` も `TPIDR_EL0` もそのまま動き、書き込めて実行できるページ (JIT) も直接動く。
-- ゲストに見せる CPU の機能 (HWCAP) は、スタブが動かせない命令を解釈実行することがあるため、インタープリターが実行できるもの (`vm.InterpFeatures`) に限る。いまは Hypervisor.framework や WHP と同じ (AES、PMULL、SHA1、SHA256、半精度、RDM、内積を含む)。
+- ゲストに見せる CPU の機能 (HWCAP) は、インタープリターが解釈できるもの (AES、SHA、PMULL、FP16、DotProd などを含む) のうち、ホストの CPU が持つものだけである。Raspberry Pi 4 のように暗号の命令やアトミック命令 (LSE) がない CPU では、それを見せない。`BACON_BACKEND=interp` ならホストの CPU に関係なくすべて見せる。
 
 4 KB ページと 48 ビットのアドレスのカーネルが要る。
 
@@ -268,14 +271,13 @@ x86-64 と違うところ:
 
 速さ: `os.getppid()` は Python から 1 回 5〜30 µs。bacon のスレッドとスタブが同じコアにいれば 5 µs (`taskset` で 1 つのコアに固定するといつもこう)、別のコアなら 30 µs で、どちらになるかはホストのスケジューラーしだい。スタブを bacon のスレッドと同じコアに寄せれば速くなる見込みだが、まだしていない。systrap は x86-64 だけにある。
 
-WSL2 のこのカーネルでは Landlock が使えず、コンテナの閉じ込め (`internal/lockdown`) は確かめていない。
+コンテナの閉じ込め (`internal/lockdown`) は、WSL2 のこのカーネル (Landlock ABI 7) でも掛かる。以前は「operation not supported」の警告が出て掛からなかったが、カーネルではなく bacon の側の問題だった ([DESIGN.md](../DESIGN.md) の「閉じ込め」)。seccomp のフィルターも掛かる。この中でゲストの `strace`、`gdb`、`process_vm_readv` が動くことも確かめた。
 
 ## 分かっていないこと
 
 - **`vm.max_map_count`** に当たるまでの量 (上の「メモリ」)。
 - **`ptrace_scope` が 3 の機械**と、ptrace を塞いだコンテナの中では動かない。seccomp の方式だけで動かせるかは、段階 4 で考える。
 - **Cloud Run**: 第 2 世代 (`--execution-environment gen2`、Jobs は既定) は microVM の中の本物の Linux カーネルなので、動く見込みがある。ptrace が seccomp で塞がれていないか、`ptrace_scope` がいくつかを、`BACON_BACKEND=ptrace bacon run alpine true` で確かめる。失敗すれば、スタブの起動、seccomp の設定、`PTRACE_SYSEMU` のどこで止まったかがエラーに出る。第 1 世代は gVisor の上なので、gVisor が `PTRACE_SYSEMU`、`PTRACE_GET_SYSCALL_INFO`、命令のアドレスを見る seccomp のフィルターに対応しているかによる。Fargate (`SYS_PTRACE` を足す) も同じように確かめる。
-- **ゲストの中の `ptrace`**: いまの bacon はゲストに `ptrace` を出していない。出すことにした場合、ブレークポイントや 1 命令ずつの実行を、ホストの ptrace の上でどう作るか。
 
 ## 参考
 

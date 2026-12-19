@@ -1,0 +1,60 @@
+---
+title: bacon UI
+description: How to open the web UI of bacon, in the browser, in the tray app or from another machine, and what it has.
+---
+
+`bacon serve` has a built-in web page: the [monitor](./monitor.mdx) of the containers, the images,
+volumes and networks, and the [settings](./settings.mdx) of bacon. Nothing has to be installed in
+the containers, and no container gets access to the Docker API for it.
+
+<Media name="containers" alt="The list of containers in bacon ui, with their state and graphs of CPU and memory" still />
+
+## Open it in the browser
+
+```
+bacon ui
+```
+
+`bacon ui` opens the page in the browser. It starts `bacon serve` if none runs, which then stays while the
+page is open.
+
+The page listens on `127.0.0.1:2370`. `bacon serve --ui HOST:PORT` changes that (only addresses of this
+machine are allowed), and `--ui off` turns it off. On this machine it needs no token, like the Docker API:
+containers cannot connect to it, and pages of other sites cannot use it.
+
+## Open it in the app
+
+On Windows and macOS the installers also have an app, bacon; on Linux it is the package `bacon-desktop`. It
+stays in the tray (the menu bar on macOS) as Docker Desktop does. It starts `bacon serve`, which then stays while the app runs, and shows the
+monitor in a window; closing the window leaves it in the tray.
+
+- **Quit bacon** in its menu stops `bacon serve` with its containers.
+- **Open at Login** starts it when you log in.
+
+GNOME shows no tray without an extension (AppIndicator, which Ubuntu has): there, start bacon again to get the
+window back.
+
+Without the app everything works as well: it is only a window on what `bacon ui` shows.
+
+## Open it from another machine
+
+```
+bacon serve --ui-remote 100.64.1.2:2371     # an address of Tailscale, or 0.0.0.0:2371
+bacon ui --remote                           # prints its addresses with the token
+```
+
+`--ui-remote HOST:PORT` also serves the page there, with a token of its own. That page has the map, traces,
+logs, processes, graphs, health, and the HTTP requests and files that were kept, but not the values of
+environment variables. It cannot change containers, images, volumes, networks or settings.
+
+<Callout type="warn">
+The page for other machines is plain HTTP and must be opened with an IP address. Use it on networks that you
+trust, such as a VPN.
+</Callout>
+
+## What it has
+
+| Page | What it shows |
+|---|---|
+| [Monitor](./monitor.mdx) | Containers with their logs, processes and graphs; the map of requests; traces; HTTP requests and files; health checks |
+| [Settings](./settings.mdx) | Ports on all addresses, where traces go as well, the shared page cache, names and HTTPS for containers, the name `docker` |

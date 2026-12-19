@@ -127,12 +127,6 @@ func (s *Server) archivePut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("missing path"))
 		return
 	}
-	if c.isPaused() {
-		// The kernel tells the programs about new files, which it cannot
-		// while their threads are stopped.
-		writeErr(w, conflict(fmt.Sprintf("Container %s is paused, unpause the container before copying files into it", c.ID)))
-		return
-	}
 	body, err := build.Decompress(r.Body)
 	if err != nil {
 		writeErr(w, badRequest(err.Error()))

@@ -10,6 +10,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/alias"
 	"github.com/shibukawa/bacon/internal/api"
+	"github.com/shibukawa/bacon/internal/brewpath"
 	"github.com/shibukawa/bacon/internal/dockercli"
 	"github.com/shibukawa/bacon/internal/monitor"
 )
@@ -64,7 +65,8 @@ func isFile(p string) bool {
 }
 
 // baconPath returns the path of this program, with links resolved: what the
-// name docker leads to.
+// name docker leads to and the service runs. In Homebrew it is the path that
+// brew upgrade keeps.
 func baconPath() (string, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -73,7 +75,7 @@ func baconPath() (string, error) {
 	if real, err := filepath.EvalSymlinks(self); err == nil {
 		self = real
 	}
-	return self, nil
+	return brewpath.Stable(self), nil
 }
 
 // dockerName returns the name docker for this bacon.

@@ -1,4 +1,4 @@
-//go:build !linux && !darwin
+//go:build !linux && !windows
 
 package lockdown
 
@@ -7,6 +7,5 @@ type Status struct{}
 
 func (s Status) String() string { return "not confined" }
 
-// Apply confines nothing: there is no confinement for this system yet (on
-// Windows, an AppContainer would be the way).
-func Apply(p Policy) (Status, error) { return Status{}, ErrUnsupported }
+// Apply does nothing.
+func Apply(p Policy) (Status, error) { return Status{}, nil }

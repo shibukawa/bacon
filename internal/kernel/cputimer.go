@@ -3,278 +3,19 @@ package kernel
 import (
 	"encoding/binary"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
 )
 
-// Timers on CPU time: ITIMER_PROF (user and system time of the process),
-// ITIMER_VIRTUAL (its user time), and POSIX timers on CPU clocks
-// (CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID, and those of other
-// processes and threads), which Go's profiler uses per thread.
+// Timers that count CPU time: ITIMER_VIRTUAL, ITIMER_PROF, POSIX timers and
+// clock_nanosleep with the CPU clocks, RLIMIT_CPU.
 //
-// CPU time is measured by the threads themselves (cputime.go), so nothing
-// tells when a clock passes a value. A timer of the host wakes up when the
-// clock could have reached it at the earliest: the time left, divided by
-// the threads that run now, since each adds at most one second per second.
-// If it has not, it waits again for what is left. Threads that wait pay
-// one wake-up for each time left; a profiler of 100 Hz on an idle thread
-// costs 100 a second while it is on.
-
-const cpuPollMin = 100 * time.Microsecond
-
-// cpuAlarm fires when a CPU clock reaches next, then every interval.
-type cpuAlarm struct {
-	mu       sync.Mutex
-	clock    func() (time.Duration, bool) // the time now; false once it stopped for good
-	par      func() int                   // threads that advance the clock now
-	fire     func(overrun int)            // called without mu
-	next     time.Duration                // 0: disarmed
-	interval time.Duration
-	timer    *time.Timer
-	gen      uint64 // identifies the current arming
-}
-
-// set arms the alarm value from now (0 disarms it), then every interval.
-func (a *cpuAlarm) set(value, interval time.Duration) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.gen++
-	if a.timer != nil {
-		a.timer.Stop()
-		a.timer = nil
-	}
-	a.interval, a.next = interval, 0
-	if value <= 0 {
-		return
-	}
-	now, ok := a.clock()
-	a.next = now + value
-	if ok {
-		a.scheduleLocked(now)
-	}
-}
-
-// get returns the CPU time left until it fires (0: disarmed) and the
-// interval.
-func (a *cpuAlarm) get() (left, interval time.Duration) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.next == 0 {
-		return 0, a.interval
-	}
-	now, _ := a.clock()
-	return max(a.next-now, time.Nanosecond), a.interval
-}
-
-func (a *cpuAlarm) stop() { a.set(0, 0) }
-
-func (a *cpuAlarm) scheduleLocked(now time.Duration) {
-	wait := (a.next - now) / time.Duration(max(a.par(), 1))
-	gen := a.gen
-	a.timer = time.AfterFunc(max(wait, cpuPollMin), func() { a.check(gen) })
-}
-
-func (a *cpuAlarm) check(gen uint64) {
-	a.mu.Lock()
-	if gen != a.gen || a.next == 0 {
-		a.mu.Unlock()
-		return
-	}
-	now, ok := a.clock()
-	if !ok {
-		a.timer = nil // it can never fire
-		a.mu.Unlock()
-		return
-	}
-	if now < a.next {
-		a.scheduleLocked(now)
-		a.mu.Unlock()
-		return
-	}
-	overrun := 0
-	if a.interval > 0 {
-		n := (now - a.next) / a.interval
-		overrun = int(n)
-		a.next += (n + 1) * a.interval
-		a.scheduleLocked(now)
-	} else {
-		a.next, a.timer = 0, nil
-	}
-	fire := a.fire
-	a.mu.Unlock()
-	fire(overrun)
-}
-
-// running reports whether the thread runs now: in the guest or, unless
-// user, in the kernel.
-func (c *cpuClock) running(user bool) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.mode == cpuUser || !user && (c.mode == cpuSys || c.mode == cpuFile)
-}
-
-// cpuRunning counts the threads of p that run now, at least 1.
-func (p *Process) cpuRunning(user bool) int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	n := 0
-	for _, t := range p.threads {
-		if t.cpu.running(user) {
-			n++
-		}
-	}
-	return max(n, 1)
-}
-
-// runningThread returns a thread of p that runs now and does not block
-// sig, or nil: a signal of CPU time goes to who spent it, as on Linux, where
-// the tick that notices comes on the running thread (and profilers count
-// the stack it interrupts).
-func (p *Process) runningThread(sig int, user bool) *Thread {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, t := range p.threads {
-		if t.sigmask.Load()&sigBit(sig) == 0 && t.cpu.running(user) {
-			return t
-		}
-	}
-	return nil
-}
-
-// processCPUAlarm makes an alarm on the CPU time of p, user time only if
-// user.
-func (p *Process) processCPUAlarm(user bool, fire func(int)) *cpuAlarm {
-	return &cpuAlarm{
-		clock: func() (time.Duration, bool) {
-			c := p.cpuTimes()
-			p.mu.Lock()
-			gone := p.zombie
-			p.mu.Unlock()
-			if user {
-				return c.user, !gone
-			}
-			return c.total(), !gone
-		},
-		par:  func() int { return p.cpuRunning(user) },
-		fire: fire,
-	}
-}
-
-// threadCPUAlarm makes an alarm on the CPU time of t, user time only if
-// user.
-func (t *Thread) threadCPUAlarm(user bool, fire func(int)) *cpuAlarm {
-	return &cpuAlarm{
-		clock: func() (time.Duration, bool) {
-			c := t.cpu.read()
-			if user {
-				return c.user, !t.exited.Load()
-			}
-			return c.total(), !t.exited.Load()
-		},
-		par:  func() int { return 1 },
-		fire: fire,
-	}
-}
-
-// cpuClockOf resolves a CPU clock ID: CLOCK_PROCESS_CPUTIME_ID and
-// CLOCK_THREAD_CPUTIME_ID of the caller, or ~pid<<3 | 4 (thread) | kind of
-// another (kind 1, CPUCLOCK_VIRT, counts user time only). A thread's clock
-// must be of the caller's process. It returns the thread or the process.
-func (t *Thread) cpuClockOf(clock int) (th *Thread, p *Process, user bool, err error) {
-	switch {
-	case clock == 2:
-		return nil, t.P, false, nil
-	case clock == 3:
-		return t, nil, false, nil
-	case clock >= 0 || clock&3 == 3:
-		return nil, nil, false, EINVAL
-	}
-	id, user := ^(clock >> 3), clock&3 == 1
-	if clock&4 != 0 {
-		th = t
-		if id != 0 {
-			th = t.P.k.Thread(id)
-		}
-		if th == nil || th.P != t.P {
-			return nil, nil, false, EINVAL
-		}
-		return th, nil, user, nil
-	}
-	p = t.P
-	if id != 0 {
-		p = t.P.k.Process(id)
-	}
-	if p == nil {
-		return nil, nil, false, EINVAL
-	}
-	return nil, p, user, nil
-}
-
-// cpuClockRead reads what cpuClockOf returned.
-func cpuClockRead(th *Thread, p *Process, user bool) time.Duration {
-	var c cpuTimes
-	if th != nil {
-		c = th.cpu.read()
-	} else {
-		c = p.cpuTimes()
-	}
-	if user {
-		return c.user
-	}
-	return c.total()
-}
-
-// cpuSleep is clock_nanosleep on a CPU clock: it waits until the clock
-// reaches d (abs) or has advanced by d. As on Linux, the caller's own
-// thread clock is EINVAL (it would never advance while the thread sleeps),
-// and a clock that stops for good (its thread or process ended) leaves the
-// sleeper waiting until a signal.
-func (t *Thread) cpuSleep(clock int, abs bool, d time.Duration, rem uint64) uint64 {
-	th, p, user, err := t.cpuClockOf(clock)
-	if err != nil || th == t {
-		return errno(EINVAL)
-	}
-	now := cpuClockRead(th, p, user)
-	end := d
-	if !abs {
-		end = now + d
-	}
-	if end <= now {
-		return 0
-	}
-	fired := make(chan struct{})
-	var once sync.Once
-	fire := func(int) { once.Do(func() { close(fired) }) }
-	var a *cpuAlarm
-	if th != nil {
-		a = th.threadCPUAlarm(user, fire)
-	} else {
-		a = p.processCPUAlarm(user, fire)
-	}
-	a.set(end-now, 0)
-	defer a.stop()
-	for {
-		if err := t.Block(fired, -1); err == EINTR {
-			break
-		}
-		select {
-		case <-fired:
-			return 0
-		default: // spurious, see Block
-		}
-	}
-	if rem != 0 && !abs {
-		var b [16]byte
-		left := max(end-cpuClockRead(th, p, user), 0)
-		binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
-		binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
-		t.P.MM.CopyOut(rem, b[:])
-	}
-	return errno(EINTR)
-}
-
-// ---- ITIMER_VIRTUAL and ITIMER_PROF ----
+// Nothing here counts ticks. An alarm looks at the clock of its thread or
+// process, and sleeps for as long as the rest takes at least: the rest
+// divided by the number of threads that run. While none of them runs there is
+// no timer at all; the thread that runs next starts it again (cpuClock.watch).
 
 const (
 	ITIMER_REAL    = 0
@@ -282,120 +23,401 @@ const (
 	ITIMER_PROF    = 2
 )
 
-// cpuItimerLocked returns the alarm of ITIMER_VIRTUAL or ITIMER_PROF, made
-// if create is set (else it may be nil). Called with p.mu held.
-func (p *Process) cpuItimerLocked(which int, create bool) *cpuAlarm {
-	a := &p.itimerVirt
-	sig, user := SIGVTALRM, true
-	if which == ITIMER_PROF {
-		a, sig, user = &p.itimerProf, SIGPROF, false
-	}
-	if *a == nil && create {
-		*a = p.processCPUAlarm(user, func(int) {
-			si := SigInfo{Signo: sig, Code: SI_KERNEL}
-			p.signalTo(si, p.runningThread(sig, user))
-		})
-	}
-	return *a
+// cpuAlarm goes off when a CPU clock reaches next. All fields but fire are
+// under cpuAlarms.mu once it is armed.
+type cpuAlarm struct {
+	k    *Kernel // of the whole container, if set
+	p    *Process
+	t    *Thread // the thread whose clock it is; nil: the process's
+	user bool    // only user time counts
+
+	next     time.Duration
+	interval time.Duration // 0: once
+	// fire is called without locks, with how many further intervals have
+	// passed. It must not block.
+	fire func(overrun int)
 }
 
-// getItimer returns the value and interval of an interval timer.
-func (p *Process) getItimer(which int) (value, interval time.Duration) {
-	p.mu.Lock()
-	if which == ITIMER_REAL {
-		defer p.mu.Unlock()
-		if p.itimer != nil {
-			value = max(p.itimerNext-monotonicNow(), time.Microsecond)
+func (a *cpuAlarm) now() time.Duration {
+	var c cpuTimes
+	if a.k != nil {
+		c = a.k.cpuTimes()
+	} else if a.t != nil {
+		c = a.t.cpu.read()
+	} else {
+		c = a.p.cpuTimes()
+	}
+	if a.user {
+		return c.user
+	}
+	return c.total()
+}
+
+// clocks are the clocks of the threads that a counts.
+func (a *cpuAlarm) clocks() []*cpuClock {
+	if a.k != nil {
+		a.k.mu.Lock()
+		defer a.k.mu.Unlock()
+		cs := make([]*cpuClock, 0, len(a.k.threads))
+		for _, t := range a.k.threads {
+			cs = append(cs, &t.cpu)
 		}
-		return value, p.itimerIval
+		return cs
 	}
-	a := p.cpuItimerLocked(which, false)
-	p.mu.Unlock()
-	if a == nil {
-		return 0, 0
+	if a.t != nil {
+		return []*cpuClock{&a.t.cpu}
 	}
-	return a.get()
+	a.p.mu.Lock()
+	defer a.p.mu.Unlock()
+	cs := make([]*cpuClock, 0, len(a.p.threads))
+	for _, t := range a.p.threads {
+		cs = append(cs, &t.cpu)
+	}
+	return cs
 }
 
-// setItimer arms an interval timer.
-func (p *Process) setItimer(which int, value, interval time.Duration) {
-	p.mu.Lock()
-	if which == ITIMER_REAL {
-		p.armItimerLocked(value, interval)
-		p.mu.Unlock()
-		return
-	}
-	a := p.cpuItimerLocked(which, value > 0)
-	p.mu.Unlock()
-	if a != nil {
-		a.set(value, interval)
-	}
+// cpuAlarms are the armed alarms of a container.
+type cpuAlarms struct {
+	mu     sync.Mutex
+	list   map[*cpuAlarm]struct{}
+	timer  *time.Timer
+	kicked atomic.Bool
 }
 
-// stopCPUItimers runs at exit.
-func (p *Process) stopCPUItimers() {
-	p.mu.Lock()
-	v, pr := p.itimerVirt, p.itimerProf
-	p.mu.Unlock()
-	for _, a := range []*cpuAlarm{v, pr} {
-		if a != nil {
-			a.stop()
+// arm starts a, or changes when it goes off: when its clock reaches next,
+// then every interval.
+func (s *cpuAlarms) arm(a *cpuAlarm, next, interval time.Duration) {
+	s.mu.Lock()
+	if s.list == nil {
+		s.list = map[*cpuAlarm]struct{}{}
+	}
+	a.next, a.interval = next, interval
+	s.list[a] = struct{}{}
+	s.mu.Unlock()
+	s.check()
+}
+
+func (s *cpuAlarms) disarm(a *cpuAlarm) {
+	s.mu.Lock()
+	delete(s.list, a)
+	s.mu.Unlock()
+}
+
+// left returns what timer_gettime and getitimer say about a.
+func (s *cpuAlarms) left(a *cpuAlarm) (value, interval time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.list[a]; ok {
+		value = max(a.next-a.now(), time.Nanosecond)
+	}
+	return value, a.interval
+}
+
+// drop disarms everything of p, or of the thread t of it.
+func (s *cpuAlarms) drop(p *Process, t *Thread) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for a := range s.list {
+		if a.p == p && (t == nil || a.t == t) {
+			delete(s.list, a)
 		}
 	}
 }
 
-func timevalBytes(b []byte, d time.Duration) {
+// kick looks at the alarms soon: a thread runs again that one of them waits
+// for.
+func (s *cpuAlarms) kick() {
+	if !s.kicked.Swap(true) {
+		go s.check()
+	}
+}
+
+// cpuAlarmMin keeps the timers apart.
+const cpuAlarmMin = 500 * time.Microsecond
+
+// check lets the alarms that are due go off and sets the timer for the rest.
+func (s *cpuAlarms) check() {
+	type due struct {
+		a       *cpuAlarm
+		overrun int
+	}
+	var dues []due
+	s.mu.Lock()
+	s.kicked.Store(false)
+	wait := time.Duration(-1)
+	for a := range s.list {
+		left := a.next - a.now()
+		if left <= 0 {
+			if a.interval <= 0 {
+				delete(s.list, a)
+				dues = append(dues, due{a, 0})
+				continue
+			}
+			n := -left / a.interval
+			a.next += (n + 1) * a.interval
+			left = a.next - a.now()
+			dues = append(dues, due{a, int(n)})
+		}
+		running := time.Duration(0)
+		cs := a.clocks()
+		for _, c := range cs {
+			if c.counting() {
+				running++
+			}
+		}
+		if running == 0 {
+			// Ask to be told, then look again: one may have started between.
+			for _, c := range cs {
+				c.watch.Store(s)
+			}
+			for _, c := range cs {
+				if c.counting() {
+					running++
+				}
+			}
+		}
+		if running > 0 {
+			if d := max(left/running, cpuAlarmMin); wait < 0 || d < wait {
+				wait = d
+			}
+		}
+	}
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	if wait >= 0 {
+		if s.timer == nil {
+			s.timer = time.AfterFunc(wait, s.check)
+		} else {
+			s.timer.Reset(wait)
+		}
+	}
+	s.mu.Unlock()
+	for _, d := range dues {
+		d.a.fire(d.overrun)
+	}
+}
+
+// counting reports whether the clock runs.
+func (c *cpuClock) counting() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mode >= cpuUser
+}
+
+// cpuClockOf returns the alarm for a CPU clock id of clock_gettime, not armed
+// and without fire. ok is false if clock is not one.
+func (t *Thread) cpuClockOf(clock int) (a *cpuAlarm, ok bool, err error) {
+	switch {
+	case clock == 2: // CLOCK_PROCESS_CPUTIME_ID
+		return &cpuAlarm{p: t.P}, true, nil
+	case clock == 3: // CLOCK_THREAD_CPUTIME_ID
+		return &cpuAlarm{p: t.P, t: t}, true, nil
+	case clock >= 0:
+		return nil, false, nil
+	}
+	// The clock of another process or thread: ~pid<<3 | 4 (thread) | kind.
+	id := ^(clock >> 3)
+	kind := clock & 3
+	if kind == 3 { // CLOCKFD
+		return nil, true, EINVAL
+	}
+	a = &cpuAlarm{p: t.P, user: kind == 1} // PROF, VIRT, SCHED
+	if clock&4 != 0 {
+		a.t = t
+		if id != 0 {
+			a.t = t.P.k.Thread(id)
+		}
+		if a.t == nil || a.t.P != t.P {
+			return nil, true, EINVAL
+		}
+	} else if id != 0 {
+		if a.p = t.P.k.Process(id); a.p == nil {
+			return nil, true, EINVAL
+		}
+	}
+	return a, true, nil
+}
+
+// cpuItimer is ITIMER_VIRTUAL or ITIMER_PROF of p, not necessarily armed.
+func (p *Process) cpuItimer(which int) *cpuAlarm {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := which - ITIMER_VIRTUAL
+	if p.cpuItimers[i] == nil {
+		sig := SIGPROF
+		if which == ITIMER_VIRTUAL {
+			sig = SIGVTALRM
+		}
+		p.cpuItimers[i] = &cpuAlarm{p: p, user: which == ITIMER_VIRTUAL, fire: func(int) {
+			p.signalBusy(SigInfo{Signo: sig, Code: SI_KERNEL})
+		}}
+	}
+	return p.cpuItimers[i]
+}
+
+func readItimerval(b []byte) (interval, value time.Duration) {
 	le := binary.LittleEndian
-	le.PutUint64(b[0:], uint64(d/time.Second))
-	le.PutUint64(b[8:], uint64(d%time.Second/time.Microsecond))
+	tv := func(b []byte) time.Duration {
+		return time.Duration(le.Uint64(b))*time.Second + time.Duration(le.Uint64(b[8:]))*time.Microsecond
+	}
+	return tv(b), tv(b[16:])
+}
+
+func itimerval(interval, value time.Duration) []byte {
+	b := make([]byte, 32)
+	for i, d := range []time.Duration{interval, value} {
+		if d > 0 {
+			d = max(d, time.Microsecond) // armed
+		}
+		binary.LittleEndian.PutUint64(b[16*i:], uint64(d/time.Second))
+		binary.LittleEndian.PutUint64(b[16*i+8:], uint64(d%time.Second/time.Microsecond))
+	}
+	return b
 }
 
 func (t *Thread) sysGetitimer(which int, cur uint64) uint64 {
-	if which < ITIMER_REAL || which > ITIMER_PROF {
-		return errno(EINVAL)
+	b, err := t.itimer(which)
+	if err != nil {
+		return errno(err)
 	}
-	value, interval := t.P.getItimer(which)
-	var b [32]byte
-	timevalBytes(b[0:], interval)
-	timevalBytes(b[16:], value)
-	return errno(t.P.MM.CopyOut(cur, b[:]))
+	return errno(t.P.MM.CopyOut(cur, b))
+}
+
+// itimerLeftLocked returns what is left of the ITIMER_REAL timer, 0 if it is
+// not armed. The caller holds p.mu.
+func (p *Process) itimerLeftLocked() time.Duration {
+	if p.itimer == nil {
+		return 0
+	}
+	return max(p.itimerNext-monotonicNow(), time.Microsecond)
+}
+
+// alarmSeconds is d as alarm returns it: rounded, but never 0 for a timer
+// that is armed.
+func alarmSeconds(d time.Duration) uint64 {
+	if d > 0 && d < time.Second {
+		return 1
+	}
+	return uint64((d + time.Second/2) / time.Second)
+}
+
+func (t *Thread) itimer(which int) ([]byte, error) {
+	p := t.P
+	switch which {
+	case ITIMER_REAL:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return itimerval(p.itimerIval, p.itimerLeftLocked()), nil
+	case ITIMER_VIRTUAL, ITIMER_PROF:
+		value, interval := p.k.alarms.left(p.cpuItimer(which))
+		return itimerval(interval, value), nil
+	}
+	return nil, EINVAL
 }
 
 func (t *Thread) sysSetitimer(which int, newv, oldv uint64) uint64 {
 	p := t.P
-	if which < ITIMER_REAL || which > ITIMER_PROF {
-		return errno(EINVAL)
+	old, err := t.itimer(which)
+	if err != nil {
+		return errno(err)
 	}
-	var value, interval time.Duration
-	if newv != 0 { // NULL disarms, a misfeature that Linux keeps
-		var b [32]byte
+	var b [32]byte // a null pointer disarms, as on Linux
+	if newv != 0 {
 		if err := p.MM.CopyIn(newv, b[:]); err != nil {
 			return errno(EFAULT)
 		}
-		le := binary.LittleEndian
-		tv := func(o int) (time.Duration, bool) {
-			s, us := int64(le.Uint64(b[o:])), int64(le.Uint64(b[o+8:]))
-			if s < 0 || us < 0 || us >= 1e6 {
-				return 0, false
-			}
-			return time.Duration(s)*time.Second + time.Duration(us)*time.Microsecond, true
-		}
-		var ok1, ok2 bool
-		interval, ok1 = tv(0)
-		value, ok2 = tv(16)
-		if !ok1 || !ok2 {
-			return errno(EINVAL)
-		}
+	}
+	le := binary.LittleEndian
+	if le.Uint64(b[8:]) >= 1e6 || le.Uint64(b[24:]) >= 1e6 || int64(le.Uint64(b[0:])) < 0 || int64(le.Uint64(b[16:])) < 0 {
+		return errno(EINVAL)
+	}
+	interval, value := readItimerval(b[:])
+	if which == ITIMER_REAL {
+		p.mu.Lock()
+		p.armItimerLocked(value, interval)
+		p.mu.Unlock()
+	} else if a := p.cpuItimer(which); value > 0 {
+		p.k.alarms.arm(a, a.now()+value, interval)
+	} else {
+		p.k.alarms.disarm(a)
 	}
 	if oldv != 0 {
-		ov, oi := p.getItimer(which)
-		var b [32]byte
-		timevalBytes(b[0:], oi)
-		timevalBytes(b[16:], ov)
-		if err := p.MM.CopyOut(oldv, b[:]); err != nil {
-			return errno(EFAULT)
+		return errno(p.MM.CopyOut(oldv, old))
+	}
+	return 0
+}
+
+// sleepCPU is clock_nanosleep on the clock of a.
+func (t *Thread) sleepCPU(a *cpuAlarm, abs bool, d time.Duration, rem uint64) uint64 {
+	if a.t != nil {
+		return errno(EINVAL) // a thread cannot wait for itself
+	}
+	if !abs {
+		d += a.now()
+	}
+	ch := make(chan struct{}, 1)
+	a.fire = func(int) { ch <- struct{}{} }
+	s := &t.P.k.alarms
+	s.arm(a, d, 0)
+	defer s.disarm(a)
+	for a.now() < d {
+		if err := t.Block(ch, -1); err == EINTR {
+			if !abs && rem != 0 {
+				left := max(d-a.now(), 0)
+				var b [16]byte
+				binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
+				binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
+				t.P.MM.CopyOut(rem, b[:])
+			}
+			return errno(EINTR)
 		}
 	}
-	p.setItimer(which, value, interval)
 	return 0
+}
+
+// limitCPU enforces RLIMIT_CPU: SIGXCPU at the soft limit and every second
+// from then on, SIGKILL at the hard limit.
+func (p *Process) limitCPU() {
+	const RLIMIT_CPU = 0
+	lim := p.rlimit(RLIMIT_CPU)
+	p.mu.Lock()
+	a := p.cpuLimit
+	if a == nil && lim != defaultRlimit(RLIMIT_CPU) {
+		a = &cpuAlarm{p: p}
+		a.fire = func(int) {
+			lim := p.rlimit(RLIMIT_CPU)
+			if used := a.now(); lim[1] != rlimInfinity && used >= time.Duration(lim[1])*time.Second {
+				p.signal(SigInfo{Signo: SIGKILL, Code: SI_KERNEL})
+			} else if lim[0] != rlimInfinity && used >= time.Duration(lim[0])*time.Second {
+				p.signalBusy(SigInfo{Signo: SIGXCPU, Code: SI_KERNEL})
+			}
+		}
+		p.cpuLimit = a
+	}
+	p.mu.Unlock()
+	if a == nil {
+		return
+	}
+	first := min(lim[0], lim[1])
+	if first > 1<<32 {
+		p.k.alarms.disarm(a)
+		return
+	}
+	p.k.alarms.arm(a, time.Duration(max(first, 1))*time.Second, time.Second)
+}
+
+// signalBusy sends a process-directed signal, to a thread that runs if one
+// does: that is the one that used the time.
+func (p *Process) signalBusy(si SigInfo) {
+	p.mu.Lock()
+	var busy *Thread
+	for _, t := range p.threads {
+		if t.sigmask.Load()&sigBit(si.Signo) == 0 && t.cpu.counting() {
+			busy = t
+			break
+		}
+	}
+	p.mu.Unlock()
+	p.signalTo(si, busy)
 }

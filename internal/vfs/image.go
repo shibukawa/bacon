@@ -41,13 +41,14 @@ type InodeImage struct {
 	Children            map[string]int
 	HostMtime           time.Time // state of the host file last seen
 	HostSize            int64
+	HostMode, Gone      bool
 	// Ext > 0: the loader's Ext supplies the inode (kernel-generated).
 	Ext int
 }
 
 // Data kinds.
 const (
-	DataMem  = 1 // contents in the blob stream at Off, N bytes
+	DataMem  = 1 // contents in the blob stream (Mem), N bytes with the holes
 	DataBlob = 2 // N bytes at Off of layer file Layer
 	DataHost = 3 // host file Path
 )
@@ -62,8 +63,13 @@ type DataImage struct {
 	Size     int64
 	Private  bool // in the writable layer: copied, owned by the copy
 	Unlinked bool
-	Touched  int64 // see HostData.touched
+	Touched  int64      // see HostData.touched
+	Mem      []MemImage // DataMem
 }
+
+// MemImage is a piece of an in-memory file: N bytes at At, from Off of the
+// blob stream.
+type MemImage struct{ At, Off, N int64 }
 
 // FSImage is a saved file system.
 type FSImage struct {
@@ -72,9 +78,7 @@ type FSImage struct {
 	Dev      uint64
 	ReadOnly bool
 	HostPerm uint32
-	Limit    int64 `json:",omitempty"`
-	Root     int   `json:",omitempty"` // inode of FS.Root, by which Limit counts
-	Used     int64 `json:",omitempty"` // the estimate of the bytes in it (FS.reserve)
+	HostDir  string // of a bind mount, see hostRoot
 }
 
 // Saver saves trees. The source must not change meanwhile.
@@ -142,7 +146,7 @@ func (s *Saver) FS(fs *FS) int {
 	if u, ok := s.Upper[fs.Upper]; ok {
 		upper = s.as(u)
 	}
-	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm, Limit: fs.Limit, Used: fs.used.Load()})
+	s.img.FSs = append(s.img.FSs, FSImage{Upper: upper, Seq: fs.seq.Load(), Dev: fs.Dev, ReadOnly: fs.ReadOnly, HostPerm: fs.HostPerm, HostDir: fs.host.path()})
 	id := len(s.img.FSs)
 	s.fss[fs] = id
 	return id
@@ -173,7 +177,7 @@ func (s *Saver) Inode(n *Inode) (int, error) {
 		Ino: n.Ino, Mode: n.Mode, UID: n.UID, GID: n.GID, Rdev: n.Rdev, Nlink: n.Nlink,
 		Atime: n.Atime, Mtime: n.Mtime, Ctime: n.Ctime,
 		Loaded: n.loaded, Target: n.Target, Host: n.Host, SelfLink: n.SelfLink,
-		HostMtime: n.host.mtime, HostSize: n.host.size,
+		HostMtime: n.host.mtime, HostSize: n.host.size, HostMode: n.hostMode, Gone: n.gone,
 	}
 	if n.Xattr != nil {
 		r.Xattr = make(map[string][]byte, len(n.Xattr))
@@ -200,9 +204,6 @@ func (s *Saver) Inode(n *Inode) (int, error) {
 	}
 	n.mu.Unlock()
 	r.FS = s.FS(fs)
-	if fs != nil && fs.Root == n {
-		s.img.FSs[r.FS-1].Root = id
-	}
 	var err error
 	if r.Data, err = s.Data(data); err != nil {
 		return 0, err
@@ -247,13 +248,16 @@ func (s *Saver) Data(d Data) (int, error) {
 	switch d := d.(type) {
 	case *MemData:
 		d.mu.RLock()
-		off, err := s.Blob(d.buf)
-		n := int64(len(d.buf))
+		r = DataImage{Kind: DataMem, N: d.size}
+		err := d.each(func(at int64, b []byte) error {
+			off, err := s.Blob(b)
+			r.Mem = append(r.Mem, MemImage{At: at, Off: off, N: int64(len(b))})
+			return err
+		})
 		d.mu.RUnlock()
 		if err != nil {
 			return 0, err
 		}
-		r = DataImage{Kind: DataMem, Off: off, N: n}
 	case *BlobData:
 		name, ok := s.Layers[d.R]
 		if !ok {
@@ -412,9 +416,11 @@ func (l *Loader) FS(id int) *FS {
 		return fs
 	}
 	r := l.Img.FSs[id-1]
-	fs := &FS{Upper: r.Upper, Dev: r.Dev, ReadOnly: r.ReadOnly, HostPerm: r.HostPerm, Limit: r.Limit}
+	fs := &FS{Upper: r.Upper, Dev: r.Dev, ReadOnly: r.ReadOnly, HostPerm: r.HostPerm}
 	fs.seq.Store(r.Seq)
-	fs.used.Store(r.Used)
+	if r.HostDir != "" {
+		fs.host = openHostRoot(r.HostDir)
+	}
 	l.fss[id-1] = fs
 	return fs
 }
@@ -444,25 +450,21 @@ func (l *Loader) Inode(id int) (*Inode, error) {
 		Ino: r.Ino, Mode: r.Mode, UID: r.UID, GID: r.GID, Rdev: r.Rdev, Nlink: r.Nlink,
 		Atime: r.Atime, Mtime: r.Mtime, Ctime: r.Ctime,
 		loaded: r.Loaded, Target: r.Target, Host: r.Host, Xattr: r.Xattr, SelfLink: r.SelfLink,
-		host: hostState{r.HostMtime, r.HostSize},
+		host: hostState{r.HostMtime, r.HostSize}, hostMode: r.HostMode, gone: r.Gone,
 	}
 	l.inodes[id-1] = n
 	n.FS = l.FS(r.FS)
-	if n.FS != nil && l.Img.FSs[r.FS-1].Root == id {
-		n.FS.Root = n
-	}
 	var err error
 	if n.Data, err = l.Data(r.Data); err != nil {
 		return nil, err
-	}
-	if m, ok := n.Data.(*MemData); ok && n.FS != nil && n.FS.Limit > 0 {
-		m.fs = n.FS // counts toward the size of its tmpfs again
 	}
 	if h, ok := n.Data.(*HostData); ok && h.private && h.fs == nil {
 		h.fs = n.FS
 		if h.f != nil {
 			n.FS.track(h)
 		}
+	} else if ok && !h.private {
+		h.root = n.FS.host
 	}
 	if n.Parent, err = l.Inode(r.Parent); err != nil {
 		return nil, err
@@ -494,11 +496,16 @@ func (l *Loader) Data(id int) (Data, error) {
 	var d Data
 	switch r.Kind {
 	case DataMem:
-		b, err := l.Blob(r.Off, r.N)
-		if err != nil {
-			return nil, err
+		m := &MemData{}
+		for _, c := range r.Mem {
+			b, err := l.Blob(c.Off, c.N)
+			if err != nil {
+				return nil, err
+			}
+			m.WriteAt(b, c.At)
 		}
-		d = &MemData{buf: b}
+		m.size = r.N
+		d = m
 	case DataBlob:
 		f, ok := l.Layers[r.Layer]
 		if !ok {

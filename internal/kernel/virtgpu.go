@@ -3,7 +3,7 @@ package kernel
 // /dev/dri/renderD128: a virtio-gpu render node for Mesa's Venus Vulkan
 // driver. There is no virtio device: the DRM ioctls go straight to
 // virglrenderer (internal/virgl), which runs the Vulkan command streams on
-// the host's Vulkan (MoltenVK on macOS).
+// the host's Vulkan (MoltenVK on macOS, the GPU's driver elsewhere).
 //
 // Only what Venus uses is implemented: one context per open file with the
 // Venus capset, host blob resources that are mapped into the guest as host
@@ -135,7 +135,8 @@ func (b *gpuBO) object(length uint64) (*mm.SharedObject, error) {
 		hp := uint64(os.Getpagesize())
 		span := (size + hp - 1) &^ (hp - 1)
 		res := b.res
-		w, err := b.mem.AddWindow(host, span, true, func() {
+		f, off := virgl.File(res)
+		w, err := b.mem.AddFileWindow(f, off, host, span, true, func() {
 			virgl.Unmap(res)
 			virgl.Unref(res)
 		})
@@ -144,7 +145,13 @@ func (b *gpuBO) object(length uint64) (*mm.SharedObject, error) {
 			fmt.Fprintf(os.Stderr, "bacon: virtgpu: cannot map resource %d (%#x+%#x): %v\n", res, host, size, err)
 			return nil, ENOMEM
 		}
+		watchBlob(b.mem, w, res)
 		b.w, b.obj = w, mm.NewHostObject(b.mem, w.PA, span/mm.PageSize)
+		if f != nil {
+			// Without KVM, each piece that a stub maps of a file costs a
+			// lot more than a page does.
+			b.obj.SetFaultAround(512)
+		}
 	}
 	if length > b.w.Size {
 		return nil, EINVAL

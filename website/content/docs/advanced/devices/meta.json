@@ -1,0 +1,9 @@
+{
+  "title": "Devices",
+  "pages": [
+    "gpu",
+    "sound",
+    "video"
+  ],
+  "defaultOpen": true
+}

@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 )
@@ -72,11 +71,8 @@ func (s *Server) systemDF(w http.ResponseWriter, r *http.Request) {
 	if want("container") {
 		list := []map[string]any{}
 		for _, c := range ctrs {
-			c.mu.Lock()
-			state := c.state
-			c.mu.Unlock()
-			sum := c.summary(state)
-			rw := dirSize(filepath.Join(d.Store.Root, "containers", c.ID, "upper"))
+			sum := c.summary(c.shownState())
+			rw := d.writtenSize(c)
 			sum["SizeRw"], sum["SizeRootFs"] = rw, rw+c.Image.Size
 			list = append(list, sum)
 		}

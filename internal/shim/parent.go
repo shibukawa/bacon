@@ -13,6 +13,7 @@ import (
 	"github.com/shibukawa/bacon/internal/hostos"
 
 	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/httptap"
 	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/otlp"
@@ -50,6 +51,16 @@ type Shim struct {
 	bursts    func([]kernel.Burst)
 	forwardTo string
 	onFile    func(httptap.File)
+	onDial    func(string, *duplex.Conn)
+	dials     tunnels
+}
+
+// OnDial makes f answer the connections that the container opens to the server,
+// from the next Start on. what is one of the Dial constants; f owns c.
+func (s *Shim) OnDial(f func(what string, c *duplex.Conn)) {
+	s.mu.Lock()
+	s.onDial = f
+	s.mu.Unlock()
 }
 
 // OnSpans makes the container receive traces from its programs, from the next
@@ -138,6 +149,7 @@ func Launch(root, id string, keep bool, l Label) (*Shim, error) {
 		return nil, fmt.Errorf("start container process: %w", err)
 	}
 	s.stdin, s.conn = stdin, &conn{w: stdin}
+	s.dials.c = s.conn
 	go s.read(stdout)
 	return s, nil
 }
@@ -181,6 +193,7 @@ func (s *Shim) read(stdout io.Reader) {
 	s.calls, s.procs = nil, nil
 	s.mu.Unlock()
 	close(s.dead)
+	s.dials.end()
 	for _, ch := range calls {
 		close(ch)
 	}
@@ -190,6 +203,17 @@ func (s *Shim) read(stdout io.Reader) {
 }
 
 func (s *Shim) handle(m message) {
+	if m.Op == opDial {
+		s.mu.Lock()
+		f := s.onDial
+		s.mu.Unlock()
+		s.dials.accept(m, f)
+		return
+	}
+	if m.ID&dialID != 0 {
+		s.dials.handle(m)
+		return
+	}
 	if m.Op == opSpans {
 		if f := s.onSpans(); f != nil && m.Spans != nil {
 			f(*m.Spans)
@@ -393,26 +417,6 @@ func (s *Shim) Signal(sig int) { s.conn.send(message{Op: opSignal, Signal: sig})
 // Kill ends all processes of the container.
 func (s *Shim) Kill() { s.conn.send(message{Op: opKill}) }
 
-// Pause stops all threads of the running container until Resume. Signals
-// sent meanwhile take effect then.
-func (s *Shim) Pause() error {
-	_, err := s.call(message{Op: opPause}, nil)
-	return err
-}
-
-// Resume undoes Pause.
-func (s *Shim) Resume() error {
-	_, err := s.call(message{Op: opResume}, nil)
-	return err
-}
-
-// SetLimits changes the CPU limits and the limit of processes of the
-// running container (docker update).
-func (s *Shim) SetLimits(l container.Limits) error {
-	_, err := s.call(message{Op: opLimits, Limits: &l}, nil)
-	return err
-}
-
 // Processes lists the processes in the container.
 func (s *Shim) Processes() ([]kernel.ProcInfo, error) {
 	r, err := s.call(message{Op: opTop}, nil)
@@ -445,6 +449,21 @@ func (f *CheckpointFile) Close() {
 		f.h = 0
 	}
 }
+
+// Pause stops all threads of the running container until Unpause.
+func (s *Shim) Pause() error {
+	_, err := s.call(message{Op: opPause}, nil)
+	return err
+}
+
+// Unpause lets a paused container continue.
+func (s *Shim) Unpause() error {
+	_, err := s.call(message{Op: opUnpause}, nil)
+	return err
+}
+
+// SetLimits changes the limits of the running container.
+func (s *Shim) SetLimits(l kernel.Limits) { s.conn.send(message{Op: opLimits, Limits: &l}) }
 
 // Ports returns the host addresses that the container listens on for its
 // published ports, by container port, for TCP and UDP.

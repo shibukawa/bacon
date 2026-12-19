@@ -42,21 +42,12 @@ type Mount struct {
 
 type TmpfsOptions struct {
 	SizeBytes int64  `json:"SizeBytes,omitempty"`
-	Mode      uint32 `json:"Mode,omitempty"` // os.FileMode
+	Mode      uint32 `json:"Mode,omitempty"`
 }
 
 type VolumeOptions struct {
-	// NoCopy keeps a new volume empty instead of filling it with what the
-	// image has at the mount point.
 	NoCopy bool              `json:"NoCopy,omitempty"`
 	Labels map[string]string `json:"Labels,omitempty"`
-}
-
-// Ulimit is an initial resource limit of the container's processes.
-type Ulimit struct {
-	Name string `json:"Name"`
-	Soft int64  `json:"Soft"`
-	Hard int64  `json:"Hard"`
 }
 
 type NetworkingConfig struct {
@@ -100,39 +91,17 @@ type HostConfig struct {
 	Devices       []Device                 `json:"Devices"`
 	// DeviceRequests asks for GPUs (docker run --gpus).
 	DeviceRequests []DeviceRequest `json:"DeviceRequests,omitempty"`
-	Memory         int64           `json:"Memory"`
-	// Resources has the CPU limits (docker run --cpus, --cpu-quota,
-	// --cpu-period, --cpuset-cpus), which the container's cgroup shows, and
-	// what else docker update changes.
-	Resources
-	Init        *bool    `json:"Init,omitempty"`
-	Privileged  bool     `json:"Privileged"`
-	CapAdd      []string `json:"CapAdd"`
-	CapDrop     []string `json:"CapDrop"`
-	SecurityOpt []string `json:"SecurityOpt"`
-	Mounts      []Mount  `json:"Mounts"`
-	ConsoleSize [2]uint  `json:"ConsoleSize"`
+	Init           *bool           `json:"Init,omitempty"`
+	Privileged     bool            `json:"Privileged"`
+	CapAdd         []string        `json:"CapAdd"`
+	CapDrop        []string        `json:"CapDrop"`
+	SecurityOpt    []string        `json:"SecurityOpt"`
+	Mounts         []Mount         `json:"Mounts"`
+	ConsoleSize    [2]uint         `json:"ConsoleSize"`
 	// Tmpfs maps mount points to options (docker run --tmpfs).
 	Tmpfs map[string]string `json:"Tmpfs,omitempty"`
 
-	PublishAllPorts bool              `json:"PublishAllPorts"`
-	ReadonlyRootfs  bool              `json:"ReadonlyRootfs"`
-	ShmSize         int64             `json:"ShmSize"`
-	Sysctls         map[string]string `json:"Sysctls,omitempty"`
-	DNS             []string          `json:"Dns"`
-	DNSSearch       []string          `json:"DnsSearch"`
-	DNSOptions      []string          `json:"DnsOptions"`
-	// VolumesFrom names containers whose mounts this one gets too:
-	// CONTAINER[:ro|:rw].
-	VolumesFrom []string `json:"VolumesFrom"`
-	PidsLimit   *int64   `json:"PidsLimit,omitempty"`
-	Ulimits     []Ulimit `json:"Ulimits"`
-	GroupAdd    []string `json:"GroupAdd"`
-	PidMode     string   `json:"PidMode"`
-	IpcMode     string   `json:"IpcMode"`
-	UTSMode     string   `json:"UTSMode"`
-	UsernsMode  string   `json:"UsernsMode"`
-	Runtime     string   `json:"Runtime,omitempty"`
+	HostResources
 }
 
 type CreateRequest struct {

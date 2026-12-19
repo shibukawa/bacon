@@ -4,123 +4,91 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// RegistryConfig is how bacon reaches registries, as Docker's daemon.json
-// and /etc/docker/certs.d say for dockerd.
-type RegistryConfig struct {
-	// Mirrors are URLs of mirrors of Docker Hub, tried in order before it for
-	// pulls ("registry-mirrors").
-	Mirrors []string
-	// Insecure are registries (host[:port]) or networks (CIDR) that are used
-	// over HTTP, or over HTTPS without checking the certificate
-	// ("insecure-registries"). Loopback addresses are always insecure, as
-	// in Docker.
+// Registries are the settings for registries, as in daemon.json of Docker.
+type Registries struct {
+	// Insecure are hosts (registry.lan, 192.168.1.5:5000) or networks
+	// (192.168.0.0/16) whose certificate is not checked, or that speak
+	// only HTTP.
 	Insecure []string
-	// CertsDir has a directory per registry host[:port] with more CA
-	// certificates (*.crt) to trust and a client certificate (client.cert,
-	// client.key), as /etc/docker/certs.d. Empty: none.
-	CertsDir string
+	// Mirrors are URLs of registries to ask for images of Docker Hub first.
+	Mirrors []string
+	// CertDirs have a directory per registry, named HOST[:PORT], with
+	// certificates of authorities to trust (*.crt) and those to show to the
+	// registry (NAME.cert with NAME.key).
+	CertDirs []string
 }
 
-var regConfig atomic.Pointer[RegistryConfig]
+var registries atomic.Pointer[Registries]
 
-// SetRegistryConfig sets how registries are reached from now on.
-func SetRegistryConfig(c RegistryConfig) {
-	for i, m := range c.Mirrors {
-		c.Mirrors[i] = strings.TrimSuffix(m, "/")
-	}
-	regConfig.Store(&c)
-	transports.Clear() // certs.d is read again, too
-	schemes.Clear()
-}
-
-// CurrentRegistryConfig returns what SetRegistryConfig set.
-func CurrentRegistryConfig() RegistryConfig {
-	if c := regConfig.Load(); c != nil {
-		return *c
-	}
-	return RegistryConfig{}
-}
-
-// CheckRegistryConfig reports the first entry that is not valid.
-func CheckRegistryConfig(c RegistryConfig) error {
-	for _, m := range c.Mirrors {
-		u, err := url.Parse(m)
-		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
-			return fmt.Errorf("invalid mirror %q: it must be an http:// or https:// URL", m)
-		}
-		if p := strings.Trim(u.Path, "/"); p != "" {
-			return fmt.Errorf("invalid mirror %q: a mirror cannot have a path", m)
+// SetRegistries sets how this process reaches registries from now on.
+func SetRegistries(r Registries) error {
+	for _, m := range r.Mirrors {
+		if u, err := url.Parse(m); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+			return fmt.Errorf("registry mirror %q is not a URL like https://mirror.example.com", m)
 		}
 	}
-	for _, s := range c.Insecure {
-		if strings.Contains(s, "://") {
-			return fmt.Errorf("invalid insecure registry %q: give host[:port] or a CIDR, without a scheme", s)
-		}
-		if strings.Contains(s, "/") {
-			if _, _, err := net.ParseCIDR(s); err != nil {
-				return fmt.Errorf("invalid insecure registry %q: %v", s, err)
-			}
-		}
-	}
+	registries.Store(&r)
+	transports.Clear()
 	return nil
 }
 
-// loopback is insecure by default, as in Docker.
-var loopback = &net.IPNet{IP: net.IPv4(127, 0, 0, 0), Mask: net.CIDRMask(8, 32)}
+// RegistrySettings returns what SetRegistries set.
+func RegistrySettings() Registries {
+	if r := registries.Load(); r != nil {
+		return *r
+	}
+	return Registries{}
+}
 
-// Insecure reports whether a registry host[:port] is used without checking
-// its certificate, and over HTTP if it has no HTTPS.
-func Insecure(host string) bool {
-	h := host
-	if hh, _, err := net.SplitHostPort(host); err == nil {
-		h = hh
+func hostname(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
 	}
-	h = strings.Trim(h, "[]")
-	if h == "localhost" {
-		return true
-	}
-	ips := []net.IP{}
-	if ip := net.ParseIP(h); ip != nil {
-		ips = append(ips, ip)
-	}
-	c := CurrentRegistryConfig()
-	resolved := false
-	for _, s := range append(c.Insecure, loopback.String()) {
-		if !strings.Contains(s, "/") {
-			if strings.EqualFold(s, host) {
+	return strings.Trim(hostport, "[]")
+}
+
+// insecure reports whether the registry at host needs no valid certificate.
+func (r Registries) insecure(host string) bool {
+	name := hostname(host)
+	for _, e := range r.Insecure {
+		if _, rest, ok := strings.Cut(e, "://"); ok {
+			e = rest
+		}
+		e = strings.TrimSuffix(e, "/")
+		if strings.EqualFold(e, host) || strings.EqualFold(e, name) {
+			return true
+		}
+		p, err := netip.ParsePrefix(e)
+		if err != nil {
+			continue
+		}
+		if a, err := netip.ParseAddr(name); err == nil {
+			if p.Contains(a.Unmap()) {
 				return true
 			}
 			continue
 		}
-		_, n, err := net.ParseCIDR(s)
-		if err != nil {
-			continue
-		}
-		if len(ips) == 0 && !resolved && s != loopback.String() {
-			// As in Docker, a name counts with the addresses it has.
-			resolved = true
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			addrs, _ := net.DefaultResolver.LookupIPAddr(ctx, h)
-			cancel()
-			for _, a := range addrs {
-				ips = append(ips, a.IP)
-			}
-		}
+		ips, _ := net.LookupIP(name)
 		for _, ip := range ips {
-			if n.Contains(ip) {
+			if a, ok := netip.AddrFromSlice(ip); ok && p.Contains(a.Unmap()) {
 				return true
 			}
 		}
@@ -128,156 +96,185 @@ func Insecure(host string) bool {
 	return false
 }
 
-var (
-	transports sync.Map // host -> *http.Transport
-	schemes    sync.Map // insecure host -> "http" or "https", as found
-)
-
-// dialHook replaces the address that connections go to, for tests.
-var dialHook func(addr string) string
-
-// Transport returns how to connect to a registry host[:port]: with the CA
-// certificates and client certificate of its directory in
-// RegistryConfig.CertsDir, without checking certificates if it is insecure.
-func Transport(host string) (*http.Transport, error) {
-	if t, ok := transports.Load(host); ok {
-		return t.(*http.Transport), nil
-	}
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	if dialHook != nil {
-		d := &net.Dialer{Timeout: 30 * time.Second}
-		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return d.DialContext(ctx, network, dialHook(addr))
-		}
-	}
-	cfg := &tls.Config{}
-	if dir := CurrentRegistryConfig().CertsDir; dir != "" {
-		hostDir := filepath.Join(dir, strings.ReplaceAll(host, ":", portSep))
-		if _, err := os.Stat(hostDir); err == nil {
-			if err := loadCerts(cfg, hostDir); err != nil {
-				return nil, fmt.Errorf("certificates for %s: %w", host, err)
-			}
-		}
-	}
-	cfg.InsecureSkipVerify = Insecure(host)
-	t.TLSClientConfig = cfg
-	v, _ := transports.LoadOrStore(host, t)
-	return v.(*http.Transport), nil
+// registryEnd is how to reach a registry.
+type registryEnd struct {
+	scheme string
+	http   *http.Client
 }
 
-// loadCerts adds the CA certificates (*.crt) and the client certificate
-// (client.cert with client.key) of a directory of certs.d.
-func loadCerts(cfg *tls.Config, dir string) error {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return err
+var transports sync.Map // host -> *registryEnd
+
+const probeTimeout = 10 * time.Second
+
+// registryAt finds out how to reach the registry at host. Like Docker it
+// uses HTTP only on this machine and, where HTTPS fails, for registries that
+// are set as insecure.
+func registryAt(ctx context.Context, host string) (*registryEnd, error) {
+	if e, ok := transports.Load(host); ok {
+		return e.(*registryEnd), nil
 	}
-	for _, e := range ents {
-		p := filepath.Join(dir, e.Name())
-		switch {
-		case strings.HasSuffix(e.Name(), ".crt"):
-			if cfg.RootCAs == nil {
-				if cfg.RootCAs, err = x509.SystemCertPool(); err != nil || cfg.RootCAs == nil {
-					cfg.RootCAs = x509.NewCertPool()
+	r := RegistrySettings()
+	tc, err := r.tlsConfig(host)
+	if err != nil {
+		return nil, err
+	}
+	e := &registryEnd{scheme: "https", http: &http.Client{}}
+	insecure := r.insecure(host)
+	if tc != nil || insecure {
+		if tc == nil {
+			tc = &tls.Config{}
+		}
+		tc.InsecureSkipVerify = insecure
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.TLSClientConfig = tc
+		e.http.Transport = t
+	}
+	switch name := hostname(host); {
+	case insecure:
+		pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(pctx, "GET", "https://"+host+"/v2/", nil)
+		if err != nil {
+			return nil, err
+		}
+		res, err := e.http.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			e.scheme = "http"
+			return e, nil // not kept: perhaps it was only down
+		} else {
+			res.Body.Close()
+		}
+	case tc == nil && (name == "localhost" || strings.HasPrefix(name, "127.")):
+		e.scheme = "http"
+	}
+	transports.Store(host, e)
+	return e, nil
+}
+
+// tlsConfig reads the certificates for host; nil if there are none.
+func (r Registries) tlsConfig(host string) (*tls.Config, error) {
+	names := []string{host}
+	if h, port, err := net.SplitHostPort(host); err == nil {
+		names = append(names, h+"_"+port) // a colon cannot be in names of files on Windows
+	}
+	if host == "registry-1.docker.io" {
+		names = append(names, "docker.io")
+	}
+	var c *tls.Config
+	for _, dir := range r.CertDirs {
+		for _, n := range names {
+			ents, err := os.ReadDir(filepath.Join(dir, n))
+			if err != nil {
+				continue
+			}
+			for _, e := range ents {
+				p := filepath.Join(dir, n, e.Name())
+				if c == nil {
+					c = &tls.Config{}
+				}
+				switch filepath.Ext(p) {
+				case ".crt":
+					b, err := os.ReadFile(p)
+					if err != nil {
+						return nil, err
+					}
+					if c.RootCAs == nil {
+						if c.RootCAs, err = x509.SystemCertPool(); err != nil {
+							c.RootCAs = x509.NewCertPool()
+						}
+					}
+					if !c.RootCAs.AppendCertsFromPEM(b) {
+						return nil, fmt.Errorf("%s has no certificate in PEM form", p)
+					}
+				case ".cert":
+					cert, err := tls.LoadX509KeyPair(p, strings.TrimSuffix(p, ".cert")+".key")
+					if err != nil {
+						return nil, fmt.Errorf("client certificate %s: %w", p, err)
+					}
+					c.Certificates = append(c.Certificates, cert)
 				}
 			}
-			b, err := os.ReadFile(p)
+		}
+	}
+	return c, nil
+}
+
+// resolveRef asks the registry for an image, or first its mirrors. It
+// returns the client of the one that answered.
+func resolveRef(ctx context.Context, ref Ref, creds Credentials) (c *client, m *manifest, digest string, rawCfg []byte, cfg Config, err error) {
+	if ref.Registry == "registry-1.docker.io" {
+		for _, base := range RegistrySettings().Mirrors {
+			u, err := url.Parse(base)
 			if err != nil {
-				return err
+				continue
 			}
-			if !cfg.RootCAs.AppendCertsFromPEM(b) {
-				return fmt.Errorf("%s has no PEM certificate", p)
+			c := newClient(ctx, ref, nil) // the login is for Docker Hub
+			c.mirror = u
+			if m, digest, rawCfg, cfg, err := c.resolve(); err == nil {
+				return c, m, digest, rawCfg, cfg, nil
 			}
-		case strings.HasSuffix(e.Name(), ".cert"):
-			key := strings.TrimSuffix(p, ".cert") + ".key"
-			cert, err := tls.LoadX509KeyPair(p, key)
-			if err != nil {
-				return fmt.Errorf("client certificate %s: %w", p, err)
+			if ctx.Err() != nil {
+				return nil, nil, "", nil, cfg, ctx.Err()
 			}
-			cfg.Certificates = append(cfg.Certificates, cert)
-		case strings.HasSuffix(e.Name(), ".key"):
-			if _, err := os.Stat(strings.TrimSuffix(p, ".key") + ".cert"); err != nil {
-				return fmt.Errorf("%s has no matching .cert file", p)
-			}
-		}
-	}
-	return nil
-}
-
-// portSep stands for ":" in the names of directories of certs.d, which
-// Windows does not allow; elsewhere it is ":" as in Docker.
-var portSep = func() string {
-	if os.PathSeparator == '\\' {
-		return "_"
-	}
-	return ":"
-}()
-
-// schemeFor returns how to talk to a registry. An insecure one is tried with
-// HTTPS first, as Docker does, and with HTTP if that fails.
-func schemeFor(ctx context.Context, host string, t http.RoundTripper) string {
-	if !Insecure(host) {
-		return "https"
-	}
-	if s, ok := schemes.Load(host); ok {
-		return s.(string)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	s := "http"
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://"+host+"/v2/", nil)
-	if resp, err := (&http.Client{Transport: t}).Do(req); err == nil {
-		resp.Body.Close()
-		s = "https"
-	} else if errors.Is(ctx.Err(), context.Canceled) {
-		return "https" // the caller gave up; nothing is known
-	}
-	schemes.Store(host, s)
-	return s
-}
-
-// BaseURL returns scheme://host for requests to a registry host, and how to
-// connect to it.
-func BaseURL(ctx context.Context, host string) (string, *http.Transport, error) {
-	t, err := Transport(host)
-	if err != nil {
-		return "", nil, err
-	}
-	return schemeFor(ctx, host, t) + "://" + host, t, nil
-}
-
-// mirrorsFor returns the mirrors to try before the registry of ref.
-func mirrorsFor(ref Ref) []*url.URL {
-	if ref.Registry != "registry-1.docker.io" {
-		return nil
-	}
-	var out []*url.URL
-	for _, m := range CurrentRegistryConfig().Mirrors {
-		if u, err := url.Parse(m); err == nil && u.Host != "" {
-			out = append(out, u)
-		}
-	}
-	return out
-}
-
-// resolveMirrored is resolve, through the first mirror that has the image,
-// else through the registry. A client of a mirror falls back to the registry
-// for blobs that the mirror does not give.
-func resolveMirrored(ctx context.Context, ref Ref, creds Credentials) (c *client, m *manifest, digest string, rawCfg []byte, cfg Config, err error) {
-	for _, u := range mirrorsFor(ref) {
-		mref := ref
-		mref.Registry = u.Host
-		mc := newClient(ctx, mref, creds)
-		mc.forceScheme = u.Scheme
-		if m, digest, rawCfg, cfg, err = mc.resolve(); err == nil {
-			mc.fallback = newClient(ctx, ref, creds)
-			return mc, m, digest, rawCfg, cfg, nil
-		}
-		if ctx.Err() != nil {
-			return nil, nil, "", nil, cfg, err
 		}
 	}
 	c = newClient(ctx, ref, creds)
 	m, digest, rawCfg, cfg, err = c.resolve()
 	return c, m, digest, rawCfg, cfg, err
+}
+
+// SearchResult is an image that a search found, as the Docker API has it.
+type SearchResult struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	StarCount   int    `json:"star_count"`
+	IsOfficial  bool   `json:"is_official"`
+	IsAutomated bool   `json:"is_automated"`
+}
+
+// searchHost searches Docker Hub; tests change it.
+var searchHost = "index.docker.io"
+
+// Search looks for images on Docker Hub, or for HOST/TERM on that registry,
+// if it has the search of old registries.
+func Search(ctx context.Context, term string, limit int, creds Credentials) ([]SearchResult, error) {
+	host := searchHost
+	if first, rest, ok := strings.Cut(term, "/"); ok && (strings.ContainsAny(first, ".:") || first == "localhost") {
+		if host, term = first, rest; host == "docker.io" {
+			host = searchHost
+		}
+	}
+	end, err := registryAt(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{"q": {term}, "n": {strconv.Itoa(limit)}}
+	req, err := http.NewRequestWithContext(ctx, "GET", end.scheme+"://"+host+"/v1/search?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if creds != nil {
+		if user, secret, err := creds(host); err == nil && user != "" {
+			req.SetBasicAuth(user, secret)
+		}
+	}
+	res, err := end.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("search %s: %w", host, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return nil, fmt.Errorf("search %s: %s", host, res.Status)
+	}
+	var out struct{ Results []SearchResult }
+	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(&out); err != nil {
+		return nil, errors.New("search " + host + ": the answer is not of a search")
+	}
+	if out.Results == nil {
+		out.Results = []SearchResult{}
+	}
+	return slices.Clip(out.Results[:min(len(out.Results), limit)]), nil
 }

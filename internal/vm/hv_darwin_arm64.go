@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"sync"
 	"sync/atomic"
 
 	"github.com/shibukawa/bacon/internal/arm64"
@@ -19,19 +18,20 @@ import (
 // slot up (unbindVP), which costs some 35 us. Threads give their VP up only
 // when another thread needs one (see vpPool), so this is rare.
 
+// hasFastCalls: nothing speaks against them here, but they are not tried yet.
+const hasFastCalls = false
+
 type machState struct {
 	hv  *hvf.VM
 	ids []atomic.Uint64 // per VP index: the vCPU's ID + 1 while it is bound
 	ip  *ipMachine      // set for the interpreter (interp_arm64.go)
 	st  *stubMachine    // and for the stub backend (stub_darwin_arm64.go)
-	pan sync.Once       // probes PAN for SCTLR (fastInit)
 }
 
 type vpState struct {
 	c     *hvf.VCPU
 	vtOff uint64 // guest counter = host counter - vtOff
 	ip    *ipVP
-	fast  Fast // the area of the fast path in the scratch page, if b is set
 }
 
 var hvfRegs = [numRegs]hvf.Reg{
@@ -47,6 +47,10 @@ func init() {
 		hvfRegs[rX(i)] = hvf.Xn(i)
 	}
 }
+
+// MayStartProcesses reports whether guest code may run in processes that
+// bacon starts.
+func MayStartProcesses() bool { return true }
 
 func NewMachine(cfg Config) (*Machine, error) {
 	if UseInterpreter() {
@@ -103,7 +107,6 @@ func NewMachine(cfg Config) (*Machine, error) {
 	m := &Machine{
 		machState: machState{hv: hv, ids: make([]atomic.Uint64, cfg.VCPU)},
 		Mem:       mem, tcr: arm64.TCR(arm64.IPSForBits(ipa)),
-		fastPath: true,
 	}
 	m.vpPool.init(cfg.VCPU)
 	if err := m.buildKernel(cfg.VCPU); err != nil {
@@ -196,7 +199,7 @@ func (m *Machine) cancelVP(i uint32) error {
 	return nil
 }
 
-func (v *VCPU) hvInit() error { return v.fastInit() }
+func (v *VCPU) hvInit() error { return nil }
 
 func hvfNames(names []reg, buf *[48]hvf.Reg) []hvf.Reg {
 	n := buf[:len(names)]
@@ -265,20 +268,7 @@ func (v *VCPU) hvRun(e *vpExit) error {
 		return v.ip.run(v, e)
 	}
 	var x hvf.Exit
-	if v.kicked {
-		if err := v.c.SetPendingIRQ(true); err != nil {
-			return err
-		}
-	}
-	err := v.c.Run(&x)
-	if v.kicked {
-		// The IRQ may stay pending after a run that left for another
-		// reason.
-		if err := v.c.SetPendingIRQ(false); err != nil {
-			return err
-		}
-	}
-	if err != nil {
+	if err := v.c.Run(&x); err != nil {
 		return err
 	}
 	switch x.Reason {

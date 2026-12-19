@@ -1,47 +1,32 @@
 #!/bin/sh
-# Before bacon is removed (not upgraded): undoes what bacon set up for the
-# user who removes it, as the uninstallers of Windows and macOS do. bacon serve
-# runs from /usr/bin/bacon and would go on running the removed program, with
-# its containers; bacon service and the name docker (~/.local/bin/docker)
-# would point at a program that is gone. Images and containers in ~/.bacon
-# stay. Other users' bacon serve go on until they end.
+# Stops the bacon serve of every user, with its containers, before the
+# program goes away. Not on upgrades: the old one runs on, and the next
+# command of bacon replaces it once it has no containers.
 case "$1" in
-remove) ;; # deb: prerm remove (upgrade NEW-VERSION on upgrades)
-0) ;;      # rpm: %preun on erase (1 on upgrades)
+remove | 0) ;; # deb, rpm
 *) exit 0 ;;
 esac
+bacon=/usr/bin/bacon
 
-# The user who asked: through sudo, or pkexec (a graphical package manager).
-user=
-if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
-	user=$SUDO_USER
-elif [ -n "${PKEXEC_UID:-}" ] && [ "$PKEXEC_UID" != 0 ]; then
-	user=$(id -nu "$PKEXEC_UID" 2>/dev/null) || user=
-fi
-if [ -z "$user" ] || [ ! -x /usr/bin/bacon ]; then
-	exit 0
-fi
-uid=$(id -u "$user") || exit 0
-home=$(getent passwd "$user" | cut -d: -f6)
+# var PID NAME prints NAME=VALUE of the environment of a process.
+var() { tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null | grep "^$2=" | head -n 1; }
 
-# As that user (runuser and setpriv are util-linux's; minimal systems may have
-# only sudo), with what systemctl --user needs to reach their systemd.
-if command -v runuser >/dev/null 2>&1; then
-	switch="runuser -u $user --"
-elif command -v setpriv >/dev/null 2>&1; then
-	switch="setpriv --reuid=$uid --regid=$(id -g "$user") --init-groups"
-elif command -v sudo >/dev/null 2>&1; then
-	switch="sudo -n -u $user --"
-else
-	exit 0
-fi
-as_user() {
-	# shellcheck disable=SC2086
-	$switch env -i HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin \
-		XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
-}
-for c in "serve stop" "service uninstall" "uninstall docker"; do
-	# shellcheck disable=SC2086
-	as_user /usr/bin/bacon $c >/dev/null 2>&1 || true
+for p in /proc/[0-9]*; do
+	pid=${p#/proc/}
+	[ "$(readlink "$p/exe" 2>/dev/null)" = "$bacon" ] || continue
+	[ "$(tr '\0' '\n' <"$p/cmdline" 2>/dev/null | sed -n 2p)" = serve ] || continue
+	user=$(stat -c %U "$p" 2>/dev/null) || continue
+	# As its user: asked by a signal, it would come back as a service.
+	set --
+	for n in HOME BACON_HOME XDG_RUNTIME_DIR; do
+		v=$(var "$pid" "$n")
+		[ -z "$v" ] || set -- "$@" "$v"
+	done
+	runuser -u "$user" -- env "$@" "$bacon" serve stop >/dev/null 2>&1 || kill "$pid" 2>/dev/null
+	i=0
+	while [ -d "$p" ] && [ $i -lt 100 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
 done
 exit 0

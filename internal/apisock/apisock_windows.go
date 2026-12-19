@@ -35,6 +35,9 @@ func listenPipe(addr string) (net.Listener, error) {
 	// Only the user: the API can start containers with any of their files.
 	return winio.ListenPipe(pipePath(addr), &winio.PipeConfig{
 		SecurityDescriptor: "D:P(A;;GA;;;" + user.User.Sid.String() + ")",
+		// Only such pipes have CloseWrite, which tells the other side that the
+		// input of attach and exec has ended.
+		MessageMode: true,
 	})
 }
 

@@ -1,0 +1,125 @@
+---
+title: Names and HTTPS for containers
+description: Open containers by name at NAME.bacon.local, over HTTP or HTTPS with certificates that bacon signs.
+---
+
+A running container with a published TCP port can be opened by name, without remembering its port:
+
+| Name | For |
+|---|---|
+| `http://NAME.bacon.local/` | The container `NAME` |
+| `http://SERVICE.PROJECT.bacon.local/` | A service of a docker compose project |
+| `http://SERVICE.bacon.local/` | The same, if nothing else is called so |
+| `http://bacon.local/` | A list of the names (not on macOS and some Linux systems, see below) |
+
+Requests go to the published port that web servers usually take (80, 8080, 3000, …), or the lowest. The
+label `bacon.port` names the container port to use:
+
+```
+bacon run -d --name api -p 0:9000 -p 0:9090 -l bacon.port=9000 my-api
+curl http://api.bacon.local/
+```
+
+<Callout type="warn">
+Names are experimental. On Linux they need systemd 258 or newer, and programs that ask systemd-resolved.
+</Callout>
+
+## Turning it on
+
+Turn it on in the [monitor](../guide/ui/settings.mdx) under Settings. The choice is kept in `settings.json` in
+`BACON_HOME`. Turning it off removes what was registered.
+
+<Tabs items={['Windows', 'macOS', 'Linux']}>
+<Tab value="Windows">
+Windows asks for an administrator once, to add a rule to its name resolution (NRPT) that sends names ending
+in `.bacon.local` to `bacon serve`. bacon answers them on `127.0.0.2` (port 53 for the names, port 80 for
+HTTP), so that it does not get in the way of other programs on `127.0.0.1`. Turning it off removes the rule.
+
+In a terminal opened as administrator, these do the same:
+
+```
+bacon install names
+bacon uninstall names
+```
+
+Windows' `nslookup` does not look at NRPT rules. To check a name, use `Resolve-DnsName NAME.bacon.local`.
+</Tab>
+<Tab value="macOS">
+macOS asks for an administrator's password once, to put the file `/etc/resolver/bacon.local` that sends
+these names to `bacon serve` on `127.0.0.1:15353`. Turning it off removes the file. These do the same:
+
+```
+sudo bacon install names
+sudo bacon uninstall names
+```
+
+- Programs that are not administrators may listen on ports 80 and 443 only on all addresses, so bacon does
+  that and turns away connections from other machines. Other programs that use these ports cannot run at
+  the same time. If a port is taken, the settings page names the program and its process ID.
+- `http://bacon.local/` itself does not open: macOS asks only mDNS for such names. The names of containers
+  open.
+- Programs built with Go's own resolver (`netgo`), `dig` and `nslookup` do not read `/etc/resolver`. To
+  check a name, use `dscacheutil -q host -a name NAME.bacon.local`.
+</Tab>
+<Tab value="Linux">
+Linux asks for an administrator's password once (`pkexec`), to put the file
+`/etc/systemd/dns-delegate.d/bacon.dns-delegate` that has systemd-resolved send these names to `bacon serve`
+on `127.0.0.1:15353`. Turning it off removes the file. These do the same:
+
+```
+sudo bacon install names
+sudo bacon uninstall names
+```
+
+- bacon says so where it cannot work: with an older systemd, or where programs do not ask systemd-resolved.
+- Only administrators may listen on ports below 1024, so the addresses are
+  `http://NAME.bacon.local:18080/` and `https://NAME.bacon.local:18443/`, unless you allow the usual ports to
+  all programs: `sudo sysctl net.ipv4.ip_unprivileged_port_start=80`.
+- `http://bacon.local/` itself does not open where nss-mdns is installed.
+</Tab>
+</Tabs>
+
+## HTTPS
+
+**HTTPS for the names**, in the same place, adds `https://NAME.bacon.local/`. bacon makes a certificate
+authority of its own, in `names` in `BACON_HOME`, and signs a certificate for each name when it is first
+asked for.
+
+The authority can only sign names below `.bacon.local`, so its key, which any of your programs can read, is
+of no use against other sites. Turning HTTPS off also deletes the authority.
+
+<Tabs items={['Windows', 'macOS', 'Linux']}>
+<Tab value="Windows">
+HTTPS listens on port 443 of `127.0.0.2`. Windows asks whether to trust the authority, for your account
+only (no administrator is needed), and asks again when you turn HTTPS off.
+
+`curl.exe` of Windows checks whether certificates were revoked, so the certificates name a list of revoked
+ones, `http://bacon.local/ca.crl`, which bacon serves and keeps empty.
+</Tab>
+<Tab value="macOS">
+The authority goes into your login keychain, trusted for SSL by you alone. macOS asks for your password or
+Touch ID when it is added and when it is removed.
+</Tab>
+<Tab value="Linux">
+The authority goes into the certificates of the system, for which an administrator is asked, and, if
+`certutil` is installed, into those of Chrome and Firefox, which have their own.
+</Tab>
+</Tabs>
+
+Programs that do not use the certificates of the system need the authority as a file,
+`names/bacon-ca.crt` in `BACON_HOME`. Node.js takes it in `NODE_EXTRA_CA_CERTS`:
+
+```
+NODE_EXTRA_CA_CERTS=~/.bacon/names/bacon-ca.crt node app.js
+```
+
+## What was tried
+
+| | Tried with |
+|---|---|
+| Windows 11 (ARM64) | Turning names and HTTPS on and off from the settings page; `curl.exe`, Go, PowerShell, Chrome and Edge over HTTP and HTTPS |
+| macOS 27 (Apple Silicon) | The same; `curl`, Go and Node.js (the authority as a file) over HTTP and HTTPS |
+| Ubuntu 26.04 (ARM64, systemd 259) | Only the lookup, from glibc and Go: not the settings page, HTTPS or a browser |
+
+Not tried yet: Firefox, and Node.js with `--use-system-ca`, on Windows; Safari, Chrome and Firefox over
+HTTPS on macOS.

@@ -1,8 +1,8 @@
 # `.local` の名前解決、HTTPS 証明書、設定画面
 
-状態: 調査日は 2026-12-14。そのあと Windows と macOS で実装した（`internal/localnames`、3.4）。Linux はまだない。
+状態: 調査日は 2026-12-14。そのあと Windows と macOS で実装した（`internal/localnames`、3.4）。2026-12-19 に Linux（systemd 258 以降）でも実装した（4.8）。
 
-調査したときの名前は tct（`.tct.local`）だった。ここでは今の名前の bacon（`.bacon.local`）に書き換えてある。試験に使ったものの名前（`tools/dnsprobe`）も同じ。2.5 までの「実装」は、調査したときのものである。
+調査したときの名前は tct（`.tct.local`）だった。この記録では今の名前の bacon（`.bacon.local`）に直してある。
 
 ## OS ごとの状況
 
@@ -126,10 +126,10 @@ Chrome と Edge は独自の DNS を持っているが、NRPT の規則には従
 - 管理者の PowerShell に渡すのは、スクリプトのファイルと引数である。スクリプトの本文を符号化して渡す形は、Defender に止められたとスクリプトの注釈に書いてある。
 - `kiri-win.exe` は、実行する前にスクリプトの SHA-256 を、ビルドしたときの値と比べる。
 
-**調査したときの bacon の実装**
+**bacon の今の実装**
 
 - ホストの側の DNS サーバー、Host ヘッダで振り分けるルーター、設定画面、管理者として実行する補助の手順は、どれもまだない。
-- コンテナの中の DNS サーバー（`internal/kernel/dns.go`、`127.0.0.11`）は、コンテナの名前に答え、それ以外をホストの DNS サーバー（ドメインごとの送り先も含めてホストの設定に従う。`internal/hostos/dns*.go`）に回す。今は `*.bacon.local` を引けない。メッセージの組み立てには `golang.org/x/net/dns/dnsmessage` を使っている。ホストの側の DNS サーバーにも同じものを使える。
+- コンテナの中の DNS サーバー（`internal/kernel/dns.go`、`127.0.0.11`）は、コンテナの名前に答え、それ以外を外の DNS サーバー（既定は `8.8.8.8` と `1.1.1.1`）に回す。今は `*.bacon.local` を引けない。メッセージの組み立てには `golang.org/x/net/dns/dnsmessage` を使っている。ホストの側の DNS サーバーにも同じものを使える。
 - ポートの公開（`-p 80:80`）は、アドレスの指定がなければ `127.0.0.1` で待ち受ける（`internal/api/daemon.go`）。kiri が動いている機械では、`127.0.0.1:80` が kiri とぶつかる。
 - `hostos.OpenURL` は `ShellExecute` を呼んでいる。同じ API に `runas` を渡せば、UAC の確認を出して補助の手順を起動できる。
 
@@ -329,6 +329,14 @@ Debian 13 の VM で systemd-resolved を止め、`/etc/resolv.conf` に上流�
 - systemd 257 以前で (a) と (b) のどちらにするか。(b) を選ぶなら、再起動のあとも残す方法。
 - nss-mdns の設定を変えている機械（`/etc/mdns.allow` があるなど）と、Fedora や Arch など、ほかのディストリビューション。
 - systemd-resolved のない構成を対象にするか。
+
+### 4.8 実装して分かったこと（2026-12-19）
+
+- `internal/localnames/resolver_linux.go` が 4.3 の dns-delegate に登録する。systemd 257 以前と、systemd-resolved に問い合わせない構成（`/etc/resolv.conf` に `127.0.0.53` がなく、nss-resolve もない。WSL の既定もこれ）は対象外とし、理由を表示して断る。
+- 80 番と 443 番は、開ければ使い、`EACCES` なら 18080 番と 18443 番にして、画面の URL にポートを付ける。機械全体に効く sysctl は、bacon からは変えずに画面で案内する。
+- 管理者権限は `pkexec` で得る。CA はシステムのストアに同じ方法で入れ、`certutil` があれば Chrome と Firefox の NSS データベースにも入れる。
+- 確かめたこと: Ubuntu 26.04（systemd 259、ARM64、WSL2）で、専用の名前空間の中に systemd-resolved を動かし、glibc（getent）と Go から `*.bacon.local` が引けて、ルーターまで届いた（`internal/localnames/testdata/resolved.sh`）。ほかの `.local` の名前は引けないままだった。ネットワークが 1 つもないと、systemd-resolved は dns-delegate のサーバーにも問い合わせなかった。
+- 確かめていないこと: `pkexec` のダイアログ、設定画面からの有効化と無効化、CA の登録、ブラウザ。
 
 ## 5. 設計への反映
 

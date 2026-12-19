@@ -10,6 +10,10 @@ func WhyNoAVX(m *Machine) error {
 	return errors.New("not in KVM's CPUID")
 }
 
+// CPUIDAnswered reports whether the guest's CPUID is bacon's (KVM, or a
+// systrap stub where CPUID faults) rather than the host's.
+func CPUIDAnswered(m *Machine) bool { return !m.HostCPUID() }
+
 // SystrapAddrs returns where a systrap stub has the system call that its
 // helper and setup use, and its control page.
 func SystrapAddrs() (syscallIP, ctl uint64) {

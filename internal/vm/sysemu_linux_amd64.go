@@ -70,15 +70,17 @@ func newSEMachine(cfg Config, sys bool) (*Machine, error) {
 	if cfg.VCPU == 0 {
 		cfg.VCPU = 32
 	}
-	// cfg.NoAVX cannot be honoured: CPUID is not ours to change.
-	// Neither the shared page cache nor host windows (GPU memory) are
-	// memfds that a stub could map; cfg.Shared is left out.
+	// Host windows (GPU memory) are no memfds that a stub could map.
 	se, mem, err := newSE(cfg, sys)
 	if err != nil {
 		return nil, err
 	}
-	// CPUID runs on the host, so the guest uses AVX if the host has it.
-	m := &Machine{machState: machState{se: se, avx: cpu.X86.HasAVX}, Mem: mem}
+	// The systrap stubs make CPUID fault where the CPU can, and bacon
+	// answers it as with KVM. Else CPUID runs on the host, so the guest
+	// uses AVX if the host has it, and cfg.NoAVX cannot be honoured.
+	se.cpuid = sys && CPUIDFaults()
+	avx := cpu.X86.HasAVX && !(cfg.NoAVX && se.cpuid)
+	m := &Machine{machState: machState{se: se, avx: avx}, Mem: mem}
 	m.vpPool.init(cfg.VCPU)
 	return m, nil
 }

@@ -77,18 +77,14 @@ type Exception struct {
 // Features selects the optional instructions the CPU executes. The others
 // are undefined.
 type Features struct {
-	LSE     bool // FEAT_LSE atomics
-	CRC32   bool
-	RCPC    bool // LDAPR
-	AES     bool // AESE, AESD, AESMC, AESIMC and PMULL{2} .1Q (FEAT_PMULL)
-	SHA1    bool
-	SHA2    bool // SHA256
-	SHA512  bool
-	SHA3    bool // EOR3, RAX1, XAR, BCAX
-	FP16    bool // half-precision arithmetic, scalar and vector
-	FHM     bool // FMLAL, FMLSL (needs FP16)
+	LSE   bool // FEAT_LSE atomics
+	CRC32 bool
+	RCPC  bool // LDAPR
+	// Crypto is FEAT_AES, FEAT_PMULL, FEAT_SHA1 and FEAT_SHA256.
+	Crypto  bool
 	RDM     bool // SQRDMLAH, SQRDMLSH
 	DotProd bool // SDOT, UDOT
+	FP16    bool // arithmetic on halves, not only conversions
 }
 
 // tlbSize is the number of entries of the direct-mapped TLB.

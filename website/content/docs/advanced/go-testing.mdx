@@ -1,0 +1,241 @@
+---
+title: Testing with containers
+description: Give each Go test its own copy of a seeded database with bacontest, or use Testcontainers for Go and Node against bacon serve.
+---
+
+A database that takes seconds to start and seed is the slow part of many test suites. With bacon
+you start and seed it **once**, and each test gets a [fork](./memfs-and-fork.mdx) of it, with the
+data, in tens of milliseconds. Each test can change its copy without affecting the others, so the
+tests can run in parallel.
+
+## bacontest
+
+The Go module [bacontest](https://github.com/shibukawa/bacon/tree/main/bacontest) does this for
+Go tests:
+
+```
+go get github.com/shibukawa/bacon/bacontest
+```
+
+It needs bacon (`bacon serve`), not Docker: Docker cannot copy a running container. It has no
+dependencies but the Go standard library (and go-winio on Windows).
+
+```go
+package myapp_test
+
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/shibukawa/bacon/bacontest"
+)
+
+// Started and seeded once, also for later runs and other packages.
+var pg = bacontest.Postgres("myapp-pg", bacontest.PostgresOptions{
+	SQL: []string{"testdata/schema.sql", "testdata/seed.sql"},
+})
+
+func TestUsers(t *testing.T) {
+	t.Parallel()
+	db := pg.Fork(t) // a copy of the template, removed when the test ends
+	conn, err := pgx.Connect(t.Context(), db.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	// Change the data freely: the other tests have copies of their own.
+}
+```
+
+A copy can also run commands in the container:
+
+```go
+out, err := db.MustExec(t.Context(), "psql", "-U", "postgres", "-tAc", "select count(*) from users")
+```
+
+[example_test.go](https://github.com/shibukawa/bacon/blob/main/bacontest/example_test.go) has
+this example as tests, and one for S3.
+
+### Presets
+
+| Preset | Image (default) | Seed | `DSN()` |
+|---|---|---|---|
+| `Postgres(name, PostgresOptions{...})` | `postgres:17-alpine` | `SQL` files, with psql | `postgres://USER:PASSWORD@127.0.0.1:PORT/DB?sslmode=disable` |
+| `MySQL(name, MySQLOptions{...})` | `mysql:8.4` (MariaDB works too) | `SQL` files, with mysql | `root:PASSWORD@tcp(127.0.0.1:PORT)/DB` (go-sql-driver/mysql) |
+| `Redis(name, RedisOptions{...})` | `redis:7-alpine` (Valkey works too) | `Commands` files, one redis-cli command per line | `redis://127.0.0.1:PORT/0` |
+| `S3(name, S3Options{...})` | `rustfs/rustfs` ([RustFS](https://github.com/rustfs/rustfs)) | `Buckets`, and `Objects`: local files by `BUCKET/KEY` | `http://127.0.0.1:PORT`, the endpoint (path-style) |
+
+The presets:
+
+- know when the server is ready (PostgreSQL and MySQL start twice when they initialize);
+- load the seed files in order and stop at the first error;
+- leave out writing for durability: PostgreSQL runs with `fsync`, `synchronous_commit` and
+  `full_page_writes` off, MySQL without flushing the log at commit, the doublewrite buffer and the
+  binary log, and Redis without snapshots or the append-only file.
+
+The options default to `postgres`/`postgres`, `root`/`mysql` with database `test`, and the S3 keys
+`test`/`testtest` with region `us-east-1`. `Setup` in the options runs after the seed files.
+
+S3 with the AWS SDK for Go:
+
+```go
+var store = bacontest.S3("myapp-s3", bacontest.S3Options{
+	Objects: map[string]string{"fixtures/users.csv": "testdata/users.csv"},
+})
+
+func TestImport(t *testing.T) {
+	c := store.Fork(t)
+	client := s3.New(s3.Options{
+		BaseEndpoint: aws.String(c.DSN()), UsePathStyle: true, Region: "us-east-1",
+		Credentials: credentials.NewStaticCredentialsProvider("test", "testtest", ""),
+	})
+	// ...
+}
+```
+
+### Other servers
+
+A preset returns a `*Template`, which can be changed before the first fork. For other servers,
+fill a `Template` yourself:
+
+```go
+var api = &bacontest.Template{
+	Name:  "myapp-api",
+	Image: "example/api:latest",
+	Env:   map[string]string{"MODE": "test"},
+	Ports: []string{"8080"},
+	Wait:  bacontest.ForLog("listening", 1),
+	Setup: func(ctx context.Context, c *bacontest.Container) error {
+		_, err := c.MustExec(ctx, "api", "migrate")
+		return err
+	},
+	Version: "1", // change it when Setup changes
+}
+```
+
+| Field | What it is |
+|---|---|
+| `Name` | Names the template: letters, digits, `_`, `.` and `-` |
+| `Image` | Pulled if it is not there |
+| `Entrypoint`, `Cmd` | Replace those of the image if not nil |
+| `Env` | Environment variables to add |
+| `Ports` | Container ports, such as `"5432"` or `"53/udp"`, that each copy publishes on a free port of 127.0.0.1 |
+| `OnDisk` | Keep the writable layer in files rather than in memory, for data larger than memory |
+| `Wait` | When the program is ready: `ForLog(pattern, n)`, `ForExec(cmd...)`, `ForAll(...)`. Without it, `Setup` runs at once |
+| `Setup` | Prepares the template once it is ready, such as with `Exec` and `CopyTo` |
+| `Inputs` | Files whose contents `Setup` uses: a change makes a new template |
+| `Version` | Part of the key: change it when `Setup` changes |
+| `Timeout` | Limits making the template; 5 minutes if 0 |
+
+The presets in [presets.go](https://github.com/shibukawa/bacon/blob/main/bacontest/presets.go)
+are examples.
+
+### Templates
+
+- The template is made when the first test forks it: the image is pulled if needed, the
+  container is started, `Wait` waits for the program, and `Setup` prepares it.
+- It is **kept** after the tests, as a running container named `bacontest-NAME-KEY`, and used
+  again by the next run of the tests and by the tests of other packages. The key is a hash of the
+  image (its ID, so a newer `:latest` counts), the command, the environment, the contents of the
+  `Inputs` files and `Version`. A template of the same name with another key is removed when the
+  new one is ready.
+- Test processes that start at the same time (as `go test ./...` runs packages) make it once: the
+  others wait for it.
+- If `bacon serve` ended, the template is gone and is made again.
+- `bacontest.Prune(ctx)` removes the templates and leftover copies, as does
+  `docker rm -f $(docker ps -aq --filter label=bacontest.template)`.
+
+The writable layer of templates and copies is in memory (`bacon.memfs`) unless `OnDisk` is set, so
+everything the server writes, including the data directories that images declare as `VOLUME`, is
+in memory. With the presets turning off fsync as well, writes in tests cost what the server's own
+work costs.
+
+<Callout>
+A kept template uses the memory of a running database. A `bacon serve` that bacon started in the
+background does not end while it runs.
+</Callout>
+
+### Copies
+
+`Fork(t)` returns a `*Container`:
+
+- `DSN()` is the connection string of a preset.
+- `Addr("5432")` is the `127.0.0.1:PORT` on which the copy's port is published.
+- `Exec`, `MustExec`, `CopyTo` and `Logs` work in the container.
+
+The copy is removed when the test ends. `ForkContext` makes one outside of a test, for the caller
+to `Remove`. A copy continues from the template's state, so it needs no waiting. Connections to
+the template's programs from outside are not carried over, and the output of a copy (`Logs`)
+starts at the fork.
+
+### Finding bacon serve
+
+In this order: `BACON_HOST`, `DOCKER_HOST` (if it is bacon), the running `bacon serve` of
+`BACON_HOME` (`serve.json`), and else `bacon` on `PATH` is run to start one. Tests that should be
+skipped without bacon can check `bacontest.Available()`.
+
+## Testcontainers
+
+[Testcontainers](https://testcontainers.com/) works with `bacon serve`. It does not look for bacon
+by itself: set `DOCKER_HOST` to the socket of `bacon serve`, or put it in
+`~/.testcontainers.properties`:
+
+<Tabs items={['macOS / Linux', 'Windows']}>
+<Tab value="macOS / Linux">
+
+```
+DOCKER_HOST=unix://$HOME/.bacon/docker.sock go test ./...
+```
+
+or, in `~/.testcontainers.properties`:
+
+```
+docker.host=unix:///Users/me/.bacon/docker.sock
+```
+
+</Tab>
+<Tab value="Windows">
+
+The Engine API is a named pipe `\\.\pipe\bacon-…`. `serve.json` in `BACON_HOME`
+(`%USERPROFILE%\.bacon`) says which.
+
+</Tab>
+</Tabs>
+
+Testcontainers does not start `bacon serve`. Run `bacon serve`, or `bacon service install` to have
+it always.
+
+Ports published to host port 0, which Testcontainers asks for, get a free port when the container
+starts, as in Docker, so `MappedPort` and wait strategies work at once.
+
+### Ryuk
+
+Testcontainers starts **Ryuk**, a container that removes what the tests left behind when they end,
+also when they crash. Ryuk wants the Docker socket mounted, but it needs little of the Engine API.
+So a container of the image `testcontainers/ryuk` (from any registry) that mounts
+`/var/run/docker.sock` gets `DOCKER_HOST` set to an API of its own, on the host's loopback address
+with a secret path that only this container knows.
+
+That API can only list and remove containers, networks, volumes and images with labels of
+Testcontainers (`org.testcontainers…`). It creates, starts and mounts nothing. A program in any
+container could still remove what Testcontainers created if it learned the secret, but nothing
+else. `TESTCONTAINERS_RYUK_DISABLED=true` turns Ryuk off as usual.
+
+### Tested
+
+[examples/testcontainers](https://github.com/shibukawa/bacon/tree/main/examples/testcontainers)
+has tests for testcontainers-go, in a module of its own:
+
+```
+bacon serve &                                   # or bacon service install
+DOCKER_HOST=unix://$HOME/.bacon/docker.sock go test -v .
+```
+
+They were run on macOS with testcontainers-go 0.45 and testcontainers-node 12.2: waiting for logs,
+ports, HTTP and commands, mapped ports, exec, copying files, networks with aliases, and Ryuk
+removing a container, a network and a volume that a program left. `go run ./leak` leaves a
+container, a network and a volume behind, as a crashed test would; about ten seconds later Ryuk
+has removed them.
+
+For a database that takes long to seed, Testcontainers starts a new container for each test.
+bacontest, above, gives each test a fork instead.

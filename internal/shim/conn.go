@@ -59,7 +59,8 @@ type message struct {
 	Contents bool                    `json:",omitempty"` // with opKeep: also the files in the requests
 	Kept     *httptap.File           `json:",omitempty"` // with opKept
 	File     uint64                  `json:",omitempty"` // with opContent: its ID
-	Limits   *container.Limits       `json:",omitempty"` // with opLimits
+	Limits   *kernel.Limits          `json:",omitempty"` // with opLimits
+	Dial     string                  `json:",omitempty"` // with opDial: what it connects to
 
 	// Notifications.
 	Signal     int    `json:",omitempty"`
@@ -100,11 +101,13 @@ const (
 	// it in Data, and the size of all in Size.
 	opContent = "content"
 
+	opPause   = "pause"   // stop all threads
+	opUnpause = "unpause" // let them go on
+	opLimits  = "limits"  // change them; has no reply
+
 	opKillGroup = "killgroup" // process ID, started by opExec, and its children
 
-	opPause  = "pause"  // stop all threads of the container (docker pause)
-	opResume = "resume" // let them go on
-	opLimits = "limits" // change the limits of the running container (docker update)
+	opDial = "dial" // the child opens a connection to the server, see tunnels
 
 	opData  = "data"
 	opEOF   = "eof"   // the sender has no more data

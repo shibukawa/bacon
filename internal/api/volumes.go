@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/shibukawa/bacon/internal/container"
-	"github.com/shibukawa/bacon/internal/image"
 )
 
 // volume is a named volume. It is stored in volumes/<name>/volume.json next
@@ -45,12 +44,6 @@ func (d *Daemon) volumeDir(name string) string {
 }
 
 func (v *volume) path(d *Daemon) string { return filepath.Join(d.volumeDir(v.Name), "_data") }
-
-// volumeMetaFile keeps the owners and modes of the files in the volume,
-// which _data cannot (vfs.VolumeMeta).
-func (d *Daemon) volumeMetaFile(name string) string {
-	return filepath.Join(d.volumeDir(name), "meta.json")
-}
 
 // volume loads a volume.
 func (d *Daemon) volume(name string) (*volume, error) {
@@ -145,30 +138,47 @@ func (d *Daemon) removeVolume(name string) error {
 type mount struct {
 	container.Bind
 	Volume string // volume name, or "" for a bind mount
+	NoCopy bool   `json:",omitempty"` // a new volume stays empty
+	fresh  bool   // an anonymous volume made for this container
+	Socket bool   `json:",omitempty"` // the Docker socket; see guest.go
 }
 
 // resolveMountsLocked turns the mounts of a create request into host
-// directories, creating missing volumes. The caller holds d.volMu until the
-// container is registered, so that the volumes cannot be removed meanwhile.
-//
-// As in Docker, a volume that is mounted where the image has a directory gets
-// what is there when the container starts and the volume is still empty
-// (unless nocopy), and every path that the image or the request declares a
-// volume of (VOLUME, docker run -v /path) gets an anonymous volume unless
-// something else is mounted there.
-func (d *Daemon) resolveMountsLocked(cfg ContainerConfig, host HostConfig, im *image.Image) ([]mount, error) {
+// directories, creating missing volumes. Each path of volumes (VOLUME of the
+// image, docker run -v /path) that no mount covers gets an anonymous volume,
+// as in Docker. Volumes are filled from the image when the container mounts
+// them empty, unless nocopy. The caller holds d.volMu until the container
+// is registered, so that the volumes cannot be removed meanwhile.
+func (d *Daemon) resolveMountsLocked(host HostConfig, volumes map[string]struct{}) ([]mount, error) {
 	var out []mount
 	var labels []map[string]string // of out
-	anon := func(l map[string]string) map[string]string { return merged(l, map[string]string{anonymousLabel: ""}) }
+	for _, ref := range host.VolumesFrom {
+		ref, mode, _ := strings.Cut(ref, ":")
+		if mode != "" && mode != "ro" && mode != "rw" && mode != "z" && mode != "Z" {
+			return nil, badRequest("invalid mode for volumes-from: " + mode)
+		}
+		o, err := d.Lookup(ref)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range o.mounts {
+			m.ReadOnly = m.ReadOnly || mode == "ro"
+			m.NoCopy = true
+			out, labels = append(out, m), append(labels, nil)
+		}
+	}
+	inherited := len(out)
 	for _, s := range host.Binds {
-		b, nocopy, err := parseBind(s)
+		b, err := parseBind(s)
 		if err != nil {
 			return nil, badRequest(err.Error())
 		}
 		m := mount{Bind: b}
 		// "name:/path" is a volume; host paths have a separator or drive.
 		if !strings.ContainsAny(b.Host, `/\:`) {
-			m.Volume, m.CopyUp = b.Host, !nocopy
+			m.Volume, m.NoCopy = b.Host, hasBindOption(s, "nocopy")
+		} else {
+			m.Socket = d.isDockerSocket(b.Host)
 		}
 		out, labels = append(out, m), append(labels, nil)
 	}
@@ -177,37 +187,32 @@ func (d *Daemon) resolveMountsLocked(cfg ContainerConfig, host HostConfig, im *i
 		var l map[string]string
 		switch hm.Type {
 		case "bind", "":
+			m.Socket = d.isDockerSocket(hm.Source)
 		case "volume":
-			m.Volume, m.CopyUp = hm.Source, true
+			m.Volume = hm.Source
 			if hm.VolumeOptions != nil {
-				l = hm.VolumeOptions.Labels
-				m.CopyUp = !hm.VolumeOptions.NoCopy
+				l, m.NoCopy = hm.VolumeOptions.Labels, hm.VolumeOptions.NoCopy
 			}
 			if m.Volume == "" {
-				m.Volume = container.NewID()
-				l = anon(l)
+				m.Volume, m.fresh = container.NewID(), true
+				l = merged(l, map[string]string{anonymousLabel: ""})
 			}
-		default:
-			// tmpfs: see tmpfsMounts.
+		default: // tmpfs, see applyResources
 			continue
 		}
 		out, labels = append(out, m), append(labels, l)
 	}
-	if err := d.volumesFromLocked(host, &out, &labels); err != nil {
-		return nil, err
-	}
-	var declared map[string]struct{}
-	if im != nil {
-		declared = merged(im.Config.Config.Volumes, cfg.Volumes)
-	} else {
-		declared = cfg.Volumes
-	}
-	for _, p := range slices.Sorted(maps.Keys(declared)) {
-		if !path.IsAbs(p) || covered(out, host, p) {
-			continue
+	// What the container mounts itself comes before what it inherits.
+	for i := 0; i < inherited; i++ {
+		if slices.ContainsFunc(out[i+1:], func(m mount) bool { return samePath(m.Guest, out[i].Guest) }) {
+			out, labels = slices.Delete(out, i, i+1), slices.Delete(labels, i, i+1)
+			i, inherited = i-1, inherited-1
 		}
-		out = append(out, mount{Bind: container.Bind{Guest: p, CopyUp: true}, Volume: container.NewID()})
-		labels = append(labels, anon(nil))
+	}
+	for i, m := range out {
+		if slices.ContainsFunc(out[i+1:], func(o mount) bool { return samePath(m.Guest, o.Guest) }) {
+			return nil, badRequest("Duplicate mount point: " + m.Guest)
+		}
 	}
 	for _, m := range out { // before creating any
 		if m.Volume != "" {
@@ -225,65 +230,57 @@ func (d *Daemon) resolveMountsLocked(cfg ContainerConfig, host HostConfig, im *i
 			out[i].Host = v.path(d)
 		}
 	}
+	anon, err := d.anonymousMountsLocked(volumes, host, out)
+	return append(out, anon...), err
+}
+
+func samePath(a, b string) bool { return path.Clean("/"+a) == path.Clean("/"+b) }
+
+// anonymousMountsLocked returns new volumes for the directories that the
+// image (VOLUME) or the request (-v /path) declares as volumes, unless
+// something else is mounted there. The caller holds d.volMu.
+func (d *Daemon) anonymousMountsLocked(declared map[string]struct{}, host HostConfig, mounts []mount) ([]mount, error) {
+	var out []mount
+next:
+	for _, p := range slices.Sorted(maps.Keys(declared)) {
+		if path.Clean("/"+p) == "/" {
+			return nil, badRequest("invalid volume specification: '" + p + "': destination can't be '/'")
+		}
+		for _, m := range mounts {
+			if samePath(m.Guest, p) {
+				continue next
+			}
+		}
+		for _, m := range out {
+			if samePath(m.Guest, p) {
+				continue next
+			}
+		}
+		for t := range host.Tmpfs {
+			if samePath(t, p) {
+				continue next
+			}
+		}
+		for _, m := range host.Mounts {
+			if samePath(m.Target, p) {
+				continue next
+			}
+		}
+		v, err := d.ensureVolumeLocked("", map[string]string{anonymousLabel: ""}, nil)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, mount{Bind: container.Bind{Host: v.path(d), Guest: path.Clean("/" + p)}, Volume: v.Name, fresh: true})
+	}
 	return out, nil
 }
 
-// covered reports whether something is mounted at p.
-func covered(ms []mount, host HostConfig, p string) bool {
-	p = path.Clean(p)
-	for _, m := range ms {
-		if path.Clean(m.Guest) == p {
-			return true
-		}
+// RemoveWithVolumes is Remove, which also deletes the anonymous volumes of
+// the container that no other uses (docker rm -v).
+func (d *Daemon) RemoveWithVolumes(c *Ctr, force bool) error {
+	if err := d.Remove(c, force); err != nil {
+		return err
 	}
-	for t := range host.Tmpfs {
-		if path.Clean(t) == p {
-			return true
-		}
-	}
-	for _, m := range host.Mounts {
-		if m.Type == "tmpfs" && path.Clean(m.Target) == p {
-			return true
-		}
-	}
-	return false
-}
-
-// volumesFromLocked adds the mounts of the containers of VolumesFrom
-// (CONTAINER[:ro|:rw]) that are not mounted already. The caller holds
-// d.volMu.
-func (d *Daemon) volumesFromLocked(host HostConfig, out *[]mount, labels *[]map[string]string) error {
-	for _, ref := range host.VolumesFrom {
-		name, mode, _ := strings.Cut(ref, ":")
-		switch mode {
-		case "", "ro", "rw", "z", "Z":
-		default:
-			return badRequest(fmt.Sprintf("invalid mode for volumes-from: %s", mode))
-		}
-		src, err := d.Lookup(name)
-		if err != nil {
-			return err
-		}
-		for _, m := range src.mounts {
-			if covered(*out, HostConfig{}, m.Guest) {
-				continue
-			}
-			switch mode {
-			case "ro":
-				m.ReadOnly = true
-			case "rw":
-				m.ReadOnly = false
-			}
-			m.CopyUp = false // the volume has its files already
-			*out, *labels = append(*out, m), append(*labels, nil)
-		}
-	}
-	return nil
-}
-
-// removeAnonymousVolumes removes the anonymous volumes of a removed container
-// that no other container uses (docker rm -v, and docker run --rm).
-func (d *Daemon) removeAnonymousVolumes(c *Ctr) {
 	for _, m := range c.mounts {
 		if m.Volume == "" {
 			continue
@@ -292,10 +289,17 @@ func (d *Daemon) removeAnonymousVolumes(c *Ctr) {
 		if err != nil {
 			continue
 		}
-		if _, ok := v.Labels[anonymousLabel]; ok {
-			d.removeVolume(m.Volume) // fails if another container uses it
+		if _, ok := v.Labels[anonymousLabel]; !ok {
+			continue
+		}
+		if err := d.removeVolume(m.Volume); err != nil && !isNotFound(err) {
+			var ae *apiError
+			if !errors.As(err, &ae) { // not in use by others, but stuck
+				fmt.Fprintf(os.Stderr, "bacon: volume %s of a removed container is left: %v\n", m.Volume, err)
+			}
 		}
 	}
+	return nil
 }
 
 // mountsInfo is the Mounts field of docker ps and inspect.
@@ -338,6 +342,12 @@ func (s *Server) volumesList(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, badRequest("invalid filters: "+err.Error()))
 		return
+	}
+	for k := range filters {
+		if !slices.Contains([]string{"name", "driver", "dangling", "label"}, k) {
+			writeErr(w, badRequest("invalid filter '"+k+"'"))
+			return
+		}
 	}
 	vols := []map[string]any{}
 	for _, v := range s.D.volumes() {

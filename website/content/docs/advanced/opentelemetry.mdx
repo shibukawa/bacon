@@ -1,0 +1,112 @@
+---
+title: OpenTelemetry
+description: bacon receives the traces that programs in containers send, with no collector, shows them in the monitor and can pass them on to another tool.
+---
+
+If a program sends traces with [OpenTelemetry](https://opentelemetry.io/), bacon receives them
+itself: no collector has to run. What it does with them depends on how `bacon serve` runs:
+
+| Mode | Turned on by | What happens to the traces |
+|---|---|---|
+| **Monitor** | on by default; off with `bacon serve --ui off` | Shown in the [monitor](../guide/ui/monitor.mdx), under Traces and on the map. The latest 50,000 spans are kept, in memory only. |
+| **Forward** | `bacon serve -otlp URL`, or the monitor's setting **Send traces also to** | Passed on as OTLP over HTTP to another tool, such as Jaeger or an OpenTelemetry Collector on this machine. Works with the monitor off too. |
+| **Both** | the monitor on, and a forward address | Shown in the monitor and passed on. |
+
+With the monitor off and no forward address, bacon still accepts what the programs send, so their SDKs
+report no errors, and discards it.
+
+<Callout title="Only traces">
+  bacon uses the traces of OpenTelemetry. It accepts metrics and logs as well (so that SDKs that send
+  them do not fail), but discards them: they are neither shown nor forwarded. The logs that the monitor
+  shows are what the programs write to stdout and stderr, as with `docker logs`.
+</Callout>
+
+## In the monitor
+
+Each request becomes a trace: the services it went through, the time spent in each, and below it the
+spans of each service.
+
+<Media name="traces" alt="A trace in bacon ui: a request of the visitor service to web, with the time of each span and the calls that web made" still />
+
+On the map, requests move between the services as they happen:
+
+<Media name="map" alt="The service map of bacon ui with requests moving between containers" />
+
+## How traces reach bacon
+
+bacon receives what the SDKs send to their default address inside the container:
+
+| Protocol | Address in the container |
+|---|---|
+| OTLP over HTTP | `localhost:4318` |
+| OTLP over gRPC | `localhost:4317` |
+
+A program of the container that listens on one of these ports itself keeps it; bacon does not take it.
+
+The connection is plain text, as with a local collector. The exporters of Go use TLS unless the program
+asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set.
+
+If `OTEL_EXPORTER_OTLP_ENDPOINT` is set to another address, the traces go there and not to the monitor. If
+that is a collector in a container, let it also export to bacon at `http://otel.bacon.internal:4318` (or
+`:4317` for gRPC).
+
+## The label `bacon.otel`
+
+For a program whose SDK is installed but sends nothing, the label `bacon.otel=1` sets the usual variables,
+except those that the image or you set. It does so only when the traces go somewhere: with the monitor on
+or a forward address set.
+
+```
+OTEL_SERVICE_NAME=<the container's service or name>
+OTEL_TRACES_EXPORTER=otlp
+OTEL_METRICS_EXPORTER=none
+OTEL_LOGS_EXPORTER=none
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_BSP_SCHEDULE_DELAY=1000
+```
+
+```yaml title="compose.yaml"
+services:
+  web:
+    build: .
+    labels:
+      bacon.otel: "1"
+```
+
+`OTEL_BSP_SCHEDULE_DELAY` makes the SDK send its spans each second rather than every 5 seconds, so they
+appear sooner.
+
+## What the spans show
+
+- Spans of at least 10 ms that run while the page is open also show the CPU time and the file I/O of the
+  **whole container** during the span. That tells computing from reading files and from waiting. Other
+  requests at the same time have a part in it; their number is shown.
+- The spans of a request are joined by the trace ID that the programs pass on, so a service without
+  OpenTelemetry is missing from the trace. The map still shows the HTTP requests that reach such services,
+  one hop at a time (see [Monitor](../guide/ui/monitor.mdx#programs-without-opentelemetry)).
+- A request that goes from one container to another with HTTP or gRPC and a `traceparent` header appears on
+  the map at once, before its spans arrive.
+
+## Forwarding to another tool
+
+To look at the traces with another tool, such as Jaeger on this machine, give `bacon serve` the address
+of its OTLP receiver over HTTP:
+
+```
+bacon serve -otlp http://127.0.0.1:4318
+```
+
+The monitor's setting **Send traces also to** does the same and is kept for the next `bacon serve`; `-otlp`
+comes first when it is given. Either one takes effect for containers that start from then on. What cannot be
+delivered for some time is dropped.
+
+To forward only, without the monitor:
+
+```
+bacon serve --ui off -otlp http://127.0.0.1:4318
+```
+
+Traces that a collector of your own in a container sends to `otel.bacon.internal` are shown in the monitor
+but not forwarded again: they came from somewhere else, and may even have come from the tool that bacon
+forwards to.

@@ -1,0 +1,64 @@
+---
+title: プラットフォーム
+description: bacon が動くシステム、それぞれでのゲストのコードの動かし方、それぞれにある機能。
+---
+
+bacon はホストのアーキテクチャの Linux のイメージを動かす。ARM64 のホストでは linux/arm64 のイメージを、
+x86-64 のホストでは linux/amd64 のイメージを動かす。どのシステムでも、使えればハイパーバイザーを使い、
+使えなければゲストのコードを普通のプロセスの中で動かす ([ハイパーバイザーなし](../advanced/without-hypervisor.mdx))。
+どちらにするかは自分で選ぶ。`BACON_BACKEND` で 1 つに決められる。
+
+## ホストとバックエンド
+
+| ホスト | イメージ | ハイパーバイザーあり | ハイパーバイザーなし |
+|---|---|---|---|
+| ARM64 の Windows 11 | linux/arm64 | Windows Hypervisor Platform | bacon がデバッグするプロセス (`stub`)。GitHub の windows-11-arm のランナーなど |
+| x64 の Windows 10/11 | linux/amd64 | Windows Hypervisor Platform (これまでに試したのは AMD Zen 2 の 1 台だけ) | — |
+| Apple Silicon の macOS 13 以降 (実験的) | linux/arm64 | Hypervisor.framework | `bacon-stub`。Hypervisor.framework が VM を作れないとき (GitHub のランナーのように、Mac 自体が VM のとき) |
+| x86-64 の Linux (実験的) | linux/amd64 | KVM。`/dev/kvm` を使える普通の利用者として | `systrap` (seccomp)、seccomp を使えなければ `ptrace`。入れ子の仮想化のないクラウドの VM、CI のコンテナなど |
+| arm64 の Linux (たとえば Windows on ARM の WSL2) | linux/arm64 | — (KVM のバックエンドはまだない) | トレースするプロセス。カーネルのページは 4 KB でなければならない |
+
+インストーラーがあるのは、ARM64 と x64 の Windows、Apple Silicon の macOS、x64 と ARM64 の Linux である。
+[インストール](./installation.mdx)を参照。ほかのホストでは[ソースからのビルド](../build/index.mdx)が要る。
+
+## 機能
+
+各システムのハイパーバイザーを使うとき:
+
+| 機能 | Windows | macOS | Linux |
+|---|---|---|---|
+| `run`、`build`、Docker API の `bacon serve`、compose | ✅ | ✅ | ✅ |
+| [`bacon fork`](../advanced/memfs-and-fork.mdx) | ✅ | ✅ | ✅ |
+| 共有ページキャッシュ | ✅ | ✅ | ✅ |
+| ホストの変更に追従する bind mount | ✅ | ✅ | ✅ (inotify) |
+| `IMAGE@container` として見えるプロセス | ✅ タスクマネージャー | ✅ `ps`、アクティビティモニタ | ✅ `ps`、`top` |
+| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio。ホストが再生する音を録ると無音 | ✅ PulseAudio、PipeWire |
+| [GPU](../advanced/devices/gpu.mdx) | ⚠️ CUDA は試作、Vulkan は実験的 | ⚠️ Vulkan、実験的 | ⚠️ Vulkan、実験的 |
+| [ビデオコーデック](../advanced/devices/video.mdx) | ✅ H.264、HEVC | — | ❌ |
+| [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ 実験的 | ✅ 実験的 | ✅ 実験的。systemd 258 以降 |
+| イベントログ (`bacon install events`) | ✅ | ❌ | ❌ |
+| [トレイのアプリ](./ui/index.mdx#アプリで開く) | ✅ | ✅ | ✅ パッケージ `bacon-desktop` |
+| コンテナのプロセスの閉じ込め (Landlock、seccomp) | — | — | ✅ |
+| [モニター](./ui/index.mdx) (`bacon ui`) | ✅ | ✅ | ✅ |
+
+macOS では、サウンドと GPU には cgo ありのビルドが要る。インストーラーのものはそうなっている。
+`CGO_ENABLED=0` のビルドは無音を再生し、Vulkan はない。
+
+## 速さ
+
+ゲストから bacon への exit 1 回にかかる時間は、ホストの CPU と脆弱性対策で決まる。Linux では、VM からの exit の
+たびにカーネルが IBPB を入れる Zen 5 のノート PC で、KVM でのシステムコール 1 回が 7 µs かかった。
+ハイパーバイザーなしでは、システムコールは安くなりうるが、プログラムの起動は遅くなる。macOS では、
+postgres:17-alpine の起動は Hypervisor.framework の 1.4 秒に対して `bacon-stub` で 3.7 秒かかり、動き出してからは
+ほぼ同じ速さで動く。システムごとの値は[ハイパーバイザーなし](../advanced/without-hypervisor.mdx)を参照。
+
+## バックエンドを選ぶ
+
+```
+BACON_BACKEND=kvm        # Linux: only KVM
+BACON_BACKEND=systrap    # Linux: seccomp, without KVM
+BACON_BACKEND=ptrace     # Linux: ptrace (PTRACE_SYSEMU)
+BACON_BACKEND=stub       # macOS, Windows on ARM64: without the hypervisor
+```
+
+指定しなければ、bacon は使えればハイパーバイザーを使い、使えなければ自分で切り替える。

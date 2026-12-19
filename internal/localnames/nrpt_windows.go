@@ -36,6 +36,8 @@ const (
 	tlsListen  = Loopback + ":443"
 	ruleServer = Loopback // NRPT rules have no port
 
+	webFallback, tlsFallback, portHint = "", "", ""
+
 	adminTerminal = "in a terminal opened as administrator: bacon "
 	askingAdmin   = "Windows asks for an administrator. Its question may wait in the taskbar."
 	askingTrust   = "Windows asks about the certificate. Its question may be behind other windows."

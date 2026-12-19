@@ -94,6 +94,8 @@ func (g *fakeGuest) start(r *startRequest) (process, error) {
 	return p, nil
 }
 
+func (g *fakeGuest) pause(on bool) error      { return nil }
+func (g *fakeGuest) setLimits(kernel.Limits)  {}
 func (g *fakeGuest) peerAddr() string         { return "" }
 func (g *fakeGuest) setPeers(p []kernel.Peer) {}
 
@@ -208,26 +210,6 @@ func (g *fakeGuest) checkpoint(newID string) (uintptr, error) {
 	}
 	return 0, nil
 }
-func (g *fakeGuest) pause() error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.main == nil {
-		return errors.New("container is not running")
-	}
-	return nil
-}
-func (g *fakeGuest) resume() {}
-func (g *fakeGuest) setLimits(l container.Limits) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.main == nil {
-		return errors.New("container is not running")
-	}
-	if l.CpusetCpus == "bad" {
-		return errors.New("invalid CPU list")
-	}
-	return nil
-}
 func (g *fakeGuest) end(remove bool) {
 	if remove || !g.keep {
 		os.RemoveAll(g.dir)
@@ -258,6 +240,7 @@ func waitFor(t *testing.T, what string, ch <-chan struct{}) {
 	select {
 	case <-ch:
 	case <-time.After(20 * time.Second):
+		dumpChildren()
 		t.Fatal("timeout waiting for " + what)
 	}
 }
@@ -633,39 +616,6 @@ func TestCheckpointAndPorts(t *testing.T) {
 	}
 	if _, err := s.Checkpoint("bad"); err == nil || err.Error() != "cannot copy" {
 		t.Errorf("error: %v", err)
-	}
-}
-
-func TestPauseMessages(t *testing.T) {
-	s := launch(t)
-	if err := s.Pause(); err == nil || err.Error() != "container is not running" {
-		t.Errorf("pause before start: %v", err)
-	}
-	if _, err := s.Start(spec("wait"), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Pause(); err != nil {
-		t.Error("pause:", err)
-	}
-	if err := s.Resume(); err != nil {
-		t.Error("resume:", err)
-	}
-}
-
-func TestLimitsMessages(t *testing.T) {
-	s := launch(t)
-	if err := s.SetLimits(container.Limits{PidsLimit: 5}); err == nil || err.Error() != "container is not running" {
-		t.Errorf("limits before start: %v", err)
-	}
-	if _, err := s.Start(spec("wait"), false); err != nil {
-		t.Fatal(err)
-	}
-	want := container.Limits{CPUQuota: 50000, CPUPeriod: 100000, CpusetCpus: "0", PidsLimit: 5}
-	if err := s.SetLimits(want); err != nil {
-		t.Error("limits:", err)
-	}
-	if err := s.SetLimits(container.Limits{CpusetCpus: "bad"}); err == nil || err.Error() != "invalid CPU list" {
-		t.Errorf("bad limits: %v", err)
 	}
 }
 

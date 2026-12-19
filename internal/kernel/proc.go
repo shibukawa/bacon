@@ -189,7 +189,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return fail(ENOMEM)
 	}
-	sp, auxv, err := loader.BuildStackAuxv(as, top, img, argv, envp, loader.StackOptions{
+	sp, err := loader.BuildStack(as, top, img, argv, envp, loader.StackOptions{
 		UID: creds.UID, EUID: creds.EUID, GID: creds.GID, EGID: creds.EGID, Secure: secure,
 		HWCap: p.k.hwcap(), Platform: elfPlatform, ExecFn: execPath,
 		VDSO: vdsoBase, Phdrs: phdrs,
@@ -216,7 +216,8 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 			time.Sleep(time.Millisecond)
 		}
 	}
-	t.exitRobustList() // in the old address space
+	was := t.TID
+	t.lead()
 	old := p.MM
 	sharedOld := p.mmShared
 	p.setMM(as)
@@ -226,7 +227,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		p.k.freeASID(old.ASID)
 	}
 	if secure {
-		t.pdeathSig.Store(0)
+		p.deathSig.Store(0)
 		// Whoever shares these could still change them under the program.
 		p.FS = p.FS.clone()
 		p.Sig = p.Sig.clone()
@@ -239,6 +240,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	p.mu.Lock()
 	p.Creds = creds
 	p.mu.Unlock()
+	p.undumpable.Store(secure)
 	p.FDs.Exec()
 	p.stopTimers()
 	if !sharedOld {
@@ -256,8 +258,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	t.clearTID = 0
 	p.Exe = exe
 	p.Argv = argv
+	p.builtin = t.builtinFor(exe, argv)
 	p.Envp = envp
-	p.Auxv = auxv
+	p.auxv = img.Auxv
 	p.Comm = path.Base(execPath)
 	if len(p.Comm) > 15 {
 		p.Comm = p.Comm[:15]
@@ -282,8 +285,52 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 			return EIO
 		}
 		t.regsSet = true
+		t.traceExec(was)
 	}
 	return nil
+}
+
+// lead gives the last thread of a process, which runs another program, the ID
+// of the process, if it was not the first thread.
+func (t *Thread) lead() {
+	p := t.P
+	if t.TID == p.PID {
+		return
+	}
+	p.k.mu.Lock()
+	p.mu.Lock()
+	delete(p.k.threads, t.TID)
+	delete(p.threads, t.TID)
+	p.k.traceMu.Lock()
+	if tr := p.leadTrace; tr != nil && tr.by != nil { // of the thread whose ID this is
+		delete(tr.by.P.tracees, tr.tid)
+		tr.by = nil
+	}
+	p.leadTrace = nil
+	if tr := t.trace.Load(); tr != nil {
+		delete(tr.by.P.tracees, tr.tid)
+		tr.tid = p.PID
+		tr.by.P.tracees[tr.tid] = tr
+	}
+	t.TID = p.PID
+	p.k.traceMu.Unlock()
+	p.k.threads[t.TID] = t
+	p.threads[t.TID] = t
+	p.mu.Unlock()
+	p.k.mu.Unlock()
+}
+
+// traceExec tells the tracer that the thread, whose ID was was, runs another
+// program.
+func (t *Thread) traceExec(was int) {
+	tr := t.trace.Load()
+	switch {
+	case tr == nil:
+	case tr.opts&(1<<eventExec) != 0:
+		t.traceEvent(eventExec, uint64(was))
+	case !tr.seized:
+		t.signalThread(SigInfo{Signo: SIGTRAP, Code: SI_USER, PID: int32(t.P.PID)})
+	}
 }
 
 // exePath returns the path of the executable ino that name leads to, as
@@ -391,12 +438,9 @@ type cloneArgs struct {
 }
 
 func (t *Thread) sysClone(flags, newsp, ptid, tls, ctid uint64) uint64 {
-	if flags&CLONE_PIDFD != 0 && flags&CLONE_PARENT_SETTID != 0 {
-		return errno(EINVAL) // both go to ptid
-	}
 	return t.doClone(cloneArgs{
-		flags: flags &^ CSIGNAL, exitSignal: flags & CSIGNAL,
-		stack: newsp, parentTID: ptid, tls: tls, childTID: ctid, pidfd: ptid,
+		flags: flags &^ CSIGNAL, exitSignal: flags & CSIGNAL, pidfd: ptid,
+		stack: newsp, parentTID: ptid, tls: tls, childTID: ctid,
 	})
 }
 
@@ -427,8 +471,12 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		k.Unsupported("clone namespaces")
 		return errno(EPERM)
 	}
-	if a.flags&CLONE_PIDFD != 0 && a.flags&CLONE_DETACHED != 0 {
+	if a.flags&CLONE_PIDFD != 0 && (a.flags&(CLONE_THREAD|CLONE_DETACHED) != 0 ||
+		a.flags&CLONE_PARENT_SETTID != 0 && a.pidfd == a.parentTID) {
 		return errno(EINVAL)
+	}
+	if !k.mayAddTask() {
+		return errno(EAGAIN)
 	}
 	var regs vm.Regs
 	if err := t.vcpu.GetRegs(&regs); err != nil {
@@ -442,14 +490,11 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	if a.flags&CLONE_SETTLS != 0 {
 		regs.SetTLS(a.tls)
 	}
-	if !k.mayAddTask() {
-		return errno(EAGAIN) // as from the pids controller of cgroups
-	}
 	tid := k.allocID()
 	nt := &Thread{TID: tid, wake: make(chan struct{}, 1), start: regs}
 	nt.sigmask.Store(t.sigmask.Load())
 	nt.seccomp.Store(t.seccomp.Load())
-	nt.affinity.Store(t.affinity.Load())
+	nt.sched = t.getSched()
 	if a.flags&CLONE_CHILD_CLEARTID != 0 {
 		nt.clearTID = a.childTID
 	}
@@ -461,7 +506,6 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		nt.P = p
 		p.mu.Lock()
 		nt.name = t.name
-		nt.seccomp.Store(t.seccomp.Load()) // again: not to miss a SECCOMP_FILTER_FLAG_TSYNC
 		if p.exiting {
 			p.mu.Unlock()
 			return errno(EAGAIN)
@@ -473,18 +517,19 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			Done: make(chan struct{}),
 			k:    k, PID: tid, PGID: p.PGID, SID: p.SID, parent: p,
 			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
-			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Auxv: p.Auxv, Comm: p.Comm,
+			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
 			rlimits: map[int][2]uint64{}, start: time.Now(),
-			personality: p.personality, parentTID: t.TID,
+			personality: p.personality,
 		}
+		np.undumpable.Store(p.undumpable.Load())
+		np.maker.Store(t)
 		np.ctty.Store(p.ctty.Load())
 		for k, v := range p.rlimits {
 			np.rlimits[k] = v
 		}
 		if a.flags&CLONE_PARENT != 0 && p.parent != nil {
-			p.mu.Lock()
-			np.parent, np.parentTID = p.parent, p.parentTID
-			p.mu.Unlock()
+			np.parent = p.parent
+			np.maker.Store(p.maker.Load())
 		}
 		if a.flags&CLONE_VM != 0 {
 			np.MM = p.MM
@@ -534,6 +579,10 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	k.mu.Lock()
 	k.threads[tid] = nt
 	k.mu.Unlock()
+	pidfd := -1
+	if a.flags&CLONE_PIDFD != 0 {
+		pidfd = int(int64(t.newFD(newPidFile(nt.P, 0), true)))
+	}
 	var tb [4]byte
 	binary.LittleEndian.PutUint32(tb[:], uint32(tid))
 	if a.flags&CLONE_PARENT_SETTID != 0 {
@@ -542,20 +591,19 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	if a.flags&CLONE_CHILD_SETTID != 0 {
 		nt.P.MM.CopyOut(a.childTID, tb[:])
 	}
-	if a.flags&CLONE_PIDFD != 0 {
-		// Before the child runs: it may share the memory or the descriptors.
-		var th *Thread
-		if a.flags&CLONE_THREAD != 0 {
-			th = nt
-		}
-		fd := t.newFD(newPidFD(nt.P, th, 0), true)
-		binary.LittleEndian.PutUint32(tb[:], uint32(fd))
+	if pidfd >= 0 {
+		binary.LittleEndian.PutUint32(tb[:], uint32(pidfd))
 		p.MM.CopyOut(a.pidfd, tb[:])
 	}
 	vforkDone := nt.P.vforkDone
+	event := t.traceChild(nt, a.flags, a.exitSignal)
 	k.startThread(nt)
-	if vforkDone != nil {
+	if event != 0 {
+		t.traceEvent(event, uint64(tid))
+	}
+	if vforkDone != nil && a.flags&CLONE_VFORK != 0 {
 		t.blockOn(vforkDone, nt.P, freezeVfork)
+		t.traceEvent(eventVforkDone, uint64(tid))
 	}
 	return uint64(tid)
 }
@@ -577,177 +625,179 @@ const (
 	P_PIDFD = 3
 )
 
-// findWaitable looks for a matching child with a state change that options
-// ask for: an exit (if exited), or a stop or continue report (taken unless
-// keep).
-func (p *Process) findWaitable(match func(*Process) bool, options int, exited, keep bool) (*Process, waitEvent, int, bool) {
+// waited is what a wait call reports.
+type waited struct {
+	p      *Process
+	pid    int // of p, or of a traced thread
+	status uint32
+	code   int32  // CLD_*
+	st     int32  // what si_status has
+	reap   func() // after it was reported; may be nil
+}
+
+// ended fills in how a process or thread with the wait status ended.
+func (w *waited) ended(status int) {
+	w.status = uint32(status)
+	w.code, w.st = CLD_EXITED, int32(status>>8&0xff)
+	if status&0x7f != 0 {
+		w.code, w.st = CLD_KILLED, int32(status&0x7f)
+	}
+}
+
+// findWaitable looks for a matching child or traced thread with a state
+// change that options ask for: an exit (if exited), or a stop or continue
+// report (taken unless keep). any reports whether one matches at all.
+func (p *Process) findWaitable(match func(pid, pgid int) bool, options int, exited, keep bool) (w *waited, any bool) {
 	p.mu.Lock()
 	kids := make([]*Process, 0, len(p.children))
 	for _, c := range p.children {
-		if match(c) {
+		if match(c.PID, c.PGID) {
 			kids = append(kids, c)
 		}
 	}
 	p.mu.Unlock()
 	for _, c := range kids {
 		c.mu.Lock()
-		z := c.zombie && !c.reaped
+		z, status := c.zombie && !c.reaped && !c.held, c.status
 		c.mu.Unlock()
 		if z && exited {
-			return c, waitExited, 0, true
+			w := &waited{p: c, pid: c.PID}
+			w.ended(status)
+			if !keep {
+				w.reap = func() { p.collect(c) }
+			}
+			return w, true
 		}
-		if ev, sig := c.takeStopEvent(options, keep); ev != 0 {
-			return c, ev, sig, true
+		switch ev, sig := c.takeStopEvent(p, options, keep); ev {
+		case waitStopped:
+			return &waited{p: c, pid: c.PID, status: uint32(sig)<<8 | 0x7f, code: CLD_STOPPED, st: int32(sig)}, true
+		case waitContinued:
+			return &waited{p: c, pid: c.PID, status: 0xffff, code: CLD_CONTINUED, st: int32(sig)}, true
 		}
 	}
-	return nil, 0, 0, len(kids) > 0
+	w, any = p.findTracee(match, exited, keep)
+	return w, any || len(kids) > 0
 }
 
-func (t *Thread) waitChild(match func(*Process) bool, options int, exited bool) (*Process, waitEvent, int, error) {
+// waitChild waits for what findWaitable finds; nil means nothing yet
+// (WNOHANG).
+func (t *Thread) waitChild(match func(pid, pgid int) bool, options int, exited bool) (*waited, error) {
 	p := t.P
 	ch := make(chan struct{}, 1)
 	p.childEv.Subscribe(ch)
 	defer p.childEv.Unsubscribe(ch)
 	for {
-		c, ev, sig, any := p.findWaitable(match, options, exited, options&WNOWAIT != 0)
-		if c != nil {
-			return c, ev, sig, nil
+		w, any := p.findWaitable(match, options, exited, options&WNOWAIT != 0)
+		if w != nil {
+			return w, nil
 		}
 		if !any {
-			return nil, 0, 0, ECHILD
+			return nil, ECHILD
 		}
 		if options&WNOHANG != 0 {
-			return nil, 0, 0, nil
+			return nil, nil
 		}
 		if err := t.Block(ch, -1); err == EINTR {
-			return nil, 0, 0, ERESTARTSYS
+			return nil, ERESTARTSYS
 		}
 	}
 }
 
 func (t *Thread) sysWait4(pid int, wstatus uint64, options int, rusage uint64) uint64 {
 	p := t.P
-	match := func(c *Process) bool {
+	match := func(id, pgid int) bool {
 		switch {
 		case pid > 0:
-			return c.PID == pid
+			return id == pid
 		case pid == 0:
-			return c.PGID == p.PGID
+			return pgid == p.PGID
 		case pid < -1:
-			return c.PGID == -pid
+			return pgid == -pid
 		}
 		return true
 	}
-	c, ev, sig, err := t.waitChild(match, options&^WNOWAIT, true)
+	w, err := t.waitChild(match, options&^WNOWAIT, true)
 	if err != nil {
 		return errno(err)
 	}
-	if c == nil {
+	if w == nil {
 		return 0
-	}
-	status := uint32(c.status)
-	switch ev {
-	case waitStopped:
-		status = uint32(sig)<<8 | 0x7f
-	case waitContinued:
-		status = 0xffff
 	}
 	if wstatus != 0 {
 		var b [4]byte
-		binary.LittleEndian.PutUint32(b[:], status)
+		binary.LittleEndian.PutUint32(b[:], w.status)
 		if err := p.MM.CopyOut(wstatus, b[:]); err != nil {
 			return errno(EFAULT)
 		}
 	}
 	if rusage != 0 {
-		p.MM.CopyOut(rusage, rusageBytes(c.cpuTimes().add(c.childTimes()), c.faults.Load(), c.MM.PeakRSS()))
+		p.MM.CopyOut(rusage, rusageBytes(w.p.cpuTimes().add(w.p.childTimes()), w.p.faults.Load(), w.p.MM.PeakRSS()))
 	}
-	if ev == waitExited {
-		p.collect(c)
+	if w.reap != nil {
+		w.reap()
 	}
-	return uint64(c.PID)
+	return uint64(w.pid)
 }
 
 func (t *Thread) sysWaitid(idtype, id int, infop uint64, options int, rusage uint64) uint64 {
 	p := t.P
-	var target *Process
-	nonblock := false
-	switch idtype {
-	case P_ALL, P_PID:
-	case P_PGID:
-		if id == 0 {
-			id = p.PGID
-		}
-	case P_PIDFD:
-		c, nb, err := t.pidfdWaitMatch(id)
+	if idtype == P_PIDFD {
+		c, f, err := t.pidfdProcess(id)
 		if err != nil {
 			return errno(err)
 		}
-		target, nonblock = c, nb
-	default:
-		return errno(EINVAL)
+		if f.NonBlock() && options&WNOHANG == 0 {
+			// A nonblocking pidfd says so instead of waiting.
+			select {
+			case <-c.Done:
+			default:
+				return errno(EAGAIN)
+			}
+		}
+		idtype, id = P_PID, c.PID
 	}
-	match := func(c *Process) bool {
+	match := func(pid, pgid int) bool {
 		switch idtype {
 		case P_PID:
-			return c.PID == id
+			return pid == id
 		case P_PGID:
-			return c.PGID == id
-		case P_PIDFD:
-			return c == target
+			return pgid == id
 		}
 		return true
 	}
 	if options&(WEXITED|WSTOPPED|WCONTINUED) == 0 {
 		return errno(EINVAL)
 	}
-	again := nonblock && options&WNOHANG == 0
-	if nonblock {
-		options |= WNOHANG
-	}
-	c, ev, sig, err := t.waitChild(match, options, options&WEXITED != 0)
+	w, err := t.waitChild(match, options, options&WEXITED != 0)
 	if err != nil {
 		return errno(err)
 	}
-	if c == nil {
+	if w == nil {
 		if infop != 0 {
 			p.MM.CopyOut(infop, make([]byte, 128))
-		}
-		if again { // a pidfd with PIDFD_NONBLOCK
-			return errno(EAGAIN)
 		}
 		return 0
 	}
 	if infop != 0 {
-		var code, st int32
-		switch ev {
-		case waitStopped:
-			code, st = CLD_STOPPED, int32(sig)
-		case waitContinued:
-			code, st = CLD_CONTINUED, int32(sig)
-		default:
-			code, st = CLD_EXITED, int32(c.status>>8&0xff)
-			if c.status&0x7f != 0 {
-				code, st = CLD_KILLED, int32(c.status&0x7f)
-			}
-		}
-		si := SigInfo{Signo: SIGCHLD, Code: code, PID: int32(c.PID), UID: c.Creds.UID, Status: st}
+		si := SigInfo{Signo: SIGCHLD, Code: w.code, PID: int32(w.pid), UID: w.p.Creds.UID, Status: w.st}
 		p.MM.CopyOut(infop, si.bytes())
 	}
 	if rusage != 0 {
-		p.MM.CopyOut(rusage, rusageBytes(c.cpuTimes().add(c.childTimes()), c.faults.Load(), c.MM.PeakRSS()))
+		p.MM.CopyOut(rusage, rusageBytes(w.p.cpuTimes().add(w.p.childTimes()), w.p.faults.Load(), w.p.MM.PeakRSS()))
 	}
-	if ev == waitExited && options&WNOWAIT == 0 {
-		p.collect(c)
+	if w.reap != nil {
+		w.reap()
 	}
 	return 0
 }
 
 func (t *Thread) sysExit(code int) {
+	t.traceExit(code&0xff<<8, true)
 	t.exitThread(code & 0xff)
 }
 
 func (t *Thread) sysExitGroup(code int) {
+	t.traceExit(code&0xff<<8, true)
 	t.P.exitGroup(code&0xff, false)
 	t.exitThread(code & 0xff)
 }
@@ -772,6 +822,15 @@ func (t *Thread) readTimeout(ts uint64) (time.Duration, error) {
 type deadline struct {
 	forever bool
 	at      time.Duration // monotonicNow
+}
+
+// waitUntil is the deadline of a system call that waits for d. If the call
+// was interrupted and runs again, the time it has waited already counts.
+func (t *Thread) waitUntil(d time.Duration) deadline {
+	if !t.resumed {
+		t.until = deadlineFrom(d)
+	}
+	return t.until
 }
 
 func deadlineFrom(d time.Duration) deadline {

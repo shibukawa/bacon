@@ -254,3 +254,32 @@ func TestWatchHostFile(t *testing.T) {
 		t.Errorf("%q, %q", got, contents(a))
 	}
 }
+
+// TestWatchHostMeta changes modes and links in another container with the
+// same mount.
+func TestWatchHostMeta(t *testing.T) {
+	dir, root, r := watched(t, "")
+	other := hostDir(t, dir)
+	a := other.Child("a")
+	if err := a.ChangeMeta(func() { a.Mode, a.UID = S_IFREG|0o640, 12 }); err != nil {
+		t.Skip(err)
+	}
+	other.Symlink("link", "a", 0, 0)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if n := root.Child("a"); n.Mode == S_IFREG|0o640 && n.UID == 12 && root.Child("link") != nil {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("mode %o, owner %d, link %v", n.Mode, n.UID, root.Child("link"))
+		}
+	}
+	r.take()
+	other.Unlink("link")
+	other.Symlink("link", "elsewhere", 0, 0)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if n := root.Child("link"); n != nil && n.Target == "elsewhere" {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("the link: %v", n)
+		}
+	}
+}

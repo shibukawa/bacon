@@ -24,9 +24,6 @@ type freezer struct {
 	req    bool      // a fork is in progress
 	reqA   atomic.Bool
 	active int
-
-	pauseMu sync.Mutex // serializes Pause and Resume
-	paused  bool       // the threads stay frozen until Resume
 }
 
 func (f *freezer) requested() bool { return f.reqA.Load() }
@@ -150,44 +147,4 @@ func (k *Kernel) thaw() {
 	k.fz.reqA.Store(false)
 	k.fz.cond.Broadcast()
 	k.fz.mu.Unlock()
-}
-
-// ---- docker pause ----
-
-// Pause stops all threads at their freeze points until Resume, as the cgroup
-// freezer does for docker pause. Signals sent meanwhile stay pending, and a
-// kill takes effect once the container is resumed. Pausing a paused kernel
-// does nothing.
-func (k *Kernel) Pause() error {
-	k.fz.pauseMu.Lock()
-	defer k.fz.pauseMu.Unlock()
-	if k.fz.paused {
-		return nil
-	}
-	if !k.Running() {
-		return errors.New("kernel: the container is not running")
-	}
-	if err := k.freeze(); err != nil {
-		return err
-	}
-	k.fz.paused = true
-	return nil
-}
-
-// Resume lets the threads stopped by Pause go on.
-func (k *Kernel) Resume() {
-	k.fz.pauseMu.Lock()
-	defer k.fz.pauseMu.Unlock()
-	if !k.fz.paused {
-		return
-	}
-	k.fz.paused = false
-	k.thaw()
-}
-
-// Paused reports whether Pause stopped the threads.
-func (k *Kernel) Paused() bool {
-	k.fz.pauseMu.Lock()
-	defer k.fz.pauseMu.Unlock()
-	return k.fz.paused
 }

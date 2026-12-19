@@ -63,8 +63,6 @@ type SigInfo struct {
 	Band    int64
 	Raw     []byte // from rt_sigqueueinfo
 	Sync    bool   // raised by the trap in Thread.exc
-	Syscall int32  // SIGSYS of seccomp: the call, its architecture (Addr: after the instruction)
-	Arch    uint32
 }
 
 const (
@@ -84,12 +82,6 @@ func (si *SigInfo) bytes() []byte {
 	binary.LittleEndian.PutUint32(b[4:], uint32(si.Errno))
 	binary.LittleEndian.PutUint32(b[8:], uint32(si.Code))
 	if si.Raw != nil {
-		return b
-	}
-	if si.Signo == SIGSYS && si.Code == SYS_SECCOMP_CODE {
-		binary.LittleEndian.PutUint64(b[16:], si.Addr) // si_call_addr
-		binary.LittleEndian.PutUint32(b[24:], uint32(si.Syscall))
-		binary.LittleEndian.PutUint32(b[28:], si.Arch)
 		return b
 	}
 	switch si.Signo {
@@ -115,6 +107,9 @@ func (si *SigInfo) bytes() []byte {
 
 func sigBit(sig int) uint64 { return 1 << (sig - 1) }
 
+// syncSignals are those that the program itself raises.
+const syncSignals = 1<<(SIGSEGV-1) | 1<<(SIGBUS-1) | 1<<(SIGILL-1) | 1<<(SIGTRAP-1) | 1<<(SIGFPE-1) | 1<<(SIGSYS-1)
+
 const unblockable = 1<<(SIGKILL-1) | 1<<(SIGSTOP-1)
 
 func defaultIgnored(sig int) bool {
@@ -133,11 +128,14 @@ func (t *Thread) signalPending() bool {
 // signal sends a process-directed signal.
 func (p *Process) signal(si SigInfo) { p.signalTo(si, nil) }
 
-// signalTo sends a process-directed signal that prefer, if it does not block
-// it, is to take.
-func (p *Process) signalTo(si SigInfo, prefer *Thread) {
+// signalTo is signal, and wakes target, which must not block the signal, if
+// there is one. Which thread takes it is open until then.
+func (p *Process) signalTo(si SigInfo, target *Thread) {
 	if si.Signo == 0 {
 		return
+	}
+	if p.initFor != nil {
+		p = p.initFor
 	}
 	if si.Signo == SIGKILL {
 		p.exitGroup(SIGKILL, true)
@@ -147,17 +145,13 @@ func (p *Process) signalTo(si SigInfo, prefer *Thread) {
 	p.Sig.mu.Lock()
 	act := p.Sig.act[si.Signo-1]
 	p.Sig.mu.Unlock()
-	// Find a thread that doesn't block it.
+	// Find a thread that doesn't block it, the first one if possible.
 	p.mu.Lock()
-	var target *Thread
-	if prefer != nil && prefer.P == p && prefer.sigmask.Load()&sigBit(si.Signo) == 0 {
-		target = prefer
+	if t := p.threads[p.PID]; target == nil && t != nil && t.sigmask.Load()&sigBit(si.Signo) == 0 && t.pending.pending() == 0 {
+		target = t
 	}
 	for _, t := range p.threads {
-		if target != nil {
-			break
-		}
-		if t.sigmask.Load()&sigBit(si.Signo) == 0 {
+		if target == nil && t.sigmask.Load()&sigBit(si.Signo) == 0 {
 			target = t
 			break
 		}
@@ -170,7 +164,7 @@ func (p *Process) signalTo(si SigInfo, prefer *Thread) {
 	// Ignored signals are discarded only if not blocked: a blocked one stays
 	// pending (sigwait/signalfd consumers rely on that).
 	ignored := act.Handler == sigIgn || (act.Handler == sigDfl && defaultIgnored(si.Signo))
-	if ignored && (target != nil || len(all) == 0) {
+	if ignored && (target != nil || len(all) == 0) && (target == nil || target.trace.Load() == nil) {
 		return
 	}
 	p.sharedPending.push(si)
@@ -198,7 +192,7 @@ func (t *Thread) signalThread(si SigInfo) {
 	act := p.Sig.act[si.Signo-1]
 	p.Sig.mu.Unlock()
 	ignored := act.Handler == sigIgn || (act.Handler == sigDfl && defaultIgnored(si.Signo))
-	if ignored && t.sigmask.Load()&sigBit(si.Signo) == 0 {
+	if ignored && t.sigmask.Load()&sigBit(si.Signo) == 0 && t.trace.Load() == nil {
 		return
 	}
 	t.pending.push(si)
@@ -225,10 +219,17 @@ func (t *Thread) deliverSignals() bool {
 	restart := t.restartCode
 	t.restartCode = 0
 	for {
-		if t.P.stoppedFlag.Load() {
+		if tr := t.trace.Load(); tr != nil && t.traceTrap(tr, &restart) {
+			continue
+		}
+		if t.kill.Load() {
+			return true
+		}
+		if t.mustStop() {
 			if t.waitWhileStopped(restart) {
 				return true
 			}
+			continue
 		}
 		blocked := t.sigmask.Load() &^ unblockable
 		si, ok := t.pending.pop(blocked)
@@ -236,12 +237,24 @@ func (t *Thread) deliverSignals() bool {
 			si, ok = t.P.sharedPending.pop(blocked)
 		}
 		if !ok {
+			if t.hasSaved {
+				// No handler ran that would have put the mask back.
+				t.sigmask.Store(t.savedMask)
+				t.hasSaved = false
+				continue
+			}
 			if restart != 0 {
 				t.restartSyscall()
+				t.resumed = true
 			}
 			return false
 		}
 		p := t.P
+		if tr := t.trace.Load(); tr != nil && si.Signo != SIGKILL {
+			if si, ok = t.traceSignal(tr, si, &restart); !ok {
+				continue
+			}
+		}
 		p.Sig.mu.Lock()
 		act := p.Sig.act[si.Signo-1]
 		if act.Handler > sigIgn && act.Flags&SA_RESETHAND != 0 {
@@ -259,12 +272,13 @@ func (t *Thread) deliverSignals() bool {
 				p.groupStop(si.Signo)
 				continue
 			}
+			t.traceExit(si.Signo, false)
 			p.exitGroup(si.Signo, true)
 			t.exitThread(0)
 			return true
 		}
 		if restart != 0 {
-			if act.Flags&SA_RESTART != 0 || restart == errno(ERESTARTNOINTR) {
+			if act.Flags&SA_RESTART != 0 && restart == errno(ERESTARTSYS) || restart == errno(ERESTARTNOINTR) {
 				t.restartSyscall()
 			} else {
 				t.vcpu.SetSyscallRet(errno(EINTR))
@@ -278,6 +292,11 @@ func (t *Thread) deliverSignals() bool {
 			p.exitGroup(SIGSEGV, true)
 			t.exitThread(0)
 			return true
+		}
+		if t.stepping() {
+			// The first instruction of the handler is the next step.
+			t.stepTrap()
+			continue
 		}
 		return false
 	}
@@ -421,7 +440,7 @@ func (t *Thread) sysRtSigsuspend(set, size uint64) uint64 {
 	for !t.Interrupted() {
 		t.Block(nil, -1)
 	}
-	return errno(EINTR) // ERESTARTNOHAND semantics: never restarted
+	return errno(ERESTARTNOHAND)
 }
 
 func (t *Thread) restoreSavedMask() {
@@ -450,7 +469,7 @@ func (t *Thread) sysRtSigtimedwait(set, info, ts uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
-	deadline := deadlineFrom(timeout)
+	deadline := t.waitUntil(timeout)
 	for {
 		si, ok := t.pending.pop(^want)
 		if !ok {
@@ -476,6 +495,8 @@ func (t *Thread) sysRtSigtimedwait(set, info, ts uint64) uint64 {
 		}
 		if err := t.Block(nil, rem); err == ETIMEDOUT {
 			return errno(EAGAIN)
+		} else if err == EINTR && t.trace.Load() != nil && t.mustStop() {
+			return errno(ERESTARTNOHAND)
 		}
 	}
 }
@@ -530,26 +551,32 @@ func (t *Thread) sysKill(pid int, sig int) uint64 {
 			denied++
 			continue
 		}
-		p.mu.Lock()
-		z := p.zombie
-		p.mu.Unlock()
-		if !z && sig != 0 {
-			// The container's init ignores signals it has no handler for.
-			if p.PID == 1 && p == k.init && !k.InitReaps {
-				p.Sig.mu.Lock()
-				h := p.Sig.act[sig-1].Handler
-				p.Sig.mu.Unlock()
-				if h == sigDfl && t.P != p && sig != SIGKILL {
-					continue
-				}
-			}
-			p.signal(si)
-		}
+		t.killProcess(p, si)
 	}
 	if denied == len(targets) && pid != -1 {
 		return errno(EPERM)
 	}
 	return 0
+}
+
+// killProcess sends a signal that t may send to p.
+func (t *Thread) killProcess(p *Process, si SigInfo) {
+	p.mu.Lock()
+	z := p.zombie
+	p.mu.Unlock()
+	if z || si.Signo == 0 {
+		return
+	}
+	// The container's init ignores signals it has no handler for.
+	if p.PID == 1 && p == p.k.init {
+		p.Sig.mu.Lock()
+		h := p.Sig.act[si.Signo-1].Handler
+		p.Sig.mu.Unlock()
+		if h == sigDfl && t.P != p && si.Signo != SIGKILL {
+			return
+		}
+	}
+	p.signal(si)
 }
 
 func (t *Thread) sysTgkill(tgid, tid, sig int) uint64 {
@@ -577,15 +604,19 @@ func (k *Kernel) Signal(pid int, sig int) {
 	if p == nil || sig <= 0 || sig > NSIG {
 		return
 	}
+	if p.initFor != nil {
+		p = p.initFor
+	}
 	if sig == SIGKILL {
 		p.exitGroup(SIGKILL, true)
+		k.endPause()
 		return
 	}
-	if p == k.init && !k.InitReaps {
+	if p == k.init {
 		p.Sig.mu.Lock()
 		h := p.Sig.act[sig-1].Handler
 		p.Sig.mu.Unlock()
-		if h == sigDfl {
+		if h == sigDfl && !p.blocksSignal(sig) {
 			return
 		}
 	}
@@ -609,4 +640,14 @@ func SignalNumber(s string) int {
 		return n
 	}
 	return signalNames[strings.TrimPrefix(strings.ToUpper(s), "SIG")]
+}
+
+// blocksSignal reports whether the main thread blocks sig. Such a signal stays
+// pending, also for init, which does not get others without a handler: tini
+// takes its signals with sigtimedwait.
+func (p *Process) blocksSignal(sig int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t := p.threads[p.PID]
+	return t != nil && t.sigmask.Load()&sigBit(sig) != 0
 }

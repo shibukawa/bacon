@@ -21,6 +21,8 @@ CUDA program -> libcuda.so (WSL build) -> ioctl(/dev/dxg) -> bacon -> D3DKMT* (g
   at `/usr/lib/wsl/lib`, and the driver store at `/usr/lib/wsl/drivers`, as in WSL2. The paths matter:
   Intel's runtime opens `/usr/lib/wsl/lib/libdxcore.so` by that name.
 - Only hardware adapters are listed, from any vendor.
+- On Windows on ARM64 (Adreno X2-45, driver 32.0.152.4) the device and the driver files are there, but
+  `D3D12CreateDevice` fails with `DXGI_ERROR_UNSUPPORTED`, just as it does in WSL2 on that machine.
 
 ## Results
 
@@ -49,9 +51,8 @@ containers at once. PyTorch 1.13.1+cu116 from pip, in `python:3.10-slim`, trains
 - A write by another thread while its memory is being moved to a contiguous buffer can be lost.
 - The end of an allocation that uses program memory is unknown to bacon, so the whole rest of the
   mapping is moved.
-- `bacon run` takes only `--gpus all`. The Docker API (`docker run --gpus`, compose's `gpus:` and
-  `deploy.resources.reservations.devices`) takes any request with the `gpu` capability or the
-  `nvidia` driver, and gives the container all GPUs: counts, device IDs and options are ignored.
+- `--gpus all` is the only form: whichever GPUs are asked for, the container gets all. It works through the
+  Docker API too (the docker CLI, and `devices` with the capability `gpu` in a compose file).
 - Not implemented: sync files, native fences, sharing with the host, process enumeration and the
   feature query. They are reported as unsupported.
 - Opening shared resources (not fences) and most of the rarely used calls are untested.
@@ -112,8 +113,14 @@ Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
 
 ### Setup
 
-The installer ships virglrenderer (Venus only), its render server and MoltenVK in
-`/usr/local/bacon/lib` and `/usr/local/bacon/libexec`, so nothing else has to be installed:
+The macOS installer and the Homebrew formula include virglrenderer, its render server and MoltenVK
+(`lib/` and `libexec/` beside bacon's `bin/`), so there is nothing to set up:
+
+```
+bacon run --rm --gpus all IMAGE vulkaninfo --summary
+```
+
+Only a bacon built from source needs these steps:
 
 ```
 bacon run --rm --gpus all debian:trixie-slim sh -c \
@@ -174,3 +181,123 @@ slower than its Metal one on Apple GPUs; the gap comes from MoltenVK, not from b
 - Only Venus: no OpenGL (virgl), and no DRM syncobjs.
 - Like `--gpus` on Windows, the container reaches the host's GPU driver through the render server.
   Use it for trusted images only.
+
+## Windows: Vulkan
+
+Besides `/dev/dxg`, `--gpus all` gives containers on Windows the node `/dev/dri/renderD128`, for Vulkan
+through Mesa's Venus driver as on macOS (see above for what the image needs). It works with any GPU
+whose driver has Vulkan, also where `/dev/dxg` leads nowhere, as on the Adreno of Windows on ARM64.
+
+```
+Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
+  -> virglrenderer.dll -> vulkan-1.dll -> the GPU's driver
+```
+
+- The installer includes `virglrenderer.dll`, from
+  [bacon-contrib](https://github.com/shibukawa/bacon-contrib), beside `bacon.exe`. For a bacon built
+  from source, take it from the release there, or name it with `BACON_VIRGL_LIB`. Without it there is
+  only `/dev/dxg`. `vulkan-1.dll` comes with Windows or the GPU's driver.
+- There is no render server on Windows: the library and the driver run in the container's process
+  (`internal/virgl/virgl_windows.go`), and are loaded when a program opens the node.
+- The memory of a blob is what `vkMapMemory` gave, mapped into the guest with `WHvMapGpaRange`. A guest
+  can have it freed while it is mapped. The library tells bacon just before
+  (`virgl_renderer_set_blob_gone_callback`), which puts zeroed memory in its place
+  (`PhysMem.DetachWindow`), so that the guest never sees what the driver or bacon has there next.
+- It needs the Windows Hypervisor Platform, or the interpreter. The stub processes that run containers
+  without it cannot map the driver's memory, so there the node is missing.
+
+### Results
+
+Adreno X2-45 (Snapdragon X2 Plus, driver 32.0.152.4), `debian:trixie-slim` with Mesa 25.0.7. The guest
+sees `Virtio-GPU Venus (Qualcomm(R) Adreno(TM) X2-45 GPU)`, Vulkan 1.2, and the devices that Windows
+has on top of Direct3D 12. Set `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json` so that
+Mesa's CPU renderer is not listed too. `vk_compute.c` finds every result right on the GPU, also four at a
+time; four runs:
+
+| | Adreno, Venus in bacon | Windows' CPU renderer, Venus in bacon |
+|---|---|---|
+| compute | 28-32 Gsteps/s | 4.6 Gsteps/s (one run) |
+| empty submit + wait | 48-302 us | 32 us (one run) |
+
+`testdata/gpu/vk_freed.c` (memory freed while a child process uses it), programs killed while the GPU
+works for them, and killing the container pass. It was not measured on the host itself, and not tried
+on x64.
+
+### Limits
+
+- Those of macOS: compute and offscreen rendering, only Vulkan, trusted images only.
+- A driver that crashes takes the container with it, though not `bacon serve` or other containers.
+- Work of a killed program stays on the GPU until it is done, and slows the others down until then.
+
+## Linux: Vulkan
+
+On Linux, `--gpus all` does what it does on macOS: the container gets `/dev/dri/renderD128` and
+Vulkan through Mesa's Venus driver (see above for what the image needs). The host brings virglrenderer
+and the Vulkan driver of its GPU.
+
+```
+Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
+  -> bacon-gpu -> virglrenderer -> virgl_render_server -> Vulkan loader -> the GPU's driver
+```
+
+- `bacon-gpu` is a small program of bacon's. It loads the libraries, so bacon does not, and a driver
+  that crashes does not take the container with it. The container's process starts it when the
+  container starts, as it may not start programs once it is confined, and talks to it over a socket
+  (`internal/virgl`: `virgl_linux.go`, `wire`, `helper`).
+- The memory of blob resources comes over that socket as file descriptors (shared memory or dma-bufs).
+  bacon maps them, and the guest gets them as windows. With KVM that is a memory slot. Without it, a
+  stub process receives the descriptor when the guest touches the memory, maps a piece of it and
+  closes it (`internal/vm/sewindow_linux.go`). The command rings are in such memory, so the socket is
+  not in the way of most of the work.
+- The helper and what it starts are confined too (`internal/lockdown`): they reach the GPUs, the
+  drivers and system information, not the user's files; they write no files and have no network.
+  They see only the part of bacon's environment that drivers use. `BACON_LOCKDOWN` applies as it
+  does to containers. Shader caches are off: one container must not prepare another's shaders.
+- The helper ends with the container's process. Should it end before, Vulkan programs in the container
+  fail, and the container must be removed and created again for a new one.
+
+### Setup
+
+| | |
+|---|---|
+| Debian, Ubuntu | `apt install libvirglrenderer1 virgl-server mesa-vulkan-drivers` |
+| Fedora | `dnf install virglrenderer mesa-vulkan-drivers` |
+| Arch | `pacman -S virglrenderer` and the driver (`vulkan-radeon`, `vulkan-intel`...) |
+
+virglrenderer must have been built with Venus and its render server, as Ubuntu 26.04's is. You must
+be allowed to open `/dev/dri/renderD*` (at the desktop you are; otherwise join the group `render`).
+bacon says at the start of the container what is missing.
+
+`bacon-gpu` is looked for beside bacon and in `../lib/bacon`. For a bacon built from source:
+`CGO_ENABLED=0 go build -o DIR/bacon-gpu ./cmd/bacon-gpu`, with `DIR` where bacon is.
+
+- `BACON_GPU_HELPER`: another path of `bacon-gpu`.
+- `BACON_VIRGL_LIB`: another `libvirglrenderer.so.1`. The render server is then taken from `libexec`
+  beside its `lib`, if it is there, or from `$RENDER_SERVER_EXEC_PATH`.
+
+`bacon serve` runs the containers, so it must have these variables, not only `bacon run`.
+
+### Results
+
+There was no Linux machine with a GPU to try it on. What was run is Mesa's software renderer on the
+host (llvmpipe, Mesa 26.0.8, virglrenderer 1.2.0; WSL2 on ARM64 without KVM, six cores), with
+`debian:trixie` and Mesa 25.0.7 in the container. `vulkaninfo` lists
+`Virtio-GPU Venus (llvmpipe ...)`, and `testdata/gpu/vk_compute.c` finds every result right, also four
+at a time. One run each:
+
+| | llvmpipe on the host | Venus in bacon |
+|---|---|---|
+| compute | 1.2 Gsteps/s | 1.5 Gsteps/s |
+| create, fill 16 MB, compile | 6 ms | 47 ms |
+| empty submit + wait | 26 us | 82 us |
+
+The two compute figures differ by no more than runs do.
+
+### Limits
+
+- Those of macOS: compute and offscreen rendering, only Vulkan, trusted images only.
+- Not tried: KVM, x86-64, and any real GPU.
+- The GPU's driver must share its memory as dma-bufs that can be mapped (Mesa's drivers do).
+  llvmpipe's memory is taken as the file it is when there is no `/dev/udmabuf`.
+- A host with the musl C library (Alpine) cannot run `bacon-gpu`.
+- Containers with a GPU cannot be forked or checkpointed.

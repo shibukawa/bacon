@@ -118,8 +118,9 @@ type File struct {
 	watchers map[*epollFile]struct{}
 	// Directory iteration state.
 	dirNames []string
-	// The file may hold flock or OFD locks (flock.go).
-	locked atomic.Bool
+	// locks is set once the file has had an OFD or flock lock, which go
+	// with the last descriptor.
+	locks atomic.Pointer[lockTable]
 }
 
 func NewFile(ops FileOps, ino *vfs.Inode, flags int, path string) *File {
@@ -144,7 +145,9 @@ func (f *File) DecRef() {
 		for e := range ws {
 			e.forget(f)
 		}
-		f.releaseLocks()
+		if lt := f.locks.Load(); lt != nil {
+			lt.fileReleased(f)
+		}
 		f.Ops.Release()
 		if f.k != nil {
 			ev := uint32(IN_CLOSE_NOWRITE)
@@ -181,9 +184,15 @@ type FDTable struct {
 	mu   sync.Mutex
 	fds  map[int]fdEntry
 	refs atomic.Int32
-	// The process may hold POSIX record locks: they are the table's, as on
-	// Linux (flock.go).
-	locked atomic.Bool
+	// locks are the file locks of the kernel: closing a descriptor releases
+	// the table's POSIX locks on the file. nil outside a kernel.
+	locks *lockTable
+}
+
+// drop closes a descriptor of f that the table no longer has.
+func (t *FDTable) drop(f *File) {
+	t.locks.closed(t, f)
+	f.DecRef()
 }
 
 func NewFDTable() *FDTable {
@@ -233,8 +242,7 @@ func (t *FDTable) InstallAt(fd int, f *File, cloexec bool) {
 	t.fds[fd] = fdEntry{f, cloexec}
 	t.mu.Unlock()
 	if ok {
-		t.closed(old.f)
-		old.f.DecRef()
+		t.drop(old.f)
 	}
 }
 
@@ -246,8 +254,7 @@ func (t *FDTable) Close(fd int) error {
 	if !ok {
 		return EBADF
 	}
-	t.closed(e.f)
-	e.f.DecRef()
+	t.drop(e.f)
 	return nil
 }
 
@@ -267,8 +274,7 @@ func (t *FDTable) CloseRange(lo, hi int, cloexecOnly bool) {
 	}
 	t.mu.Unlock()
 	for _, f := range drop {
-		t.closed(f)
-		f.DecRef()
+		t.drop(f)
 	}
 }
 
@@ -297,6 +303,7 @@ func (t *FDTable) SetCloExec(fd int, v bool) error {
 // Fork duplicates the table.
 func (t *FDTable) Fork() *FDTable {
 	n := NewFDTable()
+	n.locks = t.locks
 	t.mu.Lock()
 	for fd, e := range t.fds {
 		n.fds[fd] = fdEntry{e.f.IncRef(), e.cloexec}
@@ -317,8 +324,7 @@ func (t *FDTable) Exec() {
 	}
 	t.mu.Unlock()
 	for _, f := range drop {
-		t.closed(f)
-		f.DecRef()
+		t.drop(f)
 	}
 }
 
@@ -332,8 +338,7 @@ func (t *FDTable) Release() {
 	t.fds = map[int]fdEntry{}
 	t.mu.Unlock()
 	for _, e := range fds {
-		t.closed(e.f)
-		e.f.DecRef()
+		t.drop(e.f)
 	}
 }
 

@@ -4,6 +4,42 @@ package linux
 
 // Syscall numbers (asm-generic, arm64).
 const (
+	SYS_IOPRIO_SET             = 30
+	SYS_IOPRIO_GET             = 31
+	SYS_VMSPLICE               = 75
+	SYS_TEE                    = 77
+	SYS_SYNC_FILE_RANGE        = 84
+	SYS_CLOCK_SETTIME          = 112
+	SYS_SYSLOG                 = 116
+	SYS_PTRACE                 = 117
+	SYS_SCHED_RR_GET_INTERVAL  = 127
+	SYS_SETDOMAINNAME          = 162
+	SYS_MQ_OPEN                = 180
+	SYS_MQ_UNLINK              = 181
+	SYS_MQ_TIMEDSEND           = 182
+	SYS_MQ_TIMEDRECEIVE        = 183
+	SYS_MQ_NOTIFY              = 184
+	SYS_MQ_GETSETATTR          = 185
+	SYS_MSGGET                 = 186
+	SYS_MSGCTL                 = 187
+	SYS_MSGRCV                 = 188
+	SYS_MSGSND                 = 189
+	SYS_READAHEAD              = 213
+	SYS_KEYCTL                 = 219
+	SYS_MLOCKALL               = 230
+	SYS_MUNLOCKALL             = 231
+	SYS_PERF_EVENT_OPEN        = 241
+	SYS_RECVMMSG               = 243
+	SYS_CLOCK_ADJTIME          = 266
+	SYS_PROCESS_VM_READV       = 270
+	SYS_PROCESS_VM_WRITEV      = 271
+	SYS_KCMP                   = 272
+	SYS_SCHED_SETATTR          = 274
+	SYS_SCHED_GETATTR          = 275
+	SYS_BPF                    = 280
+	SYS_MLOCK2                 = 284
+	SYS_PIDFD_GETFD            = 438
+	SYS_FCHMODAT2              = 452
 	SYS_IO_SETUP               = 0
 	SYS_GETXATTR               = 8
 	SYS_LGETXATTR              = 9
@@ -65,9 +101,7 @@ const (
 	SYS_PSELECT6               = 72
 	SYS_PPOLL                  = 73
 	SYS_SIGNALFD4              = 74
-	SYS_VMSPLICE               = 75
 	SYS_SPLICE                 = 76
-	SYS_TEE                    = 77
 	SYS_READLINKAT             = 78
 	SYS_NEWFSTATAT             = 79
 	SYS_FSTAT                  = 80
@@ -206,7 +240,6 @@ const (
 	SYS_CLONE3                 = 435
 	SYS_CLOSE_RANGE            = 436
 	SYS_OPENAT2                = 437
-	SYS_PIDFD_GETFD            = 438
 	SYS_FACCESSAT2             = 439
 	SYS_EPOLL_PWAIT2           = 441
 

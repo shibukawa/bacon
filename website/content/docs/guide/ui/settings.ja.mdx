@@ -1,0 +1,23 @@
+---
+title: 設定
+description: bacon UI にある bacon serve の設定。次の起動にも残る。
+---
+
+<Media name="settings" alt="bacon ui の Settings のページ" still />
+
+ページの最初には **This bacon serve** がある。版、動いているシステムと扱うイメージ、イメージ、コンテナ、ボリュームの置き場
+(`BACON_HOME`)、Docker Engine API のアドレスとそれを使うコマンド (`docker -H ...` か `DOCKER_HOST`)、そしてページのアドレスである。
+
+Settings のページには `bacon serve` の設定があり、次の起動のために `BACON_HOME` の `settings.json` に残る:
+
+| 設定 | すること | 効くとき |
+|---|---|---|
+| Ports on all addresses | アドレスなしで公開したポート (`-p 8080:80`) を、Docker と同じく機械のすべてのアドレスで待ち受け、ネットワーク上のスマートフォンやほかの機械から届くようにする。モニターは、ほかから使うアドレスを示す: ローカルネットワークのアドレスと、[Tailscale](https://tailscale.com) ではその Tailscale のアドレス。オフ (既定) では `127.0.0.1` だけ | それ以後に起動するコンテナから |
+| Send traces also to | `bacon serve -otlp` と同じ。そちらを指定すればそちらが優先 | それ以後に起動するコンテナから |
+| Shared page cache | 大きさを MB で。0 で使わない。`BACON_PAGECACHE_MB` が優先 | `bacon serve` を起動し直したとき |
+
+ここから、[コンテナの名前と HTTPS](../../advanced/local-names.mdx)をオンにし、
+`docker` を [bacon の名前](../installation.mdx) にすることもできる。
+
+設定ごとに、いつ効くかが書いてある。`bacon serve` のフラグや環境変数で決めた設定はページでは変えられず、
+そのことが表示される。フラグや環境変数が優先である。

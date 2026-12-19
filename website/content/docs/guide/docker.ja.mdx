@@ -1,0 +1,256 @@
+---
+title: Docker のコマンド
+description: Docker と同じように pull、run、stop し、ポートを公開し、ネットワークにつなぎ、ファイルをマウントする。まだないものも。
+---
+
+bacon は docker のコマンドを、docker のフラグごと受け付ける:
+
+```
+bacon pull nginx:alpine
+bacon run -d --name web -p 8080:80 -v C:\data:/data nginx:alpine
+bacon ps
+bacon logs -f web
+bacon exec -it web sh
+bacon stop web
+bacon rm web
+```
+
+bacon に `docker` という名前を与えていれば ([インストール](./installation.mdx#docker-という名前))、同じコマンドが
+`docker …` として動く。Docker Engine API のクライアントも動く。相手は `bacon serve` である。
+
+## コマンドを実行するもの
+
+`run`、`exec`、`ps`、`logs`、`start`、`stop`、`restart`、`kill`、`rm`、`pull`、`images`、`init` は
+bacon 自身が実行する。ほかのコマンド (`compose`、`build`、`network`、`volume`、`inspect`、`cp`、
+`login` など) と bacon の知らないフラグは、bacon の [docker CLI](./installation.mdx#docker-cli) である
+`bacon-docker` に、同じ `bacon serve` に対して任せる。`bacon --help` は、`fork` や `ui` など bacon が
+加えたものを示す。
+
+## 互換性
+
+| 機能 | 状態 | 備考 |
+|---|---|---|
+| `run`、`exec`、`ps`、`logs`、`start`、`stop`、`restart`、`kill`、`rm`、`pull`、`images` | ✅ | bacon 自身が実行する |
+| `compose`、`build`、`network`、`volume`、`inspect`、`cp`、`login`、`push`、`system` など | ✅ | Docker 自身の CLI である `bacon-docker` が実行する |
+| Swarm (`docker secret`、`docker service`) | ❌ | `bacon-docker` から除いてある |
+| TCP と UDP のポートの公開 | ✅ | アドレスを指定しなければ `127.0.0.1`。TCP と UDP で同じ番号も使える |
+| 1 つのコンテナのポートに複数のホストのポート | ❌ | コンテナのポート 1 つにホストのポートは 1 つ |
+| ネットワーク、名前、エイリアス、`links` | ✅ | 各コンテナの `127.0.0.11` に DNS サーバー |
+| 既定のネットワークの `--link` | ⚠️ | 名前は使える。Docker が加える環境変数はない |
+| 固定のアドレス (`--subnet`、`--ip`、`ipv4_address`) | ✅ | IPv4 のサブネットのあるネットワークで |
+| IPv6 のサブネット、`internal` のネットワーク | ❌ | 無視する |
+| `network_mode: service:...`、`--network container:...` | ✅ | Docker との違いは[ネットワーク](#ネットワーク)を参照 |
+| `--memory`、`--cpus`、`--cpuset-cpus`、`--pids-limit`、`docker update` | ✅ | [資源の制限](#資源の制限)を参照 |
+| `--init`、`--read-only`、`--tmpfs`、`--ulimit`、`--group-add`、`--dns`、`--network none`、`-P`、`--volumes-from` | ✅ | |
+| `docker pause`、`commit`、`diff`、`export`、`import`、`search` | ✅ | |
+| `--cpu-shares`、`--memory-swap`、ディスク I/O の制限、`--pid host`、`--ipc host`、ほかのログドライバー | ❌ | コンテナを作るときに警告を出す |
+| `host.docker.internal`、`host-gateway` | ✅ | |
+| 名前付きと匿名のボリューム | ✅ | 新しいものには、イメージがその場所に持つファイルが入る。モードは 755。コンテナが変えるまで root だけが書ける |
+| bind mount | ✅ | Docker Desktop と同じく、コンテナが変えるまで、ファイルは root のものでモードは 777 |
+| 利用者、`su`、`sudo`、ファイルケーパビリティ、`chown`、`kill` | ✅ | Linux の規則どおり。bind mount では set-user-ID ビットとファイルケーパビリティは効かない |
+| `--cap-add`、`--cap-drop`、`--security-opt no-new-privileges` | ✅ | |
+| `--privileged` | ⚠️ | ケーパビリティ、tmpfs のマウント、[Docker デーモン](#コンテナの中の-docker)。デバイスは使えない |
+| コンテナの中の Docker のソケット、Docker-in-Docker | ✅ | [コンテナの中の Docker](#コンテナの中の-docker)を参照 |
+| 再起動ポリシー | ✅ | `always`、`unless-stopped`、`on-failure[:N]` |
+| ヘルスチェック | ✅ | `HEALTHCHECK`、`--health-cmd`、compose。start period と start interval も |
+| `docker logs`、`docker events` | ✅ | `--since`、`--until`。logs の `-t`、events の `--filter`。メモリにだけ保つ |
+| `docker cp` | ✅ | 動いている、止まっている、一度も起動していないコンテナで |
+| `docker login`、`pull`、`push` | ✅ | ログイン情報は docker CLI が保つ。`bacon serve` は保たない |
+| `docker system df`、`system prune`、`network prune`、`volume prune` | ✅ | |
+| `docker top`、`docker stats` | ✅ | |
+| 疑似端末、`tmux`、`openpty` | ✅ | |
+| bind mount での inotify | ✅ | ホストのプログラムによる変更も |
+| `bacon init` | ✅ | Docker Desktop の `docker init`。[イメージのビルド](./building-images.mdx)を参照 |
+| Dev Containers (VS Code、Zed) | ✅ | [Dev Containers](#dev-containers) を参照 |
+| GPU、サウンド、ビデオコーデック | ⚠️ | プラットフォームによる。[GPU](../advanced/devices/gpu.mdx)、[サウンド](../advanced/devices/sound.mdx)、[ビデオ](../advanced/devices/video.mdx)を参照 |
+
+## ポート
+
+```
+bacon run -d -p 8080:80 nginx:alpine
+bacon run -d -p 5353:5353/tcp -p 5353:5353/udp my-dns
+```
+
+公開するポート (`-p`、`ports:`) は TCP でも UDP でもよく、同じ番号でもよい。TCP と同じく、公開した UDP の
+ポートへのデータグラムは、コンテナからはホスト (`host.docker.internal`) から来たように見え、返事は送り主に戻る。
+
+アドレスを指定しなければ、ポートは `127.0.0.1` で公開する。[モニター](./ui/settings.mdx)の設定の
+「Ports on all addresses」を有効にすると、アドレスのないポートを Docker と同じく機械のすべてのアドレスで公開し、
+スマートフォンやネットワークのほかの機械から届くようになる。
+
+ホストのポート 0 は、Docker と同じく、コンテナの起動時に空いているポートになる。どれになったかは
+`docker port` と `docker ps` が示す。
+
+## ネットワーク
+
+Docker と同じく、同じネットワークのコンテナどうしは、公開していないものも含めて互いのすべての TCP と UDP の
+ポートに、コンテナ名、サービス名、エイリアス、`links` の名前で届く。各コンテナの `127.0.0.11` にある DNS
+サーバーがそれらを引く。既定のネットワークにあるのは `--link` で与えた名前だけで、Docker が加える環境変数はない。
+ホストは `host.docker.internal`、または `extra_hosts` の `host-gateway` である。
+
+```
+docker network create --subnet 10.10.0.0/24 backend
+bacon run -d --name db --network backend --ip 10.10.0.5 postgres:alpine
+```
+
+ネットワークには IPv4 のサブネットを持たせられ (`ipam`、`docker network create --subnet`)、その上では
+コンテナに固定のアドレスを与えられる (`ipv4_address`、`docker run --ip`)。それ以外のネットワークすべてを
+合わせて、コンテナのアドレスは 1 つである。
+
+<Callout type="warn">
+  IPv6 のサブネットとネットワークの `internal` は無視する。
+</Callout>
+
+コンテナは、動いているほかのコンテナのネットワークを共有できる (`network_mode: service:...`、
+`--network container:...`)。アドレス、ホスト名、ループバック、ポートが同じになり、一方が待ち受けるポートには
+もう一方の公開ポートで届く。Docker と違い、`/proc/net/tcp` などに出るのはそのコンテナ自身のソケットだけで、
+抽象名の Unix ソケットは共有しない。
+
+## 資源の制限
+
+コンテナのメモリは 2 GiB か、`--memory` (`mem_limit`) で指定した量 (最小 256 MB) である。ホストからは、
+プログラムが使う分だけを取る。`--cpus`、`--cpu-quota`、`--cpuset-cpus` は同時に使うプロセッサーの数を、
+`--pids-limit` はプロセスとスレッドの数を制限する。`docker update` で変えられ、メモリは次の起動から変わる。
+コンテナの `/sys/fs/cgroup` に制限が見えるので、JVM、Go、.NET、Node はそれに合わせて動く。
+
+## ボリュームと bind mount
+
+```
+bacon run -v C:\work:/work -w /work node:alpine node --watch app.js    # bind mount
+bacon run -v data:/var/lib/postgresql/data postgres:alpine              # named volume
+```
+
+- ファイルは所有者、グループ、モードに従う。そこに至るディレクトリも同じである。
+- **bind mount** のファイルとディレクトリは、Docker Desktop と同じく root のものでモードは 777 なので、
+  コンテナのどの利用者も書ける。
+- **名前付きボリューム**ではモードは 755 なので、コンテナが変えるまで root だけが書ける。
+- 新しいボリュームには、イメージがマウント先に持つファイルが、所有者とモードごと入る。`nocopy` を付けると入らない。
+- どちらでも、コンテナが設定した所有者、モード、時刻はファイルとともに残り、ほかのコンテナからも同じに見える。
+  Windows では WSL と同じ形で、Linux と macOS では Podman と同じく属性 `user.containers.override_stat` に残す。
+
+Git は別の利用者のディレクトリでは動かない。bind mount では、root 以外の利用者は一度だけ次を実行する:
+
+```
+git config --global --add safe.directory DIR
+```
+
+`docker volume prune` は、`-a` を指定しない限り、名前のないマウントのためにコンテナが得た匿名のボリュームだけを消す。
+
+## 利用者とケーパビリティ
+
+プロセスは Docker の既定のケーパビリティを持ち、利用者の切り替え、set-user-ID のプログラム (`su`、`sudo`)、
+ファイルケーパビリティ、`chown`、`kill` は Linux の規則に従う。`--cap-add`、`--cap-drop`、
+`--privileged`、`--security-opt no-new-privileges` は Docker API を通して使える。
+`--privileged` はすべてのケーパビリティを与えるが、ホストのデバイスは与えない。
+bind mount では set-user-ID ビットとファイルケーパビリティは効かない。
+
+## コンテナの中の Docker
+
+コンテナの中のプログラムは、よくある 2 つの方法のどちらでも Docker を使える。Dev Container の feature
+`docker-outside-of-docker` と `docker-in-docker` も動く。
+
+**ホストの Docker のソケットを使う方法。** Traefik や Portainer などが求めるものである。
+
+```
+docker run -v /var/run/docker.sock:/var/run/docker.sock portainer/portainer-ce
+```
+
+Windows にはこのファイルがないが、どのプラットフォームでも動く。コンテナは利用者と同じように `bacon serve` を
+操作できるので、利用者のファイルも読み書きできる。信頼できるイメージにだけソケットを渡すこと。
+bind mount の元には、ホストのパスのほか、コンテナが自分のマウントの中で見ているパスも書ける。`C:\src\app` が
+`/work` にマウントされていれば、コンテナの中の `docker run -v /work:/x` は `C:\src\app` をマウントする。
+
+**自分の Docker デーモンを使う方法。** CI サービスのやり方である。
+
+```
+docker run --privileged -v C:\src\app:/work docker:dind
+```
+
+特権コンテナが `dockerd` を起動すると、代わりに bacon が応える。待ち受けるアドレス、TLS、PID ファイル、ソケットの
+グループのオプションと `/etc/docker/daemon.json` は有効で、ほかは無視する。このデーモンは、イメージ、コンテナ、
+ボリューム、ネットワークを自分だけで持つ。それらはコンテナを再起動しても残り、コンテナを削除すると消える。
+公開したポートはデーモンを動かすコンテナの中で開くので、そこでは `localhost` でつながり、ほかのコンテナからは
+その名前でつながる。Docker との違いは次のとおり。
+
+- bind mount の元は、デーモンを動かすコンテナの bind mount かボリュームの中になければならない。そのコンテナだけが
+  持つファイルは、ほかのコンテナにマウントできない。
+- コンテナは、デーモンのあるコンテナの中ではなく隣で動く。メモリの制限は共有せず、そこの `ps` には出ない。
+- UDP のポートは公開しない。
+- デーモンが動いているコンテナはフォークできない。
+
+## 再起動ポリシー
+
+`--restart` と `restart:` は Docker と同じく動く。`always`、`unless-stopped`、`on-failure[:N]` は、
+終わったコンテナを再起動する。待ち時間は 100 ms から始まって 1 分まで倍になり、10 秒動いたら最初に戻る。
+`docker stop` と `docker kill` (`SIGKILL` か停止シグナルで) のあとは、もう一度起動するまで再起動しない。
+
+`bacon serve` は起動すると、`always` のコンテナ、そうして止められたのではない `unless-stopped` のコンテナ、
+失敗した `on-failure` のコンテナを起動する。bacon がバックグラウンドで起動した `bacon serve` は、そうした
+コンテナが再起動を待っているあいだは終わらない。ログイン後に戻したいなら `bacon service install` を使う。
+
+## ヘルスチェック
+
+`bacon serve` は Docker と同じくヘルスチェックを実行する。イメージの `HEALTHCHECK`、
+`docker run --health-cmd`、compose ファイルのもので、start period と start interval も含む。状態は
+`docker ps` と `docker inspect` に出る。時間切れのチェックは、プロセスグループごと終わらせる。
+
+[モニター](./ui/monitor.mdx)のコンテナの Health タブは、チェックが失敗する理由を示す。コマンド、その設定、
+最近の実行の所要時間、終了コード、出力である。
+
+## ログとイベント
+
+`docker logs` と `docker events` は `--since` と `--until` を受け付け、logs は `-t`、events は `--filter` も
+受け付ける。コンテナの出力の最新 32 MB と、最新の 1000 件のイベントをメモリに保つ。
+
+## コンテナと bacon serve
+
+コンテナは `docker rm` まで残る。`bacon serve` が終わっても残り、次の `bacon serve` は止まったコンテナとして
+一覧に出し、`docker start` でそのファイルのまま続けられる。
+
+<Callout type="warn">
+  `bacon serve` が終わると、動いていたコンテナは終わらせられる。その出力 (`docker logs`) は残らず、`--rm` の
+  コンテナと、書き込み層がメモリにあるコンテナ (`--memfs`、`--tmpfs /`) のファイルも残らない。コンテナが
+  動いているあいだにコンピューターが止まるか、コンテナのプロセスがクラッシュすると、最後に止まってから作った
+  ファイルは失われる。
+</Callout>
+
+## プロセス
+
+コンテナはそれぞれ、イメージの名前の付いたホストのプロセスの中で動く。タスクマネージャー、`ps`、`top`、
+アクティビティモニタには、たとえば `nginx@container` として出る。コマンドラインにはコンテナの名前と ID がある。
+Windows では `Get-Process *@container` で一覧できる。このプロセスを終わらせると、コンテナはクラッシュしたように
+止まる。
+
+中の Linux のプロセスはホストのプロセスではない。`docker top` が一覧し、`docker stats` が CPU、メモリ、
+ネットワークの使用量を示す。コンテナの中では `ps`、`top`、`free`、`netstat`、`ss` が動く。
+
+`bacon run --strace ...` は、ゲストのシステムコールをコンテナの標準エラーにトレースする。
+
+## 端末とファイルの監視
+
+コンテナには疑似端末 (`/dev/ptmx`、`/dev/pts`) があるので、`tmux`、`script`、`openpty` を使うプログラムが動く。
+
+inotify は、ホストのプログラムが bind mount で行った変更についても動く。`node --watch`、`tail -F` などは、
+Windows のエディタで保存したファイルに気づく。Windows で名前を変えたファイルやディレクトリは、削除と作成として
+通知される。変更を通知できないネットワークドライブは、始めに出るメッセージのとおり、一度だけ読む。
+
+## Dev Containers
+
+Docker CLI を通してフォルダをコンテナの中で開くエディタ (Dev Containers 拡張を入れた VS Code、Zed など) は、
+Docker と同じように bacon で動く。bacon に `docker` という名前を与えるか
+([インストール](./installation.mdx#docker-という名前))、エディタの docker コマンドのパスを `bacon` にする
+(VS Code では `dev.containers.dockerPath`)。必要なものは bacon にある。コンテナのどの利用者も書ける
+bind mount、`docker inspect` でのイメージの利用者とラベル、`docker ps` と `docker events` のラベルによる絞り込み、
+`docker cp` である。dev container のプロセスは、`devcontainer--base@container` のように名前に印が付く。
+
+## Engine API
+
+Engine API は、自分だけが使えるソケットで待ち受ける。`BACON_HOME` の `docker.sock`、Windows では名前付きパイプ
+`\\.\pipe\bacon-…` である (どちらかは `BACON_HOME` の `serve.json` に書いてある)。たとえば:
+
+```
+export DOCKER_HOST=unix://$HOME/.bacon/docker.sock
+```
+
+`bacon serve -H tcp://127.0.0.1:2375` は代わりに TCP で待ち受ける。その前に
+[セキュリティ](../advanced/security.mdx)を読むこと。TCP には認証がない。

@@ -1,13 +1,18 @@
 package api
 
 import (
-	"bytes"
+	"archive/tar"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
-	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,14 +20,12 @@ import (
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
 
+	"github.com/shibukawa/bacon/internal/build"
 	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/image"
-	"github.com/shibukawa/bacon/internal/vfs"
 )
 
-// docker diff, export and commit. The files of a container are in the memory
-// of its process (package shim), which compares them with a fresh tree of the
-// image (container.FilesChanges and FilesDiff).
+// Images from containers and files: docker commit, export, import and diff.
 
 // containerChanges is GET /containers/{id}/changes (docker diff).
 func (s *Server) containerChanges(w http.ResponseWriter, r *http.Request) {
@@ -30,40 +33,136 @@ func (s *Server) containerChanges(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	var out bytes.Buffer
+	var out strings.Builder
 	if err := c.files(container.FilesRequest{Op: container.FilesChanges}, nil, &out); err != nil {
 		writeErr(w, err)
 		return
 	}
-	var ch []vfs.Change
-	if err := json.Unmarshal(out.Bytes(), &ch); err != nil {
-		writeErr(w, fmt.Errorf("changes of container %s: %w", c.ID, err))
-		return
-	}
-	writeJSON(w, 200, ch)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	io.WriteString(w, out.String())
 }
 
-// containerExport is GET /containers/{id}/export (docker export).
+// containerExport is GET /containers/{id}/export.
 func (s *Server) containerExport(w http.ResponseWriter, r *http.Request) {
 	c := s.ctr(w, r)
 	if c == nil {
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-tar")
-	if err := c.files(container.FilesRequest{Op: container.FilesExport}, nil, w); err != nil {
-		if apiErr, ok := err.(*apiError); ok && apiErr.code == 409 {
-			writeErr(w, err) // nothing was written
+	fw := &firstWrite{w: w}
+	if err := c.files(container.FilesRequest{Op: container.FilesExport}, nil, fw); err != nil {
+		if !fw.began {
+			writeErr(w, err)
 			return
 		}
 		fmt.Fprintf(os.Stderr, "bacon: export of container %.12s: %v\n", c.ID, err)
 		panic(http.ErrAbortHandler) // the client must not take it for complete
 	}
+	c.event("export", nil)
 }
 
-// emptyLayer is the size of a tar without entries.
-const emptyLayer = 1024
+// firstWrite sends the header of a tar once there is data, so that an error
+// before that can still be reported.
+type firstWrite struct {
+	w     http.ResponseWriter
+	began bool
+}
 
-// commit is POST /commit (docker commit).
+func (f *firstWrite) Write(p []byte) (int, error) {
+	if !f.began {
+		f.began = true
+		f.w.Header().Set("Content-Type", "application/x-tar")
+		f.w.WriteHeader(200)
+	}
+	return f.w.Write(p)
+}
+
+// imageMeta is what a new image says besides its layers.
+type imageMeta struct {
+	author, comment string
+	created         time.Time
+	createdBy       string
+}
+
+// addImage makes an image with one more layer, on base if that is not nil.
+func (d *Daemon) addImage(base *image.Image, config map[string]any, layer func(io.Writer) error, name string, meta imageMeta) (*image.Image, error) {
+	diff, size, err := d.Store.AddLayer(layer)
+	if err != nil {
+		return nil, err
+	}
+	raw := map[string]any{"architecture": image.Arch, "os": "linux"}
+	var layers []string
+	var history []any
+	if base != nil {
+		var b map[string]any
+		if err := json.Unmarshal(base.RawConfig, &b); err != nil {
+			return nil, err
+		}
+		for _, k := range []string{"variant", "os.version", "architecture", "os"} {
+			if v, ok := b[k]; ok {
+				raw[k] = v
+			}
+		}
+		history, _ = b["history"].([]any)
+		layers, size = slices.Clone(base.Config.RootFS.DiffIDs), size+base.Size
+	}
+	when := meta.created.UTC().Format(time.RFC3339Nano)
+	h := map[string]any{"created": when, "created_by": meta.createdBy}
+	if meta.author != "" {
+		raw["author"], h["author"] = meta.author, meta.author
+	}
+	if meta.comment != "" {
+		h["comment"] = meta.comment
+	}
+	raw["created"], raw["config"], raw["history"] = when, config, append(history, h)
+	raw["rootfs"] = map[string]any{"type": "layers", "diff_ids": append(layers, diff)}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	id := image.Digest(b)
+	im := &image.Image{ID: id, Digest: id, RawConfig: b, Created: time.Now(), Size: size}
+	if err := json.Unmarshal(b, &im.Config); err != nil {
+		return nil, err
+	}
+	if name != "" {
+		im.Names = []string{image.NormalizeName(name)}
+	}
+	return im, d.Store.Save(im)
+}
+
+// configMap is a configuration as the JSON of an image has it.
+func configMap(c ContainerConfig) (map[string]any, error) {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]any{}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	// These are of a container only.
+	for _, k := range []string{"Hostname", "Domainname", "AttachStdin", "AttachStdout", "AttachStderr", "Tty", "OpenStdin", "StdinOnce", "Image", "StopTimeout"} {
+		delete(m, k)
+	}
+	return m, nil
+}
+
+// imageRef joins the parameters repo and tag.
+func imageRef(repo, tag string) (string, error) {
+	if repo == "" {
+		return "", nil
+	}
+	if image.ParseRef(repo).Digest != "" {
+		return "", badRequest("invalid reference format: a name with a digest cannot be given")
+	}
+	if tag != "" {
+		repo += ":" + tag
+	}
+	return repo, nil
+}
+
+// commit is POST /commit: an image of the files of a container.
 func (s *Server) commit(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	c, err := s.D.Lookup(q.Get("container"))
@@ -71,318 +170,337 @@ func (s *Server) commit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	cfg := c.effective()
 	var over ContainerConfig
-	if b, _ := io.ReadAll(r.Body); len(bytes.TrimSpace(b)) > 0 && string(bytes.TrimSpace(b)) != "null" {
-		if err := json.Unmarshal(b, &over); err != nil {
-			writeErr(w, badRequest("invalid container config: "+err.Error()))
-			return
-		}
+	if err := json.NewDecoder(r.Body).Decode(&over); err != nil && err != io.EOF {
+		writeErr(w, badRequest(err.Error()))
+		return
 	}
-	name, err := repoTag(q.Get("repo"), q.Get("tag"))
+	overrideConfig(&cfg, over)
+	if err := applyChanges(&cfg, q["changes"]); err != nil {
+		writeErr(w, err)
+		return
+	}
+	name, err := imageRef(q.Get("repo"), q.Get("tag"))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	// Like Docker, the container is paused meanwhile unless pause=false.
-	if !q.Has("pause") || qbool(r, "pause") {
-		if c.Pause() == nil {
-			defer c.Unpause()
-		}
-	}
-	diff, size, err := s.D.Store.AddLayer(func(w io.Writer) error {
-		return c.files(container.FilesRequest{Op: container.FilesDiff}, nil, w)
-	})
+	im, err := s.D.Commit(c, cfg, name, q.Get("author"), q.Get("comment"), !q.Has("pause") || qbool(r, "pause"))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	cfg := commitConfig(c, over)
-	if err := applyChanges(cfg, q["changes"]); err != nil {
-		writeErr(w, err)
-		return
-	}
-	ep, cmd := c.command()
-	h := history{
-		Created: time.Now().UTC(), Author: q.Get("author"), Comment: q.Get("comment"),
-		CreatedBy: strings.Join(append(append([]string{}, ep...), cmd...), " "), EmptyLayer: size <= emptyLayer,
-	}
-	var diffs []string
-	if !h.EmptyLayer {
-		diffs = []string{diff}
-	}
-	im, err := s.D.newImage(c.Image.RawConfig, c.Image.Config.RootFS.DiffIDs, diffs, cfg, h, map[string]any{"container": c.ID}, name)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	c.event("commit", map[string]string{"comment": h.Comment, "imageID": im.ID, "imageRef": image.ShortName(name)})
 	writeJSON(w, 201, map[string]string{"Id": im.ID})
 }
 
-// repoTag is the name of a new image, or "" for none.
-func repoTag(repo, tag string) (string, error) {
-	if repo == "" {
-		if tag != "" {
-			return "", badRequest("tag is specified without repository")
-		}
-		return "", nil
-	}
-	ref := repo
-	if tag != "" {
-		ref += ":" + tag
-	}
-	if image.ParseRef(ref).Digest != "" {
-		return "", badRequest("refusing to create a tag with a digest reference")
-	}
-	return image.NormalizeName(ref), nil
-}
-
-// commitConfig is the config of the image that a commit makes: what the
-// request sets, else what the container runs with.
-func commitConfig(c *Ctr, over ContainerConfig) map[string]any {
-	eff := c.effective()
-	cfg := map[string]any{}
-	var im map[string]json.RawMessage
-	if json.Unmarshal(c.Image.RawConfig, &im) == nil {
-		json.Unmarshal(im["config"], &cfg)
-	}
-	set := func(k string, v, dflt any, empty bool) {
-		if empty {
-			v = dflt
-		}
-		cfg[k] = v
-	}
-	set("User", over.User, eff.User, over.User == "")
-	set("Env", mergeEnv(eff.Env, over.Env), nil, false)
-	set("Cmd", over.Cmd, eff.Cmd, over.Cmd == nil)
-	set("Entrypoint", over.Entrypoint, eff.Entrypoint, over.Entrypoint == nil)
-	set("WorkingDir", over.WorkingDir, eff.WorkingDir, over.WorkingDir == "")
-	set("ExposedPorts", merged(eff.ExposedPorts, over.ExposedPorts), nil, false)
-	set("Volumes", merged(eff.Volumes, over.Volumes), nil, false)
-	set("Labels", merged(eff.Labels, over.Labels), nil, false)
-	set("StopSignal", over.StopSignal, eff.StopSignal, over.StopSignal == "")
-	if over.Healthcheck != nil {
-		cfg["Healthcheck"] = over.Healthcheck
-	} else if eff.Healthcheck != nil {
-		cfg["Healthcheck"] = eff.Healthcheck
-	}
-	return cfg
-}
-
-// history is an entry of the history of an image config.
-type history struct {
-	Created    time.Time `json:"created"`
-	CreatedBy  string    `json:"created_by,omitempty"`
-	Author     string    `json:"author,omitempty"`
-	Comment    string    `json:"comment,omitempty"`
-	EmptyLayer bool      `json:"empty_layer,omitempty"`
-}
-
-// newImage stores an image made of the layers base (of the config parent,
-// may be nil) and more, with the given config and a history entry for the new
-// layers. extra goes to the top level of the config.
-func (d *Daemon) newImage(parent []byte, base, more []string, cfg map[string]any, h history, extra map[string]any, name string) (*image.Image, error) {
-	top := map[string]any{}
-	if len(parent) > 0 {
-		if err := json.Unmarshal(parent, &top); err != nil {
-			return nil, fmt.Errorf("invalid image config: %w", err)
-		}
-	}
-	hist, _ := top["history"].([]any)
-	hist = append(hist, h)
-	diffs := append(append([]string{}, base...), more...)
-	if diffs == nil {
-		diffs = []string{}
-	}
-	top["architecture"], top["os"], top["created"] = image.Arch, "linux", h.Created
-	top["config"], top["history"] = cfg, hist
-	top["rootfs"] = map[string]any{"type": "layers", "diff_ids": diffs}
-	delete(top, "container_config")
-	delete(top, "container")
-	delete(top, "comment")
-	if h.Author != "" {
-		top["author"] = h.Author
-	} else {
-		delete(top, "author")
-	}
-	if h.Comment != "" {
-		top["comment"] = h.Comment
-	}
-	for k, v := range extra {
-		top[k] = v
-	}
-	raw, err := json.Marshal(top)
+// Commit makes an image of the container's files with the configuration cfg.
+// With pause the container stands still meanwhile.
+func (d *Daemon) Commit(c *Ctr, cfg ContainerConfig, name, author, comment string, pause bool) (*image.Image, error) {
+	m, err := configMap(cfg)
 	if err != nil {
 		return nil, err
 	}
-	id := image.Digest(raw)
-	im := &image.Image{ID: id, Digest: id, RawConfig: raw, Created: time.Now()}
-	if err := json.Unmarshal(raw, &im.Config); err != nil {
-		return nil, err
-	}
-	for _, l := range diffs {
-		fi, err := os.Stat(d.Store.LayerPath(l))
-		if err != nil {
-			return nil, err
+	if pause {
+		c.mu.Lock()
+		if c.state == "running" && !c.paused && c.shim.Pause() == nil {
+			c.paused = true
+			defer func() {
+				c.mu.Lock()
+				c.unpauseLocked()
+				c.mu.Unlock()
+			}()
 		}
-		im.Size += fi.Size()
+		c.mu.Unlock()
 	}
-	if name != "" {
-		im.Names = []string{name}
-	}
-	if err := d.Store.Save(im); err != nil {
+	im, err := d.addImage(c.Image, m, func(w io.Writer) error {
+		return c.files(container.FilesRequest{Op: container.FilesLayer}, nil, w)
+	}, name, imageMeta{author: author, comment: comment, created: time.Now(), createdBy: strings.Join(c.argv(), " ")})
+	if err != nil {
 		return nil, err
 	}
-	if name != "" {
-		d.event("image", "tag", im.ID, map[string]string{"name": image.ShortName(name)})
-	}
+	c.event("commit", map[string]string{"comment": comment, "imageID": im.ID, "imageRef": name})
 	return im, nil
 }
 
-// commitCommands are the Dockerfile instructions that docker commit --change
-// and docker import --change take.
-var commitCommands = map[string]bool{
-	"cmd": true, "entrypoint": true, "env": true, "expose": true, "healthcheck": true, "label": true,
-	"onbuild": true, "stopsignal": true, "user": true, "volume": true, "workdir": true,
-}
-
-// applyChanges carries out Dockerfile instructions on an image config.
-func applyChanges(cfg map[string]any, changes []string) error {
-	cmdSet := false
-	for _, line := range changes {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		res, err := parser.Parse(strings.NewReader(line))
-		if err != nil {
-			return badRequest(fmt.Sprintf("invalid change %q: %v", line, err))
-		}
-		for _, node := range res.AST.Children {
-			if !commitCommands[strings.ToLower(node.Value)] {
-				return badRequest(fmt.Sprintf("%s is not a valid change command", strings.ToUpper(node.Value)))
-			}
-			v, err := instructions.ParseInstruction(node)
-			if err != nil {
-				return badRequest(fmt.Sprintf("invalid change %q: %v", line, err))
-			}
-			if err := applyChange(cfg, v, &cmdSet); err != nil {
-				return badRequest(fmt.Sprintf("invalid change %q: %v", line, err))
-			}
-		}
+// overrideConfig puts the fields that over has into cfg.
+func overrideConfig(cfg *ContainerConfig, over ContainerConfig) {
+	cfg.User = cmp.Or(over.User, cfg.User)
+	cfg.WorkingDir = cmp.Or(over.WorkingDir, cfg.WorkingDir)
+	cfg.StopSignal = cmp.Or(over.StopSignal, cfg.StopSignal)
+	if over.Entrypoint != nil {
+		cfg.Entrypoint = over.Entrypoint
 	}
-	return nil
-}
-
-func cfgStrings(v any) []string {
-	switch l := v.(type) {
-	case []string:
-		return l
-	case []any:
-		out := make([]string, 0, len(l))
-		for _, x := range l {
-			if s, ok := x.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
+	if over.Cmd != nil {
+		cfg.Cmd = over.Cmd
 	}
-	return nil
-}
-
-func toSet(v any) map[string]any {
-	out := map[string]any{}
-	switch m := v.(type) {
-	case map[string]any:
-		for k, x := range m {
-			out[k] = x
-		}
-	case map[string]struct{}:
-		for k := range m {
-			out[k] = struct{}{}
-		}
-	case map[string]string:
-		for k, x := range m {
-			out[k] = x
-		}
+	if over.Healthcheck != nil {
+		cfg.Healthcheck = over.Healthcheck
 	}
-	return out
+	cfg.Env = mergeEnv(cfg.Env, over.Env)
+	cfg.Labels = merged(cfg.Labels, over.Labels)
+	cfg.ExposedPorts = merged(cfg.ExposedPorts, over.ExposedPorts)
+	cfg.Volumes = merged(cfg.Volumes, over.Volumes)
 }
 
-// applyChange carries out one instruction. cmdSet says that CMD came before.
-func applyChange(cfg map[string]any, v any, cmdSet *bool) error {
-	env := cfgStrings(cfg["Env"])
-	expand := func(w string) (string, error) {
-		s, _, err := shell.NewLex('\\').ProcessWord(w, shell.EnvsFromSlice(env))
+// applyChanges carries out Dockerfile instructions that change only the
+// configuration (docker commit --change, docker import --change).
+func applyChanges(cfg *ContainerConfig, changes []string) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	ast, err := parser.Parse(strings.NewReader(strings.Join(changes, "\n")))
+	if err != nil {
+		return badRequest("invalid change: " + err.Error())
+	}
+	lex := shell.NewLex(ast.EscapeToken)
+	expand := func(word string) (string, error) {
+		s, _, err := lex.ProcessWord(word, shell.EnvsFromSlice(cfg.Env))
 		return s, err
 	}
-	if e, ok := v.(instructions.SupportsSingleWordExpansion); ok {
-		if err := e.Expand(expand); err != nil {
-			return err
+	shellForm := func(c instructions.ShellDependantCmdLine) []string {
+		if c.PrependShell {
+			return append([]string{"/bin/sh", "-c"}, c.CmdLine...)
 		}
+		return slices.Clone(c.CmdLine)
 	}
-	cmdLine := func(c instructions.ShellDependantCmdLine) []string {
-		if !c.PrependShell {
-			return c.CmdLine
+	cfg.Labels, cfg.Volumes, cfg.ExposedPorts = maps.Clone(cfg.Labels), maps.Clone(cfg.Volumes), maps.Clone(cfg.ExposedPorts)
+	for _, n := range ast.AST.Children {
+		ins, err := instructions.ParseInstruction(n)
+		if err != nil {
+			return badRequest("invalid change: " + err.Error())
 		}
-		sh := cfgStrings(cfg["Shell"])
-		if len(sh) == 0 {
-			sh = []string{"/bin/sh", "-c"}
-		}
-		return append(append([]string{}, sh...), strings.Join(c.CmdLine, " "))
-	}
-	switch c := v.(type) {
-	case *instructions.CmdCommand:
-		cfg["Cmd"] = cmdLine(c.ShellDependantCmdLine)
-		*cmdSet = true
-	case *instructions.EntrypointCommand:
-		cfg["Entrypoint"] = cmdLine(c.ShellDependantCmdLine)
-		if !*cmdSet {
-			cfg["Cmd"] = nil // as in a Dockerfile
-		}
-	case *instructions.EnvCommand:
-		var add []string
-		for _, kv := range c.Env {
-			add = append(add, kv.Key+"="+kv.Value)
-		}
-		cfg["Env"] = mergeEnv(env, add)
-	case *instructions.ExposeCommand:
-		ports := toSet(cfg["ExposedPorts"])
-		for _, p := range c.Ports {
-			if !strings.Contains(p, "/") {
-				p += "/tcp"
+		if e, ok := ins.(instructions.SupportsSingleWordExpansion); ok {
+			if err := e.Expand(expand); err != nil {
+				return badRequest("invalid change: " + err.Error())
 			}
-			ports[p] = struct{}{}
 		}
-		cfg["ExposedPorts"] = ports
-	case *instructions.HealthCheckCommand:
-		cfg["Healthcheck"] = c.Health
-	case *instructions.LabelCommand:
-		labels := toSet(cfg["Labels"])
-		for _, kv := range c.Labels {
-			labels[kv.Key] = kv.Value
+		switch x := ins.(type) {
+		case *instructions.EnvCommand:
+			for _, kv := range x.Env {
+				cfg.Env = mergeEnv(cfg.Env, []string{kv.Key + "=" + kv.Value})
+			}
+		case *instructions.LabelCommand:
+			for _, kv := range x.Labels {
+				cfg.Labels = merged(cfg.Labels, map[string]string{kv.Key: kv.Value})
+			}
+		case *instructions.CmdCommand:
+			cfg.Cmd = shellForm(x.ShellDependantCmdLine)
+		case *instructions.EntrypointCommand:
+			cfg.Entrypoint = shellForm(x.ShellDependantCmdLine)
+		case *instructions.ExposeCommand:
+			for _, p := range x.Ports {
+				if err := addPorts(map[string]bool{}, p); err != nil {
+					return badRequest("invalid change: " + err.Error())
+				}
+				cfg.ExposedPorts = merged(cfg.ExposedPorts, map[string]struct{}{withProto(p): {}})
+			}
+		case *instructions.UserCommand:
+			cfg.User = x.User
+		case *instructions.VolumeCommand:
+			for _, v := range x.Volumes {
+				cfg.Volumes = merged(cfg.Volumes, map[string]struct{}{v: {}})
+			}
+		case *instructions.WorkdirCommand:
+			cfg.WorkingDir = x.Path
+		case *instructions.StopSignalCommand:
+			cfg.StopSignal = x.Signal
+		default:
+			return badRequest(fmt.Sprintf("%s is not a valid change command", strings.ToUpper(n.Value)))
 		}
-		cfg["Labels"] = labels
-	case *instructions.OnbuildCommand:
-		cfg["OnBuild"] = append(cfgStrings(cfg["OnBuild"]), c.Expression)
-	case *instructions.StopSignalCommand:
-		cfg["StopSignal"] = c.Signal
-	case *instructions.UserCommand:
-		cfg["User"] = c.User
-	case *instructions.VolumeCommand:
-		vols := toSet(cfg["Volumes"])
-		for _, p := range c.Volumes {
-			vols[p] = struct{}{}
-		}
-		cfg["Volumes"] = vols
-	case *instructions.WorkdirCommand:
-		p := c.Path
-		if !path.IsAbs(p) {
-			wd, _ := cfg["WorkingDir"].(string)
-			p = path.Join("/", wd, p)
-		}
-		cfg["WorkingDir"] = p
-	default:
-		return fmt.Errorf("unsupported instruction %T", v)
 	}
 	return nil
+}
+
+// imageImport is POST /images/create?fromSrc= (docker import): an image of
+// the files in a tar, from the body or a URL.
+func (s *Server) imageImport(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	name, err := imageRef(q.Get("repo"), q.Get("tag"))
+	var cfg ContainerConfig
+	if err == nil {
+		err = applyChanges(&cfg, q["changes"])
+	}
+	var config map[string]any
+	if err == nil {
+		config, err = configMap(cfg)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	body, from := io.Reader(r.Body), q.Get("fromSrc")
+	if from != "-" {
+		u, err := url.Parse(from)
+		if err == nil && u.Scheme == "" {
+			u, err = url.Parse("http://" + from)
+		}
+		if err != nil || u.Scheme != "http" && u.Scheme != "https" {
+			writeErr(w, badRequest("invalid source "+from))
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), "GET", u.String(), nil)
+		if err != nil {
+			writeErr(w, badRequest(err.Error()))
+			return
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err == nil && res.StatusCode != 200 {
+			res.Body.Close()
+			err = errors.New(res.Status)
+		}
+		if err != nil {
+			writeErr(w, &apiError{500, "download " + from + ": " + err.Error()})
+			return
+		}
+		defer res.Body.Close()
+		body = res.Body
+	}
+	tr, err := build.Decompress(body)
+	if err != nil {
+		writeErr(w, badRequest(err.Error()))
+		return
+	}
+	im, err := s.D.addImage(nil, config, func(w io.Writer) error { return copyTar(w, tr) }, name,
+		imageMeta{comment: cmp.Or(q.Get("message"), "Imported from "+from), created: time.Now()})
+	if err != nil {
+		writeErr(w, &apiError{500, err.Error()})
+		return
+	}
+	s.D.event("image", "import", im.ID, map[string]string{"name": cmp.Or(name, im.ID)})
+	jsonStream(w)(map[string]string{"status": im.ID})
+}
+
+// imagesSearch is GET /images/search.
+func (s *Server) imagesSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	term := q.Get("term")
+	if term == "" {
+		writeErr(w, badRequest("missing term"))
+		return
+	}
+	limit := 25
+	if l := q.Get("limit"); l != "" && l != "0" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > 100 {
+			writeErr(w, badRequest("invalid limit "+l+": it must be from 1 to 100"))
+			return
+		}
+		limit = n
+	}
+	filters, err := parseFilters(q.Get("filters"))
+	if err != nil {
+		writeErr(w, badRequest("invalid filters: "+err.Error()))
+		return
+	}
+	var official, automated *bool
+	stars := 0
+	for k, vals := range filters {
+		for _, v := range vals {
+			switch k {
+			case "is-official", "is-automated":
+				b, err := strconv.ParseBool(v)
+				if err != nil {
+					writeErr(w, invalidFilter(k, v))
+					return
+				}
+				if k == "is-official" {
+					official = &b
+				} else {
+					automated = &b
+				}
+			case "stars":
+				n, err := strconv.Atoi(v)
+				if err != nil {
+					writeErr(w, invalidFilter(k, v))
+					return
+				}
+				stars = max(stars, n)
+			default:
+				writeErr(w, badRequest("invalid filter '"+k+"'"))
+				return
+			}
+		}
+	}
+	found, err := image.Search(r.Context(), term, limit, registryAuth(r))
+	if err != nil {
+		writeErr(w, &apiError{500, err.Error()})
+		return
+	}
+	found = slices.DeleteFunc(found, func(x image.SearchResult) bool {
+		return official != nil && x.IsOfficial != *official || automated != nil && x.IsAutomated != *automated || x.StarCount < stars
+	})
+	writeJSON(w, 200, found)
+}
+
+// ---- small requests about a container ----
+
+func (s *Server) containerPause(w http.ResponseWriter, r *http.Request) {
+	if c := s.ctr(w, r); c != nil {
+		noContent(w, c.Pause())
+	}
+}
+
+func (s *Server) containerUnpause(w http.ResponseWriter, r *http.Request) {
+	if c := s.ctr(w, r); c != nil {
+		noContent(w, c.Unpause())
+	}
+}
+
+func noContent(w http.ResponseWriter, err error) {
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *Server) containerUpdate(w http.ResponseWriter, r *http.Request) {
+	c := s.ctr(w, r)
+	if c == nil {
+		return
+	}
+	var req UpdateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, badRequest(err.Error()))
+		return
+	}
+	warnings, err := s.D.Update(c, req)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	c.event("update", nil)
+	writeJSON(w, 200, map[string]any{"Warnings": warnings})
+}
+
+// copyTar writes the files of a tar again in the form that layers have here.
+func copyTar(w io.Writer, r io.Reader) error {
+	tr, tw := tar.NewReader(r), tar.NewWriter(w)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return tw.Close()
+		}
+		if err != nil {
+			return fmt.Errorf("read the archive: %w", err)
+		}
+		switch h.Typeflag {
+		case tar.TypeXGlobalHeader:
+			continue // of git archive
+		case tar.TypeGNUSparse:
+			h.Typeflag = tar.TypeReg
+		}
+		maps.DeleteFunc(h.PAXRecords, func(k, _ string) bool { return strings.HasPrefix(k, "GNU.sparse.") })
+		h.Format = tar.FormatUnknown
+		if h.PAXRecords != nil || h.Uid > 1<<21 || h.Gid > 1<<21 {
+			h.Format = tar.FormatPAX
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			return err
+		}
+		if _, err := io.Copy(tw, tr); err != nil {
+			return fmt.Errorf("read the archive: %w", err)
+		}
+	}
 }

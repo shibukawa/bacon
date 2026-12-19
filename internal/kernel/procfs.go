@@ -3,11 +3,8 @@ package kernel
 import (
 	"crypto/rand"
 	"fmt"
-	"maps"
 	"runtime"
-	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -94,73 +91,72 @@ func (k *Kernel) procDir() *vfs.Inode {
 			return "Linux version 6.12.0-bacon (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
 		})
 		m["filesystems"] = genText(func() string {
-			return "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\n"
+			return "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\nnodev\tcgroup2\nnodev\tmqueue\n"
 		})
 		m["mounts"] = symNode(func() string { return "self/mounts" })
-		m["sys"] = k.procSys()
+		m["sys"] = k.withSysctls(k.procSys(), "")
 		if k.snd != nil {
 			m["asound"] = dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{"cards": genText(func() string { return sndCards })}
 			})
 		}
-		m["cgroups"] = genText(procCgroups)
+		m["cgroups"] = genText(k.procCgroups)
+		m["locks"] = genText(k.procLocks)
 		return m
 	})
 }
 
 func (k *Kernel) procSys() *vfs.Inode {
-	val := func(s string) func() string { return func() string { return s + "\n" } }
-	entries := map[string]func() string{
-		"kernel/hostname":               func() string { return k.Hostname + "\n" },
-		"kernel/osrelease":              val("6.12.0-bacon"),
-		"kernel/ostype":                 val("Linux"),
-		"kernel/pid_max":                val("4194304"),
-		"kernel/threads-max":            val("63508"),
-		"kernel/ngroups_max":            val("65536"),
-		"kernel/cap_last_cap":           val("40"),
-		"kernel/randomize_va_space":     val("2"),
-		"kernel/overflowuid":            val("65534"),
-		"kernel/overflowgid":            val("65534"),
-		"kernel/random/uuid":            func() string { return randomUUID() + "\n" },
-		"kernel/random/boot_id":         val(k.bootID),
-		"kernel/seccomp/actions_avail":  val(seccompActionsAvail),
-		"kernel/seccomp/actions_logged": func() string { return k.seccompLogged() + "\n" },
-		"vm/overcommit_memory":          val("1"),
-		"vm/max_map_count":              val("65530"),
-		"fs/file-max":                   val("9223372036854775807"),
-		"fs/nr_open":                    val("1048576"),
-		"fs/inotify/max_queued_events":  val("16384"),
-		"fs/inotify/max_user_instances": val("8192"),
-		"fs/inotify/max_user_watches":   val("1048576"),
-		"net/core/somaxconn":            val("4096"),
-	}
-	// The values of docker run --sysctl, also for names that are not here.
-	for name, v := range k.Sysctls {
-		entries[strings.ReplaceAll(name, ".", "/")] = val(v)
-	}
-	return sysTree(entries, "")
-}
-
-// sysTree makes the directory prefix of /proc/sys from the files by path.
-func sysTree(entries map[string]func() string, prefix string) *vfs.Inode {
+	val := func(s string) *vfs.Inode { return genText(func() string { return s + "\n" }) }
 	return dirNode(func() map[string]*vfs.Inode {
-		out := map[string]*vfs.Inode{}
-		for p, gen := range entries {
-			rest, ok := strings.CutPrefix(p, prefix)
-			if !ok || rest == "" {
-				continue
-			}
-			name, _, isDir := strings.Cut(rest, "/")
-			if _, done := out[name]; done || name == "" {
-				continue
-			}
-			if isDir {
-				out[name] = sysTree(entries, prefix+name+"/")
-			} else {
-				out[name] = genText(gen)
-			}
+		return map[string]*vfs.Inode{
+			"kernel": dirNode(func() map[string]*vfs.Inode {
+				return map[string]*vfs.Inode{
+					"hostname":           genText(func() string { return k.Hostname + "\n" }),
+					"osrelease":          val("6.12.0-bacon"),
+					"ostype":             val("Linux"),
+					"pid_max":            val("4194304"),
+					"threads-max":        val("63508"),
+					"ngroups_max":        val("65536"),
+					"cap_last_cap":       val("40"),
+					"randomize_va_space": val("2"),
+					"overflowuid":        val("65534"),
+					"overflowgid":        val("65534"),
+					"random": dirNode(func() map[string]*vfs.Inode {
+						return map[string]*vfs.Inode{
+							"uuid":    genText(func() string { return randomUUID() + "\n" }),
+							"boot_id": val(k.bootID),
+						}
+					}),
+				}
+			}),
+			"vm": dirNode(func() map[string]*vfs.Inode {
+				return map[string]*vfs.Inode{
+					"overcommit_memory": val("1"),
+					"max_map_count":     val("65530"),
+				}
+			}),
+			"fs": dirNode(func() map[string]*vfs.Inode {
+				return map[string]*vfs.Inode{
+					"file-max": val("9223372036854775807"),
+					"nr_open":  val("1048576"),
+					"inotify": dirNode(func() map[string]*vfs.Inode {
+						return map[string]*vfs.Inode{
+							"max_queued_events":  val("16384"),
+							"max_user_instances": val("8192"),
+							"max_user_watches":   val("1048576"),
+						}
+					}),
+				}
+			}),
+			"net": dirNode(func() map[string]*vfs.Inode {
+				return map[string]*vfs.Inode{
+					"core": dirNode(func() map[string]*vfs.Inode {
+						return map[string]*vfs.Inode{"somaxconn": val("4096")}
+					}),
+				}
+			}),
 		}
-		return out
 	})
 }
 
@@ -223,24 +219,26 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 		}
 		return m
 	}
-	d := dirNode(func() map[string]*vfs.Inode {
+	// files are those of the process, or of its thread t.
+	files := func(t *Thread) map[string]*vfs.Inode {
+		comm := func() string { return p.Comm + "\n" }
+		if t != nil {
+			comm = func() string { return t.comm() + "\n" }
+		}
 		m := map[string]*vfs.Inode{
-			"stat":         genText(func() string { return p.statLine(nil) }),
-			"status":       genText(func() string { return p.statusText(nil) }),
-			"cmdline":      genFileNode(func() []byte { return nulJoin(p.Argv) }),
-			"environ":      genFileNode(func() []byte { return nulJoin(p.Envp) }),
-			"auxv":         genFileNode(func() []byte { return p.Auxv }),
-			"comm":         genText(func() string { return p.Comm + "\n" }),
-			"maps":         genText(p.mapsText),
-			"smaps":        genText(p.smapsText),
-			"smaps_rollup": genText(p.smapsRollup),
-			"net":          k.procNet(),
-			"mounts":       genText(k.mountsText),
-			"mountinfo": genText(func() string {
-				return "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n3 1 0:3 / /dev rw - tmpfs tmpfs rw\n" +
-					"4 1 0:4 / /sys ro,nosuid,nodev,noexec,relatime - sysfs sysfs ro\n" +
-					"5 4 0:5 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup ro\n"
-			}),
+			"stat":          genText(func() string { return p.statLine(t) }),
+			"status":        genText(func() string { return p.statusText(t) }),
+			"cmdline":       genFileNode(func() []byte { return nulJoin(p.Argv) }),
+			"environ":       genFileNode(func() []byte { return nulJoin(p.Envp) }),
+			"auxv":          genFileNode(func() []byte { return p.auxv }),
+			"mem":           p.memNode(),
+			"comm":          genText(comm),
+			"maps":          genText(p.mapsText),
+			"smaps":         genText(p.smapsText),
+			"smaps_rollup":  genText(p.smapsRollup),
+			"net":           k.procNet(),
+			"mounts":        genText(k.mountsText),
+			"mountinfo":     genText(k.mountinfoText),
 			"cgroup":        genText(func() string { return "0::/\n" }),
 			"limits":        genText(p.limitsText),
 			"oom_score_adj": genText(func() string { return "0\n" }),
@@ -281,28 +279,13 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 				f := f
 				fm[itoa(fd)] = genText(func() string {
 					s := fmt.Sprintf("pos:\t%d\nflags:\t0%o\nmnt_id:\t1\n", f.Off, f.Flags())
-					if x, ok := f.Ops.(interface{ fdinfo() string }); ok {
-						s += x.fdinfo()
+					if i, ok := f.Ops.(interface{ fdinfo() string }); ok {
+						s += i.fdinfo()
 					}
 					return s
 				})
 			}
 			return own(fm)
-		})
-		m["task"] = dirNode(func() map[string]*vfs.Inode {
-			tm := map[string]*vfs.Inode{}
-			p.mu.Lock()
-			for tid, t := range p.threads {
-				tm[itoa(tid)] = dirNode(func() map[string]*vfs.Inode {
-					return own(map[string]*vfs.Inode{
-						"stat":   genText(func() string { return p.statLine(t) }),
-						"comm":   genText(func() string { return t.comm() + "\n" }),
-						"status": genText(func() string { return p.statusText(t) }),
-					})
-				})
-			}
-			p.mu.Unlock()
-			return own(tm)
 		})
 		// All processes of a container share their namespaces; programs
 		// compare these links to find out. There is no "user", as on a
@@ -316,7 +299,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			}
 			return own(nm)
 		})
-		for _, name := range []string{"environ", "auxv", "maps", "smaps", "smaps_rollup", "io", "exe", "cwd", "root"} {
+		for _, name := range []string{"environ", "auxv", "mem", "maps", "smaps", "smaps_rollup", "io", "exe", "cwd", "root"} {
 			m[name].Guard = guard
 		}
 		m["environ"].Mode = S_IFREG | 0o400
@@ -325,6 +308,20 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 		m["fd"].Mode = S_IFDIR | 0o500
 		m["fdinfo"].Guard = guard
 		return own(m)
+	}
+	d := dirNode(func() map[string]*vfs.Inode {
+		m := files(nil)
+		m["task"] = dirNode(func() map[string]*vfs.Inode {
+			tm := map[string]*vfs.Inode{}
+			p.mu.Lock()
+			for tid, t := range p.threads {
+				tm[itoa(tid)] = dirNode(func() map[string]*vfs.Inode { return files(t) })
+			}
+			p.mu.Unlock()
+			return own(tm)
+		})
+		m["task"].UID, m["task"].GID = p.Creds.EUID, p.Creds.EGID
+		return m
 	})
 	d.UID, d.GID = p.Creds.EUID, p.Creds.EGID
 	return d
@@ -367,6 +364,8 @@ func (p *Process) state(t *Thread) byte {
 	switch {
 	case zombie:
 		return 'Z'
+	case t != nil && t.traceStopped():
+		return 't'
 	case p.stoppedFlag.Load():
 		return 'T'
 	case t != nil && t.cpu.runnable():
@@ -375,7 +374,7 @@ func (p *Process) state(t *Thread) byte {
 	return 'S'
 }
 
-var stateNames = map[byte]string{'R': "running", 'S': "sleeping", 'Z': "zombie", 'T': "stopped"}
+var stateNames = map[byte]string{'R': "running", 'S': "sleeping", 'Z': "zombie", 'T': "stopped", 't': "tracing stop"}
 
 // usage returns the memory use, zero if the process has ended.
 func (p *Process) usage() mm.Usage {
@@ -407,11 +406,22 @@ func (p *Process) statLine(t *Thread) string {
 		ttyNr, tpgid = t.ino.Rdev, t.fg
 		t.mu.Unlock()
 	}
+	var sc sched
+	if t == nil {
+		t = p.leader()
+	}
+	if t != nil {
+		sc = t.getSched()
+	}
+	prio := 20 + sc.nice
+	if sc.priority > 0 {
+		prio = -1 - sc.priority
+	}
 	u := p.usage()
-	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194560 %d 0 0 0 %d %d %d %d 20 0 %d 0 %d %d %d 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194560 %d 0 0 0 %d %d %d %d %d %d %d 0 %d %d %d 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 %d %d 0 0 0 0 0 0 0 0 0 0 0\n",
 		id, name, p.state(t), ppid, p.PGID, p.SID, ttyNr, tpgid, p.faults.Load(),
-		ticks(cpu.user), ticks(cpu.sys), ticks(kids.user), ticks(kids.sys),
-		nthreads, ticks(p.start.Sub(p.k.bootAt())), uint64(u.Size)*mm.PageSize, u.RSS)
+		ticks(cpu.user), ticks(cpu.sys), ticks(kids.user), ticks(kids.sys), prio, sc.nice,
+		nthreads, ticks(p.start.Sub(p.k.bootAt())), uint64(u.Size)*mm.PageSize, u.RSS, sc.priority, sc.policy)
 }
 
 // statmText is /proc/<pid>/statm, in pages.
@@ -445,7 +455,7 @@ func (p *Process) statusText(t *Thread) string {
 	line("Ngid", "0")
 	line("Pid", "%d", id)
 	line("PPid", "%d", ppid)
-	line("TracerPid", "0")
+	line("TracerPid", "%d", t.tracerPID())
 	line("Uid", "%d\t%d\t%d\t%d", c.UID, c.EUID, c.SUID, c.FSUID)
 	line("Gid", "%d\t%d\t%d\t%d", c.GID, c.EGID, c.SGID, c.FSGID)
 	line("FDSize", "64")
@@ -490,14 +500,17 @@ func (p *Process) statusText(t *Thread) string {
 		nnp = 1
 	}
 	line("NoNewPrivs", "%d", nnp)
-	mode, filters := t.seccompStatus()
-	line("Seccomp", "%d", mode)
-	line("Seccomp_filters", "%d", filters)
-	cpus := p.k.allowedCPUs()
+	var sec *seccomp
 	if t != nil {
-		cpus = t.cpus()
+		sec = t.seccomp.Load()
 	}
-	line("Cpus_allowed", "%s", cpusAllowed(cpus))
+	line("Seccomp", "%d", sec.mode())
+	line("Seccomp_filters", "%d", sec.filters())
+	cpus := allCPUs()
+	if t != nil {
+		cpus = t.getSched().cpus()
+	}
+	line("Cpus_allowed", "%x", cpus)
 	line("Cpus_allowed_list", "%s", cpuList(cpus))
 	line("voluntary_ctxt_switches", "%d", switches)
 	line("nonvoluntary_ctxt_switches", "0")
@@ -554,32 +567,9 @@ func (p *Process) mapsText() string {
 	return sb.String()
 }
 
-func (p *Process) limitsText() string {
-	return "Limit                     Soft Limit           Hard Limit           Units     \nMax open files            1048576              1048576              files     \n"
-}
-
-func (k *Kernel) mountsText() string {
-	root := "rw"
-	if k.Root.ReadOnly() {
-		root = "ro"
-	}
-	shm := "65536k"
-	if k.ShmSize > 0 {
-		shm = strconv.FormatInt(k.ShmSize/1024, 10) + "k"
-	}
-	text := "overlay / overlay " + root + ",relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0\nsysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0\ncgroup /sys/fs/cgroup cgroup2 ro,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=" + shm + " 0 0\n"
-	for _, p := range slices.Sorted(maps.Keys(k.Tmpfs)) {
-		opts := "rw,nosuid,nodev,noexec,relatime"
-		if l := k.Tmpfs[p].Limit; l > 0 {
-			opts += ",size=" + strconv.FormatInt(l/1024, 10) + "k"
-		}
-		text += "tmpfs " + p + " tmpfs " + opts + " 0 0\n"
-	}
-	return text
-}
-
 // SetupMounts populates /proc, /dev, /sys and /dev/shm on the root.
 func (k *Kernel) SetupMounts() {
+	k.limitCPUs()
 	root := k.Root
 	ensureDir := func(parent *vfs.Inode, name string) *vfs.Inode {
 		if c := parent.Child(name); c != nil && c.IsDir() {
@@ -624,14 +614,14 @@ func (k *Kernel) SetupMounts() {
 	link("stderr", "/proc/self/fd/2")
 	link("ptmx", "pts/ptmx")
 	link("core", "/proc/kcore")
-	shm := vfs.NewInode(vfs.NewFS(""), S_IFDIR|0o1777)
-	shm.FS.Limit, shm.FS.Root = k.ShmSize, shm
+	k.shmFS = vfs.NewFS("")
+	shm := vfs.NewInode(k.shmFS, S_IFDIR|0o1777)
 	dev.SetChild("shm", shm)
 	pts := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("pts", pts)
 	vfs.Mount(pts, k.ptys.init())
-	k.mqRoot = k.mqueueDir()
-	dev.SetChild("mqueue", k.mqRoot)
+	mq := vfs.NewInode(dev.FS, S_IFDIR|0o1777)
+	dev.SetChild("mqueue", mq)
 	vfs.Mount(devMount, dev)
 
 	// /sys (mostly empty)
@@ -640,8 +630,10 @@ func (k *Kernel) SetupMounts() {
 	for _, d := range []string{"fs", "kernel", "class", "devices", "bus"} {
 		sys.SetChild(d, vfs.NewInode(sys.FS, S_IFDIR|0o555))
 	}
-	k.cgroupRoot = k.cgroupDir()
-	sys.Child("fs").SetChild("cgroup", k.cgroupRoot)
+	cg := vfs.NewInode(sys.FS, S_IFDIR|0o555)
+	sys.Child("fs").SetChild("cgroup", cg)
+	k.cgRoot = k.cgroupDir()
+	vfs.Mount(cg, k.cgRoot)
 	if k.Video {
 		k.setupVideo(dev, sys)
 	}

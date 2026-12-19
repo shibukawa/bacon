@@ -1,0 +1,122 @@
+---
+title: Compose
+description: docker compose で、ヘルスチェックや depends_on も含めて複数のコンテナをまとめて動かす。
+---
+
+`bacon compose` は Docker 自身の `docker compose` で、bacon の
+[docker CLI](./installation.mdx#docker-cli) が `bacon serve` に対して実行する:
+
+```
+bacon compose up -d
+bacon compose ps
+bacon compose logs -f
+bacon compose down
+```
+
+bacon に `docker` という名前を与えていれば、`docker compose` も同じである。
+
+`bacon serve` は各コンテナをそれぞれのプロセスで動かすので、いくつでも同時に動かせる。
+
+## 例
+
+```yaml title="compose.yaml"
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: example
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      start_period: 10s
+    volumes:
+      - data:/var/lib/postgresql/data
+
+  web:
+    build: .
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  data:
+```
+
+```
+bacon compose up -d --wait
+```
+
+`web` は `db` が healthy になってから起動し、`--wait` はすべてのサービスが動いて healthy になったら戻る。
+
+## 動くもの
+
+| Compose の機能 | 備考 |
+|---|---|
+| サービス、ネットワーク、名前、エイリアス、`links` | 同じネットワークのコンテナどうしは、サービス名で互いのすべてのポートに届く |
+| `ports:` | TCP と UDP。アドレスを指定しなければ `127.0.0.1` |
+| `build:` | buildx と BuildKit のフロントエンドで。[イメージのビルド](./building-images.mdx)を参照 |
+| `healthcheck:`、`depends_on: condition: service_healthy` | start period と start interval も含む |
+| `docker compose up --wait` | |
+| `network_mode: service:...` | サービスがほかのサービスのネットワークを共有する。[Docker のコマンド](./docker.mdx#ネットワーク)を参照 |
+| `restart:` | `always`、`unless-stopped`、`on-failure[:N]` |
+| `ipam`、`ipv4_address` | IPv4 のサブネットだけ |
+| `extra_hosts`、`host-gateway` | |
+| `secrets:` (`file`、`environment`) | `file` のシークレットは bind mount。下を参照 |
+| `configs:` (`content`) | |
+| ボリュームと bind mount | [Docker のコマンド](./docker.mdx#ボリュームと-bind-mount)と同じ |
+
+<Callout type="warn" title="対応していないもの">
+  IPv6 のサブネット、`internal` のネットワーク、Swarm (`docker secret`、
+  `docker service`)。
+</Callout>
+
+## シークレット
+
+compose ファイルのシークレット (`file`、`environment`) と config (`content`) は動く。`file` のシークレットは
+bind mount なので、コンテナの中ではモードが 777 になり、権限を確かめるプログラム (秘密鍵を使う `ssh` など) は
+受け付けない。1 人の利用者だけが読めるシークレットには `environment` を使い、サービスで使うところで `mode`、
+`uid`、`gid` を設定する。
+
+## モニターのプロジェクト
+
+[モニター](./ui/monitor.mdx)には、compose のプロジェクトのすべてのコンテナを操作するボタンがある:
+
+- `depends_on` の順に起動、停止、再起動する。ほかから依存されているものが先に起動し、後に止まる。
+- `docker compose down` のようにプロジェクトを消す。ネットワークも消し、指示すればボリュームも消す
+  (`down -v`)。消したプロジェクトは `docker compose up` で戻る。
+
+モニターの地図は、サービスを呼ぶ側と呼ばれる側の関係で並べる。`depends_on` と `links` も使う。
+
+## サービスの名前
+
+TCP のポートを公開したサービスを名前で開ける:
+`http://SERVICE.PROJECT.bacon.local/`。ほかに同じ名前のものがなければ `http://SERVICE.bacon.local/` でも開ける。
+[ローカルの名前と HTTPS](../advanced/local-names.mdx) を参照。
+
+## 新しいプロジェクトを始める
+
+`bacon init` は、今のディレクトリのプロジェクトのために `Dockerfile` と `compose.yaml` を書く。
+[イメージのビルド](./building-images.mdx#プロジェクトを始める-bacon-init)を参照。
+
+## 試す: examples/share
+
+[examples/share](https://github.com/shibukawa/bacon/tree/main/examples/share) は、モニターに見えるものを示す
+ために作った小さなファイル共有サービスである。Web のフロントエンド、セッションとキャッシュの Redis、gRPC の
+サービス、HTTP のストレージサービス、そして絶えず使い続ける訪問者からなる。
+
+```
+cd examples/share
+bacon compose --profile traffic up -d --build
+bacon ui
+```
+
+`http://127.0.0.1:8080` を開き、`samples` から何かアップロードする。`--profile traffic` を外すと、自分の操作だけが見える。
+
+```
+bacon compose --profile traffic down -v
+```
+
+ですべて消える。

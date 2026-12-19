@@ -1,0 +1,82 @@
+---
+title: Reference
+description: Environment variables, the files in BACON_HOME, and how to report a problem with bacon report.
+---
+
+## Environment variables
+
+These are read by bacon (`bacon serve` and the commands), not by containers. Set them where `bacon serve`
+starts: a `bacon serve` that is already running keeps what it started with (`bacon serve stop` ends it).
+
+| Variable | What it does |
+|---|---|
+| `BACON_HOME` | Where bacon keeps images, containers and its settings. Default: `.bacon` in your home directory (`%USERPROFILE%\.bacon` on Windows, `~/.bacon` elsewhere) |
+| `BACON_BACKEND` | Forces what runs guest code, instead of choosing by itself. Linux x86-64: `kvm`, `systrap` or `ptrace`. Linux arm64: `ptrace` or `interp`. macOS: `stub`, or `interp` to interpret every program (slow, for diagnosis). Windows ARM64: `stub`. See [Without a hypervisor](./without-hypervisor.mdx) |
+| `BACON_PAGECACHE_MB` | Size of the shared page cache in MB (default 1024); `0` turns it off. It comes before the monitor's setting |
+| `BACON_BUILD_MEMORY` | RAM of the VM of each `RUN` step of a build, in MB (at least 256; default 4 GB) |
+| `BACON_LOCKDOWN` | Linux: `require` makes a container fail to start where the kernel cannot confine it, `off` turns the confinement off. See [Security](./security.mdx) |
+| `BACON_STUB` | macOS: where `bacon-stub` is, if it is not next to bacon |
+| `BACON_VIRGL_LIB` | macOS: the virglrenderer library for [Vulkan](./devices/gpu.mdx#macos-vulkan) |
+| `RENDER_SERVER_EXEC_PATH` | macOS: virglrenderer's render server, if it is not in `../libexec` beside the library |
+| `HWMEDIACODEC_BACKENDS` | `mediafoundation` skips NVIDIA's codecs for the [video devices](./devices/video.mdx) |
+
+For containers, the usual ones of the Docker CLI apply, such as `DOCKER_HOST`, as do those of Testcontainers
+(`TESTCONTAINERS_RYUK_DISABLED`).
+
+### For diagnosis
+
+These help to find out what goes wrong, and slow bacon down or change how it works. Use them when asked to.
+
+| Variable | What it does |
+|---|---|
+| `BACON_DEBUG` | Prints how a container ended and what the shared page cache saved |
+| `BACON_TRACE_FAULTS` | With `--strace`, also traces page faults |
+| `BACON_TRACE_DXG` | Prints the GPU calls on `/dev/dxg` (Windows) |
+| `BACON_TRACE_VIRTGPU` | Prints the GPU calls on `/dev/dri/renderD128` (macOS) |
+| `BACON_VCPUS` | Number of virtual processors of a container |
+| `BACON_STUB_TRACE`, `BACON_STUB_SLOWCALLS` | Stub backends: log the exceptions of the stubs; turn the fast path of system calls off |
+| `BACON_STUB_SANDBOX_OFF` | Windows stub backend: leaves out parts of the sandbox (`token`, `job`, `mitigations` or `all`) |
+| `BACON_STUB_EAGER_REGS` | Windows stub backend: reads the registers at every stop |
+| `BACON_STUB_NOXLATE`, `BACON_STUB_NOEXEC`, `BACON_STUB_NODATA` | macOS stub backend: interpret programs instead of translating them or mapping their code or data |
+| `BACON_REMAP_RAM` | macOS: `0` turns remapping of guest RAM off |
+
+`bacon run --strace` traces the system calls of the container to its standard error, and
+`bacon build --strace` those of the `RUN` steps.
+
+## Files in BACON_HOME
+
+| Path | What it is |
+|---|---|
+| `layers`, `images`, `blobs` | Pulled and built images |
+| `containers` | Containers, with their writable layers |
+| `volumes` | Named volumes |
+| `buildcache` | The build cache and cache mounts |
+| `serve.json` | Where the running `bacon serve` listens, its version and process ID |
+| `serve.log` | The output of a `bacon serve` that started in the background |
+| `docker.sock` | The Engine API, which only you can use (on Windows a named pipe instead) |
+| `settings.json` | The settings of the [monitor](../guide/ui/settings.mdx) |
+| `names` | The certificate authority of [HTTPS for names](./local-names.mdx), and `bacon-ca.crt` |
+| `docker-cli` | The docker CLI installed by `bacon install docker-cli` |
+| `bin` | The names under which container processes run (`IMAGE@container`) |
+
+Logs of containers are kept in memory only, and do not outlive `bacon serve`.
+
+## Reporting a problem
+
+```
+bacon report          # Markdown, to paste into an issue
+bacon report --json   # the same as JSON
+```
+
+`bacon report` (also `bacon --report`) prints what a bug report needs:
+
+- the version and build of bacon, its executable, `BACON_HOME` and `BACON_BACKEND`;
+- the host: OS, kernel, CPU and the features that matter to bacon, memory, and whether it runs in a VM itself;
+- each backend that could run guest code here, tried by creating a small machine with it, and the one that
+  `bacon serve` would use, or why none works;
+- the docker CLI, whether `bacon serve` runs (its version and process ID), what bacon loads beside itself,
+  and the video codecs that the host has in hardware.
+
+It ends with exit code 1 when no backend works.
+
+Issues go to [github.com/shibukawa/bacon/issues](https://github.com/shibukawa/bacon/issues).

@@ -134,14 +134,12 @@ func launchEngine(root string, idle time.Duration) (*engine, error) {
 		return nil, err
 	}
 	defer log.Close()
-	args := []string{"serve"}
 	if idle > 0 {
-		args = append(args, "--idle", idle.String())
 		fmt.Fprintf(log, "\n%s: started on demand\n", time.Now().Format(time.DateTime))
 	} else {
 		fmt.Fprintf(log, "\n%s: started\n", time.Now().Format(time.DateTime))
 	}
-	cmd := exec.Command(self, args...)
+	cmd := exec.Command(self, serveArgs(idle)...)
 	cmd.Args[0] = "bacon" // not docker, if that is how this was called
 	cmd.Stdout, cmd.Stderr = log, log
 	hostos.Background(cmd)
@@ -150,21 +148,21 @@ func launchEngine(root string, idle time.Duration) (*engine, error) {
 	}
 	exited := make(chan struct{})
 	go func() { cmd.Wait(); close(exited) }()
+	failure := "did not start"
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		if e := runningEngine(root); e != nil {
 			return e, nil
 		}
 		select {
 		case <-exited:
-			// Another one may have been started at the same time.
-			if e := runningEngine(root); e != nil {
-				return e, nil
-			}
-			return nil, fmt.Errorf("bacon serve ended; see %s", logPath)
+			// Another one may have been started at the same time: this one
+			// found its address taken. That one may not answer yet.
+			exited, failure = nil, "ended"
+			deadline = time.Now().Add(3 * time.Second)
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	return nil, fmt.Errorf("bacon serve did not start; see %s", logPath)
+	return nil, fmt.Errorf("bacon serve %s; see %s", failure, logPath)
 }
 
 // mustEngine is startEngine for commands, which end on errors.

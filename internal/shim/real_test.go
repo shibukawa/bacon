@@ -337,6 +337,77 @@ func TestRealSubnets(t *testing.T) {
 	}
 }
 
+// TestRealSharedNetwork runs a container with the network of another one
+// (--network=container:NAME): they use the same addresses and ports.
+func TestRealSharedNetwork(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "peer")
+	t.Setenv(roleEnv, "real")
+	addr := netip.MustParseAddr("10.89.0.5")
+	token := func(id string) string { return strings.Repeat(id, 2*kernel.PeerTokenLen) }
+	var mu sync.Mutex
+	start := func(id string, peers []kernel.Peer, args ...string) (*Shim, *Process, func(string) string) {
+		t.Helper()
+		s, err := Launch(store.Root, strings.Repeat(id, 64), false, Label{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		var out bytes.Buffer
+		w := lockedWriter{&mu, &out}
+		p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/peer"}, args...), RAM: 256 << 20, Stdout: w, Stderr: w,
+			Network: &kernel.NetworkSpec{IP: peers[0].IP, Token: token(id), Peers: peers}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, p, func(want string) string {
+			t.Helper()
+			for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				mu.Lock()
+				s := out.String()
+				mu.Unlock()
+				if strings.Contains(s, want) {
+					return s
+				}
+				if time.Now().After(end) {
+					t.Fatalf("%s: no %q in %q", id, want, s)
+				}
+			}
+		}
+	}
+	self := kernel.Peer{IP: addr}
+	owner, op, oout := start("a", []kernel.Peer{self}, "serve")
+	oout("ready")
+	sharer, sp, sout := start("b", []kernel.Peer{self, {Addr: op.PeerAddr, Token: token("a"), Shared: true}},
+		"share", "127.0.0.1:7000", "10.89.0.5:7000", "127.0.0.1:7009")
+	owner.SetPeers([]kernel.Peer{self, {Addr: sp.PeerAddr, Token: token("b"), Shared: true}})
+	got := sout("ready")
+	for _, want := range []string{
+		"taken: true true\n",
+		"tcp 127.0.0.1:7000: at 127.0.0.1 from 127.0.0.1\n", "udp 127.0.0.1:7000: from 127.0.0.1\n",
+		"tcp 10.89.0.5:7000: at 10.89.0.5 from 10.89.0.5\n", "udp 10.89.0.5:7000: from 10.89.0.5\n",
+		"tcp 127.0.0.1:7009 error\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+	// What others send to the address reaches both.
+	_, cp, cout := start("c", []kernel.Peer{{IP: netip.MustParseAddr("10.89.0.6")},
+		{IP: addr, Names: []string{"app"}, Addr: op.PeerAddr, Token: token("a")}}, "ask", "app:7000", "app:7001")
+	sharer.SetPeers([]kernel.Peer{self, {Addr: op.PeerAddr, Token: token("a"), Shared: true},
+		{IP: netip.MustParseAddr("10.89.0.6"), Addr: cp.PeerAddr, Token: token("c")}})
+	if code := result(t, cp); code != 0 {
+		t.Error("exit code", code)
+	}
+	for _, want := range []string{
+		"tcp app:7000: at 10.89.0.5 from 10.89.0.6\n", "udp app:7000: from 10.89.0.6\n",
+		"tcp app:7001: at 10.89.0.5 from 10.89.0.6\n", "udp app:7001: from 10.89.0.6\n",
+	} {
+		cout(want)
+	}
+}
+
 type lockedWriter struct {
 	mu *sync.Mutex
 	w  io.Writer
@@ -634,135 +705,4 @@ func TestCollector(t *testing.T) {
 	}
 	s.Kill()
 	<-p.Done()
-}
-
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.Write(p)
-}
-
-func (b *lockedBuffer) Len() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.Len()
-}
-
-// TestRealPause pauses a container that prints all the time: it prints nothing
-// until it is resumed, and a signal sent meanwhile takes effect then.
-func TestRealPause(t *testing.T) {
-	whptest.Need(t)
-	store, im := realImage(t, "keepfs")
-	t.Setenv(roleEnv, "real")
-	s, err := Launch(store.Root, strings.Repeat("p", 64), false, Label{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	var out lockedBuffer
-	p, err := s.Start(container.Spec{Image: im, Cmd: []string{"/keepfs", "tick"}, RAM: 256 << 20, Stdout: &out, Stderr: &out}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(10 * time.Second); out.Len() < 20; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("no output")
-		}
-	}
-	if err := s.Pause(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Pause(); err != nil { // again: nothing happens
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond) // output on its way
-	n := out.Len()
-	s.Signal(15)
-	time.Sleep(300 * time.Millisecond)
-	if m := out.Len(); m != n {
-		t.Errorf("output went on while paused: %d bytes, then %d", n, m)
-	}
-	select {
-	case <-p.Done():
-		t.Fatal("the signal took effect while paused")
-	default:
-	}
-	if st, err := s.Stats(); err != nil || st.Limit == 0 {
-		t.Errorf("stats while paused: %+v %v", st, err)
-	}
-	if err := s.Resume(); err != nil {
-		t.Fatal(err)
-	}
-	if code := result(t, p); code != 143 {
-		t.Errorf("exit code %d, want 143", code)
-	}
-}
-
-// TestRealLimits changes the CPU limits and the limit of processes of a
-// running container (docker update): its cgroup shows them at once, and
-// processes beyond the new limit fail to start.
-func TestRealLimits(t *testing.T) {
-	whptest.Need(t)
-	store, im := realImage(t, "keepfs")
-	t.Setenv(roleEnv, "real")
-	s, err := Launch(store.Root, strings.Repeat("l", 64), false, Label{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	var out lockedBuffer
-	p, err := s.Start(container.Spec{Image: im, Cmd: []string{"/keepfs", "wait", "/ready"}, RAM: 256 << 20, Stdout: &out, Stderr: &out}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(10 * time.Second); out.Len() == 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("no output")
-		}
-	}
-	exec := func(argv ...string) string {
-		t.Helper()
-		var out lockedBuffer
-		p, err := s.Exec(container.ExecSpec{Argv: argv, Stdout: &out, Stderr: &out})
-		if err != nil {
-			t.Fatal(err)
-		}
-		result(t, p)
-		out.mu.Lock()
-		defer out.mu.Unlock()
-		return strings.TrimSpace(out.b.String())
-	}
-	if got := exec("/keepfs", "cat", "/sys/fs/cgroup/cpu.max"); got != "max 100000" {
-		t.Errorf("cpu.max before: %q", got)
-	}
-	if got := exec("/keepfs", "spawn", "3"); got != "started 3" {
-		t.Errorf("without a limit: %q", got)
-	}
-	if err := s.SetLimits(container.Limits{CPUQuota: 50000, CPUPeriod: 100000, CpusetCpus: "0", PidsLimit: 1000}); err != nil {
-		t.Fatal(err)
-	}
-	for file, want := range map[string]string{"cpu.max": "50000 100000", "cpuset.cpus": "0", "pids.max": "1000"} {
-		if got := exec("/keepfs", "cat", "/sys/fs/cgroup/"+file); got != want {
-			t.Errorf("%s after the update: %q, want %q", file, got, want)
-		}
-	}
-	// Room for the exec and a few more: each Go program has some threads.
-	var n int
-	fmt.Sscan(exec("/keepfs", "cat", "/sys/fs/cgroup/pids.current"), &n)
-	if err := s.SetLimits(container.Limits{PidsLimit: n + 20}); err != nil {
-		t.Fatal(err)
-	}
-	if got := exec("/keepfs", "spawn", "30"); !strings.Contains(got, "resource temporarily unavailable") {
-		t.Errorf("30 processes with a limit of %d: %q", n+20, got)
-	}
-	if err := s.SetLimits(container.Limits{CpusetCpus: "9999"}); err == nil {
-		t.Error("a cpuset of CPUs that do not exist")
-	}
-	s.Kill()
-	result(t, p)
 }

@@ -30,13 +30,26 @@ The [releases](https://github.com/shibukawa/bacon/releases) have installers. Eac
 `bacon` command, which takes the commands of docker, with the [docker CLI](#docker-command) that it
 runs for compose, build and the like. The name `docker` stays Docker's own: `bacon install docker`
 gives it to bacon. On Windows and macOS they also install the [app](#app) that keeps bacon in the
-tray: bacon in the Start menu, `/Applications/bacon.app`.
+tray: bacon in the Start menu, `/Applications/bacon.app`. On Linux the app is a package of its own,
+`bacon-desktop`.
 
 | System | File | Where |
 |---|---|---|
 | Windows ARM64, x64 | `bacon-VERSION-windows-arm64.msi`, `-x64.msi` | for you (`%LOCALAPPDATA%\Programs\bacon`, no administrator) or for all users (Program Files), as you choose; on `Path` |
 | macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`, as `/usr/local/bin/bacon` |
-| Linux x64 | `bacon_VERSION_amd64.deb`, `bacon-VERSION-1.x86_64.rpm` | `/usr/bin/bacon`, `/usr/lib/bacon` |
+| Linux x64, ARM64 | `bacon_VERSION_amd64.deb`, `_arm64.deb`, `bacon-VERSION-1.x86_64.rpm`, `.aarch64.rpm` | `/usr/bin/bacon`, `/usr/lib/bacon` |
+| Linux, the app | `bacon-desktop_VERSION_amd64.deb`, `_arm64.deb`, `bacon-desktop-VERSION-1.x86_64.rpm`, `.aarch64.rpm` | `/usr/bin/bacon-desktop`, bacon among the applications; needs GTK 4 and WebKitGTK 6.0 |
+
+On macOS (Apple Silicon) and Linux, [Homebrew](https://brew.sh) installs the same, and macOS has
+nothing to allow first:
+
+```
+brew install shibukawa/tap/bacon-engine
+```
+
+The command is `bacon`. Homebrew's own `bacon` is another program, a checker for Rust with a command
+of the same name, so the two cannot be installed together. Homebrew does not put the app into
+Applications; it says how to.
 
 The installers are not signed yet. Windows SmartScreen warns about the MSI ("More info", then "Run
 anyway"); macOS refuses to open the package until you allow it in System Settings > Privacy &
@@ -45,11 +58,12 @@ hypervisor entitlement, which it needs.
 
 Without the dialogs: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2` installs for you,
 `ALLUSERS=1` (as administrator) for all users.
-Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `sudo apt remove`,
-`sudo dnf remove`) stops `bacon serve` with its containers and the app, and removes the name `docker`
-and `bacon service` of the user who removes it (on Linux, the user who ran sudo or pkexec; upgrades
-leave them). It leaves `~/.bacon` with your images and containers,
-and what `bacon install events` and `bacon install names` registered: undo those first. [packaging](packaging/README.md) tells how the installers are built.
+Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `apt remove`) stops
+`bacon serve` with its containers and the app and, on Windows and macOS, removes the name `docker` and
+`bacon service` of the user who removes it. It leaves `~/.bacon` with your images and containers,
+and what `bacon install events` and `bacon install names` registered: undo those first. `brew uninstall`
+removes only the programs: run `bacon serve stop`, `bacon service uninstall` and `bacon uninstall docker`
+before it. [packaging](packaging/README.md) tells how the installers are built.
 
 ## Build
 
@@ -106,12 +120,10 @@ services, IOKit and the network stay open, as Hypervisor.framework, Core Audio a
 `bacon run`, `bacon build`, `bacon serve` (with the Docker CLI), `bacon fork`, the shared page cache and
 bind mounts following host changes work, and container processes show up in `ps` and Activity
 Monitor as `IMAGE@container`. Sound plays and records through Core Audio; macOS asks once whether
-the terminal may use the microphone, and, for recording what the host plays (macOS 14.2 or later),
-whether it may record system audio (see [docs/audio.md](docs/audio.md)). `bacon run --gpus all`
-gives Vulkan programs the GPU through Mesa's Venus driver, virglrenderer and MoltenVK
-(experimental; the package installs virglrenderer, see [docs/gpu.md](docs/gpu.md#macos-vulkan)).
-H.264 and HEVC encode and decode on VideoToolbox (see [docs/video.md](docs/video.md)). Not yet
-on macOS: writing events to the system log.
+the terminal may use the microphone. `bacon run --gpus all` gives Vulkan programs the GPU through
+Mesa's Venus driver, virglrenderer and MoltenVK (experimental; the installer and Homebrew bring virglrenderer and MoltenVK, see
+[docs/gpu.md](docs/gpu.md#macos-vulkan) for a bacon built from source). Not yet on
+macOS: recording what the host plays (it records silence), and writing events to the system log.
 
 ### Linux (experimental)
 
@@ -139,8 +151,7 @@ instead, whose memory is guest RAM (a memfd) mapped as the guest's page tables s
 filter turns every system call of the guest into a signal, whose handler in that process hands it
 to bacon through shared memory (systrap, as in gVisor). It needs no privileges and no ptrace.
 System calls cost about a quarter of what they cost with KVM on the machine above (which pays for
-every exit from a VM), fork-heavy work is somewhat slower, and the shared page cache is not used
-yet. Where seccomp cannot be used, bacon traces the processes with ptrace (`PTRACE_SYSEMU`)
+every exit from a VM), and fork-heavy work is somewhat slower. Where seccomp cannot be used, bacon traces the processes with ptrace (`PTRACE_SYSEMU`)
 instead, which is slower. `BACON_BACKEND=systrap`, `ptrace` or `kvm` forces one.
 See [docs/linux-without-kvm.md](docs/linux-without-kvm.md).
 
@@ -148,13 +159,17 @@ The process that runs a container, and that of each build step, confines itself 
 runs: Landlock lets it reach only the image layers, its own files and what it binds (a build step
 hands its new layers to bacon, which checks them before they go into the store), and a seccomp
 filter takes away system calls that it never makes (namespaces, mounts, tracing other processes,
-BPF, kernel modules). A kernel without Landlock gets a warning; `BACON_LOCKDOWN=require` makes such
-a start fail and `BACON_LOCKDOWN=off` turns the confinement off.
+BPF, kernel modules). A kernel without Landlock gets a warning;
+`BACON_LOCKDOWN=require` makes such a start fail and `BACON_LOCKDOWN=off` turns the confinement off.
+On Windows the process only gives up privileges of administrators, starting programs (where WHP runs
+the container) and DLLs from the network; the files of the user stay within its reach. On macOS it is
+not confined. `BACON_LOCKDOWN=require` is therefore an error on both.
 
 On arm64 hosts (WSL2 on Windows on ARM, for one), guest code always runs in traced processes: there
 is no KVM backend. The kernel must have 4 KB pages.
 
-Not yet on Linux: KVM on arm64, sound output (it is discarded), GPUs and video codecs, and an
+`--gpus all` gives Vulkan programs the GPU (see [docs/gpu.md](docs/gpu.md#linux-vulkan) for what to
+install); it is new and was only tried with a software renderer. Not yet on Linux: KVM on arm64 and an
 event log. Each exit from the guest costs what the host's CPU and mitigations make it cost: a
 system call took 7 µs on a Zen 5 laptop whose kernel puts an IBPB on every VM exit (VMScape,
 SRSO).
@@ -178,7 +193,8 @@ background when none runs (its output goes to `serve.log` in `BACON_HOME`) and w
 container has run and no client has been connected for a minute. `bacon serve` runs it in the
 foreground instead, `bacon serve stop` ends it with its containers, and `bacon service install`
 starts it at login and keeps it (a launch agent on macOS, a `systemd --user` unit on Linux, the Run
-key on Windows; `bacon service uninstall` takes that back). A `bacon serve` of another version is
+key on Windows; `bacon service uninstall` takes that back). It is started again when it crashes, but
+not after `bacon serve stop`. A `bacon serve` of another version is
 replaced when it has no running containers.
 
 `run`, `exec`, `ps`, `logs`, `start`, `stop`, `restart`, `kill`, `rm`, `pull` and `images` bacon
@@ -198,9 +214,16 @@ Windows a named pipe `\\.\pipe\bacon-…` (`serve.json` in `BACON_HOME` says whi
 `DOCKER_HOST=unix://$HOME/.bacon/docker.sock`. `bacon serve -H tcp://127.0.0.1:2375` listens on
 TCP instead, which has no authentication: whoever can connect to it can mount any of your files
 into a container. Keep that on a loopback address. Connections from containers on the same machine
-are refused, but containers can reach other services on the host's loopback address through
+are refused (see below for those that need Docker), but containers can reach other services on the host's loopback address through
 `host.docker.internal`. Requests from web pages are refused too, as are those that use another host
 name than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
+
+Containers can use Docker in both usual ways, also with the Dev Container features
+`docker-outside-of-docker` and `docker-in-docker`. `-v /var/run/docker.sock:/var/run/docker.sock` gives
+a container the Engine API, on every platform, and with it access to all your files: do that only
+for images that you trust. In a `--privileged` container such as `docker:dind`, bacon answers in place of
+`dockerd`. That daemon has its own images, containers, volumes and networks, and can mount only what
+is in a bind mount or volume of the container that runs it.
 
 Each container runs in a process named after its image, so Task Manager and other Windows tools
 show for example `nginx@container.exe`; the command line has the container's name and ID. Dev
@@ -230,7 +253,7 @@ Host hardware is available to containers that ask for it:
 ```
 bacon run --device /dev/snd ...          # sound: PulseAudio and ALSA, see docs/audio.md
 bacon run --device /dev/video10 ...      # H.264/HEVC codecs of any GPU, see docs/video.md
-bacon run --gpus all ...                 # CUDA (Windows) or Vulkan (macOS), see docs/gpu.md
+bacon run --gpus all ...                 # CUDA (Windows) or Vulkan, see docs/gpu.md
 ```
 
 Containers share the memory of unmodified image file pages (executables, libraries) through
@@ -248,13 +271,30 @@ free goes back to Windows after about 3 to 10 seconds, so that a program that ne
 is not slowed down. It is returned in pieces of 2 MB that are entirely free, so somewhat more
 than the container uses stays with the process.
 
-A container has the memory given with `-m` (2 GiB by default) and sees it as the limit of its
-cgroup: `/sys/fs/cgroup` is a read-only cgroup v2 view with `memory.max`, `memory.current`,
-`cpu.max` (from `--cpus` or `--cpu-quota`/`--cpu-period`), `cpu.stat`, `pids.max`, `pids.current` and the
-like, by which JVMs, Go, Node and .NET size themselves. A container's CPU use is held to `--cpus`
-as by the CFS bandwidth controller: once its threads used the quota of a period, none runs until
-the next one, and `cpu.stat` counts the periods and the throttling. `--cpuset-cpus` is what
-`sched_getaffinity` and so `nproc` report.
+### Container options
+
+Each container has a VM of its own with 2 GiB of memory, or what `--memory` (`mem_limit`) gives (at
+least 256 MB); it takes from the host only what its programs use. `--cpus`, `--cpu-quota` and
+`--cpuset-cpus` limit how many processors it keeps busy (which ones does not matter), and
+`--pids-limit` its processes and threads: beyond it `fork` fails with `EAGAIN`. `docker update`
+changes them, the memory from the next start. As with Docker, the container's processes are in a
+cgroup v2 at `/sys/fs/cgroup` (read-only without `--privileged`), whose `memory.max`, `cpu.max` and `pids.max` show the
+limits, so the JVM, Go, .NET and Node size themselves by them.
+
+These work as in Docker as well: `--init`, `--read-only`, `--tmpfs`, `--ulimit`, `--group-add`,
+`--dns`, `--dns-search`, `--dns-option`, `--network none` (only the loopback device, and no published
+ports), `-P`, `--volumes-from` and `docker exec --privileged`. `--sysctl` and the sizes of `--shm-size` and `--tmpfs` are shown to
+programs, but change nothing else. Settings that bacon cannot follow, such as `--cpu-shares`,
+`--memory-swap`, limits of disk I/O, `--pid host`, `--ipc host` or other log drivers, give a
+warning when the container is created. They stay in `docker inspect`.
+
+A new volume gets the files that the image has at its mount point, with their owners and modes,
+unless it is mounted with `nocopy`, so `- /app/node_modules` in a compose file keeps what the image
+installed. `VOLUME` of an image and `-v /path` make anonymous volumes, which `docker rm -v` and `--rm`
+delete.
+
+`docker pause`, `commit`, `diff`, `export`, `import` and `search` work. `docker diff` of a running
+container compares all its files with the image and may take a moment.
 
 ### Several containers
 
@@ -269,13 +309,11 @@ A network can have an IPv4 subnet (`ipam`, `docker network create --subnet`), on
 can have fixed addresses (`ipv4_address`, `docker run --ip`). On all other networks together a
 container has one address. IPv6 subnets and `internal` of networks are ignored.
 
-`--network none` leaves a container only the loopback interface: nothing it sends leaves it, and
-it has no DNS server. With `--network host` every port the container listens on is a port of the
-host (on `127.0.0.1`, or all addresses where ports are published on them), and connections to its
-loopback addresses that no program of the container takes go to the host's; it keeps its own
-interfaces, and `-p` is ignored with a warning, as in Docker. `--network container:NAME` and
-`network_mode: service:...` are refused: every bacon container has a network stack of its own,
-which another cannot share.
+A container can share the network of another that runs (`network_mode: service:...`, `--network
+container:...`): they have the same addresses, host name, loopback interface and ports, and what one
+listens on is reached through the published ports of the other. Different from Docker, files like
+`/proc/net/tcp` list only a container's own sockets, abstract Unix sockets are not shared, and a container
+that stays when the other one is restarted is connected with it again.
 
 Published ports (`-p`, `ports:`) can be TCP or UDP, also with the same number
 (`-p 5353:5353/tcp -p 5353:5353/udp`). As with TCP, the container sees datagrams to a published
@@ -335,83 +373,25 @@ that the term starts with, with `--limit` and `--filter` (`stars`, `is-official`
 docker CLI keeps it; `docker pull` and `docker push` then send it along. `bacon serve` keeps no
 logins itself.
 
-Registries with a certificate of their own, without TLS, and mirrors of Docker Hub are set up as
-for dockerd, in `BACON_HOME`, and read when `bacon serve` starts. As with dockerd, `SIGHUP`
-(`kill -HUP`) makes `bacon serve` read them again: if `daemon.json` is not valid, the settings
-stay as they were and the log says why; `docker info` shows the new ones, and `docker events`
-a `daemon reload`. Windows has no `SIGHUP`: there, restart `bacon serve`.
+Other settings for registries are in `settings.json` in `BACON_HOME`, as in Docker's `daemon.json`;
+`bacon serve` reads them when it starts:
 
-- `daemon.json` takes Docker's `insecure-registries` (`host:port` or a CIDR) and
-  `registry-mirrors` (`https://…` URLs, tried in order for pulls from Docker Hub; what a mirror
-  does not have comes from Docker Hub). Other keys are ignored with a warning; invalid entries
-  keep `bacon serve` from starting (or, on `SIGHUP`, the old settings).
-- `certs.d/<host:port>/` takes CA certificates to trust (`*.crt`) and a client certificate
-  (`client.cert` with `client.key`), as `/etc/docker/certs.d` (on Windows with `_` for `:`).
+```json
+{"InsecureRegistries": ["registry.lan:5000", "192.168.0.0/16"], "RegistryMirrors": ["https://mirror.example.com"]}
+```
 
-As in Docker, an insecure registry is tried with HTTPS without checking its certificate, then with
-HTTP, and `localhost` and `127.0.0.0/8` are always insecure. `docker info` shows the settings.
+The certificates of insecure registries are not checked, and they may speak HTTP. Mirrors are asked
+first for images of Docker Hub. For a registry with a certificate of your own authority, put that as
+`ca.crt` into `certs.d/HOST:PORT` in `BACON_HOME` (on Windows `HOST_PORT`), `~/.docker` or, except on
+Windows, `/etc/docker`; `client.cert` and `client.key` there are shown to the registry.
 
 `docker system df` (with `-v`) shows the space of images, containers, volumes and the build cache,
 and `docker system prune` (with `-a` and `--volumes`) and `docker network prune` and
 `docker volume prune` free it. As in Docker, `docker volume prune` removes only anonymous volumes,
 which a container got for a mount without a name, unless `-a` is given; anonymous volumes made by
-bacon before it had this have no mark and need `-a`. Layers of less than an hour are kept. The
-prune commands take the filters of Docker: `until` and `label`/`label!` for containers, images and
-networks, `dangling` for images, `label`/`label!` and `all` for volumes, and `until`, `id`, `type`
-and `description` for the build cache.
-
-Volumes work as in Docker: a volume that is still empty gets the files that the image has where it
-is mounted (with their modes, owners and links), unless `nocopy` is given (`-v NAME:/path:nocopy`,
-`--mount ...,volume-nocopy`, `volume: nocopy: true`). Each `VOLUME` of the image and each
-`-v /path` or compose `- /path` gets an anonymous volume unless something else is mounted there,
-so `- /app/node_modules` keeps the image's `node_modules` under a bind mount of `/app`.
-`docker rm -v`, `docker compose down -v` and the end of a `--rm` container remove the container's
-anonymous volumes that no other container uses. `--volumes-from NAME[:ro|:rw]` mounts what another
-container mounts.
-
-File locks (`flock`, `fcntl` record locks and OFD locks) on files in bind mounts and volumes also
-hold against other containers and host programs, so two containers can share one SQLite
-database. Inside a container they keep the semantics of Linux. Between processes there are some
-differences. `F_GETLK` reports a lock held outside the container with `l_pid` 0. A deadlock with
-another process is not detected (`EDEADLK`). A wait for such a lock checks again every few
-milliseconds instead of waking at once. On macOS, a host program's `flock` also conflicts with
-`fcntl` locks, as macOS always does. On Windows, locks only hold between containers, not against
-Windows programs. A copy made by `bacon fork` loses the locks that the original still holds.
-
-These options of `docker run` work as in Docker:
-
-- `--init`: bacon's kernel acts as the init. Orphaned processes are reaped, and the main process
-  gets `docker stop` and `docker kill` signals with their default action, so a program without a
-  `SIGTERM` handler ends at once. The main process still has PID 1, and there is no
-  `/sbin/docker-init` process.
-- `--read-only` makes the root file system read-only (`EROFS`); volumes, bind mounts and tmpfs
-  mounts stay writable.
-- `--tmpfs PATH[:size=...,mode=...]` and `--mount type=tmpfs` are file systems in memory that are
-  empty at each start; `size` and `--shm-size` (for `/dev/shm`) limit them (`ENOSPC`). As in
-  Docker, `/dev/shm` has 64 MiB without `--shm-size`, also in the containers of a build.
-- `--ulimit` sets the initial limits of all processes; `--pids-limit` makes `fork` and `clone`
-  fail with `EAGAIN` beyond that many threads.
-- `--sysctl` takes the names of namespaces a container has of its own (`net.*`, `kernel.shm*`,
-  `kernel.msg*`, `kernel.sem`, `fs.mqueue.*`, `kernel.domainname`), which show in `/proc/sys`; it
-  refuses others.
-- `--dns`, `--dns-search` and `--dns-option` go into `/etc/resolv.conf`. As in Docker, on the
-  default network the `--dns` servers are there themselves, and on a network of your own the
-  container asks the DNS server at `127.0.0.11`, which forwards to them. A container with
-  `--link` asks `127.0.0.11` on the default network too, which knows the names of the links (in
-  Docker they are in `/etc/hosts`). Without `--dns` it is always `127.0.0.11`, which forwards to
-  the DNS servers of the host, as programs on the host would ask: for a domain that has servers
-  of its own (a VPN, Tailscale's MagicDNS, `/etc/resolver/*` on macOS, the NRPT on Windows) to
-  those, on their port, otherwise to the general ones. The settings are read again as the host's
-  network changes. On Linux these are the servers of `/etc/resolv.conf`, such as
-  systemd-resolved's `127.0.0.53`, which bacon asks from the host. Only if the host has none it
-  forwards to 8.8.8.8 and 1.1.1.1. Without `--dns-search`, the search domains are the host's, as
-  in Docker.
-- `--group-add`, `-P` (`--publish-all`, each exposed port on a free host port) and
-  `--volumes-from`.
-- `docker exec --privileged` gives the process all capabilities.
-
-`--pid`, `--ipc`, `--uts` and `--userns` other than private, and `--runtime`, are ignored with a
-warning in the answer of the create request.
+bacon before it had this have no mark and need `-a`. Layers of less than an hour are kept. The filters
+of the `prune` commands (`until`, `label`, `label!`) and of `ps`, `images`, `volume ls` and
+`network ls` work as in Docker; one that bacon does not know is an error.
 
 Secrets (`file`, `environment`) and configs (`content`) of a compose file work. A `file` secret is a
 bind mount, so it has mode 777 in the container, which programs that check permissions, such as
@@ -455,14 +435,15 @@ the next one:
 
 ### App
 
-On Windows and macOS, the installers also have an app, bacon (a burger full of bacon), which
-stays in the tray (the menu bar of macOS) as Docker Desktop does. It starts `bacon serve`, which
-then stays while the app runs, and shows the [monitor](#monitor) in a window; closing the window
-leaves it in the tray. "Quit bacon" in its menu stops `bacon serve` with its
-containers. "Open at Login" starts it when you log in. Without the app, everything works as
-well: it is only a window on what `bacon ui` shows.
+On Windows and macOS, the installers also have an app, bacon (a burger full of bacon); on Linux it
+is the package `bacon-desktop`. It stays in the tray (the menu bar of macOS) as Docker Desktop does.
+It starts `bacon serve`, which then stays while the app runs, and shows the [monitor](#monitor) in a
+window; closing the window leaves it in the tray. "Quit bacon" in its menu stops `bacon serve` with
+its containers. "Open at Login" starts it when you log in. GNOME shows no tray without an extension
+(AppIndicator, which Ubuntu has): there, start bacon again to get the window back. Without the app,
+everything works as well: it is only a window on what `bacon ui` shows.
 
-#### Names for containers (Windows and macOS, experimental)
+#### Names for containers (experimental)
 
 A running container with a published TCP port can be opened by name: `http://NAME.bacon.local/`.
 Containers of docker compose also answer at `http://SERVICE.PROJECT.bacon.local/` and, if nothing
@@ -486,18 +467,30 @@ run at the same time. If a port is taken, the settings page names the program an
 `http://bacon.local/` itself does not open on macOS, which asks only mDNS for such names; the names of
 containers do. Programs built with Go's own resolver (`netgo`) and `dig` do not read `/etc/resolver`.
 
+On Linux, turning it on asks for an administrator's password once (`pkexec`), to put the file
+`/etc/systemd/dns-delegate.d/bacon.dns-delegate` that has systemd-resolved send these names to `bacon serve`
+on `127.0.0.1:15353`; `sudo bacon install names` and `sudo bacon uninstall names` do the same. This takes
+systemd 258 or newer and a system whose programs ask systemd-resolved; bacon says so where it does not work.
+Linux lets only administrators listen on ports below 1024, so the addresses there are
+`http://NAME.bacon.local:18080/` and `https://NAME.bacon.local:18443/`, unless you allow the usual ports to all
+programs (`sudo sysctl net.ipv4.ip_unprivileged_port_start=80`). As on macOS, `http://bacon.local/` itself does
+not open where nss-mdns is installed.
+
 "HTTPS for the names" in the same place adds `https://NAME.bacon.local/` (port 443 on `127.0.0.2`).
 bacon makes a certificate authority of its own, in `names` in `BACON_HOME`, and signs a certificate for
 each name when it is first asked for. The authority can only sign names below `.bacon.local`, so its
 key, which any of your programs can read, is of no use against other sites. Windows asks whether to
 trust the authority, for your account only, and asks again when you turn HTTPS off, which also
 deletes the authority. On macOS the authority goes into your login keychain, trusted for SSL by you
-alone, and macOS asks for your password or Touch ID both times. Programs that do not use the certificates of Windows need the authority as
+alone, and macOS asks for your password or Touch ID both times. On Linux it goes into the certificates of
+the system, for which an administrator is asked, and, if `certutil` is installed, into those of Chrome and
+Firefox, which have their own. Programs that do not use the certificates of Windows need the authority as
 a file, `names\bacon-ca.crt`: Node.js takes it in `NODE_EXTRA_CA_CERTS`. `curl.exe` of Windows
 checks whether certificates were revoked, so on Windows the certificates name a list of revoked
 ones, `http://bacon.local/ca.crl`, which bacon serves and keeps empty.
 
-On macOS 27 (Apple Silicon), turning both on and off from the settings page was tried, with
+On Linux, only the lookup was tried (systemd 259, with a systemd-resolved of its own), not the settings
+page, HTTPS or a browser. On macOS 27 (Apple Silicon), turning both on and off from the settings page was tried, with
 `curl`, Go and Node.js (the authority as a file) over HTTP and HTTPS. On Windows 11
 (ARM64), the same was tried from the settings page, with `curl.exe`, Go, PowerShell, Chrome and
 Edge over HTTP and HTTPS, next to kiri.
@@ -645,8 +638,8 @@ Ports published to host port 0, which Testcontainers asks for, get a free port w
 starts, as in Docker, so `MappedPort` and wait strategies work at once.
 
 Testcontainers starts **Ryuk**, a container that removes what the tests left behind when they end,
-also when they crash. Ryuk wants the Docker socket mounted, and bacon gives no container the Engine
-API. Instead, a container of the image `testcontainers/ryuk` (from any registry) that mounts
+also when they crash. Ryuk wants the Docker socket mounted, but it needs little of the Engine API.
+So a container of the image `testcontainers/ryuk` (from any registry) that mounts
 `/var/run/docker.sock` gets `DOCKER_HOST` set to an API of its own, on the host's loopback address
 with a secret path that only this container knows. That API can only list and remove containers,
 networks, volumes and images with labels of Testcontainers (`org.testcontainers…`); it creates,
@@ -671,6 +664,17 @@ seeded once, also for later runs and other packages, and each test gets a copy o
 
 Containers have pseudo-terminals (`/dev/ptmx`, `/dev/pts`), so `tmux`, `script` and programs
 using `openpty` work.
+
+Debuggers work: `strace`, `gdb` and `dlv` run in a container without further options and see the
+processes of that container (`ptrace`). Only the 64-bit system calls of the container's own
+architecture are there.
+
+### What programs find of the kernel
+
+File locks (`flock`, `fcntl`; among the processes of one container),
+`fallocate`, message queues (System V and POSIX), `splice`, `pidfd_open`, robust futexes, CPU timers,
+seccomp filters and `/sys/fs/cgroup` (version 2, with the limits and the use of the container) work.
+Not there: `mount`, new namespaces (`unshare`), `io_uring`, BPF, kernel modules and `perf_event_open`.
 
 inotify works, also for changes that Windows programs make in a bind mount: `node --watch`,
 `tail -F` and the like notice a file saved in a Windows editor. A file or directory renamed on
@@ -697,37 +701,29 @@ work. `docker builder prune` empties the cache. Each RUN step may use 4 GB of me
 `BACON_BUILD_MEMORY` (in MB) to change that. The classic builder (`DOCKER_BUILDKIT=0`) pulls base
 images with the logins of the client (`X-Registry-Config`), as buildx does.
 
-As with BuildKit's inline cache, `--build-arg BUILDKIT_INLINE_CACHE=1` or `--cache-to type=inline`
-puts the cache keys of the steps into the image, and `--cache-from IMAGE` (or
-`type=registry,ref=IMAGE`) takes the steps that a build shares with that image from it, here or
-pulled from its registry, also on another machine. The keys are in bacon's own format, so only
-images built by bacon have them; for other images a warning says that they are not used.
+`# syntax=docker/dockerfile:…` of any version uses that frontend as well; other frontends are an
+error. `--cache-from` gives a warning and has no effect, as the cache is only that of this machine.
 
-Not supported: other platforms than the host's, `--push`, `--ssh`, other caches than images
-(`--cache-from type=local|gha|s3|…`, which are named in a warning, `--cache-to` other than
-`inline`), BuildKit's cache in images built by BuildKit, attestations, git submodules and frontends
-other than docker/dockerfile in `# syntax=` (an error: frontend images cannot run).
+Not supported: other platforms than the host's, `--push`, `--ssh`, `--cache-to` with external caches,
+attestations, and git submodules.
 
 ## Users and capabilities
 
 Processes get Docker's default capabilities, and user changes, set-user-ID programs (`su`,
 `sudo`), file capabilities, `chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`,
-`--privileged` (capabilities only) and `--security-opt no-new-privileges` work through the Docker
-API. Set-user-ID bits and file capabilities on bind mounts have no effect.
+`--privileged` and `--security-opt no-new-privileges` work through the Docker API. `--privileged`
+gives all capabilities, but no devices of the host. Set-user-ID bits and file capabilities on bind mounts have no effect.
 
 Files follow their owner, group and mode, and so do directories on the way to them. Files and
 directories of a bind mount belong to root with mode 777, as with Docker Desktop, so every user of
-the container can write there. In a new volume (named or anonymous) the mode is 755, so only root
-can write until the container changes that. A volume keeps the owners, modes and extended
-attributes that containers give its files, in `meta.json` next to its `_data`, so a database that
-wants its directory 0700 and of its own user (`postgres` with `--user postgres`) starts again; it is
-written when the container stops. In a bind mount of your own, owners that the container sets are
-lost when it stops, and the next start sees the mode of the mount again. Modes do reach the host
-files, though (the host user
-keeps read and write, and set-user-ID, set-group-ID and sticky stay in the container), so do times
-(`touch`, `utimensat`), and symbolic links and FIFOs are made on the host: Python virtual
-environments and `node_modules/.bin` in a bind mount keep working. On Windows modes, links and
-FIFOs stay in the container.
+the container can write there. In a named volume the mode is 755, so only root can write until the
+container changes that. Owners, modes and times that a container sets, symbolic links and named pipes
+stay with the files on the host, for other containers too: a file that one container makes with mode
+600 is closed to the other users of the next one. On Windows they are kept as WSL keeps them, so WSL
+shows the same; on Linux and macOS in the attribute `user.containers.override_stat`, as Podman does.
+Sockets, device nodes, extended attributes, on Linux the owner and mode of named pipes and, on macOS,
+named pipes last only as long as the container runs. File names that Windows does not allow (`a:b`,
+`con`, a trailing dot) work, and Windows programs see replacement characters in them, as with WSL.
 
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 `git config --global --add safe.directory DIR` once.
@@ -761,7 +757,7 @@ internal/linux       Linux ABI constants (syscall numbers and open flags per arc
 internal/mm          address spaces: VMAs, demand paging, COW, mmap
 internal/loader      ELF loader, initial stack
 internal/kernel      Linux system calls, processes, signals, files, sockets, procfs
-internal/audio       sound devices of the host (WASAPI, Core Audio)
+internal/audio       sound devices of Windows (WASAPI), macOS (Core Audio) and Linux (PulseAudio)
 internal/pulse       PulseAudio server for containers
 internal/video       helpers for the V4L2 codec devices
 internal/vfs         container file system over image layer tars

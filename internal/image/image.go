@@ -364,17 +364,15 @@ func ShortName(n string) string {
 
 type client struct {
 	ctx    context.Context
-	http   *http.Client
+	http   *http.Client // after base
 	ref    Ref
-	auth   string // Authorization header
+	mirror *url.URL // ask this registry instead, or nil
+	root   string   // see base
+	auth   string   // Authorization header
 	creds  Credentials
 	scopes []string // token scopes besides the challenge's (cross-repository mounts)
 
 	rawManifest []byte // the platform manifest resolve found
-
-	terr        error   // from Transport
-	forceScheme string  // of a mirror
-	fallback    *client // of the registry, for a mirror: blobs that it does not have
 }
 
 // Credentials returns the login for a registry host, or empty strings. An
@@ -382,12 +380,7 @@ type client struct {
 type Credentials func(host string) (user, secret string, err error)
 
 func newClient(ctx context.Context, ref Ref, creds Credentials) *client {
-	t, err := Transport(ref.Registry)
-	c := &client{ctx: ctx, http: &http.Client{}, ref: ref, creds: creds, terr: err}
-	if t != nil {
-		c.http.Transport = t
-	}
-	return c
+	return &client{ctx: ctx, ref: ref, creds: creds}
 }
 
 const (
@@ -397,20 +390,34 @@ const (
 	mtOCIManifest  = "application/vnd.oci.image.manifest.v1+json"
 )
 
-func (c *client) scheme() string {
-	if c.forceScheme != "" {
-		return c.forceScheme
+// base returns the URL of the registry without a slash at the end. Call it
+// before the first request; an error is that of all requests.
+func (c *client) base() (string, error) {
+	if c.root != "" {
+		return c.root, nil
 	}
-	return schemeFor(c.ctx, c.ref.Registry, c.http.Transport)
+	host := c.ref.Registry
+	if c.mirror != nil {
+		host = c.mirror.Host
+	}
+	end, err := registryAt(c.ctx, host)
+	if err != nil {
+		return "", err
+	}
+	c.http, c.root = end.http, end.scheme+"://"+host
+	if c.mirror != nil {
+		c.root = strings.TrimSuffix(c.mirror.Scheme+"://"+host+c.mirror.Path, "/")
+	}
+	return c.root, nil
 }
 
 func (c *client) url(kind, ref string) string {
-	return fmt.Sprintf("%s://%s/v2/%s/%s/%s", c.scheme(), c.ref.Registry, c.ref.Repo, kind, ref)
+	return fmt.Sprintf("%s/v2/%s/%s/%s", c.root, c.ref.Repo, kind, ref)
 }
 
 func (c *client) do(req *http.Request) (*http.Response, error) {
-	if c.terr != nil {
-		return nil, c.terr
+	if c.http == nil {
+		return nil, errors.New("image: request before client.base")
 	}
 	req = req.WithContext(c.ctx)
 	if c.auth != "" {
@@ -597,15 +604,12 @@ func (c *client) getManifest(ref string) (*manifest, string, []byte, error) {
 func (c *client) blob(digest string) (io.ReadCloser, error) {
 	req, _ := http.NewRequest("GET", c.url("blobs", digest), nil)
 	resp, err := c.do(req)
-	if err == nil && resp.StatusCode != 200 {
-		resp.Body.Close()
-		err = fmt.Errorf("blob %s: %s", digest, resp.Status)
-	}
 	if err != nil {
-		if c.fallback != nil && c.ctx.Err() == nil {
-			return c.fallback.blob(digest)
-		}
 		return nil, err
+	}
+	if resp.StatusCode != 200 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("blob %s: %s", digest, resp.Status)
 	}
 	return resp.Body, nil
 }
@@ -628,6 +632,9 @@ func (s *Store) Pull(refStr string, progress Progress) (*Image, error) {
 // resolve fetches the manifest and config for Arch. The digest is the one
 // the reference points at (the index for multi-platform images).
 func (c *client) resolve() (m *manifest, digest string, rawCfg []byte, cfg Config, err error) {
+	if _, err = c.base(); err != nil {
+		return
+	}
 	tag := c.ref.Tag
 	if c.ref.Digest != "" {
 		tag = c.ref.Digest
@@ -677,7 +684,7 @@ func (c *client) resolve() (m *manifest, digest string, rawCfg []byte, cfg Confi
 
 // Resolve looks an image up in its registry without downloading layers.
 func (s *Store) Resolve(ctx context.Context, refStr string, creds Credentials) (digest string, rawConfig []byte, err error) {
-	_, _, digest, rawConfig, _, err = resolveMirrored(ctx, ParseRef(refStr), creds)
+	_, _, digest, rawConfig, _, err = resolveRef(ctx, ParseRef(refStr), creds)
 	return
 }
 
@@ -690,7 +697,7 @@ func (s *Store) PullWith(ctx context.Context, refStr string, opt PullOptions) (*
 	ref := ParseRef(refStr)
 	s.importing.Add(1)
 	defer s.importing.Add(-1)
-	c, m, digest, rawCfg, cfg, err := resolveMirrored(ctx, ref, opt.Creds)
+	c, m, digest, rawCfg, cfg, err := resolveRef(ctx, ref, opt.Creds)
 	if err != nil {
 		return nil, err
 	}
@@ -711,7 +718,14 @@ func (s *Store) PullWith(ctx context.Context, refStr string, opt PullOptions) (*
 			os.Remove(s.LayerPath(diffID))
 		}
 		progress(short, "Pulling fs layer", 0, l.Size)
-		n, err := s.fetchLayer(c, l, diffID, func(cur int64) { progress(short, "Downloading", cur, l.Size) })
+		downloading := func(cur int64) { progress(short, "Downloading", cur, l.Size) }
+		n, err := s.fetchLayer(c, l, diffID, downloading)
+		if err != nil && c.mirror != nil && ctx.Err() == nil { // a mirror may lack it
+			hub := newClient(ctx, ref, opt.Creds)
+			if _, berr := hub.base(); berr == nil {
+				n, err = s.fetchLayer(hub, l, diffID, downloading)
+			}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("layer %s: %w", short, err)
 		}

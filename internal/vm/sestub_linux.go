@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 // si_code values.
@@ -26,6 +28,13 @@ const (
 const (
 	seFDCode = 3 // its executable, also mapped as the trampoline
 	seFDRAM  = 4 // guest RAM
+	// 5 and 6 are systrap's
+	seFDShared = 7 // the shared page cache, read-only
+	seFDRecv   = 8 // a socket from which it gets a host window (seWindows)
+
+	// seFDWindow is that window while the stub maps it: the lowest
+	// descriptor is what it gets, and it has none of the first three.
+	seFDWindow = 0
 )
 
 // The stub's executable: one page, loaded at seELFBase, that is also the
@@ -116,6 +125,69 @@ func seRAMFile(size uint64) (*os.File, *PhysMem, error) {
 	}
 	mem.ram = seRAM{f}
 	return f, mem, nil
+}
+
+// seShared is the part of guest physical memory that is the shared page
+// cache. The stubs map it from the cache's own memfd.
+type seShared struct {
+	f   *os.File // nil: the machine has none
+	off uint64   // of the data pages in it
+
+	win *seWindows
+}
+
+// attachSE gives the stubs' machine the cache's pages. top is the end of the
+// guest physical address space. It also sets up the windows (seWindows).
+func (m *PhysMem) attachSE(c *pcache.Cache, top uint64) (seShared, error) {
+	win, err := newSEWindows()
+	if err != nil {
+		return seShared{}, err
+	}
+	sh := seShared{win: win}
+	noMap := func(uintptr, uint64, uint64, uint32) error { return nil }
+	if c != nil {
+		if f, off, ok := c.MapFile(); ok {
+			if m.attachShared(c, top, noMap); m.shared != nil {
+				sh.f, sh.off = f, off
+			}
+		}
+	}
+	// Stubs map a window as they touch it, and forget it with the guest's
+	// page tables.
+	m.setWindowHooks(noMap, func(uint64, uint64) error { return nil }, top)
+	return sh, nil
+}
+
+// files are the descriptors of a new stub: its executable, RAM, what else
+// the backend gives it (up to two), the cache and the windows' socket.
+func (sh seShared) files(code, ram *os.File, more ...uintptr) []uintptr {
+	none := ^uintptr(0)
+	fds := append([]uintptr{none, none, none, code.Fd(), ram.Fd()}, more...)
+	for len(fds) < seFDShared {
+		fds = append(fds, none)
+	}
+	if sh.f != nil {
+		fds = append(fds, sh.f.Fd())
+	} else {
+		fds = append(fds, none)
+	}
+	return append(fds, sh.win.recv.Fd())
+}
+
+// region tells what a stub maps for the guest physical page pa: a descriptor
+// and the pages [base, end) that it has from off on. For seFDWindow the stub
+// must first get the descriptor: mapWindow does it all.
+func (sh seShared) region(m *PhysMem, pa uint64) (fd, base, end, off uint64, ok bool) {
+	if pa >= m.Base && pa < m.Base+m.Size {
+		return seFDRAM, m.Base, m.Base + m.Size, 0, true
+	}
+	if s := m.shared; sh.f != nil && s != nil && pa >= s.base && pa < s.base+s.size {
+		return seFDShared, s.base, s.base + s.size, sh.off, true
+	}
+	if w := m.window(pa); w != nil && w.file != nil {
+		return seFDWindow, w.PA, w.PA + w.Size, uint64(w.fileOff), true
+	}
+	return 0, 0, 0, 0, false
 }
 
 // seRAM backs guest RAM with a memfd (PhysMem.ram).

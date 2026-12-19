@@ -1,7 +1,6 @@
 #!/bin/sh
-# Builds bacon-$VERSION-macos-arm64.pkg into $OUT, on a Mac with the Xcode
-# command line tools (sound and the GPU need cgo) and network access
-# (bacon-docker and virglrenderer come from bacon-contrib).
+# Builds bacon-$VERSION-macos-arm64.pkg, and .tar.gz for Homebrew, into $OUT, on a Mac with the Xcode
+# command line tools (sound and the GPU need cgo).
 #
 #   VERSION=1.2.3 packaging/macos/build.sh
 #
@@ -20,10 +19,7 @@ prefix=usr/local/bacon
 # The package bacon: the command, its licence and the uninstaller.
 root=$stage/bacon
 mkdir -p "$root/$prefix/bin" "$root/usr/local/bin"
-# For macOS 13, as the package says (Distribution.xml), not for the SDK's
-# version: newer calls (process taps, macOS 14.2) are looked up when used.
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-O2 -g -mmacosx-version-min=13.0" \
-	CGO_LDFLAGS=-mmacosx-version-min=13.0 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
+CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
 	-ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$root/$prefix/bin/bacon" ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$prefix/bin/bacon"
@@ -31,14 +27,12 @@ codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$pre
 # (internal/vm/stub_darwin_arm64.go). Linked for macOS 12: see the source.
 cc -O2 -arch arm64 -Wl,-platform_version,macos,11.0,12.0 -o "$root/$prefix/bin/bacon-stub" tools/darwin/bacon-stub.c
 codesign -f -s - --entitlements tools/darwin/stub.entitlements "$root/$prefix/bin/bacon-stub"
-# virglrenderer and MoltenVK (as libvulkan.dylib), for --gpus all, from
-# bacon-contrib, checked against the SHA-256 in internal/virgl: bacon finds
-# lib/ and libexec/ beside its bin/ (internal/virgl).
-go run ./tools/package virgl -goos darwin -goarch arm64 -out "$stage/virgl"
-mkdir -p "$root/$prefix/lib" "$root/$prefix/libexec" "$root/$prefix/share/licenses"
-cp "$stage/virgl/lib/libvirglrenderer.1.dylib" "$stage/virgl/lib/libvulkan.dylib" "$root/$prefix/lib/"
-cp "$stage/virgl/libexec/virgl_render_server" "$root/$prefix/libexec/"
-cp "$stage/virgl/licenses/"* "$root/$prefix/share/licenses/"
+# virglrenderer and MoltenVK, for --gpus: bacon looks for them in lib and
+# libexec beside its bin.
+go run ./tools/package virglrenderer -goos darwin -goarch arm64 -out "$stage/virgl"
+cp -R "$stage/virgl/lib" "$stage/virgl/libexec" "$root/$prefix/"
+mkdir -p "$root/$prefix/licenses"
+cp -R "$stage/virgl/licenses" "$root/$prefix/licenses/virglrenderer"
 cp LICENSE NOTICE "$root/$prefix/"
 cp packaging/macos/uninstall.sh "$root/$prefix/uninstall"
 chmod 755 "$root/$prefix/uninstall"
@@ -82,3 +76,11 @@ go run ./tools/package rtf -font Menlo -in LICENSE -out "$stage/resources/licens
 sed "s/@VERSION@/$VERSION/g" packaging/macos/Distribution.xml >"$stage/Distribution.xml"
 productbuild --distribution "$stage/Distribution.xml" --package-path "$stage" \
 	--resources "$stage/resources" "$OUT/bacon-$VERSION-macos-arm64.pkg"
+
+# The archive for Homebrew (packaging/homebrew): the same files, without the
+# uninstaller. Without COPYFILE_DISABLE tar adds ._ files.
+name=bacon-$VERSION
+mkdir -p "$stage/brew/$name"
+cp -R "$stage/bacon/$prefix/bin" "$stage/bacon/$prefix/lib" "$stage/bacon/$prefix/libexec" \
+	"$stage/bacon/$prefix/licenses" "$stage/docker/$prefix/docker-cli" "$app" LICENSE NOTICE "$stage/brew/$name/"
+COPYFILE_DISABLE=1 tar -C "$stage/brew" -czf "$OUT/bacon-$VERSION-macos-arm64.tar.gz" "$name"

@@ -28,15 +28,9 @@ type posixTimer struct {
 	next     time.Duration // monotonicNow
 	timer    *time.Timer
 	overrun  int
-	lastOver int // the overrun of the last expiry (timer_getoverrun)
 	armed    bool
-
-	// On a CPU clock (cputimer.go): the alarm, and the thread or process
-	// whose time it counts.
-	cpu       *cpuAlarm
-	cpuThread *Thread
-	cpuProc   *Process
-	cpuUser   bool
+	missed   int       // overruns of the last signal (timer_getoverrun)
+	alarm    *cpuAlarm // of a CPU clock; then next, timer and armed are not used
 }
 
 type timerTable struct {
@@ -77,13 +71,17 @@ func (pt *posixTimer) fire() {
 	} else {
 		pt.armed = false
 	}
-	pt.deliverLocked()
+	overrun := pt.overrun
+	pt.overrun = 0
+	pt.mu.Unlock()
+	pt.expired(overrun)
 }
 
-// deliverLocked sends the signal of an expiry, unlocking pt.
-func (pt *posixTimer) deliverLocked() {
-	si := SigInfo{Signo: pt.signo, Code: SI_TIMER, TimerID: int32(pt.id), Overrun: int32(pt.overrun), Value: pt.value}
-	pt.lastOver, pt.overrun = pt.overrun, 0
+// expired tells the process that the timer went off.
+func (pt *posixTimer) expired(overrun int) {
+	si := SigInfo{Signo: pt.signo, Code: SI_TIMER, TimerID: int32(pt.id), Overrun: int32(overrun), Value: pt.value}
+	pt.mu.Lock()
+	pt.missed = overrun
 	notify, tid, p := pt.notify, pt.tid, pt.p
 	pt.mu.Unlock()
 	switch notify {
@@ -93,42 +91,24 @@ func (pt *posixTimer) deliverLocked() {
 			t.signalThread(si)
 		}
 	default:
-		var prefer *Thread
-		if pt.cpu != nil { // to who spent the time, see runningThread
-			if prefer = pt.cpuThread; prefer == nil || !prefer.cpu.running(pt.cpuUser) {
-				prefer = p.runningThread(si.Signo, pt.cpuUser)
-			}
+		if pt.alarm != nil {
+			p.signalBusy(si)
+		} else {
+			p.signal(si)
 		}
-		p.signalTo(si, prefer)
-	}
-}
-
-// cpuFire is the expiry of a timer on a CPU clock.
-func (pt *posixTimer) cpuFire(overrun int) {
-	pt.mu.Lock()
-	if !pt.armed {
-		pt.mu.Unlock()
-		return
-	}
-	if pt.interval == 0 {
-		pt.armed = false
-	}
-	pt.overrun += overrun
-	pt.deliverLocked()
-}
-
-// onCPU makes pt count the CPU time of th or p.
-func (pt *posixTimer) onCPU(th *Thread, p *Process, user bool) {
-	pt.cpuThread, pt.cpuProc, pt.cpuUser = th, p, user
-	if th != nil {
-		pt.cpu = th.threadCPUAlarm(user, pt.cpuFire)
-	} else {
-		pt.cpu = p.processCPUAlarm(user, pt.cpuFire)
 	}
 }
 
 func (t *Thread) sysTimerCreate(clock int, sevp, idp uint64) uint64 {
 	pt := &posixTimer{p: t.P, clock: clock, signo: SIGALRM, notify: SIGEV_SIGNAL}
+	if a, ok, err := t.cpuClockOf(clock); err != nil {
+		return errno(err)
+	} else if ok {
+		a.fire = pt.expired
+		pt.alarm = a
+	} else if clock > 11 || clock == 4 || clock == 5 || clock == 6 { // RAW and COARSE have no timers
+		return errno(EINVAL)
+	}
 	if sevp != 0 {
 		var b [24]byte
 		if err := t.P.MM.CopyIn(sevp, b[:]); err != nil {
@@ -142,15 +122,11 @@ func (t *Thread) sysTimerCreate(clock int, sevp, idp uint64) uint64 {
 		if pt.notify != SIGEV_NONE && (pt.signo < 1 || pt.signo > NSIG) {
 			return errno(EINVAL)
 		}
-	}
-	switch clock {
-	case 0, 1, 4, 5, 6, 7, 8, 9, 11:
-	default:
-		th, p, user, err := t.cpuClockOf(clock)
-		if err != nil {
-			return errno(err)
+		if pt.notify == SIGEV_THREAD_ID {
+			if o := t.P.k.Thread(pt.tid); o == nil || o.P != t.P {
+				return errno(EINVAL)
+			}
 		}
-		pt.onCPU(th, p, user)
 	}
 	tab := t.P.timerTab()
 	tab.mu.Lock()
@@ -180,14 +156,17 @@ func (t *Thread) lookupTimer(id int) *posixTimer {
 func (pt *posixTimer) spec() []byte {
 	b := make([]byte, 32)
 	le := binary.LittleEndian
+	if pt.alarm != nil {
+		value, interval := pt.p.k.alarms.left(pt.alarm)
+		for i, d := range []time.Duration{interval, value} {
+			le.PutUint64(b[16*i:], uint64(d/time.Second))
+			le.PutUint64(b[16*i+8:], uint64(d%time.Second))
+		}
+		return b
+	}
 	le.PutUint64(b[0:], uint64(pt.interval/time.Second))
 	le.PutUint64(b[8:], uint64(pt.interval%time.Second))
-	if pt.cpu != nil {
-		if rem, _ := pt.cpu.get(); pt.armed && rem > 0 {
-			le.PutUint64(b[16:], uint64(rem/time.Second))
-			le.PutUint64(b[24:], uint64(rem%time.Second))
-		}
-	} else if pt.armed {
+	if pt.armed {
 		rem := pt.next - monotonicNow()
 		if rem <= 0 {
 			rem = 1
@@ -208,10 +187,29 @@ func (t *Thread) sysTimerSettime(id, flags int, newv, oldv uint64) uint64 {
 		return errno(EFAULT)
 	}
 	interval, value := readItimerspec(b[:])
+	var arm func()
 	pt.mu.Lock()
-	defer pt.mu.Unlock()
+	defer func() {
+		pt.mu.Unlock()
+		if arm != nil {
+			arm()
+		}
+	}()
 	if oldv != 0 {
 		t.P.MM.CopyOut(oldv, pt.spec())
+	}
+	if pt.alarm != nil {
+		s := &t.P.k.alarms
+		if value <= 0 {
+			s.disarm(pt.alarm)
+			return 0
+		}
+		if flags&1 == 0 {
+			value += pt.alarm.now()
+		}
+		// Not here: it may go off at once, which takes pt.mu.
+		arm = func() { s.arm(pt.alarm, value, interval) }
+		return 0
 	}
 	if pt.timer != nil {
 		pt.timer.Stop()
@@ -219,14 +217,6 @@ func (t *Thread) sysTimerSettime(id, flags int, newv, oldv uint64) uint64 {
 	}
 	pt.armed = false
 	pt.interval = interval
-	if pt.cpu != nil {
-		if value > 0 && flags&1 != 0 { // TIMER_ABSTIME
-			value = max(value-cpuClockRead(pt.cpuThread, pt.cpuProc, pt.cpuUser), 1)
-		}
-		pt.armed = value > 0
-		pt.cpu.set(value, interval)
-		return 0
-	}
 	if value > 0 {
 		if flags&1 != 0 { // TIMER_ABSTIME
 			now := t.P.k.clockNow(pt.clock)
@@ -262,20 +252,8 @@ func (t *Thread) sysTimerDelete(id int) uint64 {
 	if pt == nil {
 		return errno(EINVAL)
 	}
-	pt.mu.Lock()
-	pt.disarmLocked()
-	pt.mu.Unlock()
+	pt.stop()
 	return 0
-}
-
-func (pt *posixTimer) disarmLocked() {
-	pt.armed = false
-	if pt.timer != nil {
-		pt.timer.Stop()
-	}
-	if pt.cpu != nil {
-		pt.cpu.stop()
-	}
 }
 
 // stopTimers runs at exec/exit.
@@ -290,10 +268,20 @@ func (p *Process) stopTimers() {
 	tab.mu.Lock()
 	defer tab.mu.Unlock()
 	for _, pt := range tab.timers {
-		pt.mu.Lock()
-		pt.disarmLocked()
-		pt.mu.Unlock()
+		pt.stop()
 	}
+}
+
+func (pt *posixTimer) stop() {
+	if pt.alarm != nil {
+		pt.p.k.alarms.disarm(pt.alarm)
+	}
+	pt.mu.Lock()
+	pt.armed = false
+	if pt.timer != nil {
+		pt.timer.Stop()
+	}
+	pt.mu.Unlock()
 }
 
 func (t *Thread) timerSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
@@ -312,7 +300,7 @@ func (t *Thread) timerSyscall(nr, a0, a1, a2, a3 uint64) (uint64, bool) {
 		}
 		pt.mu.Lock()
 		defer pt.mu.Unlock()
-		return uint64(pt.lastOver), true
+		return uint64(pt.missed), true
 	case SYS_TIMER_DELETE:
 		return t.sysTimerDelete(i(a0)), true
 	}

@@ -59,7 +59,7 @@ func TestNames(t *testing.T) {
 	if err := n.Set(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	state("on", "http://NAME.bacon.local/")
+	state("on", "http://NAME.bacon.local:")
 	if n.dns == nil {
 		t.Fatal("no servers")
 	}

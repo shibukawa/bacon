@@ -2,605 +2,404 @@ package a64
 
 import (
 	"math"
+	"math/bits"
 )
 
-// Half precision (FEAT_FP16) arithmetic, and the conversions between half
-// and single or double precision. Unlike the single and double precision
-// code, this follows FPCR (RMode, FZ16, DN, AHP for the conversions, FZ
-// for the single-precision operands of FMLAL) and sets the cumulative
-// exception flags of FPSR, as the architecture's pseudocode does.
+// Half precision (FEAT_FP16, and the conversions that all CPUs have).
+// Values are computed as float64 and then rounded once. That is exact:
+// sums and products of halves fit in a float64, quotients and square roots
+// are never close enough to where a half's rounding changes to be rounded
+// onto it, and the fused operations round to odd first.
 //
-// Half-precision values are exact in a float64, and so are the sums and
-// products of two of them. An inexact intermediate result (a quotient, a
-// square root, a fused sum) is rounded to odd in float64 before it is
-// rounded to the destination format, which gives the correctly rounded
-// result in every rounding mode: a float64 has more than twice the bits.
+// Unlike single and double precision (see fp.go), this follows FPCR: the
+// rounding mode, DN, FZ16, and AHP for conversions. The exception flags of
+// FPSR are not set here either.
+
+// hfp is half-precision arithmetic under an FPCR.
+type hfp uint64
+
+func (c *CPU) half() hfp { return hfp(c.FPCR) }
+
+func (h hfp) ahp() bool     { return h>>26&1 != 0 }
+func (h hfp) dn() bool      { return h>>25&1 != 0 }
+func (h hfp) fz() bool      { return h>>24&1 != 0 }
+func (h hfp) rmode() uint32 { return uint32(h >> 22 & 3) } // one of fpRound's modes
+func (h hfp) fz16() bool    { return h>>19&1 != 0 }
 
 const (
-	fpcrAHP  = 1 << 26
-	fpcrDN   = 1 << 25
-	fpcrFZ   = 1 << 24
-	fpcrFZ16 = 1 << 19
-
-	fpsrIOC = 1 << 0
-	fpsrDZC = 1 << 1
-	fpsrOFC = 1 << 2
-	fpsrUFC = 1 << 3
-	fpsrIXC = 1 << 4
-	fpsrIDC = 1 << 7
+	hSign = 0x8000
+	hInf  = 0x7C00
+	hMax  = 0x7BFF
 )
 
-// Rounding modes of FPCR.RMode (and of roundMode, which adds 4, ties away).
-const (
-	rnTiesEven = 0
-	rnPlusInf  = 1
-	rnMinusInf = 2
-	rnZero     = 3
-	rnTiesAway = 4
-)
+func hIsNaN(v uint64) bool  { return v&0x7FFF > hInf }
+func hIsSNaN(v uint64) bool { return hIsNaN(v) && v&0x200 == 0 }
+func hIsInf(v uint64) bool  { return v&0x7FFF == hInf }
+func hIsZero(v uint64) bool { return v&0x7FFF == 0 }
 
-func (c *CPU) rmode() uint32 { return uint32(c.FPCR>>22) & 3 }
-
-// fpFmt is a binary interchange format with ebits of exponent and mbits
-// of fraction.
-type fpFmt struct{ ebits, mbits uint }
-
-var (
-	fmtHalf   = fpFmt{5, 10}
-	fmtSingle = fpFmt{8, 23}
-)
-
-func (f fpFmt) signBit() uint64 { return 1 << (f.ebits + f.mbits) }
-func (f fpFmt) inf(neg bool) uint64 {
-	return b2u64(neg)*f.signBit() | (1<<f.ebits-1)<<f.mbits
-}
-func (f fpFmt) zero(neg bool) uint64 { return b2u64(neg) * f.signBit() }
-func (f fpFmt) defaultNaN() uint64   { return f.inf(false) | 1<<(f.mbits-1) }
-func (f fpFmt) maxNormal(neg bool) uint64 {
-	return b2u64(neg)*f.signBit() | (1<<f.ebits-2)<<f.mbits | (1<<f.mbits - 1)
+// in is an operand: with FZ16, denormals are zeros.
+func (h hfp) in(v uint64) uint64 {
+	if h.fz16() && v&hInf == 0 {
+		return v & hSign
+	}
+	return v & 0xFFFF
 }
 
-// fz is whether f flushes subnormals (FZ16 for half, FZ otherwise).
-func (c *CPU) fz(f fpFmt) bool {
-	if f == fmtHalf {
-		return c.FPCR&fpcrFZ16 != 0
-	}
-	return c.FPCR&fpcrFZ != 0
-}
-
-// round is FPRoundBase: x, exact (or rounded to odd), to format f in the
-// current rounding mode, with flush to zero if fz. ahp is the alternative
-// half-precision format, which has no infinities and saturates.
-func (c *CPU) round(x float64, f fpFmt, fz, ahp bool) uint64 {
-	neg := math.Signbit(x)
-	a := math.Abs(x)
-	if a == 0 {
-		return f.zero(neg)
-	}
-	bias := 1<<(f.ebits-1) - 1
-	minExp := 1 - bias
-	exp := math.Ilogb(a)
-	if exp < minExp && fz {
-		c.FPSR |= fpsrUFC
-		return f.zero(neg)
-	}
-	e := max(exp, minExp)
-	m := math.Ldexp(a, int(f.mbits)-e)
-	ip := math.Floor(m)
-	frac := m - ip
-	mi := uint64(ip)
-	mode := c.rmode()
-	var up bool
-	switch mode {
-	case rnTiesEven:
-		up = frac > 0.5 || frac == 0.5 && mi&1 != 0
-	case rnPlusInf:
-		up = frac != 0 && !neg
-	case rnMinusInf:
-		up = frac != 0 && neg
-	}
-	if exp < minExp && frac != 0 {
-		c.FPSR |= fpsrUFC
-	}
-	if up {
-		mi++
-		if mi == 1<<(f.mbits+1) {
-			mi >>= 1
-			e++
-		}
-	}
-	var biased uint64
-	if mi >= 1<<f.mbits {
-		biased = uint64(e + bias)
-		mi -= 1 << f.mbits
-	}
-	if ahp {
-		if biased >= 1<<f.ebits {
-			c.FPSR |= fpsrIOC
-			return b2u64(neg)*f.signBit() | (f.signBit() - 1)
-		}
-	} else if biased >= 1<<f.ebits-1 {
-		c.FPSR |= fpsrOFC | fpsrIXC
-		if mode == rnTiesEven || mode == rnPlusInf && !neg || mode == rnMinusInf && neg {
-			return f.inf(neg)
-		}
-		return f.maxNormal(neg)
-	}
-	if frac != 0 {
-		c.FPSR |= fpsrIXC
-	}
-	return b2u64(neg)*f.signBit() | biased<<f.mbits | mi
-}
-
-// rto rounds x + lo (lo the error of x, much smaller) to odd: to the one
-// of the two floats around it whose last bit is set, if inexact.
-func rto(x, lo float64) float64 {
-	if lo == 0 || x == 0 {
-		return x
-	}
-	b := math.Float64bits(x)
-	if (lo < 0) != (x < 0) { // the exact value is nearer to zero
-		b--
-	}
-	return math.Float64frombits(b | 1)
-}
-
-// twoSum returns a+b and its rounding error.
-func twoSum(a, b float64) (s, e float64) {
-	s = a + b
-	bb := s - a
-	e = (a - (s - bb)) + (b - bb)
-	return s, e
-}
-
-// zeroResult is the zero an exact zero sum or difference gives: -0 when
-// rounding towards minus infinity.
-func (c *CPU) zeroResult(f fpFmt) uint64 { return f.zero(c.rmode() == rnMinusInf) }
-
-// Half-precision operands.
-
-func hIsNaN(h uint64) bool  { return h&0x7C00 == 0x7C00 && h&0x3FF != 0 }
-func hIsSNaN(h uint64) bool { return hIsNaN(h) && h&0x200 == 0 }
-func hIsQNaN(h uint64) bool { return hIsNaN(h) && h&0x200 != 0 }
-
-// halfValue is the value of h (not a NaN); ahp reads it in the
-// alternative format, without infinities.
-func halfValue(h uint64, ahp bool) float64 {
-	e := int(h >> 10 & 31)
-	f := float64(h & 0x3FF)
-	var v float64
-	switch {
-	case e == 31 && !ahp:
-		v = math.Inf(1)
-	case e == 0:
-		v = math.Ldexp(f, -24)
-	default:
-		v = math.Ldexp(1024+f, e-25)
-	}
-	if h&0x8000 != 0 {
-		v = -v
-	}
-	return v
-}
-
-// hval is FPUnpack of a half-precision operand (not a NaN): subnormals are
-// zero with FZ16 (which, unlike FZ, raises no exception).
-func (c *CPU) hval(h uint64) float64 {
-	if h&0x7C00 == 0 && c.FPCR&fpcrFZ16 != 0 {
-		return fmtZero(h&0x8000 != 0)
-	}
-	return halfValue(h, false)
-}
-
-// fmtZero is a signed zero.
-func fmtZero(neg bool) float64 {
-	if neg {
-		return math.Copysign(0, -1)
-	}
-	return 0
-}
-
-func (c *CPU) hround(x float64) uint64 { return c.round(x, fmtHalf, c.fz(fmtHalf), false) }
-
-// hNaN is FPProcessNaN for half precision.
-func (c *CPU) hNaN(h uint64) uint64 {
-	if h&0x200 == 0 {
-		c.FPSR |= fpsrIOC
-	}
-	if c.FPCR&fpcrDN != 0 {
+// nan is the result for an operand that is a NaN.
+func (h hfp) nan(v uint64) uint64 {
+	if h.dn() {
 		return defaultNaN16
 	}
-	return h | 0x200
+	return v | 0x200
 }
 
-// hNaNs is FPProcessNaNs: the NaN result, if a or b is a NaN.
-func (c *CPU) hNaNs(a, b uint64) (uint64, bool) {
+// nans is the result if there are NaNs among the operands.
+func (h hfp) nans(a, b uint64) (uint64, bool) {
 	switch {
 	case hIsSNaN(a):
-		return c.hNaN(a), true
+		return h.nan(a), true
 	case hIsSNaN(b):
-		return c.hNaN(b), true
+		return h.nan(b), true
 	case hIsNaN(a):
-		return c.hNaN(a), true
+		return h.nan(a), true
 	case hIsNaN(b):
-		return c.hNaN(b), true
+		return h.nan(b), true
 	}
 	return 0, false
 }
 
-func (c *CPU) hNaNs3(a, b, d uint64) (uint64, bool) {
+// hval is the value of a half that is not a NaN.
+func hval(v uint64) float64 {
+	exp, frac := v>>10&31, v&0x3FF
+	var f float64
+	switch exp {
+	case 0:
+		f = float64(frac) * 0x1p-24
+	case 31:
+		f = math.Inf(1)
+	default:
+		f = f64((exp+1023-15)<<52 | frac<<42)
+	}
+	if v&hSign != 0 {
+		return -f
+	}
+	return f
+}
+
+// roundUp reports whether mode rounds magnitudes away from zero.
+func roundUp(mode uint32, neg bool) bool { return mode == 1 && !neg || mode == 2 && neg }
+
+// hround rounds x, not a NaN, to a half. With ahp (the alternative format)
+// there are no infinities, and the largest exponent is one of numbers.
+func hround(x float64, mode uint32, ahp bool) uint64 {
+	var sign uint64
+	neg := math.Signbit(x)
+	if neg {
+		sign = hSign
+		x = -x
+	}
+	if x == 0 {
+		return sign
+	}
+	max := 65504.0
+	if ahp {
+		max = 131008
+	}
+	if x >= 2*max {
+		switch {
+		case ahp:
+			return sign | 0x7FFF
+		case math.IsInf(x, 0) || mode == 0 || roundUp(mode, neg):
+			return sign | hInf
+		}
+		return sign | hMax
+	}
+	if x < 0x1p-30 {
+		x = 0x1p-30 // how small does not matter, only that it is not zero
+	}
+	exp := int(b64(x)>>52) - 1023
+	if exp < -14 {
+		exp = -14
+	}
+	// The last bit of the result is worth 1 in m.
+	m := x * f64(uint64(10-exp+1023)<<52)
+	switch {
+	case mode == 0:
+		m = math.RoundToEven(m)
+	case roundUp(mode, neg):
+		m = math.Ceil(m)
+	default:
+		m = math.Floor(m)
+	}
+	r := uint64(exp+14)<<10 + uint64(m) // m's carry goes to the exponent
+	switch {
+	case ahp:
+		return sign | min(r, 0x7FFF)
+	case r < hInf:
+		return sign | r
+	case mode == 0 || roundUp(mode, neg):
+		return sign | hInf
+	}
+	return sign | hMax
+}
+
+// out rounds the result of an operation.
+func (h hfp) out(x float64) uint64 {
+	if h.fz16() && math.Abs(x) < 0x1p-14 {
+		x = math.Copysign(0, x)
+	}
+	return hround(x, h.rmode(), false)
+}
+
+// outSum rounds x, the sum of a and b. An exact zero from numbers of
+// different signs is +0, or -0 when rounding towards minus infinity.
+func (h hfp) outSum(x, a, b float64) uint64 {
+	if x == 0 && math.Signbit(a) != math.Signbit(b) {
+		if h.rmode() == 2 {
+			return hSign
+		}
+		return 0
+	}
+	return h.out(x)
+}
+
+func (h hfp) add(a, b uint64) uint64 {
+	a, b = h.in(a), h.in(b)
+	if r, ok := h.nans(a, b); ok {
+		return r
+	}
+	return h.addVals(hval(a), hval(b))
+}
+
+func (h hfp) sub(a, b uint64) uint64 {
+	a, b = h.in(a), h.in(b)
+	if r, ok := h.nans(a, b); ok {
+		return r
+	}
+	return h.addVals(hval(a), -hval(b))
+}
+
+func (h hfp) addVals(x, y float64) uint64 {
+	s := x + y
+	if s != s { // infinities of different signs
+		return defaultNaN16
+	}
+	return h.outSum(s, x, y)
+}
+
+func hInfZero(a, b uint64) bool {
+	return hIsInf(a) && hIsZero(b) || hIsZero(a) && hIsInf(b)
+}
+
+// mul is FMUL or, extended, FMULX, for which inf * 0 is 2.
+func (h hfp) mul(a, b uint64, extended bool) uint64 {
+	a, b = h.in(a), h.in(b)
+	if r, ok := h.nans(a, b); ok {
+		return r
+	}
+	if hInfZero(a, b) {
+		if extended {
+			return (a^b)&hSign | 0x4000
+		}
+		return defaultNaN16
+	}
+	return h.out(hval(a) * hval(b))
+}
+
+func (h hfp) div(a, b uint64) uint64 {
+	a, b = h.in(a), h.in(b)
+	if r, ok := h.nans(a, b); ok {
+		return r
+	}
+	q := hval(a) / hval(b)
+	if q != q {
+		return defaultNaN16
+	}
+	return h.out(q)
+}
+
+func (h hfp) sqrt(a uint64) uint64 {
+	a = h.in(a)
+	switch {
+	case hIsNaN(a):
+		return h.nan(a)
+	case hIsZero(a):
+		return a
+	case a&hSign != 0:
+		return defaultNaN16
+	}
+	return h.out(math.Sqrt(hval(a)))
+}
+
+// oddSum is x + y, both finite, rounded to odd: if the sum is not exact,
+// its last bit is 1, so that rounding it again gives what rounding the
+// exact sum would.
+func oddSum(x, y float64) float64 {
+	s := x + y
+	t := s - x
+	e := (x - (s - t)) + (y - t) // s + e is exact
+	if e != 0 && b64(s)&1 == 0 {
+		if (e > 0) == (s > 0) {
+			return f64(b64(s) + 1)
+		}
+		return f64(b64(s) - 1)
+	}
+	return s
+}
+
+// fused is (a + x*y) * scale; not for inf * 0.
+func (h hfp) fused(a, x, y, scale float64) uint64 {
+	p := x * y // exact
+	if math.IsInf(p, 0) || math.IsInf(a, 0) {
+		return h.addVals(p, a)
+	}
+	return h.outSum(oddSum(p, a)*scale, p, a)
+}
+
+// mulAdd is a + n*m.
+func (h hfp) mulAdd(a, n, m uint64) uint64 {
+	a, n, m = h.in(a), h.in(n), h.in(m)
 	switch {
 	case hIsSNaN(a):
-		return c.hNaN(a), true
-	case hIsSNaN(b):
-		return c.hNaN(b), true
-	case hIsSNaN(d):
-		return c.hNaN(d), true
+		return h.nan(a)
+	case hIsSNaN(n):
+		return h.nan(n)
+	case hIsSNaN(m):
+		return h.nan(m)
+	case hInfZero(n, m): // invalid even if a is a NaN
+		return defaultNaN16
+	case hIsNaN(a):
+		return h.nan(a)
+	case hIsNaN(n):
+		return h.nan(n)
+	case hIsNaN(m):
+		return h.nan(m)
 	}
-	if !hIsNaN(b) {
-		b = d // then the quiet NaNs in order a, b, d
-	}
-	return c.hNaNs(a, b)
+	return h.fused(hval(a), hval(n), hval(m), 1)
 }
 
-// invalid raises Invalid Operation and returns the default NaN of f.
-func (c *CPU) invalid(f fpFmt) uint64 {
-	c.FPSR |= fpsrIOC
-	return f.defaultNaN()
-}
-
-// Operations on unpacked operands (no NaNs), rounded to f.
-
-func (c *CPU) addVal(x, y float64, f fpFmt) uint64 {
-	xi, yi := math.IsInf(x, 0), math.IsInf(y, 0)
-	switch {
-	case xi && yi && math.Signbit(x) != math.Signbit(y):
-		return c.invalid(f)
-	case xi:
-		return f.inf(math.Signbit(x))
-	case yi:
-		return f.inf(math.Signbit(y))
-	case x == 0 && y == 0 && math.Signbit(x) == math.Signbit(y):
-		return f.zero(math.Signbit(x))
-	}
-	s, e := twoSum(x, y)
-	if s == 0 {
-		return c.zeroResult(f)
-	}
-	return c.round(rto(s, e), f, c.fz(f), false)
-}
-
-func (c *CPU) mulVal(x, y float64, f fpFmt, mulx bool) uint64 {
-	neg := math.Signbit(x) != math.Signbit(y)
-	xi, yi := math.IsInf(x, 0), math.IsInf(y, 0)
-	switch {
-	case xi && y == 0 || x == 0 && yi:
-		if mulx {
-			return f.zero(neg) | 1<<(f.ebits+f.mbits-1) // 2.0
-		}
-		return c.invalid(f)
-	case xi || yi:
-		return f.inf(neg)
-	case x == 0 || y == 0:
-		return f.zero(neg)
-	}
-	return c.round(x*y, f, c.fz(f), false) // exact for halves
-}
-
-func (c *CPU) divVal(x, y float64, f fpFmt) uint64 {
-	neg := math.Signbit(x) != math.Signbit(y)
-	xi, yi := math.IsInf(x, 0), math.IsInf(y, 0)
-	switch {
-	case xi && yi || x == 0 && y == 0:
-		return c.invalid(f)
-	case xi || y == 0:
-		if !xi {
-			c.FPSR |= fpsrDZC
-		}
-		return f.inf(neg)
-	case x == 0 || yi:
-		return f.zero(neg)
-	}
-	q := x / y
-	r := math.FMA(-q, y, x) // exact: x = q*y + r
-	if y < 0 {
-		r = -r
-	}
-	return c.round(rto(q, r), f, c.fz(f), false)
-}
-
-// mulAddVal is FPMulAdd on operands that are not NaNs: a + n*m, fused.
-func (c *CPU) mulAddVal(a, n, m float64, f fpFmt) uint64 {
-	signP := math.Signbit(n) != math.Signbit(m)
-	infP := math.IsInf(n, 0) || math.IsInf(m, 0)
-	zeroP := n == 0 || m == 0
-	infA := math.IsInf(a, 0)
-	signA := math.Signbit(a)
-	switch {
-	case math.IsInf(n, 0) && m == 0 || n == 0 && math.IsInf(m, 0) || infA && infP && signA != signP:
-		return c.invalid(f)
-	case infA && !signA || infP && !signP:
-		return f.inf(false)
-	case infA || infP:
-		return f.inf(true)
-	case a == 0 && zeroP && signA == signP:
-		return f.zero(signA)
-	}
-	s, e := twoSum(a, n*m) // the product of halves is exact
-	if s == 0 {
-		return c.zeroResult(f)
-	}
-	return c.round(rto(s, e), f, c.fz(f), false)
-}
-
-// stepVal is FRECPS (k = 2: 2 - n*m) and FRSQRTS (k = 3: (3 - n*m) / 2),
-// with n already negated.
-func (c *CPU) stepVal(n, m float64, k float64, f fpFmt) uint64 {
-	ni, mi := math.IsInf(n, 0), math.IsInf(m, 0)
-	switch {
-	case ni && m == 0 || n == 0 && mi:
-		if k == 2 {
-			return f.zero(false) | 1<<(f.ebits+f.mbits-1) // 2.0
-		}
-		return f.zero(false) | (1<<(f.ebits-1)-1)<<f.mbits | 1<<(f.mbits-1) // 1.5
-	case ni || mi:
-		return f.inf(math.Signbit(n) != math.Signbit(m))
-	}
-	s, e := twoSum(k, n*m)
-	if k == 3 {
-		s, e = s/2, e/2
-	}
-	if s == 0 {
-		return c.zeroResult(f)
-	}
-	return c.round(rto(s, e), f, c.fz(f), false)
-}
-
-// Half-precision operations on encodings.
-
-func (c *CPU) hAdd(a, b uint64, sub bool) uint64 {
-	if r, ok := c.hNaNs(a, b); ok {
+// step is FRECPS, 2 - a*b, or FRSQRTS, (3 - a*b) / 2.
+func (h hfp) step(a, b uint64, rsqrt bool) uint64 {
+	a, b = h.in(a^hSign), h.in(b)
+	if r, ok := h.nans(a, b); ok {
 		return r
 	}
-	y := c.hval(b)
-	if sub {
-		y = -y
+	if rsqrt {
+		if hInfZero(a, b) {
+			return 0x3E00 // 1.5
+		}
+		return h.fused(3, hval(a), hval(b), 0.5)
 	}
-	return c.addVal(c.hval(a), y, fmtHalf)
+	if hInfZero(a, b) {
+		return 0x4000 // 2
+	}
+	return h.fused(2, hval(a), hval(b), 1)
 }
 
-func (c *CPU) hMul(a, b uint64, mulx bool) uint64 {
-	if r, ok := c.hNaNs(a, b); ok {
-		return r
-	}
-	return c.mulVal(c.hval(a), c.hval(b), fmtHalf, mulx)
-}
-
-func (c *CPU) hDiv(a, b uint64) uint64 {
-	if r, ok := c.hNaNs(a, b); ok {
-		return r
-	}
-	return c.divVal(c.hval(a), c.hval(b), fmtHalf)
-}
-
-// hMulAdd is a + n*m, fused (FMLA, FMADD).
-func (c *CPU) hMulAdd(a, n, m uint64) uint64 {
-	r, done := c.hNaNs3(a, n, m)
-	if hIsQNaN(a) && !hIsNaN(n) && !hIsNaN(m) {
-		x, y := c.hval(n), c.hval(m)
-		if math.IsInf(x, 0) && y == 0 || x == 0 && math.IsInf(y, 0) {
-			return c.invalid(fmtHalf)
+// minMax is FMAX, FMIN or, num, FMAXNM, FMINNM.
+func (h hfp) minMax(a, b uint64, min, num bool) uint64 {
+	a, b = h.in(a), h.in(b)
+	if num { // a quiet NaN loses against a number
+		if hIsNaN(a) && !hIsSNaN(a) && !hIsNaN(b) {
+			return h.minMax(b, b, min, false)
+		}
+		if hIsNaN(b) && !hIsSNaN(b) && !hIsNaN(a) {
+			return h.minMax(a, a, min, false)
 		}
 	}
-	if done {
+	if r, ok := h.nans(a, b); ok {
 		return r
 	}
-	return c.mulAddVal(c.hval(a), c.hval(n), c.hval(m), fmtHalf)
-}
-
-func (c *CPU) hStep(a, b uint64, k float64) uint64 {
-	a ^= 0x8000
-	if r, ok := c.hNaNs(a, b); ok {
-		return r
-	}
-	return c.stepVal(c.hval(a), c.hval(b), k, fmtHalf)
-}
-
-func (c *CPU) hSqrt(a uint64) uint64 {
-	if hIsNaN(a) {
-		return c.hNaN(a)
-	}
-	x := c.hval(a)
-	switch {
-	case x == 0:
-		return fmtHalf.zero(math.Signbit(x))
-	case x < 0:
-		return c.invalid(fmtHalf)
-	case math.IsInf(x, 1):
-		return fmtHalf.inf(false)
-	}
-	s := math.Sqrt(x)
-	return c.hround(rto(s, math.FMA(-s, s, x)))
-}
-
-// hMaxMin is FMAX, FMIN, FMAXNM, FMINNM.
-func (c *CPU) hMaxMin(a, b uint64, isMax, num bool) uint64 {
-	if num {
-		// A quiet NaN loses against anything else.
-		inf := uint64(0x7C00)
-		if isMax {
-			inf = 0xFC00
+	// Integers in the order of the values, with -0 below +0.
+	key := func(v uint64) int64 {
+		if v&hSign != 0 {
+			return -int64(v&0x7FFF) - 1
 		}
-		if hIsQNaN(a) && !hIsQNaN(b) {
-			a = inf
-		} else if hIsQNaN(b) && !hIsQNaN(a) {
-			b = inf
-		}
+		return int64(v)
 	}
-	if r, ok := c.hNaNs(a, b); ok {
-		return r
+	if (key(a) < key(b)) == min {
+		return a
 	}
-	x, y := c.hval(a), c.hval(b)
-	if x == 0 && y == 0 {
-		if isMax {
-			return fmtHalf.zero(math.Signbit(x) && math.Signbit(y))
-		}
-		return fmtHalf.zero(math.Signbit(x) || math.Signbit(y))
-	}
-	v := y
-	if isMax == (x > y) {
-		v = x
-	}
-	if math.IsInf(v, 0) {
-		return fmtHalf.inf(v < 0)
-	}
-	return c.hround(v)
+	return b
 }
 
-// hCompare is FPCompare: 0 less, 1 equal, 2 greater, 3 unordered.
-// Unordered raises Invalid Operation if signal, or for a signaling NaN.
-func (c *CPU) hCompare(a, b uint64, signal bool) int {
+// cmp compares as fpCmp does: 0 ==, 1 >=, 2 >, 3 <=, 4 <.
+func (h hfp) cmp(a, b uint64, op int) bool {
+	a, b = h.in(a), h.in(b)
 	if hIsNaN(a) || hIsNaN(b) {
-		if signal || hIsSNaN(a) || hIsSNaN(b) {
-			c.FPSR |= fpsrIOC
-		}
-		return 3
+		return false
 	}
-	x, y := c.hval(a), c.hval(b)
-	switch {
-	case x == y:
-		return 1
-	case x < y:
+	return fpCmp(ftDouble, b64(hval(a)), b64(hval(b)), op)
+}
+
+// compare returns NZCV for FCMP.
+func (h hfp) compare(a, b uint64) uint64 {
+	a, b = h.in(a), h.in(b)
+	if hIsNaN(a) || hIsNaN(b) {
+		return 0x3 << 28
+	}
+	return fpCompare(ftDouble, b64(hval(a)), b64(hval(b)))
+}
+
+// roundInt is FRINT* in one of fpRound's modes.
+func (h hfp) roundInt(a uint64, mode uint32) uint64 {
+	a = h.in(a)
+	if hIsNaN(a) {
+		return h.nan(a)
+	}
+	if hIsInf(a) {
+		return a
+	}
+	return hround(roundMode(hval(a), mode), 0, false) | a&hSign
+}
+
+// toInt converts to an integer, as fpToInt.
+func (h hfp) toInt(a uint64, mode uint32, unsigned bool, n, fbits uint32) uint64 {
+	a = h.in(a)
+	if hIsNaN(a) {
 		return 0
 	}
-	return 2
+	return fpToInt(ftDouble, b64(hval(a)), mode, unsigned, n, fbits)
 }
 
-// cmpNZCV is the NZCV of FCMP for a relation of hCompare.
-var cmpNZCV = [4]uint64{0x8 << 28, 0x6 << 28, 0x2 << 28, 0x3 << 28}
-
-// hRoundInt is FRINT* in mode (as roundMode); exact raises Inexact.
-func (c *CPU) hRoundInt(a uint64, mode uint32, exact bool) uint64 {
-	if hIsNaN(a) {
-		return c.hNaN(a)
+// fromInt converts an integer, as intToFP.
+func (h hfp) fromInt(v uint64, unsigned bool, n, fbits uint32) uint64 {
+	v &= ones(n)
+	neg := false
+	if !unsigned && v>>(n-1) != 0 {
+		neg = true
+		v = -signExtend(v, n)
 	}
-	x := c.hval(a)
+	// Round to odd if a float64 cannot hold it.
+	if l := bits.Len64(v); l > 53 {
+		drop := uint(l - 53)
+		sticky := b2u64(v&(1<<drop-1) != 0)
+		v = (v>>drop | sticky) << drop
+	}
+	x := math.Ldexp(float64(v), -int(fbits))
+	if neg {
+		x = -x
+	}
+	return h.out(x)
+}
+
+// recipEstimate is FRECPE.
+func (h hfp) recipEstimate(a uint64) uint64 {
+	a = h.in(a)
+	sign, abs := a&hSign, a&^hSign
 	switch {
-	case math.IsInf(x, 0):
-		return fmtHalf.inf(x < 0)
-	case x == 0:
-		return fmtHalf.zero(math.Signbit(x))
+	case hIsNaN(a):
+		return h.nan(a)
+	case hIsInf(a):
+		return sign
+	case abs == 0:
+		return sign | hInf
+	case abs < 0x100: // below 2^-16, the reciprocal overflows
+		return hround(math.Copysign(0x1p20, hval(a)), h.rmode(), false)
+	case h.fz16() && abs >= 0x7400: // from 2^14, it is a denormal
+		return sign
 	}
-	r := roundMode(x, mode)
-	if exact && r != x {
-		c.FPSR |= fpsrIXC
-	}
-	if r == 0 {
-		return fmtHalf.zero(math.Signbit(x))
-	}
-	return c.hround(r)
-}
-
-// hToInt is FPToFixed: to an n-bit integer with fbits fraction bits.
-func (c *CPU) hToInt(a uint64, mode uint32, unsigned bool, n, fbits uint32) uint64 {
-	if hIsNaN(a) {
-		c.FPSR |= fpsrIOC
-		return 0
-	}
-	return c.toInt(math.Ldexp(c.hval(a), int(fbits)), mode, unsigned, n)
-}
-
-// toInt converts x (not a NaN) to an n-bit integer, saturating.
-func (c *CPU) toInt(x float64, mode uint32, unsigned bool, n uint32) uint64 {
-	r := roundMode(x, mode)
-	if unsigned {
-		switch {
-		case r < 0:
-			c.FPSR |= fpsrIOC
-			return 0
-		case r >= math.Ldexp(1, int(n)):
-			c.FPSR |= fpsrIOC
-			return ones(n)
-		}
-		if r != x {
-			c.FPSR |= fpsrIXC
-		}
-		return uint64(r)
-	}
-	lim := math.Ldexp(1, int(n-1))
-	switch {
-	case r >= lim:
-		c.FPSR |= fpsrIOC
-		return ones(n - 1)
-	case r < -lim:
-		c.FPSR |= fpsrIOC
-		return uint64(1) << (n - 1)
-	}
-	if r != x {
-		c.FPSR |= fpsrIXC
-	}
-	return uint64(int64(r)) & ones(n)
-}
-
-// intVal is the value of an n-bit integer as a float64 rounded to odd.
-func intVal(v uint64, unsigned bool, n uint32) float64 {
-	if unsigned {
-		u := v & ones(n)
-		x := float64(u)
-		switch {
-		case x >= 0x1p64 || uint64(x) > u:
-			return rto(x, -1)
-		case uint64(x) < u:
-			return rto(x, 1)
-		}
-		return x
-	}
-	s := int64(signExtend(v, n))
-	x := float64(s)
-	switch {
-	case x >= 0x1p63 || int64(x) > s:
-		return rto(x, -1)
-	case int64(x) < s:
-		return rto(x, 1)
-	}
-	return x
-}
-
-// intToHalf is FixedToFP to half precision.
-func (c *CPU) intToHalf(v uint64, unsigned bool, n, fbits uint32) uint64 {
-	x := intVal(v, unsigned, n)
-	if x == 0 {
-		return 0
-	}
-	return c.hround(math.Ldexp(x, -int(fbits)))
-}
-
-// hRecipEstimate is FRECPE for half precision.
-func (c *CPU) hRecipEstimate(a uint64) uint64 {
-	if hIsNaN(a) {
-		return c.hNaN(a)
-	}
-	x := c.hval(a)
-	neg := math.Signbit(x)
-	switch {
-	case math.IsInf(x, 0):
-		return fmtHalf.zero(neg)
-	case x == 0:
-		c.FPSR |= fpsrDZC
-		return fmtHalf.inf(neg)
-	case math.Abs(x) < 0x1p-16:
-		c.FPSR |= fpsrOFC | fpsrIXC
-		mode := c.rmode()
-		if mode == rnTiesEven || mode == rnPlusInf && !neg || mode == rnMinusInf && neg {
-			return fmtHalf.inf(neg)
-		}
-		return fmtHalf.maxNormal(neg)
-	case c.fz(fmtHalf) && math.Abs(x) >= 0x1p14:
-		c.FPSR |= fpsrUFC
-		return fmtHalf.zero(neg)
-	}
-	frac := (a & 0x3FF) << 42
-	exp := int64(a >> 10 & 31)
+	frac, exp := (abs&0x3FF)<<42, int64(abs>>10)
 	if exp == 0 {
 		if frac>>51&1 == 0 {
 			exp = -1
@@ -617,126 +416,482 @@ func (c *CPU) hRecipEstimate(a uint64) uint64 {
 		frac = 1<<50 | frac>>2
 		rexp = 0
 	}
-	return a&0x8000 | uint64(rexp&31)<<10 | frac>>42
+	return sign | uint64(rexp)<<10 | frac>>42
 }
 
-// hRSqrtEstimate is FRSQRTE for half precision.
-func (c *CPU) hRSqrtEstimate(a uint64) uint64 {
-	if hIsNaN(a) {
-		return c.hNaN(a)
-	}
-	x := c.hval(a)
+// rsqrtEstimate is FRSQRTE.
+func (h hfp) rsqrtEstimate(a uint64) uint64 {
+	a = h.in(a)
 	switch {
-	case x == 0:
-		c.FPSR |= fpsrDZC
-		return fmtHalf.inf(math.Signbit(x))
-	case x < 0:
-		return c.invalid(fmtHalf)
-	case math.IsInf(x, 1):
+	case hIsNaN(a):
+		return h.nan(a)
+	case hIsZero(a):
+		return a | hInf
+	case a&hSign != 0:
+		return defaultNaN16
+	case hIsInf(a):
 		return 0
 	}
-	frac := (a & 0x3FF) << 42
-	exp := int64(a >> 10 & 31)
+	frac, exp := (a&0x3FF)<<42, int64(a>>10)
 	if exp == 0 {
 		for frac>>51&1 == 0 {
-			frac = frac << 1 & (1<<52 - 1)
+			frac <<= 1
 			exp--
 		}
 		frac = frac << 1 & (1<<52 - 1)
 	}
-	var scaled uint64
-	if exp&1 == 0 {
-		scaled = 1<<8 | frac>>44
-	} else {
+	scaled := 1<<8 | frac>>44
+	if exp&1 != 0 {
 		scaled = 1<<7 | frac>>45
 	}
-	rexp := floorDiv(44-exp, 2)
-	return uint64(rexp&31)<<10 | (recipSqrtEstimate(scaled)&0xFF)<<2
+	return uint64(floorDiv(44-exp, 2))<<10 | (recipSqrtEstimate(scaled)&0xFF)<<2
 }
 
-// hRecpX is FRECPX for half precision.
-func (c *CPU) hRecpX(a uint64) uint64 {
+// recpX is FRECPX.
+func (h hfp) recpX(a uint64) uint64 {
+	a = h.in(a)
 	if hIsNaN(a) {
-		return c.hNaN(a)
+		return h.nan(a)
 	}
-	exp := a >> 10 & 31
-	if exp == 0 {
-		return a&0x8000 | 0x1E<<10
+	exp := ^(a >> 10) & 31
+	if exp == 31 {
+		exp = 30
 	}
-	return a&0x8000 | (^exp&31)<<10
+	return a&hSign | exp<<10
 }
 
-// Conversions between half and single or double precision (FCVT, FCVTL,
-// FCVTN), which follow FPCR.AHP but not FZ16.
+// Conversions between precisions. FZ16 does not matter to them.
 
-// cvtFromHalf converts h to single (or double).
-func (c *CPU) cvtFromHalf(h uint64, double bool) uint64 {
-	ahp := c.FPCR&fpcrAHP != 0
-	if !ahp && hIsNaN(h) {
-		if hIsSNaN(h) {
-			c.FPSR |= fpsrIOC
-		}
-		sign := h >> 15
-		switch {
-		case c.FPCR&fpcrDN != 0 && double:
-			return defaultNaN64
-		case c.FPCR&fpcrDN != 0:
-			return defaultNaN32
-		case double:
-			return sign<<63 | 0x7FF8000000000000 | (h&0x1FF)<<42
-		}
-		return sign<<31 | 0x7FC00000 | (h&0x1FF)<<13
-	}
-	x := halfValue(h, ahp)
-	if double {
-		return b64(x)
-	}
-	return b32(float32(x))
-}
-
-// cvtToHalf converts a single (or double) to half precision.
-func (c *CPU) cvtToHalf(v uint64, double bool) uint64 {
-	var x float64
-	var nan, snan, neg bool
-	var payload uint64
-	if double {
-		nan, snan, neg = isNaN64(v), isSNaN64(v), v>>63 != 0
-		payload = v >> 42 & 0x1FF
-		x = f64(v)
-		if v>>52&0x7FF == 0 && v<<12 != 0 && c.FPCR&fpcrFZ != 0 {
-			c.FPSR |= fpsrIDC
-			x = math.Copysign(0, x)
-		}
-	} else {
-		v &= 0xFFFFFFFF
-		nan, snan, neg = isNaN32(v), isSNaN32(v), v>>31 != 0
-		payload = v >> 13 & 0x1FF
-		x = float64(f32(v))
-		if v>>23&0xFF == 0 && v&0x7FFFFF != 0 && c.FPCR&fpcrFZ != 0 {
-			c.FPSR |= fpsrIDC
-			x = math.Copysign(0, x)
-		}
-	}
-	ahp := c.FPCR&fpcrAHP != 0
-	sign := b2u64(neg) << 15
+// fromHalf converts to ft, single or double.
+func (h hfp) fromHalf(ft uint32, v uint64) uint64 {
+	var d uint64
 	switch {
-	case nan:
-		if snan || ahp {
-			c.FPSR |= fpsrIOC
+	case v>>10&31 == 31 && h.ahp():
+		d = v>>15&1<<63 | (16+1023)<<52 | v&0x3FF<<42
+	case hIsNaN(v):
+		d = defaultNaN64
+		if !h.dn() {
+			d |= v>>15&1<<63 | v&0x1FF<<42
 		}
+		if ft == ftSingle {
+			return d>>63<<31 | defaultNaN32 | d>>29&0x3FFFFF
+		}
+		return d
+	default:
+		d = b64(hval(v))
+	}
+	if ft == ftSingle {
+		return b32(float32(f64(d)))
+	}
+	return d
+}
+
+// toHalf converts from ft, single or double.
+func (h hfp) toHalf(ft uint32, v uint64) uint64 {
+	sign, payload := v>>63<<15, v>>42&0x1FF
+	denormal := v>>52&0x7FF == 0
+	if ft == ftSingle {
+		sign, payload = v>>31&1<<15, v>>13&0x1FF
+		denormal = v>>23&0xFF == 0
+	}
+	if isNaN(ft, v) {
 		switch {
-		case ahp:
+		case h.ahp():
 			return sign
-		case c.FPCR&fpcrDN != 0:
+		case h.dn():
 			return defaultNaN16
 		}
-		return sign | 0x7E00 | payload
-	case math.IsInf(x, 0):
-		if ahp {
-			c.FPSR |= fpsrIOC
-			return sign | 0x7FFF
-		}
-		return sign | 0x7C00
+		return sign | defaultNaN16 | payload
 	}
-	return c.round(x, fmtHalf, false, ahp)
+	if denormal && h.fz() {
+		return sign
+	}
+	x := f64(v)
+	if ft == ftSingle {
+		x = float64(f32(v))
+	}
+	return hround(x, h.rmode(), h.ahp())
+}
+
+// The instruction groups.
+
+// fpScalarHalf executes the scalar instructions on halves.
+func (c *CPU) fpScalarHalf(insn uint32) bool {
+	if !c.Feat.FP16 {
+		return c.undefined(insn)
+	}
+	if insn>>24&1 == 0 && (insn>>21&1 == 0 || insn>>10&63 == 0) {
+		return c.fpIntHalf(insn)
+	}
+	if insn>>31 != 0 {
+		return c.undefined(insn)
+	}
+	h := c.half()
+	rd, rn, rm := insn&31, insn>>5&31, insn>>16&31
+	n, m := c.V[rn][0]&0xFFFF, c.V[rm][0]&0xFFFF
+	if insn>>24&1 != 0 { // 3 source: as in fpScalar
+		a := c.V[insn>>10&31][0] & 0xFFFF
+		op := insn>>21&1<<1 | insn>>15&1
+		if op == 1 || op == 2 {
+			n ^= hSign
+		}
+		if op >= 2 {
+			a ^= hSign
+		}
+		c.setV(rd, h.mulAdd(a, n, m))
+		c.PC += 4
+		return true
+	}
+	switch {
+	case insn>>10&3 == 1: // FCCMP, FCCMPE
+		if holds(insn>>12&15, c.NZCV) {
+			c.NZCV = h.compare(n, m)
+		} else {
+			c.NZCV = uint64(insn&15) << 28
+		}
+	case insn>>10&3 == 2: // 2 source
+		var r uint64
+		switch insn >> 12 & 15 {
+		case 0:
+			r = h.mul(n, m, false)
+		case 1:
+			r = h.div(n, m)
+		case 2:
+			r = h.add(n, m)
+		case 3:
+			r = h.sub(n, m)
+		case 4, 5, 6, 7: // FMAX, FMIN, FMAXNM, FMINNM
+			r = h.minMax(n, m, insn>>12&1 != 0, insn>>13&1 != 0)
+		case 8:
+			r = h.mul(n, m, false) ^ hSign
+		default:
+			return c.undefined(insn)
+		}
+		c.setV(rd, r)
+	case insn>>10&3 == 3: // FCSEL
+		if !holds(insn>>12&15, c.NZCV) {
+			n = m
+		}
+		c.setV(rd, n)
+	case insn>>10&7 == 4: // FMOV (immediate)
+		if rn != 0 {
+			return c.undefined(insn)
+		}
+		c.setV(rd, vfpExpandImm(insn>>13&0xFF, ftHalf))
+	case insn>>10&15 == 8: // FCMP, FCMPE
+		if insn>>14&3 != 0 || insn&7 != 0 {
+			return c.undefined(insn)
+		}
+		if insn>>3&1 != 0 {
+			m = 0
+		}
+		c.NZCV = h.compare(n, m)
+	case insn>>10&31 == 16: // 1 source
+		var r uint64
+		switch opc := insn >> 15 & 63; opc {
+		case 0:
+			r = n
+		case 1:
+			r = n &^ hSign
+		case 2:
+			r = n ^ hSign
+		case 3:
+			r = h.sqrt(n)
+		case 8, 9, 10, 11, 12:
+			r = h.roundInt(n, opc-8)
+		case 14, 15:
+			r = h.roundInt(n, h.rmode())
+		default:
+			return c.undefined(insn)
+		}
+		c.setV(rd, r)
+	default:
+		return c.undefined(insn)
+	}
+	c.PC += 4
+	return true
+}
+
+// fpIntHalf converts between halves and integers or fixed point.
+func (c *CPU) fpIntHalf(insn uint32) bool {
+	h := c.half()
+	sf := insn>>31 != 0
+	rmode, opc := insn>>19&3, insn>>16&7
+	rd, rn := insn&31, insn>>5&31
+	n := uint32(32)
+	if sf {
+		n = 64
+	}
+	fbits := uint32(0)
+	if insn>>21&1 == 0 { // fixed point: only SCVTF, UCVTF and FCVTZ[SU]
+		scale := insn >> 10 & 63
+		if !sf && scale < 32 || !(rmode == 0 && opc&6 == 2 || rmode == 3 && opc < 2) {
+			return c.undefined(insn)
+		}
+		fbits = 64 - scale
+	}
+	if rmode != 0 && opc >= 2 {
+		return c.undefined(insn)
+	}
+	switch opc {
+	case 6: // FMOV
+		c.setR(rd, c.V[rn][0]&0xFFFF, sf)
+	case 7:
+		c.setV(rd, c.x(rn)&0xFFFF)
+	case 2, 3: // SCVTF, UCVTF
+		c.setV(rd, h.fromInt(c.x(rn), opc == 3, n, fbits))
+	default: // FCVT[NPMZA][SU]
+		mode := rmode
+		if opc >= 4 {
+			mode = 4
+		}
+		c.setR(rd, h.toInt(c.V[rn][0], mode, opc&1 != 0, n, fbits), sf)
+	}
+	c.PC += 4
+	return true
+}
+
+func hmask(t bool) uint64 {
+	if t {
+		return 0xFFFF
+	}
+	return 0
+}
+
+// halfLanes is how many halves an instruction works on.
+func halfLanes(insn uint32, scalar bool) int {
+	switch {
+	case scalar:
+		return 1
+	case insn>>30&1 != 0:
+		return 8
+	}
+	return 4
+}
+
+// threeSameHalf executes the vector instructions with three registers.
+func (c *CPU) threeSameHalf(insn uint32, scalar bool) bool {
+	if !c.Feat.FP16 {
+		return c.undefined(insn)
+	}
+	h := c.half()
+	rm, rn, rd := insn>>16&31, insn>>5&31, insn&31
+	a2 := insn>>23&1 != 0
+	// The bits U and a, and the opcode.
+	op := insn>>29&1<<4 | insn>>23&1<<3 | insn>>11&7
+	if scalar {
+		switch op {
+		case 0x03, 0x04, 0x07, 0x0F, 0x14, 0x15, 0x1A, 0x1C, 0x1D:
+		default:
+			return c.undefined(insn)
+		}
+	}
+	n := halfLanes(insn, scalar)
+	a, b, d := c.get(rn, 16, n), c.get(rm, 16, n), c.get(rd, 16, n)
+	switch op {
+	case 0x10, 0x18, 0x12, 0x16, 0x1E: // pairwise
+		var cat lanes
+		copy(cat[:n], a[:n])
+		copy(cat[n:], b[:n])
+		for i := 0; i < n; i++ {
+			a[i], b[i] = cat[2*i], cat[2*i+1]
+		}
+	}
+	var r lanes
+	for i := 0; i < n; i++ {
+		x, y := a[i], b[i]
+		switch op {
+		case 0x00, 0x08, 0x10, 0x18: // FMAXNM, FMINNM, FMAXNMP, FMINNMP
+			r[i] = h.minMax(x, y, a2, true)
+		case 0x06, 0x0E, 0x16, 0x1E: // FMAX, FMIN, FMAXP, FMINP
+			r[i] = h.minMax(x, y, a2, false)
+		case 0x01: // FMLA
+			r[i] = h.mulAdd(d[i], x, y)
+		case 0x09: // FMLS
+			r[i] = h.mulAdd(d[i], x^hSign, y)
+		case 0x02, 0x12: // FADD, FADDP
+			r[i] = h.add(x, y)
+		case 0x0A: // FSUB
+			r[i] = h.sub(x, y)
+		case 0x1A: // FABD
+			r[i] = h.sub(x, y) &^ hSign
+		case 0x03: // FMULX
+			r[i] = h.mul(x, y, true)
+		case 0x13: // FMUL
+			r[i] = h.mul(x, y, false)
+		case 0x17: // FDIV
+			r[i] = h.div(x, y)
+		case 0x07, 0x0F: // FRECPS, FRSQRTS
+			r[i] = h.step(x, y, a2)
+		case 0x04: // FCMEQ
+			r[i] = hmask(h.cmp(x, y, 0))
+		case 0x14: // FCMGE
+			r[i] = hmask(h.cmp(x, y, 1))
+		case 0x1C: // FCMGT
+			r[i] = hmask(h.cmp(x, y, 2))
+		case 0x15: // FACGE
+			r[i] = hmask(h.cmp(x&^hSign, y&^hSign, 1))
+		case 0x1D: // FACGT
+			r[i] = hmask(h.cmp(x&^hSign, y&^hSign, 2))
+		default:
+			return c.undefined(insn)
+		}
+	}
+	c.put(rd, 16, n, &r)
+	c.PC += 4
+	return true
+}
+
+// twoMiscHalf executes the vector instructions with two registers.
+func (c *CPU) twoMiscHalf(insn uint32, scalar bool) bool {
+	if !c.Feat.FP16 {
+		return c.undefined(insn)
+	}
+	h := c.half()
+	rn, rd := insn>>5&31, insn&31
+	u := insn>>29&1 != 0
+	// The bits U and a, and the opcode.
+	op := insn>>29&1<<6 | insn>>23&1<<5 | insn>>12&31
+	const frecpx = 0x3F
+	if scalar {
+		switch op & 0x1F {
+		case 0x0F, 0x18, 0x19, 0x1F:
+			if op != frecpx {
+				return c.undefined(insn)
+			}
+		}
+	} else if op == frecpx {
+		return c.undefined(insn)
+	}
+	n := halfLanes(insn, scalar)
+	a := c.get(rn, 16, n)
+	var r lanes
+	for i := 0; i < n; i++ {
+		x := a[i]
+		switch op {
+		case 0x2C: // FCMGT #0
+			r[i] = hmask(h.cmp(x, 0, 2))
+		case 0x6C: // FCMGE #0
+			r[i] = hmask(h.cmp(x, 0, 1))
+		case 0x2D: // FCMEQ #0
+			r[i] = hmask(h.cmp(x, 0, 0))
+		case 0x6D: // FCMLE #0
+			r[i] = hmask(h.cmp(x, 0, 3))
+		case 0x2E: // FCMLT #0
+			r[i] = hmask(h.cmp(x, 0, 4))
+		case 0x2F: // FABS
+			r[i] = x &^ hSign
+		case 0x6F: // FNEG
+			r[i] = x ^ hSign
+		case 0x18: // FRINTN
+			r[i] = h.roundInt(x, 0)
+		case 0x38: // FRINTP
+			r[i] = h.roundInt(x, 1)
+		case 0x19: // FRINTM
+			r[i] = h.roundInt(x, 2)
+		case 0x39: // FRINTZ
+			r[i] = h.roundInt(x, 3)
+		case 0x58: // FRINTA
+			r[i] = h.roundInt(x, 4)
+		case 0x59, 0x79: // FRINTX, FRINTI
+			r[i] = h.roundInt(x, h.rmode())
+		case 0x1A, 0x5A: // FCVTN[SU]
+			r[i] = h.toInt(x, 0, u, 16, 0)
+		case 0x3A, 0x7A: // FCVTP[SU]
+			r[i] = h.toInt(x, 1, u, 16, 0)
+		case 0x1B, 0x5B: // FCVTM[SU]
+			r[i] = h.toInt(x, 2, u, 16, 0)
+		case 0x3B, 0x7B: // FCVTZ[SU]
+			r[i] = h.toInt(x, 3, u, 16, 0)
+		case 0x1C, 0x5C: // FCVTA[SU]
+			r[i] = h.toInt(x, 4, u, 16, 0)
+		case 0x1D, 0x5D: // SCVTF, UCVTF
+			r[i] = h.fromInt(x, u, 16, 0)
+		case 0x3D: // FRECPE
+			r[i] = h.recipEstimate(x)
+		case 0x7D: // FRSQRTE
+			r[i] = h.rsqrtEstimate(x)
+		case 0x7F: // FSQRT
+			r[i] = h.sqrt(x)
+		case frecpx:
+			r[i] = h.recpX(x)
+		default:
+			return c.undefined(insn)
+		}
+	}
+	c.put(rd, 16, n, &r)
+	c.PC += 4
+	return true
+}
+
+// acrossHalf executes FMAXNMV, FMINNMV, FMAXV and FMINV.
+func (c *CPU) acrossHalf(insn uint32) bool {
+	if !c.Feat.FP16 || insn>>22&1 != 0 {
+		return c.undefined(insn)
+	}
+	h := c.half()
+	n := halfLanes(insn, false)
+	a := c.get(insn>>5&31, 16, n)
+	for ; n > 1; n /= 2 { // pairwise, as a tree
+		for i := 0; i < n/2; i++ {
+			a[i] = h.minMax(a[2*i], a[2*i+1], insn>>23&1 != 0, insn>>12&3 == 0)
+		}
+	}
+	c.setV(insn&31, a[0])
+	c.PC += 4
+	return true
+}
+
+// pairHalf executes FMAXNMP, FMINNMP, FADDP, FMAXP and FMINP (scalar).
+func (c *CPU) pairHalf(insn uint32) bool {
+	if !c.Feat.FP16 || insn>>22&1 != 0 {
+		return c.undefined(insn)
+	}
+	h := c.half()
+	v := c.V[insn>>5&31][0]
+	x, y := v&0xFFFF, v>>16&0xFFFF
+	min := insn>>23&1 != 0
+	var r uint64
+	switch insn >> 12 & 31 {
+	case 0x0C:
+		r = h.minMax(x, y, min, true)
+	case 0x0D:
+		if min {
+			return c.undefined(insn)
+		}
+		r = h.add(x, y)
+	case 0x0F:
+		r = h.minMax(x, y, min, false)
+	default:
+		return c.undefined(insn)
+	}
+	c.setV(insn&31, r)
+	c.PC += 4
+	return true
+}
+
+// byElementHalf executes FMLA, FMLS, FMUL and FMULX by element.
+func (c *CPU) byElementHalf(insn uint32, scalar bool) bool {
+	if !c.Feat.FP16 || insn>>22&3 != 0 {
+		return c.undefined(insn)
+	}
+	h := c.half()
+	rn, rd := insn>>5&31, insn&31
+	n := halfLanes(insn, scalar)
+	b := c.elem(insn>>16&15, int(insn>>11&1<<2|insn>>20&3), 16) // H:L:M
+	a, d := c.get(rn, 16, n), c.get(rd, 16, n)
+	var r lanes
+	for i := 0; i < n; i++ {
+		switch insn >> 12 & 15 {
+		case 1:
+			r[i] = h.mulAdd(d[i], a[i], b)
+		case 5:
+			r[i] = h.mulAdd(d[i], a[i]^hSign, b)
+		default:
+			r[i] = h.mul(a[i], b, insn>>29&1 != 0)
+		}
+	}
+	c.put(rd, 16, n, &r)
+	c.PC += 4
+	return true
 }

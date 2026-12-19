@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -124,12 +125,22 @@ func (c *Ctr) markStoppedLocked() {
 // with "unless-stopped" that no user stopped, and those with "on-failure" that
 // failed. Call it once the hooks of the daemon are set.
 func (d *Daemon) StartByPolicy() {
+	var owners sync.WaitGroup // those that use the network of another one start after them
 	for _, c := range d.list() {
 		c.mu.Lock()
 		want := c.state == "exited" && c.Host.RestartPolicy.wants(c.exitCode, c.stopped, c.restarts)
 		c.mu.Unlock()
 		if want {
+			_, shares := c.Host.sharesNetwork()
+			if !shares {
+				owners.Add(1)
+			}
 			go func() {
+				if shares {
+					owners.Wait()
+				} else {
+					defer owners.Done()
+				}
 				if err := c.Start(); err != nil {
 					fmt.Fprintf(os.Stderr, "bacon: container %.12s could not be restarted: %v\n", c.ID, err)
 				}

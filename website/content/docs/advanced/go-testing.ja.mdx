@@ -1,0 +1,233 @@
+---
+title: コンテナを使うテスト
+description: bacontest で Go のテストごとにデータ入りのデータベースの写しを渡す。Testcontainers (Go、Node) を bacon serve で使う。
+---
+
+起動とデータの投入に数秒かかるデータベースは、多くのテストで遅い部分である。bacon なら起動と
+投入は **1 度** だけで、各テストはデータごとその [fork](./memfs-and-fork.mdx) を数十ミリ秒で受け取る。
+各テストは自分の写しをほかに影響せずに変えられるので、テストを並行に動かせる。
+
+## bacontest
+
+Go のモジュール [bacontest](https://github.com/shibukawa/bacon/tree/main/bacontest) が、Go のテストでこれを行う:
+
+```
+go get github.com/shibukawa/bacon/bacontest
+```
+
+必要なのは bacon (`bacon serve`) で、Docker ではない。Docker は動いているコンテナを写せないからである。
+依存するのは Go の標準ライブラリ (と Windows では go-winio) だけである。
+
+```go
+package myapp_test
+
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/shibukawa/bacon/bacontest"
+)
+
+// Started and seeded once, also for later runs and other packages.
+var pg = bacontest.Postgres("myapp-pg", bacontest.PostgresOptions{
+	SQL: []string{"testdata/schema.sql", "testdata/seed.sql"},
+})
+
+func TestUsers(t *testing.T) {
+	t.Parallel()
+	db := pg.Fork(t) // a copy of the template, removed when the test ends
+	conn, err := pgx.Connect(t.Context(), db.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	// Change the data freely: the other tests have copies of their own.
+}
+```
+
+写しでは、コンテナの中でコマンドも動かせる:
+
+```go
+out, err := db.MustExec(t.Context(), "psql", "-U", "postgres", "-tAc", "select count(*) from users")
+```
+
+[example_test.go](https://github.com/shibukawa/bacon/blob/main/bacontest/example_test.go) に、この例と
+S3 の例がテストとしてある。
+
+### プリセット
+
+| プリセット | イメージ (既定) | 投入 | `DSN()` |
+|---|---|---|---|
+| `Postgres(name, PostgresOptions{...})` | `postgres:17-alpine` | `SQL` のファイルを psql で | `postgres://USER:PASSWORD@127.0.0.1:PORT/DB?sslmode=disable` |
+| `MySQL(name, MySQLOptions{...})` | `mysql:8.4` (MariaDB も動く) | `SQL` のファイルを mysql で | `root:PASSWORD@tcp(127.0.0.1:PORT)/DB` (go-sql-driver/mysql) |
+| `Redis(name, RedisOptions{...})` | `redis:7-alpine` (Valkey も動く) | `Commands` のファイル、1 行に redis-cli のコマンド 1 つ | `redis://127.0.0.1:PORT/0` |
+| `S3(name, S3Options{...})` | `rustfs/rustfs` ([RustFS](https://github.com/rustfs/rustfs)) | `Buckets` と、`Objects`: `BUCKET/KEY` ごとの手元のファイル | `http://127.0.0.1:PORT`、エンドポイント (path-style) |
+
+プリセットは次のことをする:
+
+- サーバーの準備ができたときを知っている (PostgreSQL と MySQL は初期化のときに 2 度起動する)。
+- 投入のファイルを順に読み、最初のエラーで止まる。
+- 耐久性のための書き込みを省く。PostgreSQL は `fsync`、`synchronous_commit`、`full_page_writes` を
+  切り、MySQL はコミット時のログのフラッシュ、doublewrite buffer、バイナリログを使わず、Redis は
+  スナップショットも append-only file も使わない。
+
+オプションの既定は、`postgres`/`postgres`、`root`/`mysql` でデータベース `test`、S3 の鍵
+`test`/`testtest` でリージョン `us-east-1` である。オプションの `Setup` は投入のファイルのあとに動く。
+
+AWS SDK for Go で S3 を使う:
+
+```go
+var store = bacontest.S3("myapp-s3", bacontest.S3Options{
+	Objects: map[string]string{"fixtures/users.csv": "testdata/users.csv"},
+})
+
+func TestImport(t *testing.T) {
+	c := store.Fork(t)
+	client := s3.New(s3.Options{
+		BaseEndpoint: aws.String(c.DSN()), UsePathStyle: true, Region: "us-east-1",
+		Credentials: credentials.NewStaticCredentialsProvider("test", "testtest", ""),
+	})
+	// ...
+}
+```
+
+### ほかのサーバー
+
+プリセットは `*Template` を返し、最初の fork の前なら変えられる。ほかのサーバーには、`Template` を
+自分で埋める:
+
+```go
+var api = &bacontest.Template{
+	Name:  "myapp-api",
+	Image: "example/api:latest",
+	Env:   map[string]string{"MODE": "test"},
+	Ports: []string{"8080"},
+	Wait:  bacontest.ForLog("listening", 1),
+	Setup: func(ctx context.Context, c *bacontest.Container) error {
+		_, err := c.MustExec(ctx, "api", "migrate")
+		return err
+	},
+	Version: "1", // change it when Setup changes
+}
+```
+
+| フィールド | 意味 |
+|---|---|
+| `Name` | ひな形の名前。英字、数字、`_`、`.`、`-` |
+| `Image` | なければ pull する |
+| `Entrypoint`、`Cmd` | nil でなければイメージのものを置き換える |
+| `Env` | 足す環境変数 |
+| `Ports` | `"5432"` や `"53/udp"` のようなコンテナのポート。写しごとに 127.0.0.1 の空いているポートに公開する |
+| `OnDisk` | 書き込み可能な層をメモリではなくファイルに置く。メモリより大きいデータのため |
+| `Wait` | プログラムの準備ができたとき: `ForLog(pattern, n)`、`ForExec(cmd...)`、`ForAll(...)`。なければ `Setup` はすぐに動く |
+| `Setup` | 準備ができたひな形を整える。`Exec` や `CopyTo` などで |
+| `Inputs` | `Setup` が中身を使うファイル。変わると新しいひな形になる |
+| `Version` | キーの一部。`Setup` を変えたら変える |
+| `Timeout` | ひな形を作る時間の上限。0 なら 5 分 |
+
+[presets.go](https://github.com/shibukawa/bacon/blob/main/bacontest/presets.go) のプリセットが例になる。
+
+### ひな形
+
+- ひな形は、最初のテストが fork するときに作る。必要ならイメージを pull し、コンテナを起動し、
+  `Wait` でプログラムを待ち、`Setup` で整える。
+- テストのあとも、`bacontest-NAME-KEY` という名前の動いているコンテナとして **残し**、次のテストの
+  実行や、ほかのパッケージのテストで使い回す。キーは、イメージ (ID なので、新しい `:latest` も区別する)、
+  コマンド、環境、`Inputs` のファイルの中身、`Version` のハッシュである。同じ名前でキーの違うひな形は、
+  新しいものの準備ができたら消す。
+- 同時に始まったテストのプロセス (`go test ./...` がパッケージを動かすように) は 1 度だけ作り、
+  ほかは待つ。
+- `bacon serve` が終わっていれば、ひな形はなくなっていて、作り直す。
+- `bacontest.Prune(ctx)` はひな形と残った写しを消す。
+  `docker rm -f $(docker ps -aq --filter label=bacontest.template)` でも同じである。
+
+ひな形と写しの書き込み可能な層は、`OnDisk` がなければメモリ (`bacon.memfs`) にある。サーバーが
+書くものは、イメージが `VOLUME` と宣言するデータのディレクトリも含めてすべてメモリに行く。プリセットは
+fsync も切るので、テストでの書き込みはサーバー自身の処理の分しかかからない。
+
+<Callout>
+残したひな形は、動いているデータベースの分のメモリを使う。bacon がバックグラウンドで起動した
+`bacon serve` は、ひな形が動いているあいだ終わらない。
+</Callout>
+
+### 写し
+
+`Fork(t)` は `*Container` を返す:
+
+- `DSN()` はプリセットの接続文字列である。
+- `Addr("5432")` は、写しのポートを公開した `127.0.0.1:PORT` である。
+- `Exec`、`MustExec`、`CopyTo`、`Logs` はコンテナの中で動く。
+
+写しはテストの終わりに消える。`ForkContext` はテストの外で写しを作り、呼び出し側が `Remove` する。
+写しはひな形の状態から続くので、待つ必要はない。外からひな形のプログラムへの接続は引き継がず、
+写しの出力 (`Logs`) は fork から始まる。
+
+### bacon serve を探す順
+
+`BACON_HOST`、`DOCKER_HOST` (bacon なら)、`BACON_HOME` の動いている `bacon serve` (`serve.json`) の順で、
+なければ `PATH` の `bacon` を動かして起動する。bacon がないときに飛ばすべきテストは
+`bacontest.Available()` で確かめられる。
+
+## Testcontainers
+
+[Testcontainers](https://testcontainers.com/) は `bacon serve` で動く。自分で bacon を探すことはないので、
+`DOCKER_HOST` を `bacon serve` のソケットにするか、`~/.testcontainers.properties` に書く:
+
+<Tabs items={['macOS / Linux', 'Windows']}>
+<Tab value="macOS / Linux">
+
+```
+DOCKER_HOST=unix://$HOME/.bacon/docker.sock go test ./...
+```
+
+または `~/.testcontainers.properties` に:
+
+```
+docker.host=unix:///Users/me/.bacon/docker.sock
+```
+
+</Tab>
+<Tab value="Windows">
+
+Engine API は named pipe `\\.\pipe\bacon-…` である。どれかは `BACON_HOME`
+(`%USERPROFILE%\.bacon`) の `serve.json` に書いてある。
+
+</Tab>
+</Tabs>
+
+Testcontainers は `bacon serve` を起動しない。`bacon serve` を動かすか、`bacon service install` で
+常に動かしておく。
+
+Testcontainers が頼むホストのポート 0 への公開は、Docker と同じくコンテナの起動時に空いている
+ポートになるので、`MappedPort` と待ちの方法はすぐに使える。
+
+### Ryuk
+
+Testcontainers は **Ryuk** を起動する。テストが終わったとき (落ちたときも) に残したものを消す
+コンテナである。Ryuk は Docker のソケットのマウントを求めるが、必要なのは Engine API の
+ごく一部である。そこで、`/var/run/docker.sock` をマウントするイメージ `testcontainers/ryuk` (どのレジストリの
+ものでもよい) のコンテナには、`DOCKER_HOST` に専用の API を設定する。ホストのループバックアドレスにあり、
+このコンテナだけが知る秘密のパスを持つ。
+
+その API にできるのは、Testcontainers のラベル (`org.testcontainers…`) の付いたコンテナ、ネットワーク、
+ボリューム、イメージの一覧と削除だけである。作成、起動、マウントは何もできない。どのコンテナの
+プログラムでも、秘密を知れば Testcontainers が作ったものは消せるが、それ以外は消せない。
+`TESTCONTAINERS_RYUK_DISABLED=true` でいつもどおり Ryuk を止められる。
+
+### 試したこと
+
+[examples/testcontainers](https://github.com/shibukawa/bacon/tree/main/examples/testcontainers) に、
+testcontainers-go のテストが独立したモジュールとしてある:
+
+```
+bacon serve &                                   # or bacon service install
+DOCKER_HOST=unix://$HOME/.bacon/docker.sock go test -v .
+```
+
+macOS で testcontainers-go 0.45 と testcontainers-node 12.2 で動かした。ログ、ポート、HTTP、コマンドの
+待ち、マップしたポート、exec、ファイルのコピー、エイリアスのあるネットワーク、プログラムが残した
+コンテナとネットワークとボリュームを Ryuk が消すことを試した。`go run ./leak` は、落ちたテストのように
+コンテナ、ネットワーク、ボリュームを残す。約 10 秒後に Ryuk が消す。
+
+データの投入に時間のかかるデータベースでも、Testcontainers はテストごとに新しいコンテナを起動する。
+上の bacontest は、代わりに各テストに fork を渡す。

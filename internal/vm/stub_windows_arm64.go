@@ -507,7 +507,13 @@ func (s *stubProc) mapOneView(sec windows.Handle, lo, hi, off uint64, prot int32
 	return nil
 }
 
-func (s *stubProc) mapRAM(lo, hi, off uint64, prot int32) error {
+func (s *stubProc) regionOf(mem *PhysMem, pa uint64) (base, end uint64, ok bool) {
+	end = mem.Base + mem.Size
+	return mem.Base, end, pa >= mem.Base && pa < end
+}
+
+func (s *stubProc) mapRAM(lo, hi, pa uint64, prot int32) error {
+	off := pa - RAMBase
 	// A view for each chunk: each is a section.
 	for lo < hi {
 		i := off / commitChunk
@@ -754,7 +760,7 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 	if s.retryMap != 0 {
 		// The kernel has dealt with the fault there (a page filled in, a
 		// copy on write): map the block now rather than at the next fault.
-		s.mapBlock(v, p, s.retryMap)
+		s.mapBlock(v, p, s.retryMap, s.retryMap&^blockMask == c.PC&^blockMask)
 		s.retryMap = 0
 	}
 	quick := false // the thread stopped at a fault that mapAlone dealt with
@@ -935,7 +941,7 @@ func (s *stubProc) mapAlone(v *VCPU, p *ipVP, ev *winstub.Event) bool {
 	if _, perm, ok := walkPA(p.bus.mem, p.bus.root, addr); !ok || perm&need != need {
 		return false // the guest's own fault: for the kernel
 	}
-	if ok, fault := s.mapBlock(v, p, addr); !ok || fault != 0 {
+	if ok, fault := s.mapBlock(v, p, addr, need == a64.PermExec); !ok || fault != 0 {
 		return false
 	}
 	if need == a64.PermExec && s.mapped[addr&^blockMask]&protExec == 0 {

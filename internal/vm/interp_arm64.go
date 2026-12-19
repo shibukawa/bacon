@@ -178,10 +178,10 @@ func (b *ipBus) Walk(va uint64) (unsafe.Pointer, a64.Perm, uint32) {
 	panic("unreachable")
 }
 
-// InterpFeatures are the optional instructions the interpreter executes;
-// the kernel's HWCAP claims no more on a machine that is Interpreted.
-var InterpFeatures = a64.Features{LSE: true, CRC32: true, RCPC: true, AES: true, SHA1: true, SHA2: true,
-	SHA512: true, SHA3: true, FP16: true, FHM: true, RDM: true, DotProd: true}
+// interpFeatures are the optional instructions the interpreter executes;
+// the kernel's HWCAP must not claim more.
+var interpFeatures = a64.Features{LSE: true, CRC32: true, RCPC: true,
+	Crypto: true, RDM: true, DotProd: true, FP16: true}
 
 // newInterpMachine makes a machine whose vCPUs are interpreted.
 func newInterpMachine(cfg Config) (*Machine, error) {
@@ -203,6 +203,7 @@ func newInterpMachine(cfg Config) (*Machine, error) {
 	if cfg.Shared != nil {
 		mem.attachShared(cfg.Shared, top, noMap)
 	}
+	mem.setWindowHooks(noMap, func(uint64, uint64) error { return nil }, top)
 	m := &Machine{Mem: mem, tcr: arm64.TCR(arm64.IPSForBits(40))}
 	m.ip = &ipMachine{slots: make([]atomic.Pointer[ipVP], cfg.VCPU)}
 	m.vpPool.init(cfg.VCPU)
@@ -213,21 +214,58 @@ func newInterpMachine(cfg Config) (*Machine, error) {
 	return m, nil
 }
 
-// Interpreted reports whether guest code is interpreted (in part, for the
-// stub backends), which supports only the optional instructions of
-// InterpFeatures.
+// Interpreted reports whether guest code is interpreted, or at least the
+// part of it that a stub process cannot run.
 func (m *Machine) Interpreted() bool { return m.ip != nil }
 
 func (m *Machine) ipBind(v *VCPU, idx uint32) {
 	p := &ipVP{}
-	p.bus.mem = m.Mem
-	p.cpu.Bus = &p.bus
-	p.cpu.Feat = InterpFeatures
-	p.cpu.Counter = HostCounter
-	p.cpu.Freq = arm64.CounterFreq()
-	p.cpu.MIDR = 0x410FD4F0
+	m.initCPU(&p.cpu, &p.bus)
 	v.ip = p
 	m.ip.slots[idx].Store(p)
+}
+
+func (m *Machine) initCPU(c *a64.CPU, b *ipBus) {
+	b.mem = m.Mem
+	c.Bus = b
+	c.Feat = interpFeatures
+	c.Counter = HostCounter
+	c.Freq = arm64.CounterFreq()
+	c.MIDR = 0x410FD4F0
+}
+
+// StepFault is an access that an instruction cannot make yet.
+type StepFault struct {
+	Addr        uint64
+	Write, Exec bool
+}
+
+// Step executes the instruction at r.PC in the address space with the given
+// root (mm.AddressSpace.TTBR0), whatever the backend: for debuggers. If it
+// cannot, r stays as it is, and f says which page was missing. Without f the
+// instruction is one that the processor must take: a system call, a
+// breakpoint, or an error.
+func (m *Machine) Step(root uint64, r *Regs) (f *StepFault, done bool) {
+	var c a64.CPU
+	b := ipBus{root: root & descOA}
+	m.initCPU(&c, &b)
+	copy(c.X[:], r.X[:])
+	c.SP, c.PC, c.NZCV, c.TPIDR = r.SP, r.PC, r.PSTATE&0xF000_0000, r.TPIDR
+	c.V, c.FPCR, c.FPSR = r.V, r.FPCR, r.FPSR
+	if x := c.Step(); x != nil {
+		switch x.Kind {
+		case a64.ExcDataAbort:
+			return &StepFault{Addr: x.Addr, Write: x.Write && !x.CM}, false
+		case a64.ExcInstAbort:
+			return &StepFault{Addr: x.Addr, Exec: true}, false
+		}
+		return nil, false
+	}
+	copy(r.X[:], c.X[:31])
+	r.SP, r.PC, r.TPIDR = c.SP, c.PC, c.TPIDR
+	r.PSTATE = r.PSTATE&^0xF000_0000 | c.NZCV
+	r.V, r.FPCR, r.FPSR = c.V, c.FPCR, c.FPSR
+	return nil, true
 }
 
 func (m *Machine) ipUnbind(v *VCPU) {

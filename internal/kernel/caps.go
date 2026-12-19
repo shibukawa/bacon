@@ -28,10 +28,12 @@ const (
 	capSetGID        = 6
 	capSetUID        = 7
 	capSetPCap       = 8
+	capIPCOwner      = 15
 	capSysChroot     = 18
 	capSysPtrace     = 19
 	capSysAdmin      = 21
 	capSysNice       = 23
+	capSysResource   = 24
 	capMknod         = 27
 	capSetFCap       = 31
 	capLast          = 40
@@ -473,6 +475,8 @@ func (t *Thread) written(n *vfs.Inode) {
 	}
 	if t.capable(capFSetID) {
 		delete(n.Xattr, xattrCapability)
+	} else if n.Mode&(S_ISUID|S_ISGID) != 0 {
+		t.changeMeta(n, func() { dropPrivs(n) })
 	} else {
 		dropPrivs(n)
 	}

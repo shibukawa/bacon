@@ -7,8 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/shibukawa/bacon/internal/build"
 	"github.com/shibukawa/bacon/internal/image"
@@ -88,13 +86,14 @@ func (s *Server) classicBuild(w http.ResponseWriter, r *http.Request) {
 		ContextTar: r.Body, Dockerfile: q.Get("dockerfile"), Tags: q["t"], Target: q.Get("target"),
 		NoCache: qbool(r, "nocache"), Pull: qbool(r, "pull"), ExtraHosts: q["extrahosts"],
 		Network: q.Get("networkmode"), Platform: q.Get("platform"), BuildArgs: map[string]string{},
+		Credentials: registryConfig(r),
 	}
-	creds, err := registryConfig(r)
-	if err != nil {
-		writeErr(w, err)
-		return
+	if v := q.Get("cachefrom"); v != "" {
+		if err := json.Unmarshal([]byte(v), &o.CacheFrom); err != nil {
+			writeErr(w, badRequest("invalid cachefrom: "+err.Error()))
+			return
+		}
 	}
-	o.Creds = creds
 	if remote := q.Get("remote"); remote != "" {
 		if remote == "client-session" {
 			writeErr(w, badRequest("builds with a client session need docker buildx"))
@@ -112,12 +111,6 @@ func (s *Server) classicBuild(w http.ResponseWriter, r *http.Request) {
 			if v != nil {
 				o.BuildArgs[k] = *v
 			}
-		}
-	}
-	if v := q.Get("cachefrom"); v != "" {
-		if err := json.Unmarshal([]byte(v), &o.CacheFrom); err != nil {
-			writeErr(w, badRequest("invalid cachefrom: "+err.Error()))
-			return
 		}
 	}
 	if v := q.Get("labels"); v != "" {
@@ -167,12 +160,7 @@ func (b *buildStream) Write(p []byte) (int, error) {
 }
 
 func (s *Server) buildPrune(w http.ResponseWriter, r *http.Request) {
-	match, err := buildPruneFilter(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	removed, freed, err := s.D.Builder.PruneMatching(qbool(r, "all"), match)
+	removed, freed, err := s.D.Builder.Prune(qbool(r, "all"))
 	if err != nil {
 		writeErr(w, conflict(err.Error()))
 		return
@@ -182,51 +170,4 @@ func (s *Server) buildPrune(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, u.ID)
 	}
 	writeJSON(w, 200, map[string]any{"CachesDeleted": ids, "SpaceReclaimed": freed})
-}
-
-// buildCacheTypes are the types of docker builder prune --filter type= by
-// the kinds of entries of the build cache.
-var buildCacheTypes = map[string]string{"step": "regular", "mount": "exec.cachemount", "context": "source.local", "image": "regular"}
-
-// buildPruneFilter reads the filters of POST /build/prune. Entries of bacon's
-// build cache are never in use or shared.
-func buildPruneFilter(r *http.Request) (func(build.Usage) bool, error) {
-	filters, err := parseFilters(r.URL.Query().Get("filters"))
-	if err != nil {
-		return nil, badRequest("invalid filters: " + err.Error())
-	}
-	var until time.Time
-	for k, vals := range filters {
-		switch k {
-		case "until":
-			if len(vals) != 1 {
-				return nil, badRequest("invalid filter 'until': give one value")
-			}
-			if until, err = parseUntil(vals[0], time.Now()); err != nil {
-				return nil, badRequest("invalid filter 'until=" + vals[0] + "': " + err.Error())
-			}
-		case "id", "type", "description", "parent", "inuse", "shared", "private":
-		default:
-			return nil, badRequest("invalid filter '" + k + "'")
-		}
-	}
-	one := func(k string, ok func(v string) bool) bool {
-		vals := filters[k]
-		for _, v := range vals {
-			if ok(v) {
-				return true
-			}
-		}
-		return len(vals) == 0
-	}
-	return func(u build.Usage) bool {
-		return (until.IsZero() || u.Created.Before(until)) &&
-			one("id", func(v string) bool { return strings.HasPrefix(u.ID, v) }) &&
-			one("type", func(v string) bool { return buildCacheTypes[u.Kind] == v }) &&
-			one("description", func(v string) bool { return strings.Contains(u.Desc, v) }) &&
-			one("parent", func(string) bool { return false }) &&
-			one("inuse", func(v string) bool { return !isTrue(v) }) &&
-			one("shared", func(v string) bool { return !isTrue(v) }) &&
-			one("private", func(v string) bool { return isTrue(v) })
-	}, nil
 }

@@ -136,44 +136,16 @@ var (
 )
 
 // libraryPaths lists where virglrenderer is looked for: $BACON_VIRGL_LIB,
-// next to the executable (lib/ beside bin/, as the installer puts it), then
-// Homebrew's prefixes.
+// next to the executable (lib/ beside bin/), then Homebrew's prefixes.
 func libraryPaths() []string {
 	var l []string
 	if p := os.Getenv("BACON_VIRGL_LIB"); p != "" {
 		l = append(l, p)
 	}
-	if p := besideExe(); p != "" {
-		l = append(l, p)
+	if dir := programDir(); dir != "" {
+		l = append(l, filepath.Join(dir, "..", "lib", "libvirglrenderer.1.dylib"))
 	}
 	return append(l, "/opt/homebrew/lib/libvirglrenderer.1.dylib", "/usr/local/lib/libvirglrenderer.1.dylib")
-}
-
-// besideExe is lib/libvirglrenderer.1.dylib beside the bin/ directory of this
-// program, through links such as /usr/local/bin/bacon.
-func besideExe() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return ""
-	}
-	if r, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = r
-	}
-	return filepath.Join(filepath.Dir(exe), "..", "lib", "libvirglrenderer.1.dylib")
-}
-
-// The process of a container runs a hard link to bacon in the image store
-// (procname.Exe), without lib/ beside it: it finds the library in
-// BACON_VIRGL_LIB, which bacon sets when the library is beside it.
-func init() {
-	if os.Getenv("BACON_VIRGL_LIB") != "" {
-		return
-	}
-	if p := besideExe(); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			os.Setenv("BACON_VIRGL_LIB", p)
-		}
-	}
 }
 
 // Locate returns the first library of libraryPaths that exists, without
@@ -336,6 +308,9 @@ func Map(res uint32) (uintptr, uint64, error) {
 	}
 	return uintptr(p), uint64(size), nil
 }
+
+// File returns nil: here a resource is memory of this process, not a file.
+func File(res uint32) (*os.File, int64) { return nil, 0 }
 
 // Unmap undoes Map.
 func Unmap(res uint32) { C.vr_unmap(C.uint32_t(res)) }

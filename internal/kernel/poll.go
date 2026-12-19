@@ -18,7 +18,7 @@ func (t *Thread) waitReady(files []*File, timeout time.Duration, check func() bo
 			defer q.Unsubscribe(ch)
 		}
 	}
-	dl := deadlineFrom(timeout)
+	dl := t.waitUntil(timeout)
 	for {
 		if check() {
 			return nil
@@ -118,7 +118,7 @@ func (t *Thread) ppoll(fdsAddr, nfds uint64, timeout time.Duration, sigmask uint
 	}
 	err = t.waitReady(files, timeout, check)
 	if err == EINTR {
-		return errno(EINTR)
+		return errno(ERESTARTNOHAND)
 	}
 	if err := t.P.MM.CopyOut(fdsAddr, buf); err != nil {
 		return errno(EFAULT)
@@ -215,7 +215,7 @@ func (t *Thread) pselect(nfds int, rfds, wfds, efds uint64, timeout time.Duratio
 		return count > 0
 	}
 	if err := t.waitReady(files, timeout, check); err == EINTR {
-		return errno(EINTR)
+		return errno(ERESTARTNOHAND)
 	}
 	for k, addr := range []uint64{rfds, wfds, efds} {
 		if addr == 0 {
@@ -699,6 +699,11 @@ func (tf *timerFD) Release() {
 }
 
 func (t *Thread) sysTimerfdCreate(clock, flags int) uint64 {
+	switch clock {
+	case 0, 1, 7, 8, 9: // REALTIME, MONOTONIC, BOOTTIME and the alarms
+	default:
+		return errno(EINVAL)
+	}
 	tf := &timerFD{clock: clock}
 	f := NewFile(tf, nil, O_RDWR|flags&O_NONBLOCK, "anon_inode:[timerfd]")
 	return t.newFD(f, flags&O_CLOEXEC != 0)
@@ -846,11 +851,8 @@ func (s *signalFD) Read(t *Thread, f *File, p []byte) (int, error) {
 			le.PutUint32(b[16:], si.UID)
 			le.PutUint32(b[20:], uint32(si.FD))
 			le.PutUint32(b[24:], uint32(si.TimerID))
-			le.PutUint32(b[28:], uint32(si.Band))
 			le.PutUint32(b[32:], uint32(si.Overrun))
-			le.PutUint32(b[40:], uint32(si.Status)) // ssi_status
-			le.PutUint32(b[44:], uint32(si.Value))  // ssi_int
-			le.PutUint64(b[48:], si.Value)          // ssi_ptr
+			le.PutUint32(b[44:], uint32(si.Status))
 			le.PutUint64(b[72:], si.Addr)
 			copy(p[n:], b)
 			n += 128

@@ -37,7 +37,7 @@ func WatchHost(root *Inode, only string, notify HostNotify) (stop func(), err er
 		windows.CloseHandle(changed)
 		return nil, err
 	}
-	s := newHostSync(root, only, notify)
+	s := &hostSync{root: root, only: only, notify: notify}
 	started, done := make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -59,6 +59,12 @@ func WatchHost(root *Inode, only string, notify HostNotify) (stop func(), err er
 	return stop, nil
 }
 
+// changedEA notifies of extended attributes, where the modes and owners are
+// that containers set (FILE_NOTIFY_CHANGE_EA of NtNotifyChangeDirectoryFile).
+// A symbolic link of a container is an empty file until it gets its
+// attribute.
+const changedEA = 0x80
+
 func (s *hostSync) watch(dir, changed, quit windows.Handle, started chan<- error) {
 	const size = 64 << 10 // the most that network shares support
 	buf := make([]uint32, size/4)
@@ -72,7 +78,8 @@ func (s *hostSync) watch(dir, changed, quit windows.Handle, started chan<- error
 	request := func() error {
 		return windows.ReadDirectoryChanges(dir, base, size, s.only == "",
 			windows.FILE_NOTIFY_CHANGE_FILE_NAME|windows.FILE_NOTIFY_CHANGE_DIR_NAME|
-				windows.FILE_NOTIFY_CHANGE_SIZE|windows.FILE_NOTIFY_CHANGE_LAST_WRITE, nil, ov, 0)
+				windows.FILE_NOTIFY_CHANGE_SIZE|windows.FILE_NOTIFY_CHANGE_LAST_WRITE|
+				changedEA|windows.FILE_NOTIFY_CHANGE_ATTRIBUTES, nil, ov, 0)
 	}
 	err := request()
 	started <- err

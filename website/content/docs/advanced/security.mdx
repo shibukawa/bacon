@@ -1,0 +1,120 @@
+---
+title: Security
+description: What keeps containers and other programs away from your files and from the Engine API, and what bacon does not promise.
+---
+
+<Callout type="warn">
+bacon is not meant for untrusted images. Each container runs in a process of your own user, and the code
+that implements Linux for it is bacon itself. A program that found a bug in bacon could act with your rights.
+The measures below narrow what it could reach; they do not change this.
+</Callout>
+
+## The Engine API
+
+Whoever can use the Docker Engine API can mount any of your files into a container. bacon guards it:
+
+- **Only you can connect.** It listens on `docker.sock` in `BACON_HOME`, which only you can use, or on Windows
+  on a named pipe `\\.\pipe\bacon-…` that only your account may open. `serve.json` in `BACON_HOME` says which.
+- **Containers cannot connect,** unless you give them the Docker socket (below). A container's network connections are made by the bacon process that runs
+  it, and `host.docker.internal` reaches the host's loopback address. So bacon looks at the process behind
+  each connection to the API and refuses those that come from containers, also from containers of other bacon
+  processes. Containers can still reach other services on the host's loopback address.
+- **Web pages cannot use it.** Requests from web pages are refused, as are those that use another host name
+  than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
+- On Windows, with `bacon install events`, refused connections are written to the event log.
+
+<Callout type="error">
+`bacon serve -H tcp://127.0.0.1:2375` listens on TCP, which has no authentication: whoever can connect to it
+can mount any of your files into a container. Keep it on a loopback address.
+</Callout>
+
+## Containers that use Docker
+
+`-v /var/run/docker.sock:/var/run/docker.sock` gives a container the Engine API, as with Docker. It can
+then do what you can do with bacon, such as mount any of your files into another container and change
+them. The socket belongs to root and its group in the container, and only this container can use it.
+
+A privileged container that runs [its own Docker daemon](../guide/docker.mdx#docker-in-containers) does not
+get that. It cannot see or change your other containers, and can pass on only what it has itself: the
+sources of bind mounts must be in its own mounts, read-only ones stay read-only, links that lead out of them
+are refused, and GPUs, sound and video devices need to be given to it first.
+
+## The monitor
+
+On this machine the [monitor](../guide/ui/index.mdx) needs no token, like the Docker API: containers cannot
+connect to it, and pages of other sites cannot use it. It can start, stop and remove containers, but cannot
+create them, run programs in them or mount anything.
+
+The page for other machines (`bacon serve --ui-remote`) has a token of its own and cannot change anything. It
+does not show the values of environment variables. It is plain HTTP, so use it only on networks that you
+trust, such as a VPN.
+
+The HTTP requests and files that the monitor keeps are off by default. They stay on this machine and are
+deleted with the log of the container, with the container, or when `bacon serve` ends.
+
+## Testcontainers' Ryuk
+
+Ryuk wants the Docker socket mounted, but it needs little of the Engine API. A container of the image
+`testcontainers/ryuk` that mounts `/var/run/docker.sock` instead gets an API of its own, on the host's
+loopback address with a secret path. That API can only list and remove containers, networks, volumes and
+images with labels of Testcontainers; it creates, starts and mounts nothing. See
+[Go tests](./go-testing.mdx).
+
+## Confining the processes
+
+Where the host allows it, the process that runs guest code is confined further.
+
+<Tabs items={['Linux', 'macOS', 'Windows']}>
+<Tab value="Linux">
+The process that runs a container, and that of each build step, confines itself before guest code runs:
+
+- **Landlock** lets it read only the image layers, `/etc`, `/proc` and `/sys`, and write only its own
+  directories and what it binds (`:ro` binds are read-only). It cannot run programs, signal other processes or
+  use abstract Unix sockets. The network stays open, since the container's traffic may go anywhere.
+- **seccomp** takes away system calls that it never makes: namespaces, mounts, tracing other processes, BPF,
+  `perf_event_open`, `userfaultfd`, kernel modules, `kexec`, `io_uring` and others.
+- A build step writes its new layers to a directory of its own. bacon checks their digests before they go
+  into the store, and a step's output may only use layers that it was given or that it made, so a step cannot
+  mix in layers of other images.
+
+A kernel without Landlock gets a warning, and the container runs without it.
+
+| `BACON_LOCKDOWN` | |
+|---|---|
+| unset | Confine; warn if the kernel cannot |
+| `require` | Fail to start where the kernel cannot confine |
+| `off` | Do not confine |
+</Tab>
+<Tab value="macOS">
+With Hypervisor.framework, guest code runs in a VM partition with no kernel in it. Without it
+([`bacon-stub`](./without-hypervisor.mdx)), the stub process enters a sandbox that allows nothing
+(`(deny default)`) before it is handed to bacon: files, network and processes are refused to it.
+</Tab>
+<Tab value="Windows">
+With the Windows Hypervisor Platform, guest code runs in a VM partition with no kernel in it. Without it
+([the stub backend](./without-hypervisor.mdx)), the stub process runs in a sandbox like Chrome's: a
+restricted token at Low integrity, a job that allows no child processes, and mitigations that keep out win32k,
+extension points, fonts and images from remote places. It cannot open your files, bacon's process or other stubs. The sandbox does not slow it
+down.
+</Tab>
+</Tabs>
+
+## Devices
+
+`--gpus all` gives the container access to the host's GPU driver (on macOS through virglrenderer's render
+server). Use it for trusted images only. The [video codecs](./devices/video.mdx), in contrast, run in bacon,
+and the container gets no access to a driver.
+
+## Names and certificates
+
+The certificate authority that [HTTPS for names](./local-names.mdx) makes can sign only names below
+`.bacon.local`, so its key, which any of your programs can read, is of no use against other sites. Turning
+HTTPS off deletes it.
+
+## Inside the container
+
+Processes get Docker's default capabilities, and user changes, set-user-ID programs, file capabilities,
+`chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`, `--privileged` and
+`--security-opt no-new-privileges` work. Set-user-ID bits and file capabilities on bind mounts have no effect.
+`--privileged` also allows mounting a tmpfs and running
+[a Docker daemon](../guide/docker.mdx#docker-in-containers). See [Docker commands](../guide/docker.mdx).

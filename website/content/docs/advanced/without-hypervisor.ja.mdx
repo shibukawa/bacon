@@ -1,0 +1,209 @@
+---
+title: ハイパーバイザーなしで動かす
+description: CI のランナー、仮想マシン、WSL2 など、ハイパーバイザーを使えない場所で bacon が同じコンテナを動かす方法と、その費用。
+---
+
+bacon はふつう、各コンテナをハイパーバイザーのパーティションで動かす。Windows では WHP、macOS では
+Hypervisor.framework、Linux では KVM である。ところが、ハイパーバイザーを使えない場所は多い。GitHub の
+macOS と Windows on ARM のランナー、それ自体が仮想マシンである Mac や PC、入れ子の仮想化のないクラウドの
+VM、CI のコンテナ、Windows on ARM の WSL2 などである。
+
+そこでは、bacon はゲストのコードを **小さな補助のプロセス (スタブ) の中で直接** 動かし、その後ろには
+同じ Go の Linux の実装がある。イメージ、コマンド、機能は同じで、変わるのは一部の処理の費用だけである。
+特権は要らない。
+
+## バックエンドの選び方
+
+| ホスト | ハイパーバイザーあり | なし | `BACON_BACKEND` |
+|---|---|---|---|
+| Windows ARM64 | WHP | スタブのプロセス。WHP がないときに選ぶ | `stub`、`interp` |
+| Windows x64 | WHP | なし。WHP が必要 | |
+| macOS (Apple Silicon) | Hypervisor.framework | `bacon-stub` のプロセス。Hypervisor.framework が VM を作れず、`bacon-stub` が bacon の隣にあるときに選ぶ | `stub`、`interp` |
+| Linux x86-64 | KVM | systrap。seccomp を使えなければ ptrace | `kvm`、`systrap`、`ptrace` |
+| Linux arm64 | (KVM のバックエンドはない) | 常にトレースするプロセス | `ptrace`、`interp` |
+
+`BACON_BACKEND` が空 (既定) なら上のとおりに選び、値を与えるとそれに決まる。`interp` はすべての命令を
+解釈するので遅い。スタブの不具合を見分けるためにある。
+
+どのバックエンドで動いているかは `bacon report` で分かる ([リファレンス](./reference.mdx) を参照)。
+
+<Callout type="warn">
+ハイパーバイザーがなければ VM の境界もない。ゲストのコードはホストの普通のプロセスとして動き、守りは
+ホストのカーネルの seccomp、ptrace、サンドボックスに頼る。KVM なしの gVisor のプラットフォームと同じで
+ある。どちらにしても、bacon は信頼できないイメージ用ではない。[セキュリティ](./security.mdx) を参照。
+</Callout>
+
+
+## KVM なしの Linux
+
+`/dev/kvm` がないか開けないときに使う。入れ子の仮想化のないクラウドの VM、arm64 の Windows の WSL2、
+CI のコンテナ、`kvm` グループに入っていない共用の機械などである。root もデーモンも要らない。
+
+**systrap** (x86-64 での既定)。ゲストのスレッドはそれぞれスタブのプロセスで動き、そのメモリはゲストの
+RAM (memfd) で、ゲストのページテーブルのとおりに写す。seccomp のフィルターがゲストのシステムコールを
+すべてシグナルにし、スタブの中のシグナルハンドラが共有メモリで bacon に渡す。gVisor の systrap と同じで
+ある。ptrace は要らない。
+
+**ptrace** (`PTRACE_SYSEMU`)。seccomp を使えない場所で使う。システムコールのたびにスタブが止まり、
+bacon が起きるので遅い。`kernel.yama.ptrace_scope` が 3 の場所や、コンテナが ptrace を塞いでいる場所では
+動かない。
+
+**arm64** のホストでは、ゲストのコードを常にトレースするプロセスで動かす。arm64 の KVM のバックエンドは
+ない。カーネルは 4 KB のページと 48 ビットのアドレスでなければならない。Snapdragon X2 の Windows 11 の
+WSL2 (Ubuntu 26.04、カーネル 6.18、`/dev/kvm` なし) で確かめた。パッケージのテストすべて、alpine、
+debian (apt、200 回の fork)、node (JIT、worker)、python (スレッド、multiprocessing)、redis-benchmark である。
+
+AMD Ryzen AI 9 365 (Zen 5)、Linux 7.3 で、`alpine:3.20` のコンテナの中で、3 回の最良値を、コンテナの
+起動を含めて測った。この機械は VM exit のたびに IBPB を入れる (VMScape、SRSO) ので、KVM はほかより遅い。
+gvx は gVisor の Sentry の移植で、比較のために測った。
+
+| | KVM | ptrace | systrap | gvx (KVM) | gvx (systrap) |
+|---|---|---|---|---|---|
+| bacon への 1 往復 (`BenchmarkX64Syscall`) | 5.2 µs | 5.8 µs | 1.5 µs | | |
+| 100 万回のシステムコール (`dd bs=1`) | 6.97 秒 | 6.15 秒 | 1.73 秒 | 1.28 秒 | 2.18 秒 |
+| awk から `sort -n` に 200 万行 | 32.3 秒 | 22.2 秒 | 12.1 秒 | 12.4 秒 | 14.6 秒 |
+| `/bin/true` を 200 回 | 0.36 秒 | 1.03 秒 | 0.48 秒 | 0.40 秒 | 0.38 秒 |
+| 小さなファイル 2,000 個 | 0.95 秒 | 0.83 秒 | 0.65 秒 | 0.30 秒 | 0.18 秒 |
+| 計算だけ (awk のループ) | 8.32 秒 | 8.42 秒 | 8.36 秒 | 8.33 秒 | 8.40 秒 |
+
+システムコールは KVM より安く、計算は同じで、fork と exec の多い処理はやや遅い。systrap はアドレス空間
+ごとにスタブを起動する (約 0.5 ms) からである。
+
+ゲストから見える違い:
+
+- `CPUID` はホストでそのまま動く。KVM のときのように AVX-512 と AMX を隠さない。
+- ゲストは `0x7FFF_FFFF_E000` のページを使えず、固定の vsyscall のアドレスを呼ぶとプロセスが終わる。
+
+設計のメモ:
+[linux-without-kvm.md](https://github.com/shibukawa/bacon/blob/main/docs/linux-without-kvm.md)。
+
+
+## Hypervisor.framework なしの macOS
+
+Hypervisor.framework が VM を作れない場所で使う。GitHub のランナーのように、それ自体が仮想マシンである
+Mac である。bacon の macOS の CI は、コンテナのテストをこの方式で動かしている。
+
+ゲストのコードは、パッケージが bacon の隣に入れる小さな C のプログラム `bacon-stub` の中で動く。bacon は
+ゲストのメモリをそこに写し、写すコードの `svc` (システムコール) 命令をすべて bacon に届くように書き換え、
+フォルトを Mach の例外として受ける。スタブはゲストのコードを動かす前に、何も許さないサンドボックス
+(`(deny default)`) に入るので、ファイル、ネットワーク、プロセスには手が届かない。bacon はスタブを自分の
+隣か `BACON_STUB` で探す。
+
+macOS はどのプロセスでも下位 4 GB を (macOS 27 では 64 GB〜448 GB も) 予約し、メモリを 16 KB のページで
+写す。そのため:
+
+- プログラムには 4 KB のページのまま見せる。bacon はページが揃う 16 KB のまとまりを写し、揃わないところ
+  ではアクセスをエミュレートする。
+- 位置独立実行形式 (動的リンクのプログラムのほとんど) はそのまま動く。
+- 固定の低いアドレスに読み込む静的な Go のプログラムは、`exec` のときに 1 度翻訳し、
+  `$BACON_HOME/cache/xlate` にキャッシュする。
+- 固定の低いアドレスのほかの実行ファイルは解釈する。M1 で約 90 MIPS である。確かめたイメージ
+  (`alpine`、`redis:alpine`、`python:3-alpine`、`postgres:17`、`postgres:17-alpine`) では、`gosu` だけだった。
+
+Apple M1、macOS 27.2 で測った:
+
+| | Hypervisor.framework | スタブ | インタープリター |
+|---|---|---|---|
+| `postgres:17-alpine` の起動 (initdb を含む) | 1.4 秒 | 3.7 秒 | 42 秒 |
+| `postgres:17` の起動 (Debian、entrypoint は `gosu`) | 1.0 秒 | 2.1 秒 | |
+| 2 万行で `md5` と集計 (`postgres:17-alpine`) | 0.08 秒 | 0.16 秒 | 7 秒 |
+| busybox の `sh` で 100 万回のループ | 1.9 秒 | 2.0〜2.5 秒 | |
+| 静的な Go のプログラム (翻訳する) の hello world | 0.08 秒 | 0.11 秒 | 5.5 秒 |
+| 1 回のシステムコール | 約 2 µs | 1.5〜2.5 µs | |
+
+計算は Hypervisor.framework と同じか速い。プログラムの起動は遅い。`exec` ごとに数百回のフォルトが
+あるからで、postgres の `exec` 1 回は 14 ms に対して約 30 ms かかる。
+
+設計のメモ:
+[macos-without-hvf.md](https://github.com/shibukawa/bacon/blob/main/docs/macos-without-hvf.md)。
+スタブのビルドは [ビルド](../build/index.mdx) を参照。
+
+
+## WHP なしの Windows on ARM
+
+Windows Hypervisor Platform がないときに使う。たとえば GitHub の `windows-11-arm` のランナーである。
+bacon の Windows on ARM の CI は、コンテナのテストをこの方式で動かしている。x64 の Windows では WHP が
+必要である。
+
+スタブは import のない 1 KB の ARM64 の実行ファイルで、サンドボックスの中で中断した状態で起動する。
+bacon はゲストのメモリをそこに写し、`svc` 命令を書き換え、例外をデバッグの API で扱う。サンドボックスは
+スタブに、特権がなく整合性レベルが Low のトークンを与え、利用者のファイル、bacon、ほかのスタブを開けない
+ようにする。job は 1 プロセスだけを許し、デスクトップもクリップボードも許さない。macOS と違い下位 2 GB が
+使えるので、静的な Go と C のプログラムも翻訳せずにそのまま動く。
+
+Snapdragon X、Windows 11 26H1 (build 28000) で、`bacon run --rm` 全体の時間として測った。bacon 自身の
+起動の約 150 ms を含む:
+
+| | WHP | スタブ | インタープリター |
+|---|---|---|---|
+| `alpine` で `true` | 0.16 秒 | 0.16 秒 | 0.14 秒 |
+| busybox の `sh` で 100 万回のループ | 2.2 秒 | 1.5 秒 | 153 秒 |
+| `dd` で 512 バイトを 20 万回 | 3.2 秒 | 0.53 秒 | 0.76 秒 |
+| `/bin/true` の `exec` を 100 回 | 0.24 秒 | 0.26 秒 | 0.30 秒 |
+| `python3 -c 'print(sum(range(10**6)))'` | 0.26 秒 | 0.25 秒 | 2.1 秒 |
+| 静的な Go のプログラムで `getppid` を 20 万回 | 1.4 秒 | 0.15 秒 | |
+| 1 回のシステムコール | 約 8 µs | 0.6〜1.3 µs | |
+
+システムコールは、1 回ごとにパーティションから出る WHP より速い。プログラムの起動は遅い。`exec` ごとに
+新しいアドレス空間のビューを写し直し、フォルトはデバッグのイベント (約 25 µs) になるからである。GitHub の
+ランナーでは、システムコールは 1.7〜3.2 µs、bacon が扱うフォルトは 73 µs だった。
+
+`BACON_STUB_SANDBOX_OFF` に `token`、`job`、`mitigations` (または `all`) を与えると、問題を調べるために
+サンドボックスの一部を外せる。
+
+設計のメモ:
+[windows-without-whp.md](https://github.com/shibukawa/bacon/blob/main/docs/windows-without-whp.md)。
+
+
+## どこでも全速で動くイメージ
+
+bacon はイメージをそのまま動かす。macOS のスタブでは、プログラムのコードは bacon が選ぶ場所に読み込める
+ときだけ直接動く。イメージを作るなら:
+
+- 実行ファイルは **位置独立実行形式 (PIE)** でビルドする。PIE にできない静的な実行ファイルは
+  **1 TB より上** (`0x100_0000_0000`) にリンクする。
+- `PT_LOAD` のセグメントは **64 KB** に揃えたままにする。arm64 のツールチェーンの既定である。
+  `-z max-page-size=4096` でリンクしない。
+
+| 実行ファイル | 読み込む場所 | macOS のスタブで直接動くか |
+|---|---|---|
+| 動的リンクの C/C++ (PIE。Debian、Ubuntu、Alpine、Fedora の既定) | bacon が選ぶ場所 | 動く |
+| `-static-pie` の静的な C | bacon が選ぶ場所 | 動く |
+| `-static` の静的な C | `0x400000` | 動かない。解釈する |
+| Go、既定のビルド (`CGO_ENABLED=0`) | `0x10000` | 動かない。翻訳する |
+| Go、`-buildmode=pie` | bacon が選ぶ場所 | 動くが、glibc のローダーが要る |
+| 1 TB より上にリンクした Go か静的な C | `0x100_0000_0000` 以上 | 動く |
+
+高い場所にリンクした Go (どの Linux でも動く普通の静的な実行ファイルのままで、`scratch` と
+`distroless/static` も含む。`GOARCH=arm64` のときだけ):
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags='-T=0x10000011000' ./cmd/server
+```
+
+`-buildmode=pie` は `CGO_ENABLED=0` でも glibc の動的ローダー (`/lib/ld-linux-aarch64.so.1`) を求めるので、
+Alpine、`scratch`、`distroless/static` では "Exec format error" で失敗する。
+
+C は静的な PIE にするか、PIE にできなければ高い場所にリンクする (どちらも musl で確かめた):
+
+```sh
+gcc -O2 -static-pie -fPIE -o tool tool.c
+gcc -O2 -static -no-pie -Wl,-Ttext-segment=0x10000000000 -o tool tool.c
+```
+
+Rust の `aarch64-unknown-linux-gnu` ターゲットは PIE をビルドする。`aarch64-unknown-linux-musl` ターゲットは
+静的に、PIE でなくリンクする (Rust 1.100 の時点) ので、C と同じく高い場所にリンクする (まだ確かめていない)。
+
+実行ファイルを確かめる:
+
+```sh
+readelf -lW ./tool | grep -E 'Type:|LOAD|INTERP'
+```
+
+- `Type: DYN` は PIE で、問題ない。
+- `Type: EXEC` は、最初の `LOAD` のアドレスが `0x10000000000` 以上なら問題ない。
+- `LOAD` の行の揃え (最後の列) は `0x10000` (64 KB)、少なくとも `0x4000` (16 KB) であるとよい。
+
+本当のプログラムをすぐに `exec` する小さな補助 (`gosu`、`su-exec`、`tini`、`dumb-init`) は、どちらでも
+ほとんど影響しない。詳しくは
+[image-authors.md](https://github.com/shibukawa/bacon/blob/main/docs/image-authors.md)。

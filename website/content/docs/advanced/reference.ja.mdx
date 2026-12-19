@@ -1,0 +1,80 @@
+---
+title: リファレンス
+description: 環境変数、BACON_HOME のファイル、bacon report を使った不具合の報告のしかた。
+---
+
+## 環境変数
+
+これらはコンテナではなく bacon (`bacon serve` とコマンド) が読む。`bacon serve` を起動するところで設定する。すでに動いている
+`bacon serve` は、起動したときの値のままである (`bacon serve stop` で止まる)。
+
+| 変数 | すること |
+|---|---|
+| `BACON_HOME` | bacon がイメージ、コンテナ、設定を置く場所。既定はホームディレクトリの `.bacon` (Windows では `%USERPROFILE%\.bacon`、ほかでは `~/.bacon`) |
+| `BACON_BACKEND` | ゲストのコードを動かすものを、自動で選ばずに決める。Linux x86-64: `kvm`、`systrap`、`ptrace`。Linux arm64: `ptrace`、`interp`。macOS: `stub`、またはすべてのプログラムを解釈する `interp` (遅い。診断用)。Windows ARM64: `stub`。[ハイパーバイザーなしで](./without-hypervisor.mdx)を参照 |
+| `BACON_PAGECACHE_MB` | 共有ページキャッシュの大きさ (MB、既定 1024)。`0` で使わない。モニターの設定より優先 |
+| `BACON_BUILD_MEMORY` | ビルドの各 `RUN` の段の VM の RAM (MB。256 以上、既定 4 GB) |
+| `BACON_LOCKDOWN` | Linux: `require` でカーネルが閉じ込められないとコンテナの起動に失敗し、`off` で閉じ込めない。[セキュリティ](./security.mdx)を参照 |
+| `BACON_STUB` | macOS: bacon の隣にないときの `bacon-stub` の場所 |
+| `BACON_VIRGL_LIB` | macOS: [Vulkan](./devices/gpu.mdx#macos-vulkan) のための virglrenderer のライブラリ |
+| `RENDER_SERVER_EXEC_PATH` | macOS: ライブラリの隣の `../libexec` にないときの、virglrenderer のレンダーサーバー |
+| `HWMEDIACODEC_BACKENDS` | `mediafoundation` で、[ビデオのデバイス](./devices/video.mdx)に NVIDIA のコーデックを使わない |
+
+コンテナについては、`DOCKER_HOST` など docker CLI の普通の変数と、Testcontainers の変数 (`TESTCONTAINERS_RYUK_DISABLED`) が効く。
+
+### 診断用
+
+何がおかしいかを調べるためのもので、bacon を遅くしたり動きを変えたりする。求められたときに使う。
+
+| 変数 | すること |
+|---|---|
+| `BACON_DEBUG` | コンテナがどう終わったかと、共有ページキャッシュが節約したものを表示する |
+| `BACON_TRACE_FAULTS` | `--strace` で、ページフォルトもトレースする |
+| `BACON_TRACE_DXG` | `/dev/dxg` の GPU の呼び出しを表示する (Windows) |
+| `BACON_TRACE_VIRTGPU` | `/dev/dri/renderD128` の GPU の呼び出しを表示する (macOS) |
+| `BACON_VCPUS` | コンテナの仮想プロセッサーの数 |
+| `BACON_STUB_TRACE`、`BACON_STUB_SLOWCALLS` | スタブのバックエンド: スタブの例外をログに出す。システムコールの速い経路を使わない |
+| `BACON_STUB_SANDBOX_OFF` | Windows のスタブのバックエンド: サンドボックスの一部を外す (`token`、`job`、`mitigations`、`all`) |
+| `BACON_STUB_EAGER_REGS` | Windows のスタブのバックエンド: 止まるたびにレジスタを読む |
+| `BACON_STUB_NOXLATE`、`BACON_STUB_NOEXEC`、`BACON_STUB_NODATA` | macOS のスタブのバックエンド: プログラムを翻訳したり、そのコードやデータを写したりせずに解釈する |
+| `BACON_REMAP_RAM` | macOS: `0` でゲストの RAM の写し直しをしない |
+
+`bacon run --strace` はコンテナのシステムコールを標準エラーにトレースし、`bacon build --strace` は `RUN` の段のものをトレースする。
+
+## BACON_HOME のファイル
+
+| パス | 中身 |
+|---|---|
+| `layers`、`images`、`blobs` | pull したイメージとビルドしたイメージ |
+| `containers` | コンテナと、その書き込み可能なレイヤー |
+| `volumes` | 名前付きボリューム |
+| `buildcache` | ビルドのキャッシュとキャッシュマウント |
+| `serve.json` | 動いている `bacon serve` の待ち受け先、バージョン、プロセス ID |
+| `serve.log` | バックグラウンドで起動した `bacon serve` の出力 |
+| `docker.sock` | 本人だけが使える Engine API (Windows では代わりに名前付きパイプ) |
+| `settings.json` | [モニター](../guide/ui/settings.mdx)の設定 |
+| `names` | [名前の HTTPS](./local-names.mdx) の認証局と `bacon-ca.crt` |
+| `docker-cli` | `bacon install docker-cli` で入れた docker CLI |
+| `bin` | コンテナのプロセスが動くときの名前 (`IMAGE@container`) |
+
+コンテナのログはメモリにだけ置き、`bacon serve` が終わると残らない。
+
+## 不具合の報告
+
+```
+bacon report          # Markdown, to paste into an issue
+bacon report --json   # the same as JSON
+```
+
+`bacon report` (`bacon --report` も同じ) は、不具合の報告に必要なものを表示する:
+
+- bacon のバージョンとビルド、実行ファイル、`BACON_HOME`、`BACON_BACKEND`。
+- ホスト: OS、カーネル、CPU と bacon に関わる機能、メモリ、ホスト自身が VM の中で動いているか。
+- ここでゲストのコードを動かせそうな各バックエンド (小さなマシンを実際に作って試す) と、`bacon serve` が使うもの、
+  またはどれも使えない理由。
+- docker CLI、`bacon serve` が動いているか (バージョンとプロセス ID)、bacon が自分の隣から読み込むもの、ホストがハードウェアで
+  持つビデオコーデック。
+
+使えるバックエンドがないときは終了コード 1 で終わる。
+
+Issue は [github.com/shibukawa/bacon/issues](https://github.com/shibukawa/bacon/issues) へ。

@@ -79,7 +79,8 @@ const (
 	stInfo           = 40
 	stResult         = 48 // of the helper's last system call
 	stHelperSleeping = 56
-	stDone           = 60 // the helper's last request
+	stDone           = 60   // the helper's last request
+	stMsg            = 1024 // to receive a window with (mapWindow)
 )
 
 const (
@@ -88,7 +89,7 @@ const (
 	stResume  = 2
 )
 
-// Descriptors of the stub (seFDCode and seFDRAM come first).
+// Descriptors of the stub (seFDCode and seFDRAM come first, seFDShared and seFDRecv last).
 const (
 	stFDShm  = 5
 	stFDPipe = 6
@@ -354,8 +355,9 @@ var stFSGSBase = sync.OnceValue(func() bool {
 // the thread that started it (Pdeathsig), and only that thread can set it
 // up with ptrace.
 type stSpawnReq struct {
-	ram   *os.File
-	reply chan stSpawnRes
+	ram    *os.File
+	shared seShared
+	reply  chan stSpawnRes
 }
 
 type stSpawnRes struct {
@@ -368,16 +370,16 @@ var stSpawner = sync.OnceValue(func() chan stSpawnReq {
 	go func() {
 		runtime.LockOSThread() // for ever
 		for r := range ch {
-			p, err := stSpawn(r.ram)
+			p, err := stSpawn(r.ram, r.shared)
 			r.reply <- stSpawnRes{p, err}
 		}
 	}()
 	return ch
 })
 
-func stNewProc(ram *os.File) (*stProc, error) {
+func stNewProc(ram *os.File, shared seShared) (*stProc, error) {
 	reply := make(chan stSpawnRes, 1)
-	stSpawner() <- stSpawnReq{ram, reply}
+	stSpawner() <- stSpawnReq{ram, shared, reply}
 	r := <-reply
 	return r.p, r.err
 }
@@ -428,7 +430,7 @@ func (r *stRes) free() {
 }
 
 // stSpawn starts a stub and sets it up through ptrace, then lets it go.
-func stSpawn(ram *os.File) (p *stProc, err error) {
+func stSpawn(ram *os.File, shared seShared) (p *stProc, err error) {
 	code, err := stCodeFile()
 	if err != nil {
 		return nil, err
@@ -462,10 +464,9 @@ func stSpawn(ram *os.File) (p *stProc, err error) {
 	if !stFSGSBase() {
 		binary.LittleEndian.PutUint32(p.ctl()[stFSBySyscall:], 1)
 	}
-	none := ^uintptr(0)
 	pid, err := syscall.ForkExec(fmt.Sprintf("/proc/self/fd/%d", seFDCode), []string{"bacon-stub"}, &syscall.ProcAttr{
 		Env:   []string{},
-		Files: []uintptr{none, none, none, code.Fd(), ram.Fd(), uintptr(shmFD), uintptr(pp[1])},
+		Files: shared.files(code, ram, uintptr(shmFD), uintptr(pp[1])),
 		Sys:   &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL},
 	})
 	unix.Close(pp[1])
@@ -626,6 +627,14 @@ func (p *stProc) sys(nr uint64, args ...uint64) (uint64, error) {
 	return r, nil
 }
 
+// message implements windowStub (sewindow_linux.go). The message is in the
+// control page: the guest's code can change it, see mapWindow.
+func (p *stProc) message(size int, msg func(addr uint64) []byte) (uint64, func() error, error) {
+	const addr = stCtlVA + stMsg
+	copy(p.ctl()[stMsg:stMsg+size], msg(addr))
+	return addr, func() error { return nil }, nil
+}
+
 // unmap removes the guest's pages in [start, end). With space.mu held.
 func (p *stProc) unmap(start, end uint64) error {
 	end = min(end, stLimit)
@@ -709,7 +718,7 @@ type stVP struct {
 }
 
 func newST(sm *seMachine) error {
-	p, err := stNewProc(sm.ram)
+	p, err := stNewProc(sm.ram, sm.shared)
 	if err != nil {
 		return err
 	}
@@ -796,7 +805,7 @@ func (sm *seMachine) fresh() (*stProc, error) {
 	if p != nil {
 		return p, nil
 	}
-	return stNewProc(sm.ram)
+	return stNewProc(sm.ram, sm.shared)
 }
 
 // fill starts stubs until the pool is full.
@@ -810,7 +819,7 @@ func (sm *seMachine) fill() {
 			return
 		}
 		st.mu.Unlock()
-		p, err := stNewProc(sm.ram)
+		p, err := stNewProc(sm.ram, sm.shared)
 		st.mu.Lock()
 		if err != nil || st.closed {
 			st.filling = false
@@ -1035,11 +1044,36 @@ func (v *VCPU) stTrap(p *stProc) (st seStop, err error, again bool) {
 				return st, nil, true
 			}
 		}
+		if st.code == siKernel && v.m.se.cpuid && v.stCPUID(p) {
+			if vp.cancel.Swap(0) != 0 {
+				return st, ErrCanceled, false
+			}
+			return st, nil, true
+		}
 	case unix.SIGBUS, unix.SIGILL, unix.SIGFPE, unix.SIGTRAP:
 	default:
 		return st, nil, true // not the guest's
 	}
 	return st, nil, false
+}
+
+// stCPUID answers a CPUID that faulted (cpuid_linux_amd64.go) and steps
+// over it. A general protection fault that is not at a CPUID goes to the
+// guest as it is.
+func (v *VCPU) stCPUID(p *stProc) bool {
+	g := &v.stub.regs
+	sp := p.space
+	sp.mu.Lock()
+	ok := insnAt(v.m.Mem, v.wantRoot, g.Rip, 0x0F, 0xA2)
+	sp.mu.Unlock()
+	if !ok {
+		return false
+	}
+	a, b, c, d := guestCPUID(uint32(g.Rax), uint32(g.Rcx), v.m.avx)
+	g.Rax, g.Rbx, g.Rcx, g.Rdx = uint64(a), uint64(b), uint64(c), uint64(d)
+	g.Rip += 2
+	v.stub.dirty = true
+	return true
 }
 
 // stFault maps the page of a fault if the page tables allow the access. The
@@ -1082,7 +1116,8 @@ func (v *VCPU) stFault(p *stProc, st *seStop, errcode uint64) (bool, error) {
 // with the same rights to the pages next to pa (as seMap).
 func (v *VCPU) stMap(p *stProc, page, pa uint64, prot int) error {
 	mem, root := v.m.Mem, v.wantRoot
-	if pa < mem.Base || pa >= mem.Base+mem.Size {
+	fd, base, end, fileOff, ok := v.m.se.shared.region(mem, pa)
+	if !ok {
 		return fmt.Errorf("vm: guest page %#x is at PA %#x, outside RAM (not supported without KVM)", page, pa)
 	}
 	same := func(va, want uint64) bool {
@@ -1093,14 +1128,22 @@ func (v *VCPU) stMap(p *stProc, page, pa uint64, prot int) error {
 		return r == prot && q == want
 	}
 	lo, hi := page, page+pageSize
-	for n := 0; n < seMapAround && lo >= pageSize && pa-(page-lo) > mem.Base && same(lo-pageSize, pa-(page-lo)-pageSize); n++ {
+	around := seMapAround
+	if fd == seFDWindow {
+		around = seWindowAround
+	}
+	for n := 0; n < around && lo >= pageSize && pa-(page-lo) > base && same(lo-pageSize, pa-(page-lo)-pageSize); n++ {
 		lo -= pageSize
 	}
-	for n := 0; n < seMapAround && pa+(hi-page) < mem.Base+mem.Size && same(hi, pa+(hi-page)); n++ {
+	for n := 0; n < around && pa+(hi-page) < end && same(hi, pa+(hi-page)); n++ {
 		hi += pageSize
 	}
-	off := pa - (page - lo) - mem.Base
-	if _, err := p.sys(unix.SYS_MMAP, lo, hi-lo, uint64(prot), unix.MAP_SHARED|unix.MAP_FIXED, seFDRAM, off); err != nil {
+	if fd == seFDWindow {
+		if err := v.m.se.shared.mapWindow(p, mem, lo, hi, pa-(page-lo), uint64(prot)); err != nil {
+			p.kill() // it may have more than it should, or not know what it has
+			return fmt.Errorf("vm: map host memory at guest page %#x: %w", page, err)
+		}
+	} else if _, err := p.sys(unix.SYS_MMAP, lo, hi-lo, uint64(prot), unix.MAP_SHARED|unix.MAP_FIXED, fd, pa-(page-lo)-base+fileOff); err != nil {
 		return fmt.Errorf("vm: map guest page %#x: %w", page, err)
 	}
 	for va := lo; va < hi; va += pageSize {

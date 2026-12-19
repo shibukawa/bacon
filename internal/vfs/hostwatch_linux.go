@@ -41,7 +41,7 @@ func WatchHost(root *Inode, only string, notify HostNotify) (stop func(), err er
 		unix.Close(fd)
 		return nil, &os.PathError{Op: "watch", Path: root.Host, Err: err}
 	}
-	w := &inotifyWatch{s: newHostSync(root, only, notify), fd: fd, dirs: map[int32]string{}}
+	w := &inotifyWatch{s: &hostSync{root: root, only: only, notify: notify}, fd: fd, dirs: map[int32]string{}}
 	if only != "" {
 		err = w.add("")
 	} else {

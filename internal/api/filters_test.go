@@ -2,8 +2,10 @@ package api
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shibukawa/bacon/internal/image"
 )
@@ -75,7 +77,7 @@ func TestClaimPorts(t *testing.T) {
 }
 
 func TestContainerLabelFilter(t *testing.T) {
-	c := &Ctr{d: &Daemon{}, Name: "web", Image: &image.Image{}, Config: ContainerConfig{Labels: map[string]string{"project": "a", "service": "web"}}}
+	c := &Ctr{Name: "web", state: "running", Image: &image.Image{}, Config: ContainerConfig{Labels: map[string]string{"project": "a", "service": "web"}}}
 	for _, tc := range []struct {
 		f    map[string][]string
 		want bool
@@ -85,18 +87,82 @@ func TestContainerLabelFilter(t *testing.T) {
 		{map[string][]string{"status": {"exited", "running"}}, true},       // one must match
 		{map[string][]string{"status": {"exited"}}, false},
 	} {
-		pf, err := (&Daemon{}).parsePsFilter(tc.f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := pf.match(c, "running"); got != tc.want {
+		if got := matches(t, c, tc.f); got != tc.want {
 			t.Errorf("%v: %v", tc.f, got)
 		}
 	}
 }
 
-// matchFilters applies the filters of docker ps to one container.
-func matchFilters(c *Ctr, state string, f map[string][]string) bool {
-	pf, err := (&Daemon{}).parsePsFilter(f)
-	return err == nil && pf.match(c, state)
+// TestContainerListFilters checks the filters of docker ps that look at
+// more than labels, the limit, and that an unknown filter is an error.
+func TestContainerListFilters(t *testing.T) {
+	s := testServer(t, t.TempDir())
+	call(t, s, "POST", "/networks/create", `{"Name":"backend"}`, 201)
+	base := time.Now().Add(-time.Hour)
+	web := addCtr(t, s, "w", HostConfig{PortBindings: map[string][]PortBinding{"80/tcp": {{HostPort: "8080"}}}}, NetworkingConfig{})
+	db := addCtr(t, s, "d", HostConfig{NetworkMode: "backend", Binds: []string{"pgdata:/var/lib/postgresql/data"}}, NetworkingConfig{})
+	job := addCtr(t, s, "j", HostConfig{}, NetworkingConfig{})
+	for i, c := range []*Ctr{web, db, job} {
+		c.Created = base.Add(time.Duration(i) * time.Minute)
+		c.state = "created" // running would need a shim
+	}
+	web.Image.ID, web.Config.Image = "sha256:aaaa", "nginx"
+	db.Config.ExposedPorts = map[string]struct{}{"5432/tcp": {}}
+	job.state, job.exitCode = "exited", 3
+
+	list := func(f string) []string {
+		t.Helper()
+		var out []string
+		for _, e := range call(t, s, "GET", "/containers/json?all=1&"+f, "", 200)["list"].([]any) {
+			out = append(out, e.(map[string]any)["Names"].([]any)[0].(string)[1:])
+		}
+		slices.Sort(out)
+		return out
+	}
+	q := func(f string) string { return filters(f)[1:] }
+	for f, want := range map[string][]string{
+		q(`{"ancestor":["nginx"]}`):                  {"w"},
+		q(`{"ancestor":["aaaa"]}`):                   {"w"},
+		q(`{"network":["backend"]}`):                 {"d"},
+		q(`{"volume":["pgdata"]}`):                   {"d"},
+		q(`{"volume":["/var/lib/postgresql/data"]}`): {"d"},
+		q(`{"publish":["80"]}`):                      {"w"},
+		q(`{"publish":["70-90/tcp"]}`):               {"w"},
+		q(`{"publish":["80/udp"]}`):                  nil,
+		q(`{"expose":["5432"]}`):                     {"d"},
+		q(`{"exited":["3"]}`):                        {"j"},
+		q(`{"exited":["0"]}`):                        nil,
+		q(`{"before":["d"]}`):                        {"w"},
+		q(`{"since":["d"]}`):                         {"j"},
+		q(`{"is-task":["false"]}`):                   {"d", "j", "w"},
+		"limit=2":                                    {"d", "j"},
+	} {
+		if got := list(f); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", f, got, want)
+		}
+	}
+	call(t, s, "GET", "/containers/json"+filters(`{"nope":["x"]}`), "", 400)
+	call(t, s, "GET", "/containers/json"+filters(`{"status":["sleeping"]}`), "", 400)
+	call(t, s, "GET", "/containers/json"+filters(`{"before":["missing"]}`), "", 404)
+}
+
+// TestContainersPruneFilters checks that docker container prune keeps
+// what its filters keep.
+func TestContainersPruneFilters(t *testing.T) {
+	s := testServer(t, t.TempDir())
+	old := addCtr(t, s, "o", HostConfig{}, NetworkingConfig{})
+	fresh := addCtr(t, s, "f", HostConfig{}, NetworkingConfig{})
+	kept := addCtr(t, s, "k", HostConfig{}, NetworkingConfig{})
+	old.Created = time.Now().Add(-48 * time.Hour)
+	fresh.Created = time.Now()
+	kept.Created = time.Now().Add(-48 * time.Hour)
+	kept.Config.Labels = map[string]string{"keep": ""}
+	for _, c := range []*Ctr{old, fresh, kept} {
+		c.state = "exited"
+	}
+	r := call(t, s, "POST", "/containers/prune"+filters(`{"until":["24h"],"label!":["keep"]}`), "", 200)
+	if got := strs(r["ContainersDeleted"]); !slices.Equal(got, []string{old.ID}) {
+		t.Errorf("deleted %v, want only the old one", got)
+	}
+	call(t, s, "POST", "/containers/prune"+filters(`{"name":["x"]}`), "", 400)
 }

@@ -107,6 +107,7 @@ const (
 	FpControlStatus  Reg = 0x1018
 	XmmControlStatus Reg = 0x1019
 
+	Tsc          Reg = 0x2000
 	Efer         Reg = 0x2001
 	KernelGsBase Reg = 0x2002
 	Pat          Reg = 0x2004

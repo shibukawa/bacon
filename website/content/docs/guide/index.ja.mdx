@@ -1,0 +1,105 @@
+---
+title: はじめに
+description: bacon は、Linux カーネルなしで、Docker のコマンドで Linux のコンテナを動かす。
+---
+
+bacon は、docker のコマンドを受け付け、Docker Engine API を提供するコンテナランタイムである。
+`docker`、`docker compose`、Testcontainers がそのまま使える。linux/arm64 と linux/amd64 のイメージを、
+手を加えずに Windows、macOS、Linux で動かす。Docker Desktop と違って Linux の VM を起動しない。
+**Linux カーネルはどこにもない**。Linux のシステムコールのインターフェイスは、bacon 自身が Go で実装している。
+
+```sh
+bacon run --rm -it alpine sh
+bacon run -d --name web -p 8080:80 nginx:alpine
+bacon compose up
+bacon ui            # the monitor, in the browser
+```
+
+## しくみ
+
+Docker Desktop は Linux の VM を動かし、すべてのコンテナがそのカーネルを共有する。プログラムのシステムコールは
+本物の Linux カーネルに届く。VM は、コンテナが動いていてもいなくても、Docker Desktop が動いているあいだ起動している。
+
+<DockerDesktopDiagram lang="ja" title="Docker Desktop: システムコールは VM の Linux カーネルに届く" />
+
+bacon は、コンテナごとにハイパーバイザー (Windows Hypervisor Platform、Hypervisor.framework、KVM) の
+パーティションを用意する。その中に**カーネルはない**。コンテナのプログラムはユーザーモードでそのまま動き、
+システムコール、ページフォルトなどの例外のたびにパーティションを出て、ホストの bacon のプロセス
+(`postgres@container`) に戻る。このプロセスが Linux カーネルをエミュレートする。Linux と同じように
+(ファイル、プロセス、シグナル、ソケット、`/proc`) 応え、そのためにホスト OS を呼ぶ。`bacon serve` は
+Docker Desktop と同じくホストのアプリで、Docker Engine API とモニターを提供し、コンテナごとにプロセスを起動する。
+
+<BaconDiagram lang="ja" title="bacon: システムコールはパーティションを出て、ホスト OS の呼び出しに変換される" />
+
+ここから次のことが言える。
+
+- **起動するものがない。** コンテナはプログラムと同じように始まる。`bacon run --rm alpine true` は 1 秒を
+  大きく下回る。コンテナを動かす `bacon serve` は、コマンドが必要とすれば自分で起動し、最後のコンテナと
+  クライアントがいなくなってから 1 分で終わる。
+- **メモリはプログラムに合わせて増減する。** コンテナのプロセスは、プログラムが使う分だけ大きくなり、
+  プログラムが解放したメモリは数秒でホストに返る。イメージの実行ファイルとライブラリは、1 つのページキャッシュで
+  コンテナ間で共有する。
+- **コンテナはプロセスである。** タスクマネージャー、アクティビティモニタ、`ps` では、それぞれがイメージの名前の
+  プロセス (`postgres@container`) として見える。
+- **ホストのファイルが近い。** bind mount はホストのファイルで、bacon が開く。ホストでの変更は、Windows の
+  エディタによるものも、コンテナの `inotify` に届く。
+- **bacon は中を見られる。** システムコールを実装しているので、動いているコンテナをプロセスとメモリごと
+  写せる ([`bacon fork`](../advanced/memfs-and-fork.mdx))。コンテナ間の HTTP のリクエストも、
+  手を加えずに見せられる ([モニター](./ui/monitor.mdx))。
+
+方式は gVisor (Sentry が Linux をユーザー空間で Go で実装する) と、macOS の dockless と同じである。
+Linux のシステムコールを NT カーネルのドライバーで扱う WSL1 と違い、bacon はドライバーを必要としない。
+すべてユーザーモードで、利用者の権限で動く。
+
+<Callout type="warn">
+  パーティションはコンテナどうしを隔てるが、bacon は信頼できないイメージ向けではない。bacon のプロセスは
+  利用者の権限で動く。[セキュリティ](../advanced/security.mdx)を参照。
+</Callout>
+
+## ハイパーバイザーなし
+
+同じコードは、ハイパーバイザーを使えないところでも動く。GitHub の macOS のランナーと Windows on ARM の
+ランナー (それ自体が VM)、Windows on ARM の WSL2、入れ子の仮想化のないクラウドの VM、CI のコンテナなどである。
+そこでは、コンテナのコードは小さなスタブプロセスの中で動く。ゲストのシステムコールやフォルトはそのプロセスの
+シグナルか例外になり、bacon が共有メモリを通して応える (gVisor の systrap と同じ)。ハイパーバイザーがなければ、
+bacon は自分でこのモードを選ぶ。
+
+<StubDiagram lang="ja" title="ハイパーバイザーなし: プログラムはスタブプロセスの中で動き、システムコールは同じように変換される" />
+
+計算はハイパーバイザーがあるときと同じ速さで (アドレス変換の二段目がないので、ときには速く)、システムコールは
+安い。一方、プログラムの起動とページフォルトは高くつく。Apple M1 では、`postgres:17-alpine` の起動が
+Hypervisor.framework で 1.4 秒、スタブで 3.7 秒である。システムごとの詳細は
+[ハイパーバイザーなし](../advanced/without-hypervisor.mdx)を参照。
+
+## 性能
+
+次の値は [`tools/bench`](https://github.com/shibukawa/bacon/tree/main/tools/bench) で測った。同じコマンドを
+`bacon` か `docker` で実行する。
+
+<BenchTable lang="ja" />
+
+この Linux のノート PC では、カーネルが VM からの exit のたびに IBPB を入れる (VMScape と SRSO の対策) ので、
+exit 1 回が約 7 µs かかる。100 万回のシステムコールにそれが表れている。ほかの機械とバックエンドの値
+(設計メモから):
+
+| 測ったもの | 機械 | 結果 |
+|---|---|---|
+| `postgres:17-alpine` の起動 (initdb を含む) | Apple M1、Hypervisor.framework | 1.4 秒 |
+| 1 回のシステムコール | Apple M1、Hypervisor.framework | 約 2 µs |
+| 1 回のシステムコール | Snapdragon X、WHP / スタブ | 約 8 µs / 0.6〜1.3 µs |
+| `alpine true` (bacon 自身の起動を含む) | Snapdragon X、WHP | 0.16 秒 |
+| 10 万行の PostgreSQL の `bacon fork` | Apple M2 / Ryzen AI 9 365 / Snapdragon X2 Plus | 45〜47 ms / 66〜74 ms / 約 265 ms |
+
+<Callout title="Docker Desktop との比較">
+  Docker Desktop で同じものを測った値はまだない。追加するには、1 台の機械で
+  `go run ./tools/bench -cli docker -out docker.json` と `go run ./tools/bench -cli bacon -out
+  bacon.json` を実行し、2 つのファイルを送ってほしい。
+</Callout>
+
+## 次に読むもの
+
+- [インストール](./installation.mdx): インストーラー、`docker` コマンド、クイックスタート。
+- [Docker との互換性](./docker.mdx): 動くもの、一部だけのもの、ないもの。
+- [Compose](./compose.mdx): 複数のコンテナ、ヘルスチェック、シークレット。
+- [bacon UI](./ui/index.mdx): コンテナのモニター、サービスの地図、トレース、HTTP、そして設定。
+- [プラットフォーム](./platforms.mdx): システムとバックエンドごとの対応。

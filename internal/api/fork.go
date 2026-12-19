@@ -62,7 +62,7 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 		return nil, conflict(fmt.Sprintf("Container %s is not running", src.ID[:12]))
 	}
 	if paused {
-		return nil, conflict(fmt.Sprintf("Container %s is paused, unpause the container before forking it", src.ID[:12]))
+		return nil, src.errPaused("fork")
 	}
 	ck, err := sh.Checkpoint(c.ID)
 	if err == nil {
@@ -120,6 +120,9 @@ func (c *Ctr) publishedAddrs() map[string]string {
 	if !running || len(c.portBindings()) == 0 {
 		return nil
 	}
+	if c.d.parent != nil {
+		return out // only bacon uses the others
+	}
 	tcp, udp, _ := sh.Ports()
 	for p, a := range tcp {
 		out[portKey(int(p), "tcp")] = a
@@ -135,7 +138,7 @@ func portKey(port int, proto string) string { return strconv.Itoa(port) + "/" + 
 
 // hostPort resolves a port binding to the host address in use: the one
 // listened on if the container listens on the port, else the one claimed when
-// it started (a binding to port 0 gets one then), else the configured one. A
+// it started (a binding to port 0 or none gets one then), else the configured one. A
 // port on all addresses is 0.0.0.0, as Docker shows it.
 func (c *Ctr) hostPort(addrs map[string]string, port int, proto string, b PortBinding) (string, int) {
 	ip, hp := b.HostIP, b.HostPort
@@ -144,6 +147,9 @@ func (c *Ctr) hostPort(addrs map[string]string, port int, proto string, b PortBi
 		if c.allAddrs.Load() {
 			ip = "0.0.0.0"
 		}
+	}
+	if c.d.parent != nil {
+		ip = nestedAddr(b.HostIP)
 	}
 	if a, ok := addrs[portKey(port, proto)]; ok {
 		if h, p, err := net.SplitHostPort(a); err == nil {
@@ -154,8 +160,5 @@ func (c *Ctr) hostPort(addrs map[string]string, port int, proto string, b PortBi
 		ip = "0.0.0.0"
 	}
 	n, _ := strconv.Atoi(hp)
-	if hp == "" {
-		n = port
-	}
 	return ip, n
 }

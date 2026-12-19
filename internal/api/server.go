@@ -11,7 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"runtime/debug"
@@ -59,6 +59,7 @@ type Server struct {
 func NewServer(d *Daemon) *Server {
 	s := &Server{D: d, mux: http.NewServeMux()}
 	s.routes()
+	d.guests = s.serveGuests()
 	return s
 }
 
@@ -111,7 +112,6 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /images/json", s.imagesList)
 	m.HandleFunc("POST /images/create", s.imagesCreate)
-	m.HandleFunc("GET /images/search", s.imagesSearch)
 	m.HandleFunc("GET /images/{name...}", s.imageGet)
 	m.HandleFunc("DELETE /images/{name...}", s.imageDelete)
 	m.HandleFunc("POST /images/{name...}", s.imagePost)
@@ -125,6 +125,12 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /containers/{id}/restart", s.containerRestart)
 	m.HandleFunc("POST /containers/{id}/kill", s.containerKill)
 	m.HandleFunc("POST /containers/{id}/wait", s.containerWait)
+	m.HandleFunc("POST /containers/{id}/pause", s.containerPause)
+	m.HandleFunc("POST /containers/{id}/unpause", s.containerUnpause)
+	m.HandleFunc("POST /containers/{id}/update", s.containerUpdate)
+	m.HandleFunc("GET /containers/{id}/changes", s.containerChanges)
+	m.HandleFunc("GET /containers/{id}/export", s.containerExport)
+	m.HandleFunc("POST /commit", s.commit)
 	m.HandleFunc("POST /containers/{id}/attach", s.containerAttach)
 	m.HandleFunc("POST /containers/{id}/resize", s.containerResize)
 	m.HandleFunc("POST /containers/{id}/rename", s.containerRename)
@@ -137,12 +143,6 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /containers/{id}", s.containerDelete)
 	m.HandleFunc("POST /containers/{id}/exec", s.execCreate)
 	m.HandleFunc("POST /containers/{id}/fork", s.containerFork)
-	m.HandleFunc("POST /containers/{id}/pause", s.containerPause)
-	m.HandleFunc("POST /containers/{id}/unpause", s.containerUnpause)
-	m.HandleFunc("GET /containers/{id}/changes", s.containerChanges)
-	m.HandleFunc("GET /containers/{id}/export", s.containerExport)
-	m.HandleFunc("POST /containers/{id}/update", s.containerUpdate)
-	m.HandleFunc("POST /commit", s.commit)
 	m.HandleFunc("POST /exec/{id}/start", s.execStart)
 	m.HandleFunc("POST /exec/{id}/resize", s.execResize)
 	m.HandleFunc("GET /exec/{id}/json", s.execInspect)
@@ -189,49 +189,12 @@ func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 		"GoVersion":     runtime.Version(),
 		"Os":            "linux",
 		"Arch":          image.Arch,
-		"KernelVersion": kernelRelease,
+		"KernelVersion": "6.12.0-bacon",
 		"BuildTime":     time.Now().Format(time.RFC3339),
 		"Components": []map[string]any{{
 			"Name": "Engine", "Version": Version,
 			"Details": map[string]string{"ApiVersion": APIVersion, "MinAPIVersion": MinAPIVersion, "Os": "linux", "Arch": image.Arch},
 		}},
-	})
-}
-
-func (s *Server) info(w http.ResponseWriter, r *http.Request) {
-	cs := s.D.list()
-	running, paused, stopped := 0, 0, 0
-	for _, c := range cs {
-		c.mu.Lock()
-		if c.paused && c.state == "running" {
-			paused++
-		} else if c.state == "running" {
-			running++
-		} else {
-			stopped++
-		}
-		c.mu.Unlock()
-	}
-	ims, _ := s.D.Store.Visible()
-	host, _ := os.Hostname()
-	osName, osVersion := operatingSystem()
-	writeJSON(w, 200, map[string]any{
-		"ID": "bacon", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": paused,
-		"ContainersStopped": stopped, "Images": len(ims), "Driver": "bacon-layers",
-		"DriverStatus": [][2]string{}, "MemoryLimit": true, "SwapLimit": false,
-		"CpuCfsPeriod": false, "CpuCfsQuota": false, "IPv4Forwarding": true,
-		"Debug": false, "NFd": 0, "NGoroutines": runtime.NumGoroutine(),
-		"SystemTime": time.Now().Format(time.RFC3339Nano), "LoggingDriver": "json-file",
-		"CgroupDriver": "none", "CgroupVersion": "2", "NEventsListener": 0,
-		"KernelVersion": kernelRelease, "OperatingSystem": osName,
-		"OSVersion": osVersion, "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
-		"IndexServerAddress": "https://index.docker.io/v1/", "NCPU": runtime.NumCPU(),
-		"MemTotal": memTotal(), "DockerRootDir": s.D.Store.Root, "Name": host,
-		"ServerVersion": Version, "Labels": []string{}, "ExperimentalBuild": false,
-		"SecurityOptions": []string{}, "Runtimes": map[string]any{"bacon": map[string]string{"path": "bacon"}},
-		"DefaultRuntime": "bacon", "Swarm": map[string]any{"LocalNodeState": "inactive"},
-		"Plugins":        map[string]any{"Volume": []string{"local"}, "Network": []string{"bridge"}, "Log": []string{"json-file"}},
-		"RegistryConfig": registryInfo(),
 	})
 }
 
@@ -270,16 +233,16 @@ func (s *Server) imagesList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("invalid filters: "+err.Error()))
 		return
 	}
-	refs, dangling := filters["reference"], filters["dangling"]
+	match, err := s.D.imageFilter(filters)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	out := []map[string]any{}
 	for _, im := range ims {
-		if len(dangling) > 0 && (dangling[0] == "true" || dangling[0] == "1") != (len(im.Names) == 0) {
-			continue
+		if match(im) {
+			out = append(out, imageSummary(im))
 		}
-		if len(refs) > 0 && !matchesReference(im, refs) {
-			continue
-		}
-		out = append(out, imageSummary(im))
 	}
 	writeJSON(w, 200, out)
 }
@@ -287,7 +250,7 @@ func (s *Server) imagesList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if q.Get("fromSrc") != "" {
-		s.imagesImport(w, r)
+		s.imageImport(w, r)
 		return
 	}
 	ref := q.Get("fromImage")
@@ -334,8 +297,8 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(im.RawConfig, &cfg)
 		out := map[string]any{
 			"Id": im.ID, "RepoTags": sum["RepoTags"], "RepoDigests": sum["RepoDigests"],
-			"Parent": "", "Comment": cmp.Or(cfg["comment"], any("")), "Created": im.Config.Created, "DockerVersion": "",
-			"Author": cmp.Or(cfg["author"], any("")), "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
+			"Parent": "", "Comment": "", "Created": im.Config.Created, "DockerVersion": "",
+			"Author": "", "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
 			"Size": im.Size, "VirtualSize": im.Size,
 			"GraphDriver": map[string]any{"Name": "bacon-layers", "Data": map[string]string{}},
 			"RootFS":      map[string]any{"Type": "layers", "Layers": im.Config.RootFS.DiffIDs},
@@ -346,6 +309,10 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasSuffix(name, "/history") {
 		s.imageHistory(w, strings.TrimSuffix(name, "/history"))
+		return
+	}
+	if name == "search" {
+		s.imagesSearch(w, r)
 		return
 	}
 	if name == "get" {
@@ -396,16 +363,18 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("bacon only supports linux/"+image.Arch))
 		return
 	}
+	if tr := s.D.translator(caller(r)); tr != nil {
+		if err := translateMounts(&req.HostConfig, tr); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 	c, err := s.D.Create(r.URL.Query().Get("name"), req.ContainerConfig, req.HostConfig, req.NetworkingConfig)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	warnings := c.Warnings
-	if warnings == nil {
-		warnings = []string{}
-	}
-	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": warnings})
+	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": append(req.HostConfig.warnings(), s.D.nestedWarnings(req.HostConfig)...)})
 }
 
 // containerFork copies a running container (bacon extension).
@@ -472,24 +441,42 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("invalid filters: "+err.Error()))
 		return
 	}
-	pf, err := s.D.parsePsFilter(filters)
+	f, err := s.D.containerFilter(filters)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit")) // the newest ones, running or not
+	// Parameters of the API before filters.
+	for k, at := range map[string]*time.Time{"before": &f.before, "since": &f.since} {
+		if ref := r.URL.Query().Get(k); ref != "" {
+			c, err := s.D.Lookup(ref)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			*at = c.Created
+		}
+	}
+	all = all || f.all || len(f.exited) > 0 || limit > 0
 	out := []map[string]any{}
-	for _, c := range s.D.list() {
-		c.mu.Lock()
-		state := c.dockerStateLocked()
-		c.mu.Unlock()
-		// As in Docker, a status filter lists stopped containers without all.
-		if !all && state != "running" && state != "paused" && state != "restarting" && len(filters["status"]) == 0 {
+	for _, c := range s.D.list() { // the newest first
+		state := c.shownState()
+		if !all && state != "running" && state != "paused" && state != "restarting" {
 			continue
 		}
-		if !pf.match(c, state) {
+		if !f.match(c) {
 			continue
 		}
-		out = append(out, c.summary(state))
+		sum := c.summary(state)
+		if qbool(r, "size") {
+			rw := s.D.writtenSize(c)
+			sum["SizeRw"], sum["SizeRootFs"] = rw, rw+c.Image.Size
+		}
+		out = append(out, sum)
+		if limit > 0 && len(out) == limit {
+			break
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -537,13 +524,15 @@ func parseFilters(s string) (map[string][]string, error) {
 	return out, nil
 }
 
+// containersPrune implements POST /containers/prune.
 func (s *Server) containersPrune(w http.ResponseWriter, r *http.Request) {
 	f, err := parsePruneFilter(r, "until")
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	var deleted []string
+	deleted := []string{}
+	var freed int64
 	for _, c := range s.D.list() {
 		c.mu.Lock()
 		st := c.state
@@ -551,11 +540,18 @@ func (s *Server) containersPrune(w http.ResponseWriter, r *http.Request) {
 		if st == "running" || st == "restarting" || !f.match(merged(c.Image.Config.Config.Labels, c.Config.Labels), c.Created) {
 			continue
 		}
+		size := s.D.writtenSize(c)
 		if s.D.Remove(c, false) == nil {
-			deleted = append(deleted, c.ID)
+			deleted, freed = append(deleted, c.ID), freed+size
 		}
 	}
-	writeJSON(w, 200, map[string]any{"ContainersDeleted": deleted, "SpaceReclaimed": 0})
+	s.D.event("container", "prune", "", map[string]string{"reclaimed": strconv.FormatInt(freed, 10)})
+	writeJSON(w, 200, map[string]any{"ContainersDeleted": deleted, "SpaceReclaimed": freed})
+}
+
+// writtenSize is the size of the files that the container wrote.
+func (d *Daemon) writtenSize(c *Ctr) int64 {
+	return dirSize(filepath.Join(d.Store.Root, "containers", c.ID, "upper"))
 }
 
 func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
@@ -566,7 +562,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	state := map[string]any{
 		// As in Docker, a container that waits to be restarted runs.
-		"Status": c.dockerStateLocked(), "Running": c.state == "running" || c.state == "restarting", "Paused": c.paused && c.state == "running", "Restarting": c.state == "restarting",
+		"Status": c.shownStateLocked(), "Running": c.state == "running" || c.state == "restarting", "Paused": c.paused, "Restarting": c.state == "restarting",
 		"OOMKilled": false, "Dead": false, "Pid": 0, "ExitCode": c.exitCode, "Error": c.errMsg,
 		"StartedAt": fmtTime(c.startedAt), "FinishedAt": fmtTime(c.finishedAt),
 	}
@@ -635,7 +631,7 @@ func (s *Server) containerStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.mu.Lock()
-	running := c.state == "running"
+	running := c.state == "running" && !c.paused
 	c.mu.Unlock()
 	if running {
 		w.WriteHeader(304)
@@ -975,12 +971,13 @@ func (s *Server) containerDelete(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	if err := s.D.Remove(c, qbool(r, "force")); err != nil {
+	remove := s.D.Remove
+	if qbool(r, "v") {
+		remove = s.D.RemoveWithVolumes
+	}
+	if err := remove(c, qbool(r, "force")); err != nil {
 		writeErr(w, err)
 		return
-	}
-	if qbool(r, "v") { // docker rm -v
-		s.D.removeAnonymousVolumes(c)
 	}
 	w.WriteHeader(204)
 }

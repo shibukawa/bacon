@@ -127,6 +127,13 @@ func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
 		if n.Gen != nil {
 			return NewFile(&genFile{ino: n, data: n.Gen()}, n, flags, p), nil
 		}
+		if n.Dev != nil { // /proc/PID/mem
+			ops, err := n.Dev.Open(flags)
+			if err != nil {
+				return nil, err
+			}
+			return NewFile(ops.(FileOps), n, flags, p), nil
+		}
 		if n.Data == nil {
 			return nil, ENXIO
 		}
@@ -187,7 +194,7 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		return devFile{devRandom{}, n}, nil
 	case major == 10 && minor == dxgMinor && t.P.k.GPU && dxgSupported:
 		return devFile{newDxgFile(), n}, nil
-	case major == drmMajor && minor == renderMinor && t.P.k.GPU && !dxgSupported:
+	case major == drmMajor && minor == renderMinor && t.P.k.GPU:
 		ops, err := t.P.k.openRenderNode()
 		if err != nil {
 			return nil, err
@@ -392,9 +399,6 @@ func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File,
 				return nil, false, err
 			}
 			f, err = t.openInode(child, flags, abs)
-			if err == ENOENT && stale(dir, name, child) {
-				return t.openPath(dirfd, p, flags, mode)
-			}
 			return f, false, err
 		}
 		if strings.HasSuffix(p, "/") {
@@ -411,11 +415,6 @@ func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File,
 			mode &^= S_ISGID
 		}
 		n, err := dir.Create(name, S_IFREG|mode&0o7777&^t.P.FS.Umask, uid, gid)
-		if err == EEXIST && flags&O_EXCL == 0 && dir.Child(name) != nil {
-			// Made on the host meanwhile (by another container, say), and
-			// taken in by Create: open it.
-			return t.openPath(dirfd, p, flags, mode)
-		}
 		if err != nil {
 			return nil, false, err
 		}
@@ -441,25 +440,7 @@ func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File,
 		}
 	}
 	f, err = t.openInode(n, flags, abs)
-	if err == ENOENT && n.Host != "" {
-		if dir, name, child, perr := t.parentAt(dirfd, p); perr == nil && child == n && stale(dir, name, n) {
-			return t.openPath(dirfd, p, flags, mode)
-		}
-	}
 	return f, false, err
-}
-
-// stale reports whether the host file of n, name in dir, was gone when it
-// was opened because the entry no longer is n on the host: another container
-// or a host program removed or replaced it, and the host watcher has not
-// told yet. It brings the entry up to date, so that looking again finds
-// what is there now.
-func stale(dir *vfs.Inode, name string, n *vfs.Inode) bool {
-	if n.Host == "" || !dir.HasEntry(name, n) {
-		return false
-	}
-	dir.Recheck(name)
-	return !dir.HasEntry(name, n)
 }
 
 func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
@@ -486,25 +467,14 @@ func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
 	if n.IsDir() {
 		want &= 4
 	}
+	if want&2 != 0 && n.IsReg() && n.ReadOnly() {
+		return EROFS
+	}
 	return t.access(n, want)
 }
 
 func (t *Thread) sysClose(fd int) uint64 {
-	f, err := t.getFile(fd)
-	if err != nil {
-		return errno(err)
-	}
-	err = t.P.FDs.Close(fd)
-	s, lingers := f.Ops.(*socket)
-	var d time.Duration
-	if lingers && err == nil && !f.NonBlock() {
-		d = s.lingerTime()
-	}
-	f.DecRef() // the last reference releases it
-	if d > 0 {
-		t.linger(s, d)
-	}
-	return errno(err)
+	return errno(t.P.FDs.Close(fd))
 }
 
 func (t *Thread) getFile(fd int) (*File, error) { return t.P.FDs.Get(fd) }
@@ -682,6 +652,34 @@ func (t *Thread) sysWritev(fd int, iov uint64, cnt int, off int64, positioned bo
 		return errno(err)
 	}
 	return uint64(n)
+}
+
+// sysPwritev2 is pwritev2, with the RWF flags.
+func (t *Thread) sysPwritev2(fd int, iov uint64, cnt int, off int64, flags uint64) uint64 {
+	const dsync, sync, app = 2, 4, 0x10
+	if flags&^0x1f != 0 {
+		return errno(EOPNOTSUPP)
+	}
+	cur := off == -1
+	if flags&app != 0 {
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		st, err := f.Ops.Stat(f)
+		f.DecRef()
+		if err != nil {
+			return errno(err)
+		}
+		off, cur = st.Size, false
+	}
+	r := t.sysWritev(fd, iov, cnt, max(off, 0), !cur)
+	if int64(r) >= 0 && flags&(dsync|sync) != 0 {
+		if err := t.sysFsync(fd); err != nil {
+			return errno(err)
+		}
+	}
+	return r
 }
 
 func (t *Thread) sysPread(fd int, buf, count uint64, off int64) uint64 {
@@ -997,6 +995,12 @@ func (t *Thread) sysMkdirat(dirfd int, pathname uint64, mode uint32) uint64 {
 	if child != nil {
 		return errno(EEXIST)
 	}
+	if err, ok := t.cgroupMkdir(dir, name); ok {
+		if err != nil {
+			return errno(err)
+		}
+		return 0
+	}
 	if err := t.mayCreate(dir); err != nil {
 		return errno(err)
 	}
@@ -1071,6 +1075,12 @@ func (t *Thread) sysUnlinkat(dirfd int, pathname uint64, flags int) uint64 {
 		return errno(err)
 	}
 	if flags&AT_REMOVEDIR != 0 {
+		if err, ok := t.cgroupRmdir(dir, name); ok {
+			if err != nil {
+				return errno(err)
+			}
+			return 0
+		}
 		if err := dir.Rmdir(name); err != nil {
 			return errno(err)
 		}
@@ -1144,7 +1154,7 @@ func (t *Thread) sysLinkat(olddirfd int, oldpath uint64, newdirfd int, newpath u
 	if err := t.mayCreate(dir); err != nil {
 		return errno(err)
 	}
-	if src.Host != "" {
+	if dir.Host != "" {
 		if err := dir.LinkHost(name, src); err != nil {
 			return errno(err)
 		}
@@ -1199,10 +1209,9 @@ func (t *Thread) sysRenameat2(olddirfd int, oldpath uint64, newdirfd int, newpat
 	if flags&RENAME_EXCHANGE != 0 {
 		a := sdir.Child(sname)
 		b := ddir.Child(dname)
-		sdir.RemoveChild(sname)
-		ddir.RemoveChild(dname)
-		sdir.SetChild(sname, b)
-		ddir.SetChild(dname, a)
+		if err := vfs.Exchange(sdir, sname, ddir, dname); err != nil {
+			return errno(err)
+		}
 		t.P.k.renamed(dirEntry{sdir, sname}, dirEntry{ddir, dname}, a, nil)
 		t.P.k.renamed(dirEntry{ddir, dname}, dirEntry{sdir, sname}, b, nil)
 		return 0
@@ -1310,6 +1319,13 @@ func (t *Thread) sysFaccessat(dirfd int, pathname uint64, mode int, flags int) u
 	return errno(t.access(n, uint32(mode&7)))
 }
 
+// changeMeta changes the mode or owner of n.
+func (t *Thread) changeMeta(n *vfs.Inode, change func()) {
+	if err := n.ChangeMeta(change); err != nil {
+		t.P.k.Unsupported("storing the mode and owner of files in this bind mount")
+	}
+}
+
 func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 	if !t.P.Creds.owns(n) {
 		return errno(EPERM)
@@ -1320,9 +1336,10 @@ func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 	if !t.P.Creds.inGroup(n.GID) && !t.capable(capFSetID) {
 		mode &^= S_ISGID
 	}
-	n.Mode = n.Mode&S_IFMT | mode&0o7777
-	n.Ctime = time.Now()
-	n.SetHostMode(n.Mode) // bind mounts
+	t.changeMeta(n, func() {
+		n.Mode = n.Mode&S_IFMT | mode&0o7777
+		n.Ctime = time.Now()
+	})
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
@@ -1331,16 +1348,18 @@ func (t *Thread) chown(n *vfs.Inode, uid, gid uint32) uint64 {
 	if !t.P.Creds.mayChown(n, uid, gid) {
 		return errno(EPERM)
 	}
-	if uid != 0xFFFFFFFF {
-		n.UID = uid
-	}
-	if gid != 0xFFFFFFFF {
-		n.GID = gid
-	}
-	if !n.IsDir() {
-		dropPrivs(n)
-	}
-	n.Ctime = time.Now()
+	t.changeMeta(n, func() {
+		if uid != 0xFFFFFFFF {
+			n.UID = uid
+		}
+		if gid != 0xFFFFFFFF {
+			n.GID = gid
+		}
+		if !n.IsDir() {
+			dropPrivs(n)
+		}
+		n.Ctime = time.Now()
+	})
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
@@ -1406,8 +1425,7 @@ func (t *Thread) sysUtimensat(dirfd int, pathname, times uint64, flags int) uint
 	if err := t.mayTouch(n, isNow); err != nil {
 		return errno(err)
 	}
-	n.Atime, n.Mtime, n.Ctime = at, mt, now
-	n.SetHostTimes(at, mt) // bind mounts
+	n.SetTimes(at, mt)
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
@@ -1435,125 +1453,6 @@ func (t *Thread) truncate(n *vfs.Inode, size int64) uint64 {
 	n.Ctime = n.Mtime
 	t.P.k.fileEvent(n, t.at, IN_MODIFY)
 	return 0
-}
-
-// fallocate(2) modes.
-const (
-	FALLOC_FL_KEEP_SIZE      = 0x01
-	FALLOC_FL_PUNCH_HOLE     = 0x02
-	FALLOC_FL_NO_HIDE_STALE  = 0x04
-	FALLOC_FL_COLLAPSE_RANGE = 0x08
-	FALLOC_FL_ZERO_RANGE     = 0x10
-	FALLOC_FL_INSERT_RANGE   = 0x20
-	FALLOC_FL_UNSHARE_RANGE  = 0x40
-	FALLOC_FL_WRITE_ZEROES   = 0x80
-)
-
-// sysFallocate implements fallocate: allocating (which only grows the file:
-// blocks are not reserved), punching holes and zeroing ranges. Collapsing,
-// inserting, unsharing ranges and FALLOC_FL_WRITE_ZEROES fail with
-// EOPNOTSUPP, as on file systems without them.
-func (t *Thread) sysFallocate(fd, mode int, off, length int64) uint64 {
-	f, err := t.getFile(fd)
-	if err != nil {
-		return errno(err)
-	}
-	defer f.DecRef()
-	// The checks of vfs_fallocate, in its order.
-	const supported = FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE | FALLOC_FL_COLLAPSE_RANGE |
-		FALLOC_FL_ZERO_RANGE | FALLOC_FL_INSERT_RANGE | FALLOC_FL_UNSHARE_RANGE | FALLOC_FL_WRITE_ZEROES
-	if off < 0 || length <= 0 {
-		return errno(EINVAL)
-	}
-	if mode&^supported != 0 {
-		return errno(EOPNOTSUPP)
-	}
-	switch op := mode &^ FALLOC_FL_KEEP_SIZE; op {
-	case 0, FALLOC_FL_UNSHARE_RANGE, FALLOC_FL_ZERO_RANGE:
-	case FALLOC_FL_PUNCH_HOLE:
-		if mode&FALLOC_FL_KEEP_SIZE == 0 {
-			return errno(EOPNOTSUPP)
-		}
-	case FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_WRITE_ZEROES:
-		if mode&FALLOC_FL_KEEP_SIZE != 0 {
-			return errno(EINVAL)
-		}
-	default:
-		return errno(EINVAL)
-	}
-	if !f.Writable() || f.Flags()&O_PATH != 0 {
-		return errno(EBADF)
-	}
-	n := f.Inode
-	switch {
-	case n == nil:
-		if _, ok := f.Ops.(*pipeEnd); ok {
-			return errno(ESPIPE)
-		}
-		return errno(ENODEV)
-	case n.Mode&S_IFMT == S_IFIFO:
-		return errno(ESPIPE)
-	case n.IsDir():
-		return errno(EISDIR)
-	case !n.IsReg():
-		return errno(ENODEV)
-	}
-	if off > offsetMax-length {
-		return errno(EFBIG)
-	}
-	t.at = f.at
-	end := off + length
-	switch mode &^ FALLOC_FL_KEEP_SIZE {
-	case 0:
-		if mode&FALLOC_FL_KEEP_SIZE == 0 && end > n.Size() {
-			return t.truncate(n, end)
-		}
-		_, err := n.Writable()
-		return errno(err)
-	case FALLOC_FL_PUNCH_HOLE, FALLOC_FL_ZERO_RANGE:
-		w, err := n.Writable()
-		if err != nil {
-			return errno(err)
-		}
-		if o := t.P.k.sharedObject(n); o != nil {
-			o.WriteBack() // mapped pages outside the range must not be lost
-		}
-		size := n.Size()
-		if zend := min(end, size); off < zend {
-			if err := zeroData(w, off, zend-off); err != nil {
-				return errno(err)
-			}
-			zeros := make([]byte, min(zend-off, 1<<20))
-			for o := off; o < zend; o += int64(len(zeros)) {
-				t.P.k.fileWritten(n, zeros[:min(int64(len(zeros)), zend-o)], o)
-			}
-		}
-		if mode&FALLOC_FL_KEEP_SIZE == 0 && end > size {
-			return t.truncate(n, end) // ZERO_RANGE may grow the file
-		}
-		t.written(n)
-		n.Mtime = time.Now()
-		n.Ctime = n.Mtime
-		t.P.k.fileEvent(n, t.at, IN_MODIFY)
-		return 0
-	}
-	return errno(EOPNOTSUPP)
-}
-
-// zeroData makes n bytes at off of w read as zeros.
-func zeroData(w vfs.WritableData, off, n int64) error {
-	if z, ok := w.(vfs.Zeroer); ok {
-		return z.Zero(off, n)
-	}
-	zeros := make([]byte, min(n, 1<<20))
-	for n > 0 {
-		k := min(int64(len(zeros)), n)
-		if _, err := w.WriteAt(zeros[:k], off); err != nil {
-			return EIO
-		}
-		off, n = off+k, n-k
-	}
-	return nil
 }
 
 func (t *Thread) sysDup3(oldfd, newfd int, flags int) uint64 {
@@ -1640,15 +1539,35 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 		}
 		return 0
 	case F_GETLK, F_SETLK, F_SETLKW, F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW:
-		return t.fcntlLock(fd, cmd, arg)
+		return t.sysFcntlLock(fd, cmd, arg)
 	case F_SETOWN, F_SETSIG:
 		return 0
 	case F_GETOWN, F_GETSIG:
 		return 0
 	case F_GETPIPE_SZ:
-		return pipeBuf
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		e := pipeOf(f)
+		if e == nil {
+			return errno(EBADF)
+		}
+		e.p.mu.Lock()
+		defer e.p.mu.Unlock()
+		return uint64(e.p.size())
 	case F_SETPIPE_SZ:
-		return pipeBuf
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		e := pipeOf(f)
+		if e == nil {
+			return errno(EBADF)
+		}
+		return e.p.resize(t, int(uint32(arg)))
 	case F_ADD_SEALS:
 		return 0
 	case F_GET_SEALS:
@@ -1838,20 +1757,16 @@ func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
 	le.PutUint64(b[0:], 0x794c7630) // overlayfs magic
 	if n != nil && n.FS == t.P.k.ptys.dir.FS {
 		le.PutUint64(b[0:], ptsMag) // older C libraries check for devpts
-	} else if n != nil && n.FS == cgroupFS {
-		le.PutUint64(b[0:], cgroupMagic)
 	}
 	le.PutUint64(b[8:], 4096)
 	le.PutUint64(b[16:], 1<<26)
 	le.PutUint64(b[24:], 1<<25)
 	le.PutUint64(b[32:], 1<<25)
-	if n != nil && n.FS != nil && n.FS.Limit > 0 { // a tmpfs with a size
-		blocks, used := uint64(n.FS.Limit)/4096, uint64(n.FS.Usage()+4095)/4096
-		free := blocks - min(used, blocks)
-		le.PutUint64(b[0:], 0x01021994) // TMPFS_MAGIC
-		le.PutUint64(b[16:], blocks)
-		le.PutUint64(b[24:], free)
-		le.PutUint64(b[32:], free)
+	if blocks, ok := t.P.k.shmBlocks(n); ok {
+		le.PutUint64(b[0:], tmpfsMagic)
+		for _, at := range []int{16, 24, 32} {
+			le.PutUint64(b[at:], blocks)
+		}
 	}
 	le.PutUint64(b[40:], 1<<20)
 	le.PutUint64(b[48:], 1<<19)
@@ -2015,6 +1930,14 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if err := t.P.MM.CopyIn(a2, b[:]); err != nil {
 			return errno(EFAULT), true
 		}
+		if a3 < 24 {
+			return errno(EINVAL), true
+		}
+		if binary.LittleEndian.Uint64(b[16:]) != 0 {
+			// RESOLVE_*: rules that are not enforced must not look as if
+			// they were. Programs do without on older kernels.
+			return errno(ENOSYS), true
+		}
 		return t.sysOpenat(i(a0), a1, int(binary.LittleEndian.Uint64(b[0:])), uint32(binary.LittleEndian.Uint64(b[8:]))), true
 	case SYS_CLOSE:
 		return t.sysClose(i(a0)), true
@@ -2037,12 +1960,22 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysPread(i(a0), a1, a2, int64(a3)), true
 	case SYS_PWRITE64:
 		return t.sysPwrite(i(a0), a1, a2, int64(a3)), true
-	case SYS_PREADV, SYS_PREADV2:
+	case SYS_PREADV2:
+		if a5&^0x1f != 0 { // RWF_*; those for reading change nothing here
+			return errno(EOPNOTSUPP), true
+		}
 		if int64(a3) == -1 {
 			return t.sysReadv(i(a0), a1, i(a2), 0, false), true
 		}
 		return t.sysReadv(i(a0), a1, i(a2), int64(a3), true), true
-	case SYS_PWRITEV, SYS_PWRITEV2:
+	case SYS_PWRITEV2:
+		return t.sysPwritev2(i(a0), a1, i(a2), int64(a3), a5), true
+	case SYS_PREADV:
+		if int64(a3) == -1 {
+			return t.sysReadv(i(a0), a1, i(a2), 0, false), true
+		}
+		return t.sysReadv(i(a0), a1, i(a2), int64(a3), true), true
+	case SYS_PWRITEV:
 		if int64(a3) == -1 {
 			return t.sysWritev(i(a0), a1, i(a2), 0, false), true
 		}
@@ -2099,6 +2032,22 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		n, err := t.lookupAt(i(a0), p, true, 0)
 		if err != nil {
 			return errno(err), true
+		}
+		return t.chmod(n, uint32(a2)), true
+	case SYS_FCHMODAT2:
+		if a3&^(AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH) != 0 {
+			return errno(EINVAL), true
+		}
+		p, err := t.str(a1)
+		if err != nil {
+			return errno(err), true
+		}
+		n, err := t.lookupAt(i(a0), p, a3&AT_SYMLINK_NOFOLLOW == 0, i(a3))
+		if err != nil {
+			return errno(err), true
+		}
+		if n.Mode&S_IFMT == S_IFLNK {
+			return errno(EOPNOTSUPP), true
 		}
 		return t.chmod(n, uint32(a2)), true
 	case SYS_FCHOWN:
@@ -2177,12 +2126,6 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendfile(i(a0), i(a1), a2, a3), true
 	case SYS_COPY_FILE_RANGE:
 		return t.sysCopyFileRange(i(a0), a1, i(a2), a3, a4), true
-	case SYS_SPLICE:
-		return t.sysSplice(i(a0), a1, i(a2), a3, a4, i(a5)), true
-	case SYS_TEE:
-		return t.sysTee(i(a0), i(a1), a2, i(a3)), true
-	case SYS_VMSPLICE:
-		return t.sysVmsplice(i(a0), a1, i(a2), i(a3)), true
 	case SYS_STATFS:
 		p, err := t.str(a0)
 		if err != nil {
@@ -2200,10 +2143,9 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_FLOCK:
 		return t.sysFlock(i(a0), i(a1)), true
 	case SYS_MOUNT:
-		t.P.k.Unsupported("mount")
-		return errno(EPERM), true
+		return t.sysMount(a0, a1, a2, a3, a4), true
 	case SYS_UMOUNT2:
-		return errno(EPERM), true
+		return t.sysUmount(a0), true
 	case SYS_GETXATTR, SYS_LGETXATTR, SYS_FGETXATTR, SYS_SETXATTR, SYS_LSETXATTR, SYS_FSETXATTR,
 		SYS_LISTXATTR, SYS_LLISTXATTR, SYS_FLISTXATTR, SYS_REMOVEXATTR, SYS_LREMOVEXATTR, SYS_FREMOVEXATTR:
 		return t.sysXattr(nr, a0, a1, a2, a3), true

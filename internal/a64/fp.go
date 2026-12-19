@@ -1,13 +1,15 @@
 package a64
 
-import "math"
+import (
+	"math"
+)
 
 // Scalar floating point. Arithmetic is done with Go's float32 and float64,
 // which the arm64 compiler turns into the same instructions, so NaN
 // propagation matches the hardware's. Only the default rounding mode
 // (to nearest) is implemented; FPCR.RMode, FZ and DN are ignored, and the
-// cumulative exception flags of FPSR are not set. Half precision, and the
-// conversions to and from it, are exact in all that (fp16.go).
+// cumulative exception flags of FPSR are not set. Half precision is in
+// fp16.go.
 
 // fpType: 0 single, 1 double, 3 half.
 const (
@@ -295,12 +297,12 @@ func (c *CPU) fpScalar(insn uint32) bool {
 		return c.undefined(insn)
 	}
 	ft := insn >> 22 & 3
-	if ft == ftHalf && c.Feat.FP16 {
-		return c.fpScalarHalf(insn)
-	}
 	rd := insn & 31
 	rn := insn >> 5 & 31
 	rm := insn >> 16 & 31
+	if ft == ftHalf && (insn>>24&1 != 0 || insn>>21&1 == 0 || insn>>10&31 != 16 || insn>>17&15 != 1) {
+		return c.fpScalarHalf(insn) // all but FCVT
+	}
 	if insn>>24&1 != 0 { // 3 source
 		if insn>>31 != 0 || (ft != ftSingle && ft != ftDouble) {
 			return c.undefined(insn)
@@ -441,9 +443,13 @@ func defaultNaN(ft uint32) uint64 {
 }
 
 func fma32(x, y, z float32) float32 {
-	// A float64 FMA rounded to float32 is a correctly rounded float32 FMA
-	// except in rare double-rounding cases; do it exactly instead.
-	return float32(math.FMA(float64(x), float64(y), float64(z)))
+	// The product is exact in float64; the sum is rounded to odd, so that
+	// rounding it to float32 rounds only once.
+	p, a := float64(x)*float64(y), float64(z)
+	if math.IsInf(p, 0) || math.IsInf(a, 0) {
+		return float32(p + a)
+	}
+	return float32(oddSum(p, a))
 }
 
 func (c *CPU) fpOK(ft uint32) bool { return ft == ftSingle || ft == ftDouble }
@@ -483,10 +489,14 @@ func (c *CPU) fp1(insn, ft, rd, rn uint32) bool {
 			} else {
 				res = b32(float32(f64(v)))
 			}
-		case ft == ftHalf:
-			res = c.cvtFromHalf(v&0xFFFF, to == ftDouble)
-		default:
-			res = c.cvtToHalf(v, ft == ftDouble)
+		case ft == ftHalf && to == ftSingle:
+			res = c.half().fromHalf(ftSingle, v&0xFFFF)
+		case ft == ftHalf && to == ftDouble:
+			res = c.half().fromHalf(ftDouble, v&0xFFFF)
+		case ft == ftSingle && to == ftHalf:
+			res = c.half().toHalf(ftSingle, v&0xFFFFFFFF)
+		case ft == ftDouble && to == ftHalf:
+			res = c.half().toHalf(ftDouble, v)
 		}
 		c.setV(rd, res)
 		c.PC += 4
@@ -547,9 +557,6 @@ func (c *CPU) fpInt(insn, ft, rd, rn uint32) bool {
 	if sf {
 		n = 64
 	}
-	if ft == ftHalf {
-		return c.undefined(insn) // FEAT_FP16
-	}
 	switch {
 	case opc == 6 || opc == 7: // FMOV
 		switch {
@@ -595,7 +602,7 @@ func (c *CPU) fpFixed(insn, ft, rd, rn uint32) bool {
 	rmode := insn >> 19 & 3
 	opc := insn >> 16 & 7
 	scale := insn >> 10 & 63
-	if ft == 2 || ft == ftHalf || (!sf && scale < 32) {
+	if ft == 2 || (!sf && scale < 32) {
 		return c.undefined(insn)
 	}
 	n := uint32(32)

@@ -5,36 +5,27 @@
 // On Linux, Landlock limits the files it can reach to the container's own,
 // the image layers and what it binds, and a seccomp filter takes away system
 // calls that bacon never makes (namespaces, mounts, tracing other processes,
-// kernel modules, BPF...). On macOS, a Seatbelt profile (sandbox_init) limits
-// the files the same way, and the programs it may start. Either applies to
-// every thread of the process and to the processes it starts (the stubs of
-// the backends without a hypervisor). Other systems have no confinement yet.
+// kernel modules, BPF...). It applies to every thread of the process and to
+// the processes it starts (the stubs of the KVM-less backends).
+//
+// On Windows the process gives up what it does not need: privileges that
+// reach beyond the user's files, starting programs, and DLLs from elsewhere.
+// The files of the user stay within its reach. On macOS nothing is done.
 package lockdown
 
-import (
-	"errors"
-	"os"
-)
+import "os"
 
 // Policy says what the confined process may still do.
 type Policy struct {
 	Read    []string // files, and directories with everything beneath, to read
 	Write   []string // to read, write, create, remove, truncate
-	Devices []string // device files to read, write and ioctl
+	Devices []string // device files, or directories of them, to read, write and ioctl
 	Sockets []string // Unix sockets (or directories of them) to connect to
-	Exec    bool     // may start programs (Linux: the stubs of systrap and ptrace, from memfds)
+	Exec    bool     // may start programs (the stubs of systrap and ptrace, from memfds)
 	Ptrace  bool     // may trace its own children (the ptrace backend)
-
-	// Programs are the only programs that it may start (macOS:
-	// virglrenderer's render server); they are also readable.
-	Programs []string
-	// Stubs are programs that it may start, which may then do next to
-	// nothing but load (macOS: bacon-stub, which guest code runs in).
-	Stubs []string
+	Run     []string // with Exec: programs, and directories of them, that it may start besides memfds (the GPU helper)
+	Offline bool     // may not make sockets but Unix ones (the GPU helper)
 }
-
-// ErrUnsupported is returned by Apply where bacon cannot confine processes.
-var ErrUnsupported = errors.New("lockdown: confinement is not implemented on this system")
 
 // Disabled reports whether BACON_LOCKDOWN=off asks not to confine.
 func Disabled() bool { return os.Getenv("BACON_LOCKDOWN") == "off" }

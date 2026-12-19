@@ -1,0 +1,24 @@
+---
+title: Settings
+description: The settings of bacon serve in the bacon UI, kept for the next start.
+---
+
+<Media name="settings" alt="The Settings page of bacon ui" still />
+
+The page starts with **This bacon serve**: its version, the system and the images it runs, where it keeps
+images, containers and volumes (`BACON_HOME`), the address of its Docker Engine API with the command to use
+it (`docker -H ...` or `DOCKER_HOST`), and the address of the page.
+
+The Settings page has settings of `bacon serve`, kept in `settings.json` in `BACON_HOME` for the next one:
+
+| Setting | What it does | Takes effect |
+|---|---|---|
+| Ports on all addresses | Published ports without an address (`-p 8080:80`) listen on all addresses of the machine, as with Docker, so that a phone or another machine on the network reaches them. The monitor shows the addresses that others use: of the local network and, on [Tailscale](https://tailscale.com), the Tailscale address. Off (the default): only `127.0.0.1` | For containers that start from then on |
+| Send traces also to | Like `bacon serve -otlp`, which comes first if it is given | For containers that start from then on |
+| Shared page cache | Its size in MB, 0 for none; `BACON_PAGECACHE_MB` comes first | When `bacon serve` starts again |
+
+It also turns on [names and HTTPS for containers](../../advanced/local-names.mdx), and
+makes `docker` a [name for bacon](../installation.mdx).
+
+Each setting says when it takes effect. One that a flag of `bacon serve` or an environment variable
+sets cannot be changed on the page, which says so: the flag or the variable comes first.

@@ -1,0 +1,210 @@
+---
+title: Installation
+description: Install bacon, give it the name docker if you like, and run your first container.
+---
+
+The [releases](https://github.com/shibukawa/bacon/releases) have installers. Each installs the
+`bacon` command, which takes the commands of docker, together with the
+[docker CLI](#the-docker-cli) that bacon runs for compose, build and the like. On Windows and
+macOS they also install the [app](./ui/index.mdx#open-it-in-the-app) that keeps bacon in the tray: bacon in the Start
+menu, `/Applications/bacon.app`. On Linux the app is a package of its own, `bacon-desktop`.
+
+## Installers
+
+| System | File | Where |
+|---|---|---|
+| Windows ARM64, x64 | `bacon-VERSION-windows-arm64.msi`, `-x64.msi` | for you (`%LOCALAPPDATA%\Programs\bacon`, no administrator) or for all users (Program Files), as you choose; on `Path` |
+| macOS (Apple Silicon) | `bacon-VERSION-macos-arm64.pkg` | `/usr/local/bacon`, as `/usr/local/bin/bacon` |
+| Linux x64, ARM64 | `bacon_VERSION_amd64.deb`, `_arm64.deb`, `bacon-VERSION-1.x86_64.rpm`, `.aarch64.rpm` | `/usr/bin/bacon`, `/usr/lib/bacon` |
+| Linux, the app | `bacon-desktop_VERSION_amd64.deb`, `_arm64.deb`, `bacon-desktop-VERSION-1.x86_64.rpm`, `.aarch64.rpm` | `/usr/bin/bacon-desktop`, bacon among the applications; needs GTK 4 and WebKitGTK 6.0 |
+
+<Tabs items={['Windows', 'macOS', 'Linux']}>
+  <Tab value="Windows">
+    Windows 11 on ARM64, or Windows 10/11 x64. Turn on the optional feature
+    **Windows Hypervisor Platform**. On ARM64 without it (such as GitHub's windows-11-arm runners),
+    bacon still runs, with guest code in processes that it debugs, which is slower to start
+    programs: see [Running without a hypervisor](../advanced/without-hypervisor.mdx).
+
+    To install without the dialogs:
+
+    ```
+    msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2
+    ```
+
+    installs for you; `ALLUSERS=1` (as administrator) installs for all users.
+
+  </Tab>
+  <Tab value="macOS">
+    Apple Silicon, macOS 13 or later. bacon runs linux/arm64 images on Hypervisor.framework.
+    [Homebrew](#homebrew) will install it too.
+
+  </Tab>
+  <Tab value="Linux">
+    x86-64 Linux runs linux/amd64 images on KVM as an ordinary user: bacon only needs to open
+    `/dev/kvm`. On most distributions that takes membership of the `kvm` group:
+
+    ```
+    sudo usermod -aG kvm $USER     # then log in again
+    ```
+
+    Without KVM, and on arm64 hosts, bacon runs guest code in traced processes instead; see
+    [Running without a hypervisor](../advanced/without-hypervisor.mdx).
+
+  </Tab>
+</Tabs>
+
+<Callout type="warn" title="The installers are not signed yet">
+  Windows SmartScreen warns about the MSI: choose "More info", then "Run anyway". macOS refuses to
+  open the package until you allow it in System Settings > Privacy & Security ("Open Anyway"). The
+  `bacon` command of the macOS package is signed ad hoc with the hypervisor entitlement, which it
+  needs.
+</Callout>
+
+## Homebrew
+
+On macOS (Apple Silicon) and Linux, [Homebrew](https://brew.sh) will install the same as the
+installers, and macOS then has nothing to allow first:
+
+```
+brew install shibukawa/tap/bacon-engine
+```
+
+<Callout title="Coming soon">
+  The formula is not in [shibukawa/tap](https://github.com/shibukawa/homebrew-tap) yet. Until it
+  is, use the installers above.
+</Callout>
+
+The command is `bacon`. Homebrew's own `bacon` is another program, a checker for Rust with a
+command of the same name, so the two cannot be installed together. Homebrew does not put the app
+into Applications; it says how to. `brew upgrade` updates bacon, and
+[`brew uninstall`](#uninstall) removes it.
+
+To build bacon yourself instead, see [Build from source](../build/index.mdx).
+
+## The name docker
+
+The name `docker` stays Docker's own unless you give it to bacon:
+
+```
+bacon install docker       # undo with: bacon uninstall docker
+```
+
+"docker as a name for bacon" in the settings of the [monitor](./ui/settings.mdx) does the same.
+Started as `docker`, bacon has only the commands of docker.
+
+- On Linux and macOS the name is a symbolic link `~/.local/bin/docker`. bacon does not change
+  `PATH`.
+- On Windows it is a small `docker.exe` in `%LOCALAPPDATA%\bacon\alias`, which goes to the front of
+  your `Path` (the one of the user, in the registry; no administrator is needed) and runs bacon as
+  docker.
+
+The settings say if terminals would not find it, or would find another `docker` first.
+
+## The docker CLI
+
+For the commands of docker that bacon leaves to others (compose, network, volume, inspect, …), it
+runs `bacon-docker`: Docker's CLI with `compose` and `buildx`, built for bacon by
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib/tree/main/docker), against the
+`bacon serve` it started. Nobody needs to run it directly, and it is not on `PATH`. The commands for
+swarm, the kubernetes driver of buildx and build policies are left out; `login` and all else are
+there.
+
+The installers put it beside bacon. With a `bacon` that you built yourself, get it with:
+
+```
+bacon install docker-cli      # undo with: bacon uninstall docker-cli
+```
+
+This downloads the package for this machine (about 35 MB) into `docker-cli` in `BACON_HOME`, and
+installs it only if it has the SHA-256 that this version of bacon knows.
+
+## bacon serve
+
+Containers run in `bacon serve`. You rarely start it yourself:
+
+- bacon starts it in the background when none runs. Its output goes to `serve.log` in
+  `BACON_HOME`. It ends when no container has run and no client has been connected for a minute.
+- `bacon serve` runs it in the foreground instead, and `bacon serve stop` ends it with its
+  containers.
+- `bacon service install` starts it at login and keeps it (a launch agent on macOS, a
+  `systemd --user` unit on Linux, the Run key on Windows); `bacon service uninstall` takes that
+  back. Use it to have containers with a restart policy back after logging in.
+- A `bacon serve` of another version is replaced when it has no running containers.
+
+The [app](./ui/index.mdx#open-it-in-the-app) starts `bacon serve` too, and keeps it while
+the app runs.
+
+Images and containers are stored under `~/.bacon` (`%USERPROFILE%\.bacon` on Windows); set
+`BACON_HOME` to use another directory.
+
+## Uninstall
+
+Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall` on macOS,
+`apt remove` on Linux) stops `bacon serve` with its containers and the app. On Windows and macOS it
+also removes the name `docker` and `bacon service` of the user who removes it.
+
+It leaves `~/.bacon` with your images and containers, and what `bacon install events` and
+`bacon install names` registered: undo those first.
+
+`brew uninstall` removes only the programs. Before it, run:
+
+```
+bacon serve stop
+bacon service uninstall
+bacon uninstall docker
+```
+
+## Quick start
+
+<Steps>
+<Step>
+
+### Run a shell
+
+```
+bacon run --rm -it alpine sh
+```
+
+bacon pulls the image, starts `bacon serve` if it does not run, and gives you a shell in the
+container.
+
+</Step>
+<Step>
+
+### Run a web server
+
+```
+bacon run -d --name web -p 8080:80 nginx:alpine
+bacon ps
+bacon logs -f web
+```
+
+Open `http://127.0.0.1:8080/`. Ports are published on `127.0.0.1` unless you give an address.
+
+</Step>
+<Step>
+
+### Look at it
+
+```
+bacon ui
+```
+
+opens the [monitor](./ui/monitor.mdx) in the browser: the containers, their logs, processes and
+graphs.
+
+</Step>
+<Step>
+
+### Clean up
+
+```
+bacon stop web
+bacon rm web
+```
+
+</Step>
+</Steps>
+
+Next: [Docker commands](./docker.mdx) tells what works as in Docker, and
+[Compose](./compose.mdx) runs several containers together.
