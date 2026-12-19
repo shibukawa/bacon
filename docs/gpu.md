@@ -49,7 +49,9 @@ containers at once. PyTorch 1.13.1+cu116 from pip, in `python:3.10-slim`, trains
 - A write by another thread while its memory is being moved to a contiguous buffer can be lost.
 - The end of an allocation that uses program memory is unknown to bacon, so the whole rest of the
   mapping is moved.
-- `--gpus all` is the only form, and the Docker API does not support it yet.
+- `bacon run` takes only `--gpus all`. The Docker API (`docker run --gpus`, compose's `gpus:` and
+  `deploy.resources.reservations.devices`) takes any request with the `gpu` capability or the
+  `nvidia` driver, and gives the container all GPUs: counts, device IDs and options are ignored.
 - Not implemented: sync files, native fences, sharing with the host, process enumeration and the
   feature query. They are reported as unsupported.
 - Opening shared resources (not fences) and most of the rarely used calls are untested.

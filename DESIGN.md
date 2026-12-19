@@ -36,16 +36,40 @@ internal/mach      Mach の呼び出し (cgo なし): スタブのプロセス�
 internal/a64       AArch64 のインタープリター (Hypervisor.framework なしの macOS で、直接動かせないコード)
 internal/xlate     低いアドレスに固定した Go のプログラムのコードの翻訳 (同上)
 internal/kvm       /dev/kvm バインディング (Linux x86-64)
-internal/vm        パーティション・vCPU・ゲスト物理メモリ・ステージ1ページテーブル・EL1 ベクタ
+internal/winstub   WHP なしの ARM64 Windows のスタブのプロセス (プレースホルダー、ビュー、デバッグオブジェクト)
+internal/whptest   コンテナや VP を動かすテストの共通部分
+internal/vm        パーティション・vCPU・ゲスト物理メモリ・EL1 ベクタ、ハイパーバイザーなしのスタブ
+internal/arm64     AArch64 のステージ1変換テーブル (4 KB グラニュール)
+internal/amd64     x86-64 の 4 段のページテーブル
+internal/pt        対象のアーキテクチャのページテーブルを選ぶ
+internal/mm        Linux のプロセスのアドレス空間 (VMA、デマンドページング、COW、mmap)
 internal/loader    ELF ローダ (静的/PIE/動的 ld.so)、auxv、初期スタック
-internal/kernel    Linux syscall 実装 (プロセス、スレッド、シグナル、fd テーブル、VFS、mm)
-internal/vfs       オーバーレイ (レイヤ + upper)、/proc, /dev, tmpfs
-internal/net       ソケット → Winsock 変換、epoll
+internal/vdso      ゲストに写す vDSO
+internal/linux     Linux の ABI の定数 (アーキテクチャごとのシステムコール番号、open のフラグ)
+internal/kernel    Linux syscall 実装 (プロセス、スレッド、シグナル、fd テーブル、ソケット (ホストのソケットへ)、epoll/poll、procfs、デバイス)
+internal/vfs       コンテナのファイルシステム: オーバーレイ (レイヤ + upper)、/proc, /dev, tmpfs、bind mount
+internal/pcache    すべての bacon のプロセスで共有するページキャッシュ
+internal/audio     ホストの音 (WASAPI、Core Audio)
+internal/pulse     コンテナ向けの小さな PulseAudio サーバー
+internal/video     V4L2 のコーデックデバイスの補助
+internal/virgl     virglrenderer の Venus (macOS の --gpus)
 internal/image     OCI レジストリ pull、レイヤ展開・索引
+internal/container コンテナの組み立て (ルートファイルシステム、マウント、マシン、カーネル)、fork、閉じ込め
+internal/lockdown  コンテナのプロセスの閉じ込め (Landlock + seccomp、Seatbelt)
 internal/build     イメージビルド (BuildKit の LLB を bacon コンテナで実行)
 internal/shim      API サーバのコンテナを 1 つずつ動かす子プロセスと、その通信
+internal/procname  コンテナのプロセスにイメージの名前を付ける (タスクマネージャー、ps)
 internal/api       Docker Engine API
 internal/apisock   API の待ち受け先 (利用者だけの unix socket / named pipe、tcp)
+internal/guestguard コンテナから Docker Engine API を守る (接続元のプロセスを調べる)
+internal/hostos    OS ごとの小さな操作 (補助のプロセスの起動、ファイルのロック、本人だけのファイル、URL を開く、CPU 時間)
+internal/httptap   コンテナの HTTP の接続の中身を読む (モニター)
+internal/otlp      コンテナのプログラムが送るトレース (OTLP) を受ける
+internal/monitor   組み込みの Web のモニター (bacon ui)
+internal/localnames コンテナの名前 (*.bacon.local の DNS、ルーター、認証局)
+internal/winevent  Windows のイベントログ
+internal/dockercli bacon が使う docker CLI (bacon-docker) のインストール
+internal/scaffold  プロジェクトをコンテナに入れるファイル (bacon init)
 internal/alias     bacon に docker という名前を付ける (bacon install docker)
 ```
 
