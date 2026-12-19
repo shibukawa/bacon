@@ -38,6 +38,7 @@ type job struct {
 	session  string
 	contexts contextSource
 	secrets  map[string][]byte
+	creds    image.Credentials // logins for registries, without a session
 
 	mu       sync.Mutex
 	vertices map[digest.Digest]*vertex
@@ -94,7 +95,7 @@ func (j *job) caller(id string) (session.Caller, error) {
 
 func (j *job) credentials() image.Credentials {
 	if j.session == "" {
-		return nil
+		return j.creds
 	}
 	get := auth.CredentialsFunc(j.ctx, j.e.sessions, session.NewGroup(j.session))
 	return func(host string) (string, string, error) {

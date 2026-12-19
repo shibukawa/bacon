@@ -87,6 +87,12 @@ func (s *Server) classicBuild(w http.ResponseWriter, r *http.Request) {
 		NoCache: qbool(r, "nocache"), Pull: qbool(r, "pull"), ExtraHosts: q["extrahosts"],
 		Network: q.Get("networkmode"), Platform: q.Get("platform"), BuildArgs: map[string]string{},
 	}
+	creds, err := registryConfig(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	o.Creds = creds
 	if remote := q.Get("remote"); remote != "" {
 		if remote == "client-session" {
 			writeErr(w, badRequest("builds with a client session need docker buildx"))

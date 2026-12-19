@@ -41,6 +41,8 @@ type Options struct {
 	Network    string
 	Platform   string
 	Secrets    map[string][]byte
+	// Creds has the logins for pulling base images (X-Registry-Config).
+	Creds image.Credentials
 	// Progress receives the output in a plain, line-oriented form.
 	Progress io.Writer
 }
@@ -50,7 +52,7 @@ func (e *Engine) Build(ctx context.Context, o Options) (*image.Image, error) {
 	e.begin()
 	defer e.end()
 	j := e.newJob(ctx, newID())
-	j.secrets = o.Secrets
+	j.secrets, j.creds = o.Secrets, o.Creds
 	defer j.close()
 
 	opts := map[string]string{"filename": "Dockerfile"}
