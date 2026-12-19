@@ -2,6 +2,7 @@ package container
 
 import (
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -102,25 +103,29 @@ func TestCPUMaxLive(t *testing.T) {
 	// runner (Windows ARM64) the shares stray further: wider bounds there.
 	lim := struct {
 		tenth, none, lo4, hi4 float64
-		pause                 time.Duration
-	}{0.2, 0.8, 0.25, 0.55, 50 * time.Millisecond}
+	}{0.2, 0.8, 0.25, 0.55}
 	if b, _ := vm.Selected(); b == "stub" || b == "ptrace" || b == "systrap" {
-		lim.tenth, lim.none, lim.lo4, lim.hi4, lim.pause = 0.35, 0.5, 0.2, 0.7, 150*time.Millisecond
+		lim.tenth, lim.none, lim.lo4, lim.hi4 = 0.35, 0.5, 0.2, 0.7
 	}
 	time.Sleep(300 * time.Millisecond)
 	if s := share(time.Second); s > lim.tenth {
 		t.Errorf("at 0.1 CPUs it used %.2f", s)
 	}
+	// A pause that waited for the next period (of 100 ms) would take about
+	// 63 ms each time, as the next one comes 37 ms after it. A single one may
+	// take as long on a busy machine: the median counts.
+	var pauses []time.Duration
 	for i := 0; i < 5; i++ {
 		start := time.Now()
 		if err := k.Pause(); err != nil {
 			t.Fatal(err)
 		}
-		if d := time.Since(start); d > lim.pause {
-			t.Errorf("pause took %v", d)
-		}
+		pauses = append(pauses, time.Since(start))
 		k.Unpause()
 		time.Sleep(37 * time.Millisecond)
+	}
+	if s := slices.Sorted(slices.Values(pauses)); s[len(s)/2] > 50*time.Millisecond {
+		t.Errorf("pauses took %v", pauses)
 	}
 	nid := testID()
 	ck, err := checkpointCopy(c, store, nid)
