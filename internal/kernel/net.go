@@ -2185,7 +2185,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendto(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_RECVFROM:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
-			return nl.recvfrom(t, a1, a2, a4, a5), true
+			return nl.recvfrom(t, t.fdNonBlock(i(a0)), i(a3), a1, a2, a4, a5), true
 		}
 		return t.sysRecvfrom(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_SENDMSG:
@@ -2195,7 +2195,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysSendmsg(i(a0), a1, i(a2)), true
 	case SYS_RECVMSG:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
-			return nl.recvmsg(t, a1), true
+			return nl.recvmsg(t, t.fdNonBlock(i(a0)), i(a2), a1), true
 		}
 		return t.sysRecvmsg(i(a0), a1, i(a2)), true
 	case SYS_SENDMMSG:

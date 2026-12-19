@@ -587,6 +587,9 @@ func (l *restorer) mqueue(id int) *mqueue {
 	if r.NotifyP != 0 {
 		q.notifyP = l.proc(r.NotifyP)
 	}
+	if r.NotifySock != 0 {
+		q.notifySock, q.notifyKey = l.file(r.NotifySock), r.NotifyKey
+	}
 	return q
 }
 

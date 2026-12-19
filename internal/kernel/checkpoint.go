@@ -462,6 +462,8 @@ type ckMqueue struct {
 	NotifySig       int
 	NotifyValue     uint64
 	NotifyHow       int
+	NotifySock      int // file: SIGEV_THREAD's netlink socket
+	NotifyKey       []byte
 }
 
 type ckMsgQueue struct {
@@ -1132,10 +1134,14 @@ func (s *saver) mqueue(q *mqueue) int {
 		r.Prios = append(r.Prios, m.prio)
 		r.Texts = append(r.Texts, append([]byte(nil), m.data...))
 	}
-	np := q.notifyP
+	np, ns := q.notifyP, q.notifySock
+	r.NotifyKey = append([]byte(nil), q.notifyKey...)
 	q.mu.Unlock()
 	if np != nil {
 		r.NotifyP = s.proc(np)
+	}
+	if ns != nil {
+		r.NotifySock = s.fileRef(ns)
 	}
 	s.img.Mqueues[id-1] = r
 	return id

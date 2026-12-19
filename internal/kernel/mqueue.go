@@ -53,6 +53,48 @@ type mqueue struct {
 	notifySig   int
 	notifyValue uint64
 	notifyHow   int
+	notifySock  *File  // SIGEV_THREAD: the netlink socket of the C library's thread; a reference
+	notifyKey   []byte // and the cookie that it gets, notifyCookieLen bytes
+}
+
+// mq_notify with SIGEV_THREAD: musl and glibc open a netlink socket, have
+// a thread of theirs block in recv on it, and pass its descriptor as
+// sigev_signo and a cookie of 32 bytes as sigev_value. When a message comes
+// (or the registration is removed), the kernel sends the cookie on the
+// socket with its last byte set to NOTIFY_WOKENUP (NOTIFY_REMOVED); the
+// thread then calls the function (or cleans up).
+const (
+	notifyCookieLen = 32
+	notifyWokenUp   = 1
+	notifyRemoved   = 2
+)
+
+// clearNotifyLocked ends the registration. It returns what to send to a
+// SIGEV_THREAD socket, which the caller does with q.mu released. Called
+// with q.mu held.
+func (q *mqueue) clearNotifyLocked(how byte) (sock *File, cookie []byte) {
+	sock, cookie = q.notifySock, q.notifyKey
+	if cookie != nil {
+		cookie = append([]byte(nil), cookie...)
+		cookie[notifyCookieLen-1] = how
+	}
+	q.notifyP, q.notifySig, q.notifyHow, q.notifyValue, q.notifySock, q.notifyKey = nil, 0, 0, 0, nil, nil
+	return sock, cookie
+}
+
+// sendCookie queues cookie on the netlink socket sock and drops the
+// reference to it. Nothing happens for a nil sock.
+func sendCookie(sock *File, cookie []byte) {
+	if sock == nil {
+		return
+	}
+	if nl, ok := sock.Ops.(*netlinkSock); ok {
+		nl.mu.Lock()
+		nl.resp = append(nl.resp, cookie)
+		nl.mu.Unlock()
+		nl.q.Notify()
+	}
+	sock.DecRef()
 }
 
 // mqFile is an open queue.
@@ -287,6 +329,8 @@ func (t *Thread) sysMqTimedsend(fd int, ptr, length uint64, prio uint32, ts uint
 			q.bytes += len(data)
 			var p *Process
 			var si SigInfo
+			var sock *File
+			var cookie []byte
 			// A notification is for a queue that becomes non-empty while
 			// nobody waits to receive.
 			if len(q.msgs) == 1 && q.receivers == 0 && q.notifyP != nil {
@@ -295,13 +339,14 @@ func (t *Thread) sysMqTimedsend(fd int, ptr, length uint64, prio uint32, ts uint
 					uid, _ := t.creds()
 					si = SigInfo{Signo: q.notifySig, Code: SI_MESGQ, PID: int32(t.P.PID), UID: uid, Value: q.notifyValue}
 				}
-				q.notifyP, q.notifySig, q.notifyHow, q.notifyValue = nil, 0, 0, 0
+				sock, cookie = q.clearNotifyLocked(notifyWokenUp)
 			}
 			q.mu.Unlock()
 			q.q.Notify()
 			if p != nil && si.Signo != 0 {
 				p.signal(si)
 			}
+			sendCookie(sock, cookie)
 			return 0
 		}
 		q.mu.Unlock()
@@ -376,10 +421,13 @@ func (t *Thread) sysMqNotify(fd int, sevp uint64) uint64 {
 	defer f.DecRef()
 	if sevp == 0 {
 		q.mu.Lock()
+		var sock *File
+		var cookie []byte
 		if q.notifyP == t.P {
-			q.notifyP, q.notifySig, q.notifyHow, q.notifyValue = nil, 0, 0, 0
+			sock, cookie = q.clearNotifyLocked(notifyRemoved)
 		}
 		q.mu.Unlock()
+		sendCookie(sock, cookie)
 		return 0
 	}
 	var b [64]byte
@@ -389,6 +437,8 @@ func (t *Thread) sysMqNotify(fd int, sevp uint64) uint64 {
 	value := binary.LittleEndian.Uint64(b[0:])
 	signo := int(int32(binary.LittleEndian.Uint32(b[8:])))
 	how := int(int32(binary.LittleEndian.Uint32(b[12:])))
+	var sock *File
+	var cookie []byte
 	switch how {
 	case SIGEV_NONE:
 	case SIGEV_SIGNAL:
@@ -396,30 +446,54 @@ func (t *Thread) sysMqNotify(fd int, sevp uint64) uint64 {
 			return errno(EINVAL)
 		}
 	case SIGEV_THREAD:
-		// The C libraries have the kernel write to a netlink socket that a
-		// thread of theirs reads.
-		t.P.k.Unsupported("mq_notify with SIGEV_THREAD")
-		return errno(ENOSYS)
+		// The descriptor of the netlink socket, and the cookie.
+		cookie = make([]byte, notifyCookieLen)
+		if err := t.P.MM.CopyIn(value, cookie); err != nil {
+			return errno(EFAULT)
+		}
+		sf, err := t.getFile(signo)
+		if err != nil {
+			return errno(EBADF)
+		}
+		if _, ok := sf.Ops.(*netlinkSock); !ok {
+			sf.DecRef()
+			if _, isSock := sf.Ops.(*socket); isSock {
+				return errno(EINVAL)
+			}
+			return errno(ENOTSOCK)
+		}
+		sock = sf // the queue keeps this reference
 	default:
 		return errno(EINVAL)
 	}
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	var oldSock *File
+	var oldCookie []byte
 	if q.notifyP != nil && q.notifyP != t.P {
 		p := q.notifyP
 		p.mu.Lock()
 		gone := p.zombie || p.exiting
 		p.mu.Unlock()
-		if gone {
-			q.notifyP = nil
-		} else {
+		if !gone {
+			q.mu.Unlock()
+			if sock != nil {
+				sock.DecRef()
+			}
 			return errno(EBUSY)
 		}
+		oldSock, oldCookie = q.clearNotifyLocked(notifyRemoved)
 	}
 	if q.notifyP == t.P {
+		q.mu.Unlock()
+		if sock != nil {
+			sock.DecRef()
+		}
 		return errno(EBUSY)
 	}
 	q.notifyP, q.notifySig, q.notifyHow, q.notifyValue = t.P, signo, how, value
+	q.notifySock, q.notifyKey = sock, cookie
+	q.mu.Unlock()
+	sendCookie(oldSock, oldCookie)
 	return 0
 }
 
