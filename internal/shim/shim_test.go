@@ -217,6 +217,17 @@ func (g *fakeGuest) pause() error {
 	return nil
 }
 func (g *fakeGuest) resume() {}
+func (g *fakeGuest) setLimits(l container.Limits) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.main == nil {
+		return errors.New("container is not running")
+	}
+	if l.CpusetCpus == "bad" {
+		return errors.New("invalid CPU list")
+	}
+	return nil
+}
 func (g *fakeGuest) end(remove bool) {
 	if remove || !g.keep {
 		os.RemoveAll(g.dir)
@@ -638,6 +649,23 @@ func TestPauseMessages(t *testing.T) {
 	}
 	if err := s.Resume(); err != nil {
 		t.Error("resume:", err)
+	}
+}
+
+func TestLimitsMessages(t *testing.T) {
+	s := launch(t)
+	if err := s.SetLimits(container.Limits{PidsLimit: 5}); err == nil || err.Error() != "container is not running" {
+		t.Errorf("limits before start: %v", err)
+	}
+	if _, err := s.Start(spec("wait"), false); err != nil {
+		t.Fatal(err)
+	}
+	want := container.Limits{CPUQuota: 50000, CPUPeriod: 100000, CpusetCpus: "0", PidsLimit: 5}
+	if err := s.SetLimits(want); err != nil {
+		t.Error("limits:", err)
+	}
+	if err := s.SetLimits(container.Limits{CpusetCpus: "bad"}); err == nil || err.Error() != "invalid CPU list" {
+		t.Errorf("bad limits: %v", err)
 	}
 }
 

@@ -406,6 +406,13 @@ func (s *Shim) Resume() error {
 	return err
 }
 
+// SetLimits changes the CPU limits and the limit of processes of the
+// running container (docker update).
+func (s *Shim) SetLimits(l container.Limits) error {
+	_, err := s.call(message{Op: opLimits, Limits: &l}, nil)
+	return err
+}
+
 // Processes lists the processes in the container.
 func (s *Shim) Processes() ([]kernel.ProcInfo, error) {
 	r, err := s.call(message{Op: opTop}, nil)

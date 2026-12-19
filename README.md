@@ -249,7 +249,7 @@ than the container uses stays with the process.
 
 A container has the memory given with `-m` (2 GiB by default) and sees it as the limit of its
 cgroup: `/sys/fs/cgroup` is a read-only cgroup v2 view with `memory.max`, `memory.current`,
-`cpu.max` (from `--cpus` or `--cpu-quota`/`--cpu-period`), `cpu.stat`, `pids.current` and the
+`cpu.max` (from `--cpus` or `--cpu-quota`/`--cpu-period`), `cpu.stat`, `pids.max`, `pids.current` and the
 like, by which JVMs, Go, Node and .NET size themselves. bacon does not hold a container's CPU use
 to `--cpus`; `--cpuset-cpus` is what `sched_getaffinity` and so `nproc` report.
 
@@ -316,11 +316,13 @@ containers. As with the bind mounts of Docker, `/etc/hosts`, `/etc/hostname` and
 file, standard input or an `http(s)` URL, with `--change`, `--message` and `--platform`; a path on
 the machine of `bacon serve` is refused.
 
-`docker update` changes the restart policy at once. Memory and CPU values (`--memory`, `--cpus`,
-`--cpu-shares`, `--cpuset-cpus`, …) are kept and shown by `docker inspect`; a container gets its
-limits when it starts, so for a running one they take effect at its next start, as a warning
-says. What bacon does not keep, like `--pids-limit` or limits of single block devices, is named in
-a warning.
+`docker update` changes the restart policy, the CPU limits (`--cpus`, `--cpu-quota`,
+`--cpu-period`, `--cpuset-cpus`) and `--pids-limit` of a running container at once: its
+`cpu.max`, `cpuset.cpus` and `pids.max` show the new values, and new processes beyond the limit
+fail. `--memory` is the RAM of the container's machine, which cannot change while it runs: it is
+kept and takes effect at the next start, as a warning says. Other values (`--cpu-shares`, …) are
+kept and shown by `docker inspect`. What bacon does not keep, like limits of single block
+devices, is named in a warning; as in Docker, ulimits cannot be updated.
 
 `docker search` asks Docker Hub (through the registry mirrors, if there are any), or the registry
 that the term starts with, with `--limit` and `--filter` (`stars`, `is-official`,

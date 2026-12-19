@@ -602,6 +602,29 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 	return c, nil
 }
 
+// Limits are the limits of a running container that can change (docker
+// update): fields of Spec.
+type Limits struct {
+	CPUQuota, CPUPeriod int64
+	CpusetCpus          string
+	PidsLimit           int
+}
+
+// SetLimits changes the limits of the running container and its spec. The
+// memory cannot change: it is the RAM of the machine.
+func (c *Container) SetLimits(l Limits) error {
+	spec := c.Spec
+	spec.CPUQuota, spec.CPUPeriod, spec.CpusetCpus, spec.PidsLimit = l.CPUQuota, l.CPUPeriod, l.CpusetCpus, l.PidsLimit
+	cpu, err := spec.cpuLimits()
+	if err != nil {
+		return err
+	}
+	c.Spec.CPUQuota, c.Spec.CPUPeriod, c.Spec.CpusetCpus, c.Spec.PidsLimit = l.CPUQuota, l.CPUPeriod, l.CpusetCpus, l.PidsLimit
+	c.K.SetCPULimits(cpu)
+	c.K.SetPidsLimit(l.PidsLimit)
+	return nil
+}
+
 // DefaultShmSize is the size of /dev/shm without docker run --shm-size, as
 // in Docker.
 const DefaultShmSize = 64 << 20
