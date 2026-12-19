@@ -1,15 +1,13 @@
 import { llms, loader } from 'fumadocs-core/source';
 import { docsRoute } from './shared';
+import { i18n } from './i18n';
 import { defineDocs } from 'fumadocs-mdx/macro';
 import { metaSchema, pageSchema } from 'fumadocs-core/source/schema';
-import { z } from 'zod';
 
-// content/docs is generated from the Markdown of the repository by
-// scripts/sync-docs.mjs; `source` is the file it came from.
 const docs = defineDocs({
   dir: 'content/docs',
   docs: {
-    schema: pageSchema.extend({ source: z.string().optional() }),
+    schema: pageSchema,
   },
   meta: {
     schema: metaSchema,
@@ -19,6 +17,7 @@ const docs = defineDocs({
 // See https://fumadocs.dev/docs/headless/source-api for more info
 export const source = loader(docs.toFumadocsSource(), {
   baseUrl: docsRoute,
+  i18n,
   plugins: [],
 });
 

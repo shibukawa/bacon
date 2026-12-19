@@ -1,22 +1,16 @@
 name: docs
 
-# Builds the site in website/ (Fumadocs) from README.md, DESIGN.md and docs/,
-# and publishes it on GitHub Pages.
+# Builds the site in website/ (Fumadocs), checks its links and publishes it on
+# GitHub Pages.
 
 on:
   push:
     branches: [main]
     paths:
-      - README.md
-      - DESIGN.md
-      - docs/**
       - website/**
       - .github/workflows/docs.yml
   pull_request:
     paths:
-      - README.md
-      - DESIGN.md
-      - docs/**
       - website/**
       - .github/workflows/docs.yml
   workflow_dispatch:
@@ -48,6 +42,7 @@ jobs:
           # The site is https://shibukawa.github.io/bacon/
           NEXT_PUBLIC_BASE_PATH: /bacon
           NEXT_TELEMETRY_DISABLED: 1
+      - run: node scripts/check-links.mjs /bacon
       - uses: actions/upload-pages-artifact@v5
         with:
           path: website/out

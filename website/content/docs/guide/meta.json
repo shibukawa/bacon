@@ -1,0 +1,6 @@
+{
+  "title": "User Guide",
+  "description": "Run containers with bacon",
+  "root": true,
+  "pages": ["index", "installation", "docker", "building-images", "compose", "monitor", "platforms"]
+}

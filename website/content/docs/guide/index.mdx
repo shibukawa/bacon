@@ -1,0 +1,106 @@
+---
+title: Introduction
+description: bacon runs Linux containers with the Docker commands, without a Linux kernel.
+---
+
+bacon is a container runtime that takes the commands of docker and serves the Docker Engine API,
+so `docker`, `docker compose` and Testcontainers work with it. It runs unmodified linux/arm64 and
+linux/amd64 images on Windows, macOS and Linux. Unlike Docker Desktop, it does not start a Linux
+VM: **there is no Linux kernel anywhere**. bacon implements the Linux system call interface
+itself, in Go.
+
+```sh
+bacon run --rm -it alpine sh
+bacon run -d --name web -p 8080:80 nginx:alpine
+bacon compose up
+bacon ui            # the monitor, in the browser
+```
+
+## How it works
+
+Docker Desktop runs a Linux VM, and all containers share its kernel. The VM is up while Docker
+Desktop runs, whether containers run or not.
+
+<DockerDesktopDiagram title="Docker Desktop: containers share the kernel of one Linux VM" />
+
+bacon gives each container a partition of the hypervisor (Windows Hypervisor Platform,
+Hypervisor.framework or KVM) with **no kernel in it**. The programs of the container run natively
+in user mode, and each system call, page fault or other exception leaves the partition and
+returns to a process of bacon on the host, which answers it as a Linux kernel would: files,
+processes, signals, sockets, `/proc`.
+
+<BaconDiagram title="bacon: a partition per container, with no kernel; system calls exit to bacon" />
+
+What follows from that:
+
+- **Nothing to boot.** A container starts like a program: `bacon run --rm alpine true` takes well
+  under a second. `bacon serve`, which runs the containers, starts by itself when a command needs
+  it and ends a minute after the last container and client.
+- **Memory follows the programs.** A container's process grows with what its programs use, and
+  memory they free goes back to the host after a few seconds. Executables and libraries of the
+  images are shared between containers through one page cache.
+- **Containers are processes.** Each one is a process named after its image
+  (`postgres@container`) in Task Manager, Activity Monitor or `ps`.
+- **Host files are close.** Bind mounts are files of the host, opened by bacon. Changes made on the
+  host, also by Windows editors, reach `inotify` in the container.
+- **bacon can see inside.** Because it implements the system calls, it can copy a running
+  container with its processes and memory ([`bacon fork`](../advanced/memfs-and-fork.mdx)) and show
+  HTTP requests between containers without changing them ([the monitor](./monitor.mdx)).
+
+The approach is that of gVisor, whose Sentry implements Linux in Go in user space, and of
+dockless on macOS. Unlike WSL1, which handles Linux system calls in a driver of the NT kernel,
+bacon needs no driver: all of it runs in user mode, with your privileges.
+
+<Callout type="warn">
+  The partitions keep containers apart, but bacon is not meant for images you do not trust: its
+  processes run with your privileges. See [Security](../advanced/security.mdx).
+</Callout>
+
+## Without a hypervisor
+
+The same code also runs where no hypervisor can be used: GitHub's macOS runners and Windows on
+ARM runners (which are VMs themselves), WSL2 on Windows on ARM, cloud VMs without nested
+virtualization, and CI containers. There, the code of the container runs in a small stub
+process. A system call or fault of the guest becomes a signal or an exception of that process,
+which bacon answers through shared memory, as gVisor's systrap does. bacon chooses this mode by
+itself when the hypervisor is missing.
+
+<StubDiagram title="Without a hypervisor: guest code runs in a stub process" />
+
+Programs compute as fast as with a hypervisor (sometimes faster, without the second level of
+address translation) and system calls cost less, but starting programs and page faults cost
+more. On an Apple M1, `postgres:17-alpine` starts in 1.4 s with Hypervisor.framework and in 3.7 s
+in a stub. See [Without a hypervisor](../advanced/without-hypervisor.mdx) for each system.
+
+## Performance
+
+These are measured with [`tools/bench`](https://github.com/shibukawa/bacon/tree/main/tools/bench),
+which runs the same commands through `bacon` or `docker`:
+
+<BenchTable />
+
+On this Linux laptop every exit from the VM costs about 7 µs, because its kernel puts an IBPB on
+each one (mitigations of VMScape and SRSO); the million system calls show that. Other machines and
+backends, from the design notes:
+
+| Measurement | Machine | Result |
+|---|---|---|
+| `postgres:17-alpine` starts, initdb included | Apple M1, Hypervisor.framework | 1.4 s |
+| A system call | Apple M1, Hypervisor.framework | about 2 µs |
+| A system call | Snapdragon X, WHP / stub | about 8 µs / 0.6–1.3 µs |
+| `alpine true`, bacon's own start included | Snapdragon X, WHP | 0.16 s |
+| `bacon fork` of PostgreSQL with 100,000 rows | Apple M2 / Ryzen AI 9 365 / Snapdragon X2 Plus | 45–47 ms / 66–74 ms / about 265 ms |
+
+<Callout title="Comparison with Docker Desktop">
+  The same measurements with Docker Desktop are not in yet. To add yours, run
+  `go run ./tools/bench -cli docker -out docker.json` and `go run ./tools/bench -cli bacon -out
+  bacon.json` on one machine and send both files.
+</Callout>
+
+## Where to go next
+
+- [Installation](./installation.mdx): installers, the `docker` command and a quick start.
+- [Docker compatibility](./docker.mdx): what works, what is partial, what is missing.
+- [Compose](./compose.mdx): several containers, health checks, secrets.
+- [Monitor](./monitor.mdx): containers, the service map, traces and HTTP.
+- [Platforms](./platforms.mdx): what each system and backend supports.

@@ -1,0 +1,202 @@
+---
+title: Docker commands
+description: Pull, run, stop, publish ports, connect networks and mount files as with Docker, and what is not supported yet.
+---
+
+bacon takes the commands of docker, with docker's flags:
+
+```
+bacon pull nginx:alpine
+bacon run -d --name web -p 8080:80 -v C:\data:/data nginx:alpine
+bacon ps
+bacon logs -f web
+bacon exec -it web sh
+bacon stop web
+bacon rm web
+```
+
+If you gave bacon the name `docker` ([Installation](./installation.mdx#the-name-docker)), the same
+commands work as `docker …`. Clients of the Docker Engine API work too: they talk to `bacon serve`.
+
+## Who runs a command
+
+`run`, `exec`, `ps`, `logs`, `start`, `stop`, `restart`, `kill`, `rm`, `pull`, `images` and `init`
+bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `inspect`, `cp`,
+`login`, …) and flags that bacon does not know go to its
+[docker CLI](./installation.mdx#the-docker-cli), `bacon-docker`, against the same `bacon serve`.
+`bacon --help` lists what bacon adds, such as `fork` and `ui`.
+
+## Compatibility
+
+| Feature | Status | Notes |
+|---|---|---|
+| `run`, `exec`, `ps`, `logs`, `start`, `stop`, `restart`, `kill`, `rm`, `pull`, `images` | ✅ | Run by bacon itself |
+| `compose`, `build`, `network`, `volume`, `inspect`, `cp`, `login`, `push`, `system`, … | ✅ | Run by `bacon-docker`, Docker's own CLI |
+| Swarm (`docker secret`, `docker service`) | ❌ | Left out of `bacon-docker` |
+| Published TCP and UDP ports | ✅ | On `127.0.0.1` unless an address is given; the same number for TCP and UDP works |
+| Several host ports for one container port | ❌ | Each container port has one host port |
+| Networks, names, aliases, `links` | ✅ | DNS server at `127.0.0.11` in each container |
+| `--link` on the default network | ⚠️ | The names work; Docker's environment variables are not added |
+| Fixed addresses (`--subnet`, `--ip`, `ipv4_address`) | ✅ | On networks with an IPv4 subnet |
+| IPv6 subnets, `internal` networks | ❌ | Ignored |
+| `network_mode: service:...` | ❌ | Not supported |
+| `host.docker.internal`, `host-gateway` | ✅ | |
+| Named volumes | ✅ | Mode 755: only root can write until the container changes that |
+| Bind mounts | ⚠️ | Files belong to root with mode 777, as with Docker Desktop; owners and modes set in the container are lost when it stops |
+| Users, `su`, `sudo`, file capabilities, `chown`, `kill` | ✅ | Linux rules; set-user-ID bits and file capabilities on bind mounts have no effect |
+| `--cap-add`, `--cap-drop`, `--security-opt no-new-privileges` | ✅ | |
+| `--privileged` | ⚠️ | Capabilities only |
+| Restart policies | ✅ | `always`, `unless-stopped`, `on-failure[:N]` |
+| Health checks | ✅ | `HEALTHCHECK`, `--health-cmd`, compose; start period and start interval |
+| `docker logs`, `docker events` | ✅ | `--since`, `--until`; logs `-t`, events `--filter`. Kept in memory only |
+| `docker cp` | ✅ | Running, stopped and never started containers |
+| `docker login`, `pull`, `push` | ✅ | The docker CLI keeps the login; `bacon serve` keeps none |
+| `docker system df`, `system prune`, `network prune`, `volume prune` | ✅ | |
+| `docker top`, `docker stats` | ✅ | |
+| Pseudo-terminals, `tmux`, `openpty` | ✅ | |
+| inotify on bind mounts | ✅ | Also for changes made by host programs |
+| `bacon init` | ✅ | Docker Desktop's `docker init`, see [Building images](./building-images.mdx) |
+| GPU, sound, video codecs | ⚠️ | Per platform, see [GPU](../advanced/devices/gpu.mdx), [Sound](../advanced/devices/sound.mdx), [Video](../advanced/devices/video.mdx) |
+
+## Ports
+
+```
+bacon run -d -p 8080:80 nginx:alpine
+bacon run -d -p 5353:5353/tcp -p 5353:5353/udp my-dns
+```
+
+Published ports (`-p`, `ports:`) can be TCP or UDP, also with the same number. As with TCP, the
+container sees datagrams to a published UDP port come from the host (`host.docker.internal`), and
+its answers go back to the sender.
+
+Ports are published on `127.0.0.1` unless an address is given. "Ports on all addresses" in the
+settings of the [monitor](./monitor.mdx) publishes ports without an address on all addresses of the
+machine, as Docker does, so that a phone or another machine on the network reaches them.
+
+Host port 0 gets a free port when the container starts, as in Docker; `docker port` and `docker ps`
+show which.
+
+## Networks
+
+As in Docker, containers on the same network reach all TCP and UDP ports of each other, published
+or not, by container name, service name, alias or `links` name. A DNS server at `127.0.0.11` in
+each container resolves them. On the default network there are only the names given with `--link`,
+without the environment variables that Docker adds. The host is `host.docker.internal`, or
+`host-gateway` in `extra_hosts`.
+
+```
+docker network create --subnet 10.10.0.0/24 backend
+bacon run -d --name db --network backend --ip 10.10.0.5 postgres:alpine
+```
+
+A network can have an IPv4 subnet (`ipam`, `docker network create --subnet`), on which containers
+can have fixed addresses (`ipv4_address`, `docker run --ip`). On all other networks together a
+container has one address.
+
+<Callout type="warn">
+  IPv6 subnets and `internal` of networks are ignored, and `network_mode: service:...` is not
+  supported.
+</Callout>
+
+## Volumes and bind mounts
+
+```
+bacon run -v C:\work:/work -w /work node:alpine node --watch app.js    # bind mount
+bacon run -v data:/var/lib/postgresql/data postgres:alpine              # named volume
+```
+
+- Files follow their owner, group and mode, and so do directories on the way to them.
+- Files and directories of a **bind mount** belong to root with mode 777, as with Docker Desktop,
+  so every user of the container can write there.
+- In a **named volume** the mode is 755, so only root can write until the container changes that.
+- Owners and modes that the container sets in either are lost when it stops.
+
+Git refuses to work in a directory of another user. In a bind mount, users other than root need
+this once:
+
+```
+git config --global --add safe.directory DIR
+```
+
+`docker volume prune` removes only anonymous volumes, which a container got for a mount without a
+name, unless `-a` is given.
+
+## Users and capabilities
+
+Processes get Docker's default capabilities, and user changes, set-user-ID programs (`su`,
+`sudo`), file capabilities, `chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`,
+`--privileged` (capabilities only) and `--security-opt no-new-privileges` work through the Docker
+API. Set-user-ID bits and file capabilities on bind mounts have no effect.
+
+## Restart policies
+
+`--restart` and `restart:` work as in Docker: `always`, `unless-stopped` and `on-failure[:N]`
+restart a container that ends, after a delay that starts at 100 ms and doubles up to a minute, and
+starts over after a run of 10 seconds. `docker stop` and `docker kill` (with `SIGKILL` or the stop
+signal) keep it from restarting until it is started again.
+
+When `bacon serve` starts, it starts the containers with `always`, those with `unless-stopped` that
+were not stopped that way, and those with `on-failure` that failed. A `bacon serve` that bacon
+started in the background does not end while such a container waits to restart; use
+`bacon service install` to have them back after logging in.
+
+## Health checks
+
+`bacon serve` runs health checks like Docker: from the image's `HEALTHCHECK`,
+`docker run --health-cmd` and the compose file, including the start period and start interval. The
+state appears in `docker ps` and `docker inspect`. A check that times out is killed with its
+process group.
+
+The Health tab of a container in the [monitor](./monitor.mdx) says why a check fails: the command,
+its settings and the latest runs with duration, exit code and output.
+
+## Logs and events
+
+`docker logs` and `docker events` take `--since` and `--until`, logs also `-t`, and events
+`--filter`. A container's latest 32 MB of output and the latest 1000 events are kept in memory.
+
+## Containers and bacon serve
+
+Containers stay until `docker rm`, also when `bacon serve` ends: the next one lists them as stopped,
+and `docker start` continues with their files.
+
+<Callout type="warn">
+  Containers that were running are killed when `bacon serve` ends. Their output (`docker logs`) is
+  not kept, nor are containers with `--rm` and the files of those with an in-memory writable layer
+  (`--memfs`, `--tmpfs /`). If the computer ends or the container's process crashes while the
+  container runs, files it created since it was last stopped are lost.
+</Callout>
+
+## Processes
+
+Each container runs in a host process named after its image, so Task Manager, `ps`, `top` and
+Activity Monitor show for example `nginx@container`; the command line has the container's name and
+ID. On Windows, `Get-Process *@container` lists them. Ending such a process stops the container
+like a crash.
+
+The Linux processes inside are not host processes: `docker top` lists them and `docker stats` shows
+the CPU, memory and network use. Inside the container `ps`, `top`, `free`, `netstat` and `ss` work.
+
+`bacon run --strace ...` traces the guest's system calls to the container's standard error.
+
+## Terminals and file watching
+
+Containers have pseudo-terminals (`/dev/ptmx`, `/dev/pts`), so `tmux`, `script` and programs using
+`openpty` work.
+
+inotify works, also for changes that host programs make in a bind mount: `node --watch`, `tail -F`
+and the like notice a file saved in an editor on Windows. A file or directory renamed on Windows is
+reported as deleted and created. Network drives that cannot report changes are read once, as a
+message at the start says.
+
+## The Engine API
+
+The Engine API listens on a socket that only you can use: `docker.sock` in `BACON_HOME`, or on
+Windows a named pipe `\\.\pipe\bacon-…` (`serve.json` in `BACON_HOME` says which). For example:
+
+```
+export DOCKER_HOST=unix://$HOME/.bacon/docker.sock
+```
+
+`bacon serve -H tcp://127.0.0.1:2375` listens on TCP instead. Read
+[Security](../advanced/security.mdx) before you do: TCP has no authentication.

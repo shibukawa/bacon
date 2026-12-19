@@ -1,0 +1,52 @@
+---
+title: Sound
+description: --device /dev/snd gives containers the host's default sound devices, through PulseAudio and ALSA.
+---
+
+```
+bacon run --device /dev/snd IMAGE ...
+```
+
+It works with the docker CLI too (`docker run --device /dev/snd`, through `bacon serve`). Which device you
+name decides what the container may do:
+
+| `--device` | Playback | Recording |
+|---|---|---|
+| `/dev/snd`, `/dev/snd/pcmC0D0c` | yes | yes |
+| `/dev/snd/pcmC0D0p`, `/dev/snd/controlC0` | yes | no |
+
+| Host | Plays and records through |
+|---|---|
+| Windows | WASAPI in shared mode, so Windows mixes the container with other programs |
+| macOS | Core Audio. macOS asks once whether the terminal may use the microphone |
+| Linux | Not yet: what the container plays is discarded |
+
+## In the container
+
+Programs reach the devices in two ways, and the image needs no configuration for either:
+
+- **PulseAudio**: bacon itself is the server, on the socket `/run/bacon/pulse.sock`. `PULSE_SERVER` points
+  there unless the container sets it with `-e`. Clients need libpulse 1.0 or newer.
+- **ALSA**: `/dev/snd/controlC0`, `pcmC0D0p` and `pcmC0D0c`, with up to 32 streams each way.
+
+## Limits
+
+<Callout type="warn">
+Recording opens the host's microphone while a program records, and only then. bacon does not ask first: use
+`/dev/snd/pcmC0D0p` for containers that only need to play.
+</Callout>
+
+- The PulseAudio monitor source (`parec -d bacon_output.monitor`) records everything the host plays, not just
+  the container. It counts as recording. On macOS it records silence.
+- The ALSA card has no mixer elements, so `amixer` and `alsamixer` show nothing. Use `pactl`, or the volume
+  control of the host.
+- `ffmpeg -f pulse` ends without waiting for its last fraction of a second, which is then cut off.
+  `-f alsa` is not affected.
+- MIDI, sequencer and timer devices do not exist.
+- A container with sound cannot be [forked](../memfs-and-fork.mdx).
+- On macOS, a bacon built with `CGO_ENABLED=0` gives containers silence and discards what they play.
+
+## Tested
+
+Windows 11 x64, `debian:bookworm`: `paplay`, `parec`, `pactl`, `aplay` and `arecord` (read/write and mmap,
+`hw`, `plughw` and `default`), sox, `ffmpeg -f alsa`.
