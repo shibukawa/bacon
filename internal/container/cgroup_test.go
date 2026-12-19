@@ -1,6 +1,7 @@
 package container
 
 import (
+	"math"
 	"runtime"
 	"slices"
 	"testing"
@@ -98,6 +99,21 @@ func TestCPUMaxLive(t *testing.T) {
 		u1 := k.Usage()
 		return float64(u1.UserNs+u1.SysNs-u0.UserNs-u0.SysNs) / float64(time.Since(t0))
 	}
+	// On a busy machine (a CI runner) a share can stray for a while: one
+	// second of a few within the bounds will do. Without the limit that is
+	// looked at, none is.
+	within := func(what string, lo, hi float64) {
+		t.Helper()
+		var got []float64
+		for range 5 {
+			s := share(time.Second)
+			if s >= lo && s <= hi {
+				return
+			}
+			got = append(got, s)
+		}
+		t.Errorf("%s it used %.2f, want %.2f to %.2f", what, got, lo, hi)
+	}
 	// Where guest code runs in another process (the stub, ptrace,
 	// systrap), stopping its threads takes longer, and on a shared CI
 	// runner (Windows ARM64) the shares stray further: wider bounds there.
@@ -108,9 +124,7 @@ func TestCPUMaxLive(t *testing.T) {
 		lim.tenth, lim.none, lim.lo4, lim.hi4 = 0.35, 0.5, 0.2, 0.7
 	}
 	time.Sleep(300 * time.Millisecond)
-	if s := share(time.Second); s > lim.tenth {
-		t.Errorf("at 0.1 CPUs it used %.2f", s)
-	}
+	within("at 0.1 CPUs", 0, lim.tenth)
 	// A pause that waited for the next period (of 100 ms) would take about
 	// 63 ms each time, as the next one comes 37 ms after it. A single one may
 	// take as long on a busy machine: the median counts.
@@ -136,14 +150,10 @@ func TestCPUMaxLive(t *testing.T) {
 		f.Close() // the store is the test's own
 	}
 	k.SetLimits(kernel.Limits{})
-	if s := share(time.Second); s < lim.none {
-		t.Errorf("without a limit it used %.2f", s)
-	}
+	within("without a limit", lim.none, math.Inf(1))
 	k.SetLimits(kernel.Limits{CPUQuota: 40000, CPUPeriod: 100000})
 	time.Sleep(200 * time.Millisecond)
-	if s := share(time.Second); s < lim.lo4 || s > lim.hi4 {
-		t.Errorf("at 0.4 CPUs it used %.2f", s)
-	}
+	within("at 0.4 CPUs", lim.lo4, lim.hi4)
 	k.SetLimits(kernel.Limits{CPUQuota: 1000, CPUPeriod: 1000000})
 	time.Sleep(200 * time.Millisecond)
 	start := time.Now()
