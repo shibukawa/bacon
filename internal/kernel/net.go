@@ -107,6 +107,7 @@ type NetConfig struct {
 	names  map[string][]netip.Addr  // for the DNS server
 	links  map[*peerLink]struct{}   // open for datagrams
 	routes map[netip.Addr]*peerLink // those to send to a peer
+	groups map[netip.Addr]*peerLink // likewise, for datagrams to groups (peerGroup)
 
 	mcast map[netip.Addr]int // multicast groups joined, by how many sockets
 }
