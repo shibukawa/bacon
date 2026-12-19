@@ -387,7 +387,11 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": []string{}})
+	warnings := c.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": warnings})
 }
 
 // containerFork copies a running container (bacon extension).
@@ -433,7 +437,7 @@ func (c *Ctr) argv() []string {
 func (c *Ctr) ports() []map[string]any {
 	out := []map[string]any{}
 	addrs := c.publishedAddrs()
-	for port, binds := range c.Host.PortBindings {
+	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")
 		if proto == "" {
 			proto = "tcp"
@@ -597,7 +601,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	}
 	portsOut := map[string]any{}
 	addrs := c.publishedAddrs()
-	for port, binds := range c.Host.PortBindings {
+	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")
 		pn, _ := strconv.Atoi(p)
 		out := make([]PortBinding, 0, len(binds))
@@ -975,6 +979,9 @@ func (s *Server) containerDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.D.Remove(c, qbool(r, "force")); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if qbool(r, "v") { // docker rm -v
+		s.D.removeAnonymousVolumes(c)
 	}
 	w.WriteHeader(204)
 }

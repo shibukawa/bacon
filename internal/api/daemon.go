@@ -120,11 +120,13 @@ type Ctr struct {
 	Config  ContainerConfig
 	Host    HostConfig
 	Image   *image.Image
-	mounts  []mount
-	nets    []endpoint  // guarded by d.mu
-	up      atomic.Bool // has active endpoints; set under d.mu
-	ip      netip.Addr  // from the first start until removal; guarded by d.mu
-	run     *netRun     // while peers can connect; guarded by d.mu
+	// Warnings are those of the create request.
+	Warnings []string
+	mounts   []mount
+	nets     []endpoint  // guarded by d.mu
+	up       atomic.Bool // has active endpoints; set under d.mu
+	ip       netip.Addr  // from the first start until removal; guarded by d.mu
+	run      *netRun     // while peers can connect; guarded by d.mu
 	// allAddrs is whether the ports without an address listen on all
 	// addresses, as Daemon.PublishAll was at the last start.
 	allAddrs atomic.Bool
@@ -250,6 +252,13 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	if err := validateRestartPolicy(host); err != nil {
 		return nil, err
 	}
+	warnings, err := checkHostConfig(host)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tmpfsMounts(host); err != nil {
+		return nil, err
+	}
 	cfg.Healthcheck = mergeHealthcheck(cfg.Healthcheck, im.Config.Config.Healthcheck)
 	ryuk, err := d.asRyuk(&cfg, &host)
 	if err != nil {
@@ -263,7 +272,7 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	}()
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
-	mounts, err := d.resolveMountsLocked(host)
+	mounts, err := d.resolveMountsLocked(cfg, host, im)
 	if err != nil {
 		return nil, err
 	}
@@ -281,6 +290,7 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 		name = d.uniqueName()
 	}
 	c := d.newCtr(name, cfg, host, im)
+	c.Warnings = warnings
 	c.mounts, c.nets = mounts, d.endpointsLocked(host, netCfg)
 	if cfg.Hostname != "" { // a name of the container like the aliases
 		for i := range c.nets {
@@ -362,6 +372,17 @@ func (c *Ctr) spec() (container.Spec, error) {
 		m.OwnerOnly = m.Volume != ""
 		spec.Binds = append(spec.Binds, m.Bind)
 	}
+	if spec.Tmpfs, err = tmpfsMounts(host); err != nil {
+		return spec, err
+	}
+	spec.Init = host.Init != nil && *host.Init
+	if host.PidsLimit != nil && *host.PidsLimit > 0 {
+		spec.PidsLimit = int(*host.PidsLimit)
+	}
+	spec.Rlimits, spec.Groups, spec.Sysctls = rlimits(host.Ulimits), host.GroupAdd, host.Sysctls
+	spec.DNS, spec.DNSSearch, spec.DNSOptions = host.DNS, host.DNSSearch, host.DNSOptions
+	spec.ReadOnly, spec.ShmSize = host.ReadonlyRootfs, host.ShmSize
+
 	for _, r := range host.DeviceRequests {
 		if r.wantsGPU() {
 			spec.AddGPU()
@@ -378,7 +399,18 @@ func (c *Ctr) spec() (container.Spec, error) {
 			return spec, badRequest(err.Error())
 		}
 	}
-	for port, binds := range host.PortBindings {
+	switch host.NetworkMode {
+	case "none": // only loopback, nothing to publish
+		spec.NoNetwork = true
+		return spec, nil
+	case "host": // every port is published
+		spec.HostNetwork = "127.0.0.1"
+		if c.allAddrs.Load() {
+			spec.HostNetwork = "0.0.0.0"
+		}
+		return spec, nil
+	}
+	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")
 		publish := spec.Publish
 		switch proto {
@@ -424,14 +456,15 @@ func otelEnv(service string) []string {
 	}
 }
 
-func parseBind(s string) (container.Bind, error) {
-	var b container.Bind
+// parseBind reads SOURCE:TARGET[:OPTIONS] of HostConfig.Binds and reports
+// whether the options have nocopy.
+func parseBind(s string) (b container.Bind, nocopy bool, err error) {
 	rest := s
 	opts := ""
 	// The guest path starts at the last ":/" ; options follow it.
 	i := strings.LastIndex(rest, ":/")
 	if i <= 0 {
-		return b, fmt.Errorf("invalid bind %q", s)
+		return b, false, fmt.Errorf("invalid bind %q", s)
 	}
 	b.Host, rest = rest[:i], rest[i+1:]
 	if j := strings.Index(rest, ":"); j >= 0 {
@@ -439,11 +472,14 @@ func parseBind(s string) (container.Bind, error) {
 	}
 	b.Guest = rest
 	for _, o := range strings.Split(opts, ",") {
-		if o == "ro" {
+		switch o {
+		case "ro":
 			b.ReadOnly = true
+		case "nocopy":
+			nocopy = true
 		}
 	}
-	return b, nil
+	return b, nocopy, nil
 }
 
 // Start boots the container.
@@ -472,7 +508,7 @@ func (c *Ctr) Start() error {
 	err = c.startFailedLocked(err)
 	c.mu.Unlock()
 	if c.Host.AutoRemove { // "docker run --rm" waits for this
-		c.d.Remove(c, true)
+		c.d.autoRemove(c)
 	}
 	return err
 }
@@ -646,7 +682,7 @@ func (c *Ctr) startLocked(restore bool) error {
 		c.mu.Unlock()
 		c.event("die", map[string]string{"exitCode": strconv.Itoa(code)})
 		if c.Host.AutoRemove && !restart {
-			c.d.Remove(c, true)
+			c.d.autoRemove(c)
 		}
 	}()
 	return nil
@@ -876,6 +912,13 @@ func (d *Daemon) Remove(c *Ctr, force bool) error {
 	return nil
 }
 
+// autoRemove removes a container with AutoRemove that ended, and its
+// anonymous volumes as Docker does.
+func (d *Daemon) autoRemove(c *Ctr) {
+	d.Remove(c, true)
+	d.removeAnonymousVolumes(c)
+}
+
 func (c *Ctr) Resize(h, w uint16) {
 	c.mu.Lock()
 	c.rows, c.cols = h, w
@@ -991,7 +1034,7 @@ func (e *Exec) Start(stdin io.Reader, stdout, stderr io.Writer, rows, cols uint1
 		stdin = nil
 	}
 	p, err := sh.Exec(container.ExecSpec{
-		Argv: e.Config.Cmd, Env: e.Config.Env, WorkingDir: e.Config.WorkingDir, User: e.Config.User,
+		Argv: e.Config.Cmd, Env: e.Config.Env, WorkingDir: e.Config.WorkingDir, User: e.Config.User, Privileged: e.Config.Privileged,
 		TTY: e.Config.Tty, Stdin: stdin, Stdout: stdout, Stderr: stderr, Rows: rows, Cols: cols,
 	})
 	if err != nil {

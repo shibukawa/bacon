@@ -55,7 +55,7 @@ func addCtr(t *testing.T, s *Server, id string, host HostConfig, nc NetworkingCo
 	d := s.D
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
-	mounts, err := d.resolveMountsLocked(host)
+	mounts, err := d.resolveMountsLocked(ContainerConfig{}, host, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
