@@ -382,8 +382,12 @@ These options of `docker run` work as in Docker:
 - `--sysctl` takes the names of namespaces a container has of its own (`net.*`, `kernel.shm*`,
   `kernel.msg*`, `kernel.sem`, `fs.mqueue.*`, `kernel.domainname`), which show in `/proc/sys`; it
   refuses others.
-- `--dns`, `--dns-search` and `--dns-option` go into `/etc/resolv.conf`. On a network the
-  container asks the DNS server at `127.0.0.11`, which forwards to the `--dns` servers.
+- `--dns`, `--dns-search` and `--dns-option` go into `/etc/resolv.conf`. As in Docker, on the
+  default network the `--dns` servers are there themselves, and on a network of your own the
+  container asks the DNS server at `127.0.0.11`, which forwards to them. A container with
+  `--link` asks `127.0.0.11` on the default network too, which knows the names of the links (in
+  Docker they are in `/etc/hosts`). Without `--dns` it is always `127.0.0.11`, which forwards to
+  8.8.8.8 and 1.1.1.1, where Docker on its default network copies the servers of the host.
 - `--group-add`, `-P` (`--publish-all`, each exposed port on a free host port) and
   `--volumes-from`.
 - `docker exec --privileged` gives the process all capabilities.

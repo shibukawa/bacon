@@ -120,6 +120,9 @@ type Spec struct {
 	DNS        []string `json:",omitempty"`
 	DNSSearch  []string `json:",omitempty"`
 	DNSOptions []string `json:",omitempty"`
+	// DirectDNS puts the DNS servers into /etc/resolv.conf also on a network,
+	// rather than its DNS server, as on Docker's default network.
+	DirectDNS bool `json:",omitempty"`
 	// HostNetwork: kernel.NetConfig.HostNetwork (docker run --network host).
 	HostNetwork string `json:",omitempty"`
 	// ReadOnly makes the root file system read-only; mounts stay as they are.
@@ -862,7 +865,7 @@ func (c *Container) writeEtc() {
 	for _, h := range c.Spec.ExtraHosts {
 		hosts += extraHost(h, n.Gateway.String())
 	}
-	resolv := resolvConf(c.Spec.Network != nil, c.Spec.DNS, c.Spec.DNSSearch, c.Spec.DNSOptions)
+	resolv := resolvConf(c.Spec.Network != nil && !(c.Spec.DirectDNS && len(c.Spec.DNS) > 0), c.Spec.DNS, c.Spec.DNSSearch, c.Spec.DNSOptions)
 	// A read-only root (restored from a checkpoint) gets them too.
 	ro := c.Root.FS.ReadOnly
 	c.Root.FS.ReadOnly = false
