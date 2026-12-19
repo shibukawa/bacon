@@ -140,6 +140,7 @@ type mount struct {
 	Volume string // volume name, or "" for a bind mount
 	NoCopy bool   `json:",omitempty"` // a new volume stays empty
 	fresh  bool   // an anonymous volume made for this container
+	Socket bool   `json:",omitempty"` // the Docker socket; see guest.go
 }
 
 // resolveMountsLocked turns the mounts of a create request into host
@@ -176,6 +177,8 @@ func (d *Daemon) resolveMountsLocked(host HostConfig, volumes map[string]struct{
 		// "name:/path" is a volume; host paths have a separator or drive.
 		if !strings.ContainsAny(b.Host, `/\:`) {
 			m.Volume, m.NoCopy = b.Host, hasBindOption(s, "nocopy")
+		} else {
+			m.Socket = d.isDockerSocket(b.Host)
 		}
 		out, labels = append(out, m), append(labels, nil)
 	}
@@ -184,6 +187,7 @@ func (d *Daemon) resolveMountsLocked(host HostConfig, volumes map[string]struct{
 		var l map[string]string
 		switch hm.Type {
 		case "bind", "":
+			m.Socket = d.isDockerSocket(hm.Source)
 		case "volume":
 			m.Volume = hm.Source
 			if hm.VolumeOptions != nil {

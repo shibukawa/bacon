@@ -89,6 +89,7 @@ func (d *Daemon) openState() error {
 		}
 		d.containers[c.ID] = c
 	}
+	d.sweepNested()
 	return nil
 }
 

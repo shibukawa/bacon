@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"net/http"
 	"net/netip"
 	"os"
@@ -56,6 +57,10 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	}
 	ims, _ := s.D.Store.Visible()
 	host, _ := os.Hostname()
+	rootDir := s.D.Store.Root
+	if s.D.parent != nil { // as the container sees it
+		host, rootDir = cmp.Or(s.D.parent.Config.Hostname, s.D.parent.ID[:12]), "/var/lib/docker"
+	}
 	reg := image.RegistrySettings()
 	indexes := map[string]any{"docker.io": map[string]any{"Name": "docker.io", "Mirrors": notNilList(reg.Mirrors), "Secure": true, "Official": true}}
 	cidrs := []string{}
@@ -78,7 +83,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		"KernelVersion": "6.12.0-bacon", "OperatingSystem": systemName(),
 		"OSVersion": "", "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
 		"IndexServerAddress": "https://index.docker.io/v1/", "NCPU": runtime.NumCPU(),
-		"MemTotal": hostos.TotalMemory(), "DockerRootDir": s.D.Store.Root, "Name": host,
+		"MemTotal": hostos.TotalMemory(), "DockerRootDir": rootDir, "Name": host,
 		"ServerVersion": Version, "Labels": []string{}, "ExperimentalBuild": false,
 		"SecurityOptions": []string{}, "Runtimes": map[string]any{"bacon": map[string]string{"path": "bacon"}},
 		"DefaultRuntime": "bacon", "Swarm": map[string]any{"LocalNodeState": "inactive"},

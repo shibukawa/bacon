@@ -260,6 +260,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	t.clearTID = 0
 	p.Exe = exe
 	p.Argv = argv
+	p.builtin = t.builtinFor(exe, argv)
 	p.Envp = envp
 	p.auxv = img.Auxv
 	p.Comm = path.Base(execPath)

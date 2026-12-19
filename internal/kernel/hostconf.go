@@ -43,15 +43,23 @@ func (k *Kernel) mountInfos() []MountInfo {
 	if k.Conf.ReadOnlyRoot {
 		root = "ro,relatime"
 	}
-	return append([]MountInfo{
+	sys := "ro"
+	if k.Privileged {
+		sys = "rw"
+	}
+	out := append([]MountInfo{
 		{"overlay", "/", "overlay", root},
 		{"proc", "/proc", "proc", "rw,nosuid,nodev,noexec,relatime"},
 		{"tmpfs", "/dev", "tmpfs", "rw,nosuid,size=65536k,mode=755"},
 		{"devpts", "/dev/pts", "devpts", "rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666"},
-		{"sysfs", "/sys", "sysfs", "ro,nosuid,nodev,noexec,relatime"},
+		{"sysfs", "/sys", "sysfs", sys + ",nosuid,nodev,noexec,relatime"},
 		{"tmpfs", "/dev/shm", "tmpfs", fmt.Sprintf("rw,nosuid,nodev,noexec,relatime,size=%dk", k.shmSize()/1024)},
-		{"cgroup", cgroupMount, "cgroup2", "ro,nosuid,nodev,noexec,relatime"},
+		{"cgroup", cgroupMount, "cgroup2", sys + ",nosuid,nodev,noexec,relatime"},
 	}, k.Conf.Mounts...)
+	for _, m := range k.dynMounts() {
+		out = append(out, MountInfo{m.source, m.target, m.typ, m.opts})
+	}
+	return out
 }
 
 func (k *Kernel) mountsText() string {

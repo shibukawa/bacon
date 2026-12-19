@@ -206,9 +206,16 @@ Windows a named pipe `\\.\pipe\bacon-…` (`serve.json` in `BACON_HOME` says whi
 `DOCKER_HOST=unix://$HOME/.bacon/docker.sock`. `bacon serve -H tcp://127.0.0.1:2375` listens on
 TCP instead, which has no authentication: whoever can connect to it can mount any of your files
 into a container. Keep that on a loopback address. Connections from containers on the same machine
-are refused, but containers can reach other services on the host's loopback address through
+are refused (see below for those that need Docker), but containers can reach other services on the host's loopback address through
 `host.docker.internal`. Requests from web pages are refused too, as are those that use another host
 name than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
+
+Containers can use Docker in both usual ways, also with the Dev Container features
+`docker-outside-of-docker` and `docker-in-docker`. `-v /var/run/docker.sock:/var/run/docker.sock` gives
+a container the Engine API, on every platform, and with it access to all your files: do that only
+for images that you trust. In a `--privileged` container such as `docker:dind`, bacon answers in place of
+`dockerd`. That daemon has its own images, containers, volumes and networks, and can mount only what
+is in a bind mount or volume of the container that runs it.
 
 Each container runs in a process named after its image, so Task Manager and other Windows tools
 show for example `nginx@container.exe`; the command line has the container's name and ID. Dev
@@ -258,7 +265,7 @@ least 256 MB); it takes from the host only what its programs use. `--cpus`, `--c
 `--cpuset-cpus` limit how many processors it keeps busy (which ones does not matter), and
 `--pids-limit` its processes and threads: beyond it `fork` fails with `EAGAIN`. `docker update`
 changes them, the memory from the next start. As with Docker, the container's processes are in a
-cgroup v2 at `/sys/fs/cgroup` (read-only), whose `memory.max`, `cpu.max` and `pids.max` show the
+cgroup v2 at `/sys/fs/cgroup` (read-only without `--privileged`), whose `memory.max`, `cpu.max` and `pids.max` show the
 limits, so the JVM, Go, .NET and Node size themselves by them.
 
 These work as in Docker as well: `--init`, `--read-only`, `--tmpfs`, `--ulimit`, `--group-add`,
@@ -590,8 +597,8 @@ Ports published to host port 0, which Testcontainers asks for, get a free port w
 starts, as in Docker, so `MappedPort` and wait strategies work at once.
 
 Testcontainers starts **Ryuk**, a container that removes what the tests left behind when they end,
-also when they crash. Ryuk wants the Docker socket mounted, and bacon gives no container the Engine
-API. Instead, a container of the image `testcontainers/ryuk` (from any registry) that mounts
+also when they crash. Ryuk wants the Docker socket mounted, but it needs little of the Engine API.
+So a container of the image `testcontainers/ryuk` (from any registry) that mounts
 `/var/run/docker.sock` gets `DOCKER_HOST` set to an API of its own, on the host's loopback address
 with a secret path that only this container knows. That API can only list and remove containers,
 networks, volumes and images with labels of Testcontainers (`org.testcontainers…`); it creates,
@@ -660,8 +667,8 @@ attestations, and git submodules.
 
 Processes get Docker's default capabilities, and user changes, set-user-ID programs (`su`,
 `sudo`), file capabilities, `chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`,
-`--privileged` (capabilities only) and `--security-opt no-new-privileges` work through the Docker
-API. Set-user-ID bits and file capabilities on bind mounts have no effect.
+`--privileged` and `--security-opt no-new-privileges` work through the Docker API. `--privileged`
+gives all capabilities, but no devices of the host. Set-user-ID bits and file capabilities on bind mounts have no effect.
 
 Files follow their owner, group and mode, and so do directories on the way to them. Files and
 directories of a bind mount belong to root with mode 777, as with Docker Desktop, so every user of

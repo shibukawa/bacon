@@ -13,6 +13,7 @@ import (
 	"github.com/shibukawa/bacon/internal/hostos"
 
 	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/httptap"
 	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/otlp"
@@ -50,6 +51,16 @@ type Shim struct {
 	bursts    func([]kernel.Burst)
 	forwardTo string
 	onFile    func(httptap.File)
+	onDial    func(string, *duplex.Conn)
+	dials     tunnels
+}
+
+// OnDial makes f answer the connections that the container opens to the server,
+// from the next Start on. what is one of the Dial constants; f owns c.
+func (s *Shim) OnDial(f func(what string, c *duplex.Conn)) {
+	s.mu.Lock()
+	s.onDial = f
+	s.mu.Unlock()
 }
 
 // OnSpans makes the container receive traces from its programs, from the next
@@ -138,6 +149,7 @@ func Launch(root, id string, keep bool, l Label) (*Shim, error) {
 		return nil, fmt.Errorf("start container process: %w", err)
 	}
 	s.stdin, s.conn = stdin, &conn{w: stdin}
+	s.dials.c = s.conn
 	go s.read(stdout)
 	return s, nil
 }
@@ -181,6 +193,7 @@ func (s *Shim) read(stdout io.Reader) {
 	s.calls, s.procs = nil, nil
 	s.mu.Unlock()
 	close(s.dead)
+	s.dials.end()
 	for _, ch := range calls {
 		close(ch)
 	}
@@ -190,6 +203,17 @@ func (s *Shim) read(stdout io.Reader) {
 }
 
 func (s *Shim) handle(m message) {
+	if m.Op == opDial {
+		s.mu.Lock()
+		f := s.onDial
+		s.mu.Unlock()
+		s.dials.accept(m, f)
+		return
+	}
+	if m.ID&dialID != 0 {
+		s.dials.handle(m)
+		return
+	}
 	if m.Op == opSpans {
 		if f := s.onSpans(); f != nil && m.Spans != nil {
 			f(*m.Spans)

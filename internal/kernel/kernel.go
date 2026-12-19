@@ -49,6 +49,12 @@ type Kernel struct {
 	flows      atomic.Uint64 // numbers of the connections in Burst
 	usageLog   usageLog
 
+	// Privileged is docker run --privileged (SetPrivileged). HostDial, which only such
+	// containers have, connects c to a part of bacon serve (see package nest)
+	// and returns when both directions have ended.
+	Privileged bool
+	HostDial   func(what string, c net.Conn)
+
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts
 	Limits Limits    // set before SetupMounts
@@ -78,6 +84,11 @@ type Kernel struct {
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page (amd64)
 	clock       kclock         // CLOCK_MONOTONIC/REALTIME, vDSO data
 	locks       lockTable      // file locks (locks.go)
+	mountMu     sync.Mutex
+	mounts      []dynMount // under mountMu
+	cgroupMu    sync.Mutex
+	cgroups     map[*vfs.Inode]map[string]*vfs.Inode // the groups in each; under cgroupMu
+	dockerds    atomic.Int32                         // see dockerd.go
 	unsupported sync.Map
 	Net         *NetConfig
 	sharedMu    sync.Mutex // separate from mu: page faults look up sharedObjs
@@ -199,6 +210,7 @@ func (c *FSContext) clone() *FSContext {
 
 type Process struct {
 	k         *Kernel
+	builtin   func(*Thread) int // runs in place of the program; see builtinFor
 	PID       int
 	mu        sync.Mutex
 	parent    *Process
@@ -549,6 +561,12 @@ func (t *Thread) run() {
 	flush := true
 	for {
 		if t.kill.Load() {
+			t.exitThread(0)
+			return
+		}
+		if b := t.P.builtin; b != nil {
+			code := b(t)
+			t.P.exitGroup(code, false)
 			t.exitThread(0)
 			return
 		}

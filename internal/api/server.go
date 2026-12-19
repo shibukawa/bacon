@@ -59,6 +59,7 @@ type Server struct {
 func NewServer(d *Daemon) *Server {
 	s := &Server{D: d, mux: http.NewServeMux()}
 	s.routes()
+	d.guests = s.serveGuests()
 	return s
 }
 
@@ -362,12 +363,18 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequest("bacon only supports linux/"+image.Arch))
 		return
 	}
+	if tr := s.D.translator(caller(r)); tr != nil {
+		if err := translateMounts(&req.HostConfig, tr); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 	c, err := s.D.Create(r.URL.Query().Get("name"), req.ContainerConfig, req.HostConfig, req.NetworkingConfig)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": req.HostConfig.warnings()})
+	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": append(req.HostConfig.warnings(), s.D.nestedWarnings(req.HostConfig)...)})
 }
 
 // containerFork copies a running container (bacon extension).

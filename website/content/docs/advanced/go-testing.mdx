@@ -211,8 +211,8 @@ starts, as in Docker, so `MappedPort` and wait strategies work at once.
 ### Ryuk
 
 Testcontainers starts **Ryuk**, a container that removes what the tests left behind when they end,
-also when they crash. Ryuk wants the Docker socket mounted, and bacon gives no container the
-Engine API. Instead, a container of the image `testcontainers/ryuk` (from any registry) that mounts
+also when they crash. Ryuk wants the Docker socket mounted, but it needs little of the Engine API.
+So a container of the image `testcontainers/ryuk` (from any registry) that mounts
 `/var/run/docker.sock` gets `DOCKER_HOST` set to an API of its own, on the host's loopback address
 with a secret path that only this container knows.
 

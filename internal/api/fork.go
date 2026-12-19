@@ -120,6 +120,9 @@ func (c *Ctr) publishedAddrs() map[string]string {
 	if !running || len(c.portBindings()) == 0 {
 		return nil
 	}
+	if c.d.parent != nil {
+		return out // only bacon uses the others
+	}
 	tcp, udp, _ := sh.Ports()
 	for p, a := range tcp {
 		out[portKey(int(p), "tcp")] = a
@@ -144,6 +147,9 @@ func (c *Ctr) hostPort(addrs map[string]string, port int, proto string, b PortBi
 		if c.allAddrs.Load() {
 			ip = "0.0.0.0"
 		}
+	}
+	if c.d.parent != nil {
+		ip = nestedAddr(b.HostIP)
 	}
 	if a, ok := addrs[portKey(port, proto)]; ok {
 		if h, p, err := net.SplitHostPort(a); err == nil {

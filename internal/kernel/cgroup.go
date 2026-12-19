@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -17,6 +18,36 @@ import (
 const cgroupMount = "/sys/fs/cgroup"
 
 func (k *Kernel) cgroupDir() *vfs.Inode {
+	k.cgroupMu.Lock()
+	defer k.cgroupMu.Unlock()
+	fs := vfs.NewFS("")
+	fs.ReadOnly = !k.Privileged
+	d := k.cgroupNode(fs, true)
+	d.Parent = d
+	return d
+}
+
+// cgroupNode makes the directory of a cgroup: of the root, which has all
+// processes, or of one that a program made below it (cgroupMkdir). The caller
+// holds k.cgroupMu.
+func (k *Kernel) cgroupNode(fs *vfs.FS, root bool) *vfs.Inode {
+	files := k.cgroupFiles(fs, root)
+	d := vfs.NewInode(fs, S_IFDIR|0o555)
+	d.GenDir = func() map[string]*vfs.Inode {
+		k.cgroupMu.Lock()
+		defer k.cgroupMu.Unlock()
+		m := maps.Clone(files)
+		maps.Copy(m, k.cgroups[d])
+		return m
+	}
+	if k.cgroups == nil {
+		k.cgroups = map[*vfs.Inode]map[string]*vfs.Inode{}
+	}
+	k.cgroups[d] = map[string]*vfs.Inode{}
+	return d
+}
+
+func (k *Kernel) cgroupFiles(fs *vfs.FS, root bool) map[string]*vfs.Inode {
 	text := func(s string) func() string { return func() string { return s + "\n" } }
 	num := func(f func() uint64) func() string { return func() string { return fmt.Sprintln(f()) } }
 	// orMax shows the limit that f picks; 0: none.
@@ -86,22 +117,29 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 	for _, r := range []string{"cpu", "memory", "io"} {
 		files[r+".pressure"] = text("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0")
 	}
-	d := vfs.NewDir(vfs.NewFS(""), 0o555)
-	for name, f := range files {
-		n := vfs.NewInode(d.FS, S_IFREG|0o444)
-		n.Gen = func() []byte { return []byte(f()) }
-		d.SetChild(name, n)
+	if !root { // nothing is in it
+		none := func() string { return "" }
+		files["cgroup.procs"], files["cgroup.threads"] = none, none
+		files["cgroup.events"] = text("populated 0\nfrozen 0")
 	}
-	d.FS.ReadOnly = true
-	return d
+	out := make(map[string]*vfs.Inode, len(files))
+	for name, f := range files {
+		n := vfs.NewInode(fs, S_IFREG|0o444)
+		n.Gen = func() []byte { return []byte(f()) }
+		out[name] = n
+	}
+	return out
 }
 
-// cgroupNames are the files of cgroupDir, sorted.
+// cgroupNames are the files of cgroupDir, sorted, without the cgroups below.
 func cgroupNames(root *vfs.Inode) []string {
 	if root == nil {
 		return nil
 	}
-	names := root.Names()
+	names := slices.DeleteFunc(root.Names(), func(name string) bool {
+		n := root.Child(name)
+		return n == nil || n.IsDir()
+	})
 	slices.Sort(names)
 	return names
 }

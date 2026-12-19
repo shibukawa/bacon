@@ -49,7 +49,8 @@ bacon 自身が実行する。ほかのコマンド (`compose`、`build`、`netw
 | bind mount | ✅ | Docker Desktop と同じく、コンテナが変えるまで、ファイルは root のものでモードは 777 |
 | 利用者、`su`、`sudo`、ファイルケーパビリティ、`chown`、`kill` | ✅ | Linux の規則どおり。bind mount では set-user-ID ビットとファイルケーパビリティは効かない |
 | `--cap-add`、`--cap-drop`、`--security-opt no-new-privileges` | ✅ | |
-| `--privileged` | ⚠️ | ケーパビリティだけ |
+| `--privileged` | ⚠️ | ケーパビリティ、tmpfs のマウント、[Docker デーモン](#コンテナの中の-docker)。デバイスは使えない |
+| コンテナの中の Docker のソケット、Docker-in-Docker | ✅ | [コンテナの中の Docker](#コンテナの中の-docker)を参照 |
 | 再起動ポリシー | ✅ | `always`、`unless-stopped`、`on-failure[:N]` |
 | ヘルスチェック | ✅ | `HEALTHCHECK`、`--health-cmd`、compose。start period と start interval も |
 | `docker logs`、`docker events` | ✅ | `--since`、`--until`。logs の `-t`、events の `--filter`。メモリにだけ保つ |
@@ -139,8 +140,43 @@ git config --global --add safe.directory DIR
 
 プロセスは Docker の既定のケーパビリティを持ち、利用者の切り替え、set-user-ID のプログラム (`su`、`sudo`)、
 ファイルケーパビリティ、`chown`、`kill` は Linux の規則に従う。`--cap-add`、`--cap-drop`、
-`--privileged` (ケーパビリティだけ)、`--security-opt no-new-privileges` は Docker API を通して使える。
+`--privileged`、`--security-opt no-new-privileges` は Docker API を通して使える。
+`--privileged` はすべてのケーパビリティを与えるが、ホストのデバイスは与えない。
 bind mount では set-user-ID ビットとファイルケーパビリティは効かない。
+
+## コンテナの中の Docker
+
+コンテナの中のプログラムは、よくある 2 つの方法のどちらでも Docker を使える。Dev Container の feature
+`docker-outside-of-docker` と `docker-in-docker` も動く。
+
+**ホストの Docker のソケットを使う方法。** Traefik や Portainer などが求めるものである。
+
+```
+docker run -v /var/run/docker.sock:/var/run/docker.sock portainer/portainer-ce
+```
+
+Windows にはこのファイルがないが、どのプラットフォームでも動く。コンテナは利用者と同じように `bacon serve` を
+操作できるので、利用者のファイルも読み書きできる。信頼できるイメージにだけソケットを渡すこと。
+bind mount の元には、ホストのパスのほか、コンテナが自分のマウントの中で見ているパスも書ける。`C:\src\app` が
+`/work` にマウントされていれば、コンテナの中の `docker run -v /work:/x` は `C:\src\app` をマウントする。
+
+**自分の Docker デーモンを使う方法。** CI サービスのやり方である。
+
+```
+docker run --privileged -v C:\src\app:/work docker:dind
+```
+
+特権コンテナが `dockerd` を起動すると、代わりに bacon が応える。待ち受けるアドレス、TLS、PID ファイル、ソケットの
+グループのオプションと `/etc/docker/daemon.json` は有効で、ほかは無視する。このデーモンは、イメージ、コンテナ、
+ボリューム、ネットワークを自分だけで持つ。それらはコンテナを再起動しても残り、コンテナを削除すると消える。
+公開したポートはデーモンを動かすコンテナの中で開くので、そこでは `localhost` でつながり、ほかのコンテナからは
+その名前でつながる。Docker との違いは次のとおり。
+
+- bind mount の元は、デーモンを動かすコンテナの bind mount かボリュームの中になければならない。そのコンテナだけが
+  持つファイルは、ほかのコンテナにマウントできない。
+- コンテナは、デーモンのあるコンテナの中ではなく隣で動く。メモリの制限は共有せず、そこの `ps` には出ない。
+- UDP のポートは公開しない。
+- デーモンが動いているコンテナはフォークできない。
 
 ## 再起動ポリシー
 
