@@ -234,6 +234,11 @@ type Process struct {
 	mmShared      bool // vfork child borrowing the parent's address space
 	exitSignal    int
 	personality   uint32 // only ADDR_NO_RANDOMIZE has an effect, at exec
+	// pdeathSig is sent to the process when its parent ends
+	// (PR_SET_PDEATHSIG); subreaper takes the orphans of its descendants
+	// (PR_SET_CHILD_SUBREAPER). Neither goes to a child.
+	pdeathSig atomic.Int32
+	subreaper atomic.Bool
 
 	// Job control (see jobctl.go), under mu except stoppedFlag.
 	stoppedFlag atomic.Bool   // group stop in effect
@@ -744,7 +749,10 @@ func (p *Process) exit() {
 		close(p.vforkDone)
 		p.vforkDone = nil
 	}
-	// Reparent children to init.
+	// The children go to the nearest subreaper above, or init. Those that
+	// ended already are reported to it, as on Linux: an init that reaps on
+	// SIGCHLD gets them too. Those that asked for a signal when their
+	// parent ends get it.
 	k.mu.Lock()
 	initp := k.init
 	k.mu.Unlock()
@@ -752,18 +760,28 @@ func (p *Process) exit() {
 	kids := p.children
 	p.children = map[int]*Process{}
 	p.mu.Unlock()
-	if initp != nil && initp != p {
-		initp.mu.Lock()
+	if heir := p.heir(initp); heir != nil && heir != p {
+		var zombies, orphans []*Process
+		heir.mu.Lock()
 		for pid, c := range kids {
 			c.mu.Lock()
-			c.parent = initp
-			z := c.zombie
+			c.parent = heir
+			if c.zombie {
+				zombies = append(zombies, c)
+			} else if c.pdeathSig.Load() != 0 {
+				orphans = append(orphans, c)
+			}
 			c.mu.Unlock()
-			initp.children[pid] = c
-			_ = z
+			heir.children[pid] = c
 		}
-		initp.mu.Unlock()
-		initp.childEv.Notify()
+		heir.mu.Unlock()
+		for _, c := range zombies {
+			c.notifyExit(heir)
+		}
+		for _, c := range orphans {
+			c.signal(SigInfo{Signo: int(c.pdeathSig.Load())})
+		}
+		heir.childEv.Notify()
 	}
 	p.mu.Lock()
 	p.zombie = true
@@ -796,24 +814,51 @@ func (p *Process) exit() {
 		return
 	}
 	if parent != nil {
-		code := int32(1) // CLD_EXITED
-		st := int32(status >> 8 & 0xff)
-		if status&0x7f != 0 {
-			code = 2 // CLD_KILLED
-			st = int32(status & 0x7f)
-		}
-		parent.Sig.mu.Lock()
-		act := parent.Sig.act[SIGCHLD-1]
-		parent.Sig.mu.Unlock()
-		if p.exitSignal == SIGCHLD && (act.Handler == sigIgn || act.Flags&SA_NOCLDWAIT != 0) {
-			p.reap()
-		} else if p.exitSignal != 0 {
-			parent.signal(SigInfo{Signo: p.exitSignal, Code: code, PID: int32(p.PID), UID: p.Creds.UID, Status: st})
-		}
+		p.notifyExit(parent)
 		parent.childEv.Notify()
 	} else {
 		p.reap()
 	}
+}
+
+// notifyExit tells parent that p, a zombie, ended: by its exit signal,
+// or by reaping it at once if the parent ignores SIGCHLD.
+func (p *Process) notifyExit(parent *Process) {
+	p.mu.Lock()
+	status := p.status
+	p.mu.Unlock()
+	code := int32(1) // CLD_EXITED
+	st := int32(status >> 8 & 0xff)
+	if status&0x7f != 0 {
+		code = 2 // CLD_KILLED
+		st = int32(status & 0x7f)
+	}
+	parent.Sig.mu.Lock()
+	act := parent.Sig.act[SIGCHLD-1]
+	parent.Sig.mu.Unlock()
+	if p.exitSignal == SIGCHLD && (act.Handler == sigIgn || act.Flags&SA_NOCLDWAIT != 0) {
+		p.reap()
+	} else if p.exitSignal != 0 {
+		parent.signal(SigInfo{Signo: p.exitSignal, Code: code, PID: int32(p.PID), UID: p.Creds.UID, Status: st})
+	}
+}
+
+// heir is who takes the children of p when it ends: the nearest ancestor
+// that is a subreaper and still lives, else init.
+func (p *Process) heir(initp *Process) *Process {
+	p.mu.Lock()
+	q := p.parent
+	p.mu.Unlock()
+	for q != nil && q != initp {
+		q.mu.Lock()
+		alive, up := !q.exiting && !q.zombie, q.parent
+		q.mu.Unlock()
+		if alive && q.subreaper.Load() {
+			return q
+		}
+		q = up
+	}
+	return initp
 }
 
 func (p *Process) reap() {

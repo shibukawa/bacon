@@ -479,6 +479,7 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		PR_GET_NAME             = 16
 		PR_SET_SECCOMP          = 22
 		PR_SET_CHILD_SUBREAPER  = 36
+		PR_GET_CHILD_SUBREAPER  = 37
 		PR_SET_VMA              = 0x53564d41
 		PR_SET_TAGGED_ADDR_CTRL = 55
 		PR_GET_TAGGED_ADDR_CTRL = 56
@@ -506,12 +507,29 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		b := make([]byte, 16)
 		copy(b, t.comm())
 		return errno(p.MM.CopyOut(a1, b))
-	case PR_SET_PDEATHSIG, PR_SET_DUMPABLE, PR_SET_CHILD_SUBREAPER, PR_SET_VMA:
+	case PR_SET_PDEATHSIG:
+		if a1 > NSIG {
+			return errno(EINVAL)
+		}
+		p.pdeathSig.Store(int32(a1))
+		return 0
+	case PR_GET_PDEATHSIG:
+		b := make([]byte, 4)
+		binary.LittleEndian.PutUint32(b, uint32(p.pdeathSig.Load()))
+		return errno(p.MM.CopyOut(a1, b))
+	case PR_SET_CHILD_SUBREAPER:
+		p.subreaper.Store(a1 != 0)
+		return 0
+	case PR_GET_CHILD_SUBREAPER:
+		b := make([]byte, 4)
+		if p.subreaper.Load() {
+			b[0] = 1
+		}
+		return errno(p.MM.CopyOut(a1, b))
+	case PR_SET_DUMPABLE, PR_SET_VMA:
 		return 0
 	case PR_GET_DUMPABLE:
 		return 1
-	case PR_GET_PDEATHSIG:
-		return errno(p.MM.CopyOut(a1, make([]byte, 4)))
 	case PR_SET_SECCOMP:
 		p.k.Unsupported("seccomp")
 		return 0

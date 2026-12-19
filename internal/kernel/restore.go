@@ -310,6 +310,8 @@ func (l *restorer) proc(id int) *Process {
 		threads: map[int]*Thread{}, children: map[int]*Process{},
 		stopReport: r.StopReport, contReport: r.ContReport,
 	}
+	p.pdeathSig.Store(r.PdeathSig)
+	p.subreaper.Store(r.Subreaper)
 	if p.rlimits == nil {
 		p.rlimits = map[int][2]uint64{}
 	}

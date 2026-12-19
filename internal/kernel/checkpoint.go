@@ -162,6 +162,8 @@ type ckProc struct {
 	Stopped          bool
 	StopReport       int
 	ContReport       bool
+	PdeathSig        int32
+	Subreaper        bool
 }
 
 // ckCreds adds what Creds does not export, which gob would leave out.
@@ -767,6 +769,7 @@ func (s *saver) proc(p *Process) int {
 		ExitSignal: p.exitSignal, Personality: p.personality, MMShared: p.mmShared, Start: p.start,
 		Rlimits: make(map[int][2]uint64, len(p.rlimits)),
 		Vfork:   p.vforkDone != nil, Stopped: p.stoppedFlag.Load(), StopReport: p.stopReport, ContReport: p.contReport,
+		PdeathSig: p.pdeathSig.Load(), Subreaper: p.subreaper.Load(),
 	}
 	for k, v := range p.rlimits {
 		r.Rlimits[k] = v

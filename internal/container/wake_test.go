@@ -39,6 +39,12 @@ func TestFallocate(t *testing.T) {
 	runGuestGo(t, "falloc")
 }
 
+// TestReaper runs testdata/reaper: a subreaper takes its orphaned
+// grandchildren, and a parent-death signal comes when the parent ends.
+func TestReaper(t *testing.T) {
+	runGuestGo(t, "reaper")
+}
+
 // TestCgroupLimits runs testdata/cgroup in a container with limits: its
 // cgroup shows them, and Go's runtime takes GOMAXPROCS from cpu.max.
 func TestCgroupLimits(t *testing.T) {
