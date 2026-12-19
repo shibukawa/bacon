@@ -33,7 +33,7 @@ try {
     $env:CGO_ENABLED = '0'
     try {
         Run go build -tags bdf_nowebpenc,bdf_nowoff2enc `
-            -ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$Version" `
+            -ldflags "-s -w -X github.com/shibukawa/bacon/internal/api.Version=$Version" `
             -o "$stage\bacon.exe" ./cmd/bacon
         Run go build -ldflags '-s -w' -o "$stage\bacon-alias.exe" ./cmd/bacon-alias
         Run go build -ldflags '-H windowsgui -s -w' -o "$stage\baconw.exe" ./cmd/baconw

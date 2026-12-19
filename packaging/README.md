@@ -23,7 +23,8 @@ runs Vulkan on Windows): `tools/package` fetches and checks them, and the instal
 | Linux | `VERSION=X.Y.Z linux/build.sh` | Go ([nfpm](https://nfpm.goreleaser.com) is run with `go run`) | `dist/bacon_X.Y.Z_amd64.deb`, `dist/bacon-X.Y.Z-1.x86_64.rpm`, `dist/bacon-X.Y.Z-linux-x64.tar.gz` for Homebrew |
 
 Each script builds bacon with the version (`-X …/internal/api.Version`), which `bacon version` and
-the Engine API report. The scripts download bacon-docker for the system that they run on, so build
+the Engine API report, and without the symbol table and debug information (`-s -w`): that leaves
+out about 15 MB (55 MB to 39 MB on Linux x64), and panics still print their stack. The scripts download bacon-docker for the system that they run on, so build
 the MSI on Windows and the package for macOS on a Mac; the Linux packages can be built anywhere.
 
 `.github/workflows/release.yml` runs them, installs every result in each way it can be installed,

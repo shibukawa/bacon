@@ -19,7 +19,7 @@ rm -rf "$stage"
 mkdir -p "$stage" "$OUT"
 
 CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -tags bdf_nowebpenc,bdf_nowoff2enc \
-	-ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
+	-ldflags "-s -w -X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$stage/bacon" ./cmd/bacon
 go run ./tools/package contrib -goos linux -goarch "$ARCH" -out "$stage/docker-cli"
 
