@@ -7,8 +7,10 @@ package vfs
 
 import (
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -683,54 +685,103 @@ func hostErr(err error) error {
 
 // ---- Data implementations ----
 
-// MemData is an in-memory file (tmpfs).
+// memChunk is the size of the pieces that MemData keeps its contents in.
+const memChunk = 64 << 10
+
+// MemData is an in-memory file (tmpfs, memfd). It is sparse: holes take no
+// memory, as programs make files far larger than what they write (.NET makes a
+// memfd of 2 TB for the code that it compiles).
 type MemData struct {
-	mu  sync.RWMutex
-	buf []byte
+	mu   sync.RWMutex
+	size int64
+	// chunks has the contents by offset/memChunk. A chunk may be shorter than
+	// memChunk; what it lacks, like a chunk that is missing, reads as zeros.
+	// None has anything after size.
+	chunks map[int64][]byte
+}
+
+// newMemData returns a file with the contents b, which it does not keep.
+func newMemData(b []byte) *MemData {
+	m := &MemData{}
+	m.WriteAt(b, 0)
+	return m
 }
 
 func (m *MemData) ReadAt(p []byte, off int64) (int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if off >= int64(len(m.buf)) {
+	if off >= m.size {
 		return 0, io.EOF
 	}
-	n := copy(p, m.buf[off:])
-	return n, nil
+	p = p[:min(int64(len(p)), m.size-off)]
+	for n := 0; n < len(p); {
+		at := off + int64(n)
+		in := int(at % memChunk)
+		dst := p[n:min(len(p), n+memChunk-in)]
+		c := m.chunks[at/memChunk]
+		clear(dst[copy(dst, c[min(in, len(c)):]):])
+		n += len(dst)
+	}
+	return len(p), nil
 }
 
 func (m *MemData) WriteAt(p []byte, off int64) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if end := off + int64(len(p)); end > int64(len(m.buf)) {
-		if end > int64(cap(m.buf)) {
-			nb := make([]byte, end, max(end, 2*int64(cap(m.buf))))
-			copy(nb, m.buf)
-			m.buf = nb
-		} else {
-			m.buf = m.buf[:end]
-		}
+	if m.chunks == nil {
+		m.chunks = map[int64][]byte{}
 	}
-	copy(m.buf[off:], p)
+	for n := 0; n < len(p); {
+		at := off + int64(n)
+		in := int(at % memChunk)
+		src := p[n:min(len(p), n+memChunk-in)]
+		c := m.chunks[at/memChunk]
+		if end := in + len(src); end > len(c) {
+			if end > cap(c) {
+				c = append(make([]byte, 0, min(memChunk, max(end, 2*cap(c)))), c...)
+			}
+			c = c[:end] // zero up to here: see Truncate
+			m.chunks[at/memChunk] = c
+		}
+		n += copy(c[in:], src)
+	}
+	if len(p) > 0 {
+		m.size = max(m.size, off+int64(len(p)))
+	}
 	return len(p), nil
 }
 
 func (m *MemData) Size() int64 {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return int64(len(m.buf))
+	return m.size
 }
 
 func (m *MemData) Truncate(size int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if size <= int64(len(m.buf)) {
-		clear(m.buf[size:]) // growing again must expose zeros
-		m.buf = m.buf[:size]
-	} else {
-		nb := make([]byte, size)
-		copy(nb, m.buf)
-		m.buf = nb
+	if size < m.size {
+		last, in := size/memChunk, size%memChunk
+		for i, c := range m.chunks {
+			if i > last || i == last && in == 0 {
+				delete(m.chunks, i)
+			} else if i == last && int64(len(c)) > in {
+				clear(c[in:]) // growing again must expose zeros
+				m.chunks[i] = c[:in]
+			}
+		}
+	}
+	m.size = size
+	return nil
+}
+
+// each calls fn for the pieces of the contents in order, without the holes.
+// The caller holds mu.
+func (m *MemData) each(fn func(off int64, b []byte) error) error {
+	for _, i := range slices.Sorted(maps.Keys(m.chunks)) {
+		if err := fn(i*memChunk, m.chunks[i]); err != nil {
+			return err
+		}
 	}
 	return nil
 }

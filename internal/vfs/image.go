@@ -47,7 +47,7 @@ type InodeImage struct {
 
 // Data kinds.
 const (
-	DataMem  = 1 // contents in the blob stream at Off, N bytes
+	DataMem  = 1 // contents in the blob stream (Mem), N bytes with the holes
 	DataBlob = 2 // N bytes at Off of layer file Layer
 	DataHost = 3 // host file Path
 )
@@ -62,8 +62,13 @@ type DataImage struct {
 	Size     int64
 	Private  bool // in the writable layer: copied, owned by the copy
 	Unlinked bool
-	Touched  int64 // see HostData.touched
+	Touched  int64      // see HostData.touched
+	Mem      []MemImage // DataMem
 }
+
+// MemImage is a piece of an in-memory file: N bytes at At, from Off of the
+// blob stream.
+type MemImage struct{ At, Off, N int64 }
 
 // FSImage is a saved file system.
 type FSImage struct {
@@ -241,13 +246,16 @@ func (s *Saver) Data(d Data) (int, error) {
 	switch d := d.(type) {
 	case *MemData:
 		d.mu.RLock()
-		off, err := s.Blob(d.buf)
-		n := int64(len(d.buf))
+		r = DataImage{Kind: DataMem, N: d.size}
+		err := d.each(func(at int64, b []byte) error {
+			off, err := s.Blob(b)
+			r.Mem = append(r.Mem, MemImage{At: at, Off: off, N: int64(len(b))})
+			return err
+		})
 		d.mu.RUnlock()
 		if err != nil {
 			return 0, err
 		}
-		r = DataImage{Kind: DataMem, Off: off, N: n}
 	case *BlobData:
 		name, ok := s.Layers[d.R]
 		if !ok {
@@ -481,11 +489,16 @@ func (l *Loader) Data(id int) (Data, error) {
 	var d Data
 	switch r.Kind {
 	case DataMem:
-		b, err := l.Blob(r.Off, r.N)
-		if err != nil {
-			return nil, err
+		m := &MemData{}
+		for _, c := range r.Mem {
+			b, err := l.Blob(c.Off, c.N)
+			if err != nil {
+				return nil, err
+			}
+			m.WriteAt(b, c.At)
 		}
-		d = &MemData{buf: b}
+		m.size = r.N
+		d = m
 	case DataBlob:
 		f, ok := l.Layers[r.Layer]
 		if !ok {
