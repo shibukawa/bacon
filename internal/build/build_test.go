@@ -280,7 +280,7 @@ func TestBuildWarnings(t *testing.T) {
 	if _, err := e.Build(context.Background(), Options{ContextDir: dir, CacheFrom: []string{"reg.lan/cache", "reg.lan/cache"}, Progress: &out}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"WARNING: --cache-from reg.lan/cache was ignored", "WARNING: the experimental features of docker/dockerfile:1-labs"} {
+	for _, want := range []string{"WARNING: --cache-from reg.lan/cache is not used", "WARNING: the experimental features of docker/dockerfile:1-labs"} {
 		if strings.Count(out.String(), want) != 1 {
 			t.Errorf("want %q once in:\n%s", want, out.String())
 		}

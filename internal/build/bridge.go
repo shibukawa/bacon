@@ -135,29 +135,25 @@ func (j *job) warnOnce(step, msg string) {
 	t.finish(false, nil)
 }
 
-// ignoreCaches warns that --cache-from has no effect: steps are looked up
-// only in the cache of this machine.
-func (j *job) ignoreCaches(refs []string) {
-	for _, r := range refs {
-		j.warnOnce("importing cache manifest from "+r, "--cache-from "+r+" was ignored: bacon uses only the build cache of this machine")
-	}
-}
-
-func cacheRef(typ string, attrs map[string]string) string {
-	for _, k := range []string{"ref", "src", "url"} {
-		if v := attrs[k]; v != "" {
-			return v
+// importCaches takes the cache keys of images of --cache-from (cachefrom.go);
+// other kinds of caches have no effect, which a warning says.
+func (j *job) importCaches(deprecated []string, imports []*controlapi.CacheOptionsEntry) {
+	refs := slices.Clone(deprecated)
+	for _, c := range imports {
+		if ref := c.Attrs["ref"]; c.Type == "registry" && ref != "" {
+			refs = append(refs, ref)
+			continue
 		}
+		r := c.Type
+		for _, k := range []string{"ref", "src", "url"} {
+			if v := c.Attrs[k]; v != "" {
+				r = v
+				break
+			}
+		}
+		j.warnOnce("importing cache manifest from "+r, "--cache-from type="+c.Type+" was ignored: bacon takes the cache only from images (type=registry,ref=IMAGE)")
 	}
-	return typ
-}
-
-func cacheRefs(o *controlapi.CacheOptions) []string {
-	out := slices.Clone(o.GetImportRefsDeprecated())
-	for _, c := range o.GetImports() {
-		out = append(out, cacheRef(c.Type, c.Attrs))
-	}
-	return out
+	j.importCache(refs)
 }
 
 func (b *bridge) ResolveImageConfig(ctx context.Context, ref string, opt sourceresolver.Opt) (string, digest.Digest, []byte, error) {

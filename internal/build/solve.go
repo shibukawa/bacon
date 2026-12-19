@@ -52,6 +52,7 @@ type job struct {
 	warned map[string]bool // see warnOnce
 
 	progress progressLog
+	cache    buildCache // cache keys of --cache-from and for the inline cache
 }
 
 func newID() string {
@@ -447,6 +448,14 @@ func (j *job) runOp(v *vertex, ins []*ref, t *task) (outs []*ref, cached bool, e
 	}
 	if !v.meta.GetIgnoreCache() {
 		if outs := j.e.loadRecord(key); outs != nil {
+			j.cache.ranStep(key, outs)
+			return outs, true, nil
+		}
+		if outs := j.cache.fromImages(key); outs != nil {
+			if err := j.e.saveRecord("records", key, v.name, outs); err != nil {
+				return nil, false, err
+			}
+			j.cache.ranStep(key, outs)
 			return outs, true, nil
 		}
 	}
@@ -461,6 +470,7 @@ func (j *job) runOp(v *vertex, ins []*ref, t *task) (outs []*ref, cached bool, e
 	if err := j.e.saveRecord("records", key, v.name, outs); err != nil {
 		return nil, false, err
 	}
+	j.cache.ranStep(key, outs)
 	return outs, false, nil
 }
 

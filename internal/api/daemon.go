@@ -940,6 +940,15 @@ func (c *Ctr) Kill(sig int) error {
 	} else {
 		sh.Signal(sig)
 	}
+	if sig != 9 && sig == cmp.Or(stop, 15) {
+		// The signal that ends it: a paused container goes on to handle
+		// it, as docker stop does.
+		c.mu.Lock()
+		if c.shim == sh {
+			c.unpauseLocked()
+		}
+		c.mu.Unlock()
+	}
 	return nil
 }
 

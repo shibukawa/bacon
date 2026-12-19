@@ -196,10 +196,12 @@ func (c *control) Solve(ctx context.Context, req *controlapi.SolveRequest) (*con
 	if err := checkExporters(exps); err != nil {
 		return nil, err
 	}
+	inline := truthy(req.FrontendAttrs["build-arg:BUILDKIT_INLINE_CACHE"])
 	for _, ce := range req.GetCache().GetExports() {
 		if ce.Type != "inline" {
-			return nil, fmt.Errorf("the cache export type %q is not supported", ce.Type)
+			return nil, fmt.Errorf("the cache export type %q is not supported (only inline)", ce.Type)
 		}
+		inline = true
 	}
 	e := c.e
 	e.begin()
@@ -213,7 +215,8 @@ func (c *control) Solve(ctx context.Context, req *controlapi.SolveRequest) (*con
 	defer e.unregister(j)
 	defer j.close()
 
-	j.ignoreCaches(cacheRefs(req.GetCache()))
+	j.cache.inline = inline
+	j.importCaches(req.GetCache().GetImportRefsDeprecated(), req.GetCache().GetImports())
 	var res *buildResult
 	var err error
 	if req.Frontend == "" && (req.Definition == nil || len(req.Definition.Def) == 0) {
@@ -339,11 +342,11 @@ func (g *gateway) Solve(ctx context.Context, req *gwpb.SolveRequest) (*gwpb.Solv
 	if err != nil {
 		return nil, err
 	}
-	var caches []string
+	var caches []*controlapi.CacheOptionsEntry
 	for _, c := range req.CacheImports {
-		caches = append(caches, cacheRef(c.Type, c.Attrs))
+		caches = append(caches, &controlapi.CacheOptionsEntry{Type: c.Type, Attrs: c.Attrs})
 	}
-	j.ignoreCaches(caches)
+	j.importCaches(nil, caches)
 	res, err := j.solve(ctx, gwclient.SolveRequest{
 		Evaluate: req.Evaluate, Definition: req.Definition, Frontend: req.Frontend, FrontendOpt: req.FrontendOpt, FrontendInputs: req.FrontendInputs,
 	})
