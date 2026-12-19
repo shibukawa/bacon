@@ -46,3 +46,13 @@ go run ./tools/bench -cli docker -out website/content/bench/OS-ARCH-docker.json
 cd examples/share && bacon compose --profile traffic up -d --build
 cd website && node scripts/record-monitor.mjs
 ```
+
+## Open source software
+
+The build page lists the Go modules in what bacon ships, with their licenses, from
+`content/licenses.json`. After a change of `go.mod`, or of the docker CLI of bacon-contrib, make
+it again (it reads the docker CLI that `bacon install docker-cli` put in `BACON_HOME`):
+
+```
+python3 tools/licenses.py
+```

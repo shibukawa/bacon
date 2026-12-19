@@ -220,3 +220,56 @@ The design notes, mostly in Japanese, are in
 
 Apache License 2.0. See [LICENSE](https://github.com/shibukawa/bacon/blob/main/LICENSE) and
 [NOTICE](https://github.com/shibukawa/bacon/blob/main/NOTICE).
+
+## Open source software in bacon
+
+bacon is written in Go and ships the following. [`tools/licenses.py`](https://github.com/shibukawa/bacon/blob/main/tools/licenses.py)
+makes these lists from the modules that are linked into bacon for each system it is built for.
+
+### Go modules that bacon uses directly
+
+The <ModuleCount which="direct" /> modules that `go.mod` requires:
+
+<GoModules which="direct" />
+
+### Go modules that those use
+
+<ModuleCount which="indirect" /> more modules come with the ones above. Most of them come with BuildKit
+(`github.com/moby/buildkit`), whose Dockerfile frontend `bacon build` compiles in.
+
+<Accordions>
+<Accordion title="Indirect modules">
+<GoModules which="indirect" />
+</Accordion>
+</Accordions>
+
+### The tray app
+
+The app of Windows and macOS (`gui/`) is built with [Wails](https://wails.io) and adds:
+
+<GoModules which="gui" />
+
+### Other parts
+
+| Part | Where | License |
+|---|---|---|
+| [Go](https://go.dev): the runtime and the standard library | every program | BSD-3-Clause |
+| [@bdfkit/core, render, viewer](https://github.com/shibukawa/bdf) | the page of the monitor, which shows files | MIT |
+
+### From bacon-contrib
+
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib) builds these from their sources, with its own
+patches under Apache-2.0. Each package has the licenses and notices of what it contains.
+
+| Part | What bacon uses it for | License |
+|---|---|---|
+| [Docker CLI](https://github.com/docker/cli), as `bacon-docker` | the commands that bacon passes on: compose, build, network and others | Apache-2.0 |
+| [Docker Compose](https://github.com/docker/compose) | `compose` | Apache-2.0 |
+| [Buildx](https://github.com/docker/buildx) | `build` through the docker command | Apache-2.0 |
+| [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) (Venus only) | Vulkan for `--gpus all` on macOS, and on Windows once bacon uses it; with patches from [virtx](https://github.com/brekkylab/virtx) (Apache-2.0) | MIT |
+| [MoltenVK](https://github.com/KhronosGroup/MoltenVK) | Vulkan on macOS, under virglrenderer | Apache-2.0 |
+
+The three programs of the docker command link <ModuleCount which="contrib" /> Go modules between them, many
+of them the same as bacon's:
+
+<ContribModules />
