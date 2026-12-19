@@ -17,7 +17,7 @@ docker CLI でも使える (`bacon serve` を通した `docker run --device /dev
 | ホスト | 再生と録音に使うもの |
 |---|---|
 | Windows | 共有モードの WASAPI。Windows がコンテナの音をほかのプログラムと混ぜる |
-| macOS | Core Audio。端末がマイクを使ってよいかを macOS が一度だけ尋ねる |
+| macOS | Core Audio。端末がマイクを使ってよいかを macOS が一度だけ尋ねる。ホストが再生する音 (プロセスのタップ、macOS 14.2 以降) は、システムの音を録ってよいかも尋ねる |
 | Linux | デスクトップのサウンドサーバー。PulseAudio か、`pipewire-pulse` のある PipeWire |
 
 Linux では、デスクトップの利用者として `bacon serve` を動かす必要がある。サーバーは `PULSE_SERVER`、`XDG_RUNTIME_DIR` の
@@ -39,7 +39,7 @@ Linux では、デスクトップの利用者として `bacon serve` を動か�
 </Callout>
 
 - PulseAudio のモニターのソース (`parec -d bacon_output.monitor`) は、コンテナだけでなく、ホストが再生するものすべてを録音する。
-  これは録音として扱う。macOS では無音を録音する。
+  これは録音として扱う。macOS では 14.2 以降で、bacon を動かすアプリに「画面とシステムオーディオの録音」が要る。それまでは無音を録音する。
 - ALSA のカードにはミキサーの要素がないので、`amixer` と `alsamixer` には何も出ない。`pactl` か、ホストの音量の設定を使う。
 - `ffmpeg -f pulse` は最後の 1 秒未満を待たずに終わり、その分が切れる。`-f alsa` には影響しない。
 - MIDI、シーケンサー、タイマーのデバイスはない。

@@ -34,7 +34,7 @@ internal/hvf       Hypervisor.framework バインディング (macOS)
 internal/cfunc     macOS のライブラリの呼び出し (cgo なし、purego)
 internal/mach      Mach の呼び出し (cgo なし): スタブのプロセス、メモリ、例外 (macOS)
 internal/a64       AArch64 のインタープリター (Hypervisor.framework なしの macOS で、直接動かせないコード)
-internal/xlate     低いアドレスに固定した Go のプログラムのコードの翻訳 (同上)
+internal/xlate     低いアドレスに固定したプログラムのコードの翻訳 (同上)
 internal/kvm       /dev/kvm バインディング (Linux x86-64)
 internal/winstub   WHP なしの ARM64 Windows のスタブのプロセス (プレースホルダー、ビュー、デバッグオブジェクト)
 internal/whptest   コンテナや VP を動かすテストの共通部分
@@ -43,7 +43,6 @@ internal/vm        パーティション・vCPU・ゲスト物理メモリ・EL1
 internal/arm64     AArch64 のステージ1変換テーブル (4 KB グラニュール)
 internal/amd64     x86-64 の 4 段のページテーブル
 internal/pt        対象のアーキテクチャのページテーブルを選ぶ
-internal/mm        Linux のプロセスのアドレス空間 (VMA、デマンドページング、COW、mmap)
 internal/loader    ELF ローダ (静的/PIE/動的 ld.so)、auxv、初期スタック
 internal/mm        アドレス空間: VMA、デマンドページング、COW、mmap
 internal/kernel    Linux syscall 実装 (プロセス、スレッド、シグナル、fd テーブル、ソケット → ホストのソケット、epoll、procfs)
@@ -93,12 +92,15 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 - **時計**: `/proc/uptime`、プロセスの開始時刻、`btime` は CLOCK_MONOTONIC に合わせる。x86-64 では bacon の起動時が 1000 秒なので、`uptime` は 16 分ほど長く見える。
 - **時計の細かさ**: Windows の Go の時計は 0.5〜1 ms 刻みなので、ゲストに見せる時刻には `QueryPerformanceCounter` と `GetSystemTimePreciseAsFileTime` (100 ns 刻み) を使う (`clock.go`)。Go のタイマーは粗い時計で動き、最大 1 刻み早く鳴る。ゲストからそれが見えるので、待ちとタイマーは鳴った後に細かい時計で確かめ、早ければ待ち直す。
 - **/proc/net**: プロセスが開いているソケットから作る。通信は Windows が行うので、`dev` のパケット数は読み書きの回数で、コンテナ内の通信は数えない。`ss` が先に試す NETLINK_SOCK_DIAG はなく、`/proc/net` に切り替わる。
-- **cgroup** (`cgroup.go`): Docker が cgroup 名前空間を分けたときと同じく、`/proc/self/cgroup` は `0::/` で、`/sys/fs/cgroup` にコンテナの cgroup v2 を読み取り専用で見せる (`mountinfo` と `/proc/mounts` に cgroup2、statfs は `CGROUP2_SUPER_MAGIC`、`/proc/cgroups` の階層はすべて 0)。JVM、Go (Go 1.25 からは `cpu.max` で GOMAXPROCS を決める)、Node、.NET はこれで大きさを決める。`memory.max` はコンテナの RAM (`-m`、既定 2 GiB) で、`-m` がなくてもこれ以上は使えないので `max` ではなくその値を出す。`memory.current` と `memory.peak` はゲスト RAM の使用ページ数、`cpu.stat` は CPU 時間と同じ値。`cpu.max` は `--cpus` か `--cpu-quota`/`--cpu-period` の値で、CFS の帯域制御と同じくその分に抑える (`cpumax.go`): カーネルのゴルーチンが周期を刻み、周期内のスレッドの CPU 時間 (ホストのファイルの分は除く) が quota に達したらコンテナを止め、ゲスト内のスレッドを蹴り出す。各スレッドは次にゲストへ戻るところで次の周期まで待つ (フォーク、一時停止、SIGKILL には応じる)。システムコール中のスレッドはそれを終えてから止まる。超過分は次の周期で返す (1 quota まで)。`cpu.stat` の `nr_periods`、`nr_throttled`、`throttled_usec` はこれを数え、チェックポイントに残る。値は `Kernel.SetCPULimits` で動いているうちにも変えられる。`--cpuset-cpus` は `sched_getaffinity` (つまり `nproc` と Go) と `/proc/PID/status` の `Cpus_allowed` に出す。`sched_setaffinity` はスレッドごとのマスクを持ち (clone と fork で引き継ぎ、チェックポイントに残る)、`sched_getaffinity` と `Cpus_allowed` はそれと cpuset の共通部分を返す。共通部分がない設定は EINVAL で、あとで cpuset が変わって共通部分がなくなったら cpuset 全体になる (Linux 6.2 からの `user_cpus_ptr` と同じ)。ホストの CPU に縛りはしない。Linux と同じく `/proc/cpuinfo` と glibc の `sysconf` (`os.cpu_count`) は全 CPU のまま。スワップはないので `memory.swap.max` は 0。`pids.max` は `--pids-limit`。動いているコンテナの `docker update` は shim のメッセージ (`opLimits`、`container.SetLimits`) で `cpu.max`、cpuset、`pids.max` をすぐ変える (`Kernel.SetCPULimits`、`SetPidsLimit`)。メモリはマシンの RAM なので変わるのは次の起動から。
+- **cgroup** (`cgroup.go`、`limits.go`): Docker が cgroup 名前空間を分けたときと同じく、`/proc/self/cgroup` は `0::/` で、`/sys/fs/cgroup` にコンテナの cgroup v2 を見せる (`--privileged` でなければ読み取り専用。`mountinfo` と `/proc/mounts` に cgroup2)。JVM、Go (Go 1.25 からは `cpu.max` で GOMAXPROCS を決める)、Node、.NET はこれで大きさを決める。`memory.max` はコンテナの RAM (`-m`、既定 2 GiB) で、`-m` がなくてもこれ以上は使えないので `max` ではなくその値を出す。`memory.current` と `memory.peak` はゲスト RAM の使用ページ数、`cpu.stat` は CPU 時間と同じ値。スワップはないので `memory.swap.max` は 0。`pids.max` は `--pids-limit` で、それを超える fork と clone は EAGAIN。
+  - **cpu.max**: `--cpus`、`--cpu-quota`/`--cpu-period` (と `--cpuset-cpus` の CPU の数) の分に、CFS の帯域制御と同じく抑える。周期は `--cpu-period` によらず 100 ms (`throttlePeriod`)。コンテナの CPU 時間のアラーム (`cpuAlarm`) が周期の quota を使い切ったことを知らせると、ゲストの中のスレッドを止め、どれも周期の終わりまでゲストの外で待つ。止まっているコンテナには何もかからない。`cpu.stat` の `nr_periods`、`nr_throttled`、`throttled_usec` はこれを数える。待っているスレッドも凍結 (pause、チェックポイント) には先に応じるので、それらは周期の終わりを待たない。
+  - **cpuset**: `--cpuset-cpus` は `cpuset.cpus` と `cpuset.cpus.effective`、`/proc/PID/status` の `Cpus_allowed` に出る。`sched_setaffinity` はスレッドごとのマスクを持ち、`sched_getaffinity` (つまり `nproc` と Go) はそれと cpuset の共通部分を返す。cpuset の CPU を含まないマスクは EINVAL で、あとで cpuset が変わって共通部分がなくなったら cpuset 全体を返す。vCPU の数も cpuset の CPU の数までにする。ホストの CPU に縛りはしない。
+  - **docker update**: 動いているコンテナには shim のメッセージ (`opLimits`) で新しい値を送り、`Kernel.SetLimits` がすぐ入れ替える。メモリはマシンの RAM なので変わるのは次の起動から。
 
 ## ファイルのメタデータ
 
 - コンテナの層のファイルの uid、gid、モード、リンクなどは、`tree` (inode の木) にあり、ホストのファイルには中身だけがある。
-- **bind mount とボリューム** (`internal/vfs/hostfs*.go`) では、コンテナが変えた分だけをホストのファイルに付ける。Windows は WSL の DrvFs と同じ拡張属性 (`$LXUID`、`$LXGID`、`$LXMOD`) とリパースポイント (シンボリックリンク、FIFO)、Linux と macOS は Podman と同じ `user.containers.override_stat`。WSL からも同じに見え、ほかのコンテナにはホストの監視を通して伝わる。ソケット、デバイス、拡張属性 (xattr)、macOS の FIFO はメモリにだけある。
+- **bind mount とボリューム** (`internal/vfs/hostfs*.go`) では、コンテナが変えた分だけをホストのファイルに付ける。Windows は WSL の DrvFs と同じ拡張属性 (`$LXUID`、`$LXGID`、`$LXMOD`) とリパースポイント (シンボリックリンク、FIFO)、Linux と macOS は Podman と同じ `user.containers.override_stat`。WSL からも同じに見え、ほかのコンテナにはホストの監視を通して伝わる。ソケット、デバイス、拡張属性 (xattr) はメモリにだけある。
 - **名前** (Windows): 使えない文字、予約された名前 (`con`)、末尾の点と空白は、WSL と同じく U+F000 からの文字に置き換える。`..\evil` のような名前でマウントの外に出たり、`x:y` で NTFS のストリームを作ったりできないためでもある。Linux と macOS では `os.Root` でマウントの中に閉じ込める。
 
 ## 再開できる状態 (チェックポイント)
@@ -125,7 +127,7 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 - RUN はステップごとに子プロセス (`bacon build-step`) で実行する。WHP では 1 プロセスが同時にゲストメモリを割り当てられるパーティションは 1 つだけで、2 つ目の `WHvMapGpaRange` は 0xc0370008 で失敗する (Windows 11 26300 x64 で確認)。子の stdin を閉じると中断になるので、親が落ちても残らない。
 - キャッシュマウントはどの sharing 指定でも排他 (`locked` 相当)。ロックはファイルで行い、別プロセスのビルドとも競合しない。
 - **--cache-from** (`internal/build/cachefrom.go`): キャッシュキーはステップと見える内容だけで決まり、別のマシンでも同じになる。`BUILDKIT_INLINE_CACHE=1` か `--cache-to type=inline` のとき、イメージのレイヤを作ったステップのキーと、その出力が下から何枚目までのレイヤかを設定の `bacon.buildcache.v0` に入れる。BuildKit の inline cache (`moby.buildkit.cache.v0`) とは形式が違うので名前を分けている。`--cache-from` のイメージ (なければプルする) のキーは、記録がないときにだけ使う。使えないもの (キーのないイメージ、プルできないもの、イメージ以外のキャッシュ) はビルドの警告にする。
-- **# syntax=**: フロントエンドのイメージは動かせないので、docker/dockerfile (と -upstream) はどの版も組み込みのもので処理する。labs の版には labs の機能 (`dfunset`、`dfreset` のビルドタグ) がないと警告する。それ以外はエラー。
+- **# syntax=**: フロントエンドのイメージは動かせないので、docker/dockerfile (と -upstream) はどの版も組み込みのもので処理する。labs の版には labs の機能がないと警告する。それ以外はエラー。
 
 ## API サーバのコンテナ
 
@@ -146,7 +148,6 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 - **ポート**: ポートはゲストが listen したときに子が開く。それでは競合を報告できないので、サーバが start のときに予約を調べる。
 - **pause**: フォークと同じ凍結点 (`kernel/freeze.go`) で全スレッドを止め、unpause まで留める。cgroup freezer と同じく、止まっている間のシグナルは保留になり、kill したスレッドも再開してから終わる。Docker と同じく SIGKILL と停止シグナルを送ったときは再開させる。ホストからゲストに通知する処理 (`Kernel.enter`: exec、ファイルの通知) は凍結の終わりを待つので、exec と cp による書き込みは 409 で断り、ヘルスチェックは飛ばす。
 - **diff / commit / export**: 書き込みレイヤの木は子にしかないので、子が比べる (`container.FilesChanges`、`FilesDiff`、`FilesExport`)。サーバより長く残ったコンテナには起動時のスナップショットがないので、イメージのレイヤから木を作り直し、パスで比べる (`vfs.Changes`)。内容はレイヤ (`BlobData.Layer`) と位置が同じなら同じとみなす。ディレクトリは時刻だけの変化を数えない。`/etc/hosts` など Docker ではバインドマウントのファイルは含めない。
-- **ボリュームの所有者** (`vfs.VolumeMeta`): ホストのファイルはすべて bacon の利用者のものなので、ボリュームの中でコンテナが変えた所有者、モード、拡張属性は `volumes/<名前>/meta.json` に `_data` からのパスで残す (ホストのファイルの見え方 (root、755) と違うものだけ)。マウントでノードを作るときに当て、アンマウントで書く。同時に使うコンテナが互いの変更を消さないよう、各コンテナは読んだときから変えたものだけを書き、rename はパスを付け替え、なくなったファイルは消す。チェックポイントから戻したコピーも同じファイルを使う。自分の bind mount には書かない。
 - **ファイルのロック** (`kernel/flock.go`、`vfs/hostlock*.go`): flock、POSIX のレコードロック、OFD ロックはカーネルの表 (inode ごと) が決め、コンテナの中では Linux と同じに振る舞う。bind mount とボリュームのファイル (private でない `HostData`) は、ほかのコンテナ (別のプロセス) とホストのプログラムも使うので、ホストにも同じロックを掛ける。ホストが持つのはコンテナの全所有者の和 (範囲ごとに最も強いレコードロック、最も強い flock)。ロック専用の記述子 (Windows はハンドル) を開き、ロックが 1 つもなくなったら閉じる。ゲストに与える前にホストで取り (取れなければ `EAGAIN`、待つなら 1 ms から 50 ms 間隔で取り直す。シグナルで `ERESTARTSYS`、中の競合は今までどおりすぐ起こす)、カーネルが外した後で、誰も持たなくなった範囲だけホストで外す。
   - Linux は OFD ロック (`F_OFD_SETLK`、3.15 以降) と flock(2)。OFD ロックは記述子に付くので、`HostData` がデータの記述子を閉じたり開き直したりしても消えない (従来の POSIX ロックは同じファイルのどの close でも消える)。OFD ロックのない古いカーネルではホストに掛けず、コンテナの中だけで効く。
   - macOS にも OFD ロックがある (ヘッダにはないが `F_OFD_SETLK` = 90 が使え、Linux と同じ振る舞いを実験で確かめた)。macOS では flock とレコードロックが同じもの (flock はファイル全体のロック) なので、ゲストの flock は最後のバイト (`math.MaxInt64`) のレコードロックとし、レコードロックはその手前までにする。同じコンテナの flock とレコードロックはぶつからず、ホストのプログラムの flock はどちらともぶつかる (macOS ではいつもそう)。
@@ -155,7 +156,7 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
   - プロセスが終われば OS がホストのロックを外す。チェックポイントから戻したコピー (`bacon fork`) は、スレッドを動かす前にホストのロックを取り直し、取れないもの (元のコンテナがまだ持つもの) はその inode のレコードロックごと、または flock ごと失う。
   - ハードリンクは名前ごとに inode なので、同じコンテナでも別の名前から掛けたロックはホストでぶつかる。ディレクトリの flock はホストに掛けない。
 - **ほかのプロセスが変えた名前**: bind mount の木はホストの監視で後から追うので、ほかのコンテナが作ったファイルや消したファイルがすぐには見えない。`O_CREAT` で作ろうとしてホストに既にあれば、それを木に入れて開き直す。木にあるのにホストで開けない (消された) ファイルは、その名前をすぐホストと比べ (`Inode.Recheck`)、変わっていれば開き直す。SQLite のジャーナルはこれに当たる。
-- **レジストリ** (`internal/image/registry.go`): `BACON_HOME` の `daemon.json` (`insecure-registries`、`registry-mirrors`) と `certs.d` を serve の起動時と SIGHUP で読み (`Daemon.ReloadConfig`、確かめてから入れ替え、だめなら前の設定のまま。Windows は SIGHUP がないので起動時だけ)、レジストリのホストごとの `http.Transport` を作る。insecure なものは証明書を確かめない HTTPS をまず試し、だめなら HTTP にする (結果はホストごとに覚える)。ミラーは Docker Hub のプルにだけ使い、マニフェストが取れたミラーで続け、ないブロブは Docker Hub から取る。
+- **レジストリ** (`internal/image/registry.go`、`cmd/bacon/settings.go`): `BACON_HOME` の `settings.json` (`InsecureRegistries`、`RegistryMirrors`) と `certs.d` (`BACON_HOME`、`~/.docker`、Windows 以外は `/etc/docker` の下) を serve の起動時と SIGHUP で読む (`setRegistries`。だめなら前の設定のまま。読めたら `daemon reload` のイベントを出す。Windows は SIGHUP がないので起動時だけ)。insecure なレジストリは証明書を確かめない HTTPS をまず試し、だめなら HTTP にする (結果はホストごとに覚える)。ミラーは Docker Hub のプルにだけ使い、マニフェストが取れたミラーで続ける。
 - **/info**: MemTotal はホストの物理メモリ、OperatingSystem はホストの OS とバックエンド (`vm.Selected` で一度だけ小さなマシンを作って調べる)。KernelVersion はコンテナに見える `6.12.0-bacon`。`-m` がないコンテナの VM は 2 GiB。
 - ログ、attach、状態、イベントはサーバ側 (`internal/api`) が持つ。
 - **ログ**: 出力はコンテナごとに新しいほうから 32 MB を覚え、クライアントはそれぞれの位置から読む (`logBuffer`)。遅いクライアントのために出力を捨てず、コンテナの write を待たせる。
@@ -201,7 +202,7 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
   - **広げるだけならフラッシュしない**: mprotect は、あるページの権利を狭めるときだけ TLB を無効化する。コピーオンライトで自分だけのページになったものを書けるようにするときもしない。x86 では、古い TLB の項目で起きたページフォルトはその項目を消すので、権利のあるページへのフォルトは何もせずに戻る (`pt.StaleFaultFlushes`)。無効化は、同じアドレス空間で動いているほかのスレッドを VM から出して待つ (シュートダウン) ので、スレッドの多いプログラムでは高い。
   - **ゲストの中で答える**: getpid、gettid、getuid などの ID、set_tid_address、arch_prctl(ARCH_SET_FS)、rt_sigprocmask は、スタブが VM から出ずに答える (`internal/vm/fast_linux_amd64.*`)。LSTAR をその入口にし、`swapgs` で VP ごとの領域 (スタブの半分にあり、ゲストからは見えない) に切り替える。ホストは Run の前にスレッドの ID、シグナルマスク、保留中のシグナルをそこに書き、Run の後でマスクと set_tid_address を読み戻す。rt_sigprocmask は、保留中のシグナルを外すときと、引数がおかしいときはホストに回す。ユーザーのメモリは ring 0 で読み書きする (SMAP なし)。番地はユーザーの範囲に収まるかを先に確かめ、ページフォルトは IST1 で受けて、ホストがそのシステムコールをふつうの道でやり直させる (`fastFixup`)。読み書きが済むまで何も変えない。キャンセルが途中に当たったら、ユーザーモードに戻ったところで出る (`request_interrupt_window`)。全スレッドがブロックしているプロセス宛てのシグナルは、ゲストの中でマスクが変わっているかもしれないので、動いているスレッドをすべて出させる。strace の間は使わない。getpid が 6 µs から 55 ns になる。
   - **時計は vDSO で読む** (`internal/vdso/amd64*`、`internal/kernel/clock_amd64.go`): `clock_gettime`、`gettimeofday`、`time`、`getcpu` は、vDSO が TSC と vvar のページから答える。KVM は vCPU ごとに TSC のずれを 0 にし (`KVM_VCPU_TSC_OFFSET`)、KVM なしのスタブではホストの TSC をそのまま読むので、ゲストの RDTSC はホストのものになる。カーネルの CLOCK_MONOTONIC も同じ TSC から同じ式で出すので、システムコールと vDSO は食い違わない。TSC の速さは正確には分からないので、ホストの CLOCK_MONOTONIC と比べて 200 ms で見積もり、それまでは vDSO もシステムコールにする。その後は毎秒、10 秒でホストに戻るように速さだけを直す (±100 ppm まで)。新しい速さは古い速さでの今の値から始まるので、時計は飛ばない。TSC が invariant でないか、ホストの Linux が TSC で時計を持っていなければ (`vm.TSCStable`)、Go の時計とシステムコールのままにする。vDSO のコードは Go のアセンブリで書き、印を頼りに写す (systrap のスタブと同じ)。vvar のページはスタックとシグナルの踏み台の間の空きに置く (踏み台の上はスタブのもの)。`time.Now` が 15 µs から 40 ns になる。Windows の x64 では、ハイパーバイザーがゲストの TSC にずれを付け、その値を教えない。そこで、ホストの TSC を 2 回読む間にゲストの TSC を読み、ずれのある範囲を絞る (`guesttsc_windows_amd64.go`)。範囲が 4000 刻み (1 µs ほど) 以下になったら使い、そのあとも CPU ごとに毎秒確かめる。合わない値が 1 つでもあれば、ずっとシステムコールに戻す。
-  - **ARM64 の WHP でも同じ** (`internal/arm64/fast_arm64.*`、`internal/vm/fast_arm64.go`): vCPU ごとのベクタのページの、下位 EL の同期例外の入口に置く。答えはスクラッチのページ (TPIDR_EL1) にあり、getpid から gettid までは番号で引く表である。rt_sigprocmask はユーザーのメモリを LDTR / STTR (EL0 の権限) で読み書きするので番地を調べなくてよく、フォルトは EL1 の例外として受けて、保存しておいた ELR、SPSR、ESR を戻し、ホストへの道に回す。x86 と違い、キャンセルが途中に当たったときはホストがその場で始末する (`arm64.FastStop`): 効果が出る前 (印の命令で分かる) ならレジスタを戻して `svc` の前に、後なら次の命令に置く。ユーザーモードへ戻ったところで出る仕組みが要らない。getpid が 7.2 µs から 20 ns になる。スタブとインタープリターの版にはない。macOS (Hypervisor.framework) でも動くはずだが、確かめていないので切ってある (`hasFastCalls`)。
+  - **ARM64 の WHP と Hypervisor.framework でも同じ** (`internal/arm64/fast_arm64.*`、`internal/vm/fast_arm64.go`): vCPU ごとのベクタのページの、下位 EL の同期例外の入口に置く。答えはスクラッチのページ (TPIDR_EL1) にあり、getpid から gettid までは番号で引く表である。rt_sigprocmask はユーザーのメモリを LDTR / STTR (EL0 の権限) で読み書きするので番地を調べなくてよく、フォルトは EL1 の例外として受けて、保存しておいた ELR、SPSR、ESR を戻し、ホストへの道に回す。x86 と違い、キャンセルが途中に当たったときはホストがその場で始末する (`arm64.FastStop`): 効果が出る前 (印の命令で分かる) ならレジスタを戻して `svc` の前に、後なら次の命令に置く。ユーザーモードへ戻ったところで出る仕組みが要らない。getpid が 7.2 µs から 20 ns になる。macOS (Hypervisor.framework) でも同じものを使い (`hasFastCalls`)、`hv_vcpus_exit` で止めた vCPU が速い道の途中にいれば、`leaveFast` が `FastStop` で EL0 に戻してから扱う。M1 では getpid が 1.8 µs ほどから 60 ns になる。スタブとインタープリターの版にはない。
   - **パイプの読み出しをまとめる**: 1 行ずつ書くプログラム (busybox の awk) の出力を読むと、読み手は 1 回に 1〜2 行しか取れず、そのたびに出入りする。書き手が流し続けているとき (同じスレッドが 20 µs 以内の間隔で 3 回以上、ブロックせずに書いた) だけ、手元より多くを求める読み手は、求めた量がたまるまで待つ (`pipe.coalesce`)。書き手が書く以外のことをすると、待ちはその場で終わる: ほかのシステムコール (書いたことへの答えを読むなど)、ブロック、別のパイプへの書き込み、終了 (`Thread.stopStream`)。書いて答えを待つ使い方は遅れない。システムコールなしに計算を続ける書き手のときだけ、最長 1 ms 待つ (Go のタイマーはこの機械で 1 ms ほどの細かさしかないので、それより短くは区切らない)。待つ読み手は待ち行列から外れ、書き手は量がたまったときだけ起こす。`awk | cat` で 20 万行が 3.0 秒から 2.45 秒、1 バイトの往復は変わらない (どちらも 80 µs ほど)。
   - **すぐ起こされる待ちは回って待つ**: ブロックしたスレッドは Go のチャネルで眠り、別のコアから起こされると動き出すまでに十数 µs かかる。パイプでの 1 バイトの往復は、出入り 4 回のほかにこれが 2 回あり、80 µs かかっていた。前の `Block` が 50 µs 以内に終わったスレッドは、眠る前に 50 µs までチャネルを見て回る (`spinBlock`)。長く待ったスレッドは、次に短く待つまで回らない。VP が足りないときと、待ち時間 0 のときも回らない。往復は 25〜45 µs になった。
   - **VP を手放す**: 動けるスレッドが VP より多いとき、スレッドは VP を 5 ms 持ってから手放す (`VCPU.ShouldYield`)。以前はシステムコールのたびに手放し、そのたびに待っている全スレッドの後ろに並んでいた。
@@ -212,20 +213,13 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
   - **前もって開くもの**: 閉じ込めた後では届かないもの。共有ページキャッシュはほかのプロセスが持つ memfd を `/proc/<pid>/fd` から開くが、Landlock はドメインの外のプロセスへの ptrace の類を拒むので、先に開く (`pcache.Default`)。ゲストの接続を通す印のファイル (`guestguard.MarkProcess`)、`/dev/kvm` も先。
   - **fork**: コピーの書き込み可能な層とチェックポイントは、元のコンテナのディレクトリの中 (`forks/<newID>`) に書き、閉じ込められていないサーバーが本来の場所へ移す (`container.TakeFork`)。チェックポイントには移した後のパスを記録する (`vfs.Saver.As`)。コンテナのディレクトリ自体は、プロセスには消せないので、サーバーが消す (`container.RemoveDirs`)。
   - 閉じ込められなければ (Landlock のないカーネル) 警告して動かす。`BACON_LOCKDOWN=require` なら起動に失敗し、`=off` なら閉じ込めない。再起動で bind mount が増えると、増えた分には届かない。
-  - **Windows** (`lockdown_windows.go`): 動き出したプロセスが届くファイルを、bind mount を残したまま絞る方法がない (整合性レベルを下げると、利用者のフォルダーのラベルを変えない限り書けない)。そこで、要らないものだけを捨てる: 管理者のトークンにある特権 (SeDebug、SeBackup、SeRestore など)、子プロセスの起動 (WHP のとき。スタブは子プロセスなので残す)、注入される DLL とネットワークや低い整合性の DLL。macOS では何もしない。どちらも `BACON_LOCKDOWN=require` は起動のエラーになる。
+  - **Windows** (`lockdown_windows.go`): 動き出したプロセスが届くファイルを、bind mount を残したまま絞る方法がない (整合性レベルを下げると、利用者のフォルダーのラベルを変えない限り書けない)。そこで、要らないものだけを捨てる: 管理者のトークンにある特権 (SeDebug、SeBackup、SeRestore など)、子プロセスの起動 (WHP のとき。スタブは子プロセスなので残す)、注入される DLL とネットワークや低い整合性の DLL。ファイルは絞れないので、`BACON_LOCKDOWN=require` は起動のエラーになる。macOS は下の「macOS の閉じ込め」。
   - **ビルドの段**: 書けるのは自分のディレクトリ、使うキャッシュマウント (`buildcache/mounts/<hash>`) と、作ったレイヤーの置き場 (`containers/<id>-layers`) だけ。レイヤーはそこに書き (`image.AddLayerIn`)、閉じ込められていないビルドのエンジンが中身のダイジェストを確かめてからストアに移す (`Store.TakeLayer`)。段の答えは信じない: 出力のレイヤーは、入力にあったものか、そうして受け取ったものでなければならない。段が手元のほかのイメージのレイヤーを混ぜ込めないためである。
 - **共有ページキャッシュ** (`internal/pcache`): memfd に置き、プロセスが使っている間だけ残る (Windows のセクションと同じ)。名前がないので、使っているプロセスの一覧 (pid、開始時刻、fd) を一時ディレクトリに書き、他のプロセスは `/proc/PID/fd/FD` から同じメモリを開く。
 - **その他の OS 依存部分**: bind mount の監視は inotify (ディレクトリごとに watch)、API への接続元は `/proc/net/tcp{,6}` のソケットの inode を `/proc/*/fd` から探して調べる。プロセスの開始時刻は `/proc/PID/stat`。
 - **KVM なし**: `/dev/kvm` を開けなければ、ゲストのコードをスタブプロセスの中で動かす (`internal/vm/systrap_linux*`、`sysemu_linux*.go`)。既定は systrap: スタブの seccomp のフィルターがゲストのシステムコールを `SIGSYS` にし、スタブの中の信号ハンドラが共有メモリで bacon に渡して待つ (gVisor と同じ)。ptrace は使わない。スタブはアドレス空間ごとにあり、マッピングを消す変更は、その場ですべてのスタブから消す (`mm.AddressSpace.Watch`)。スタブの言うことはゲストが偽れるからである。seccomp が使えなければ、ゲストのスレッドごとのスタブを `PTRACE_SYSEMU` で動かす。ゲスト RAM は memfd に置き、スタブにはページテーブルのとおりにフォルトのたびに写す (TLB の代わり)。`BACON_BACKEND=systrap|ptrace|kvm` で選べる。詳しくは [docs/linux-without-kvm.md](docs/linux-without-kvm.md)。
 - **arm64**: KVM は使わず、いつもスタブプロセスで動かす (`internal/vm/stub_linux_arm64.go`)。macOS と Windows のスタブと同じ形で、システムコールは seccomp の `SECCOMP_RET_TRACE` で受ける。
 - **未対応**: arm64 の KVM (ゲストの hvc が PSCI として処理されホストに来ない。Linux 6.4 の SMCCC フィルタか未割り当てアドレスへの書き込みで exit させる必要がある)、音声出力 (捨てる)、GPU とビデオコーデック、イベントログ。
-
-## macOS (Hypervisor.framework)
-
-- **ゲストの中で答える** (`internal/arm64/fast.go`、`internal/vm/fast_darwin_arm64.go`): KVM の版 (上) と同じく、getpid、gettid、getuid などの ID、set_tid_address、rt_sigprocmask は、VCPU ごとのベクタのページが VM から出ずに答える。ホスト側 (`internal/vm/fast.go`) とカーネルの使い方は KVM と共通。下位 EL からの同期例外のエントリが、ESR_EL1 の EC が SVC で x8 がこれらのときだけ答え、ほかは今までのエントリ (`hvc`) にレジスタをそのままにして進む。値は VCPU のスクラッチページ (EL1 だけが触れる、TPIDR_EL1) にあり、ホストが Run の前に書き、後でマスクと set_tid_address を読み戻す。
-  - **ユーザーのメモリ**: rt_sigprocmask は LDTR / STTR で読み書きするので、権限は EL0 のものとして調べられる (スタブのページや読み取り専用のページを指せばフォルトする)。M1 には PAN があるので、SCTLR_EL1.SPAN を落とし、EL1 に入ると PSTATE.PAN が立つようにした。EL1 のコードがふつうの命令でユーザーのメモリに触れることはない。フォルト (おかしな番地、まだ写していないページ) は EL1 の同期例外のエントリで受け、そこがシステムコールの ESR・ELR・SPSR とレジスタを戻して今までのエントリに進む。ホストには、速い道がなかったときと同じシステムコールが届く。読み書きが済むまで何も変えない。
-  - **キャンセル**: `hv_vcpus_exit` で止まった先が EL1 なら、今までは例外を報告し終える (`hvc` まで進む) のを待った。速い道は EL0 に戻るので、そのままではキャンセルがなくなる。そこで IRQ を保留にして続け (`hv_vcpu_set_pending_interrupt`)、EL0 に戻ったところで下位 EL の IRQ のエントリ (`hvc #9`) から出る。戻り道 (`hvc` の後) に当たったキャンセルも同じで、こちらはこれまで次のトラップまで遅れていた。
-  - インタープリターとスタブのバックエンド (下)、WHP にはない (ベクタのコードは共通だが、キャンセルの IRQ を WHP で入れる部分がなく、試せないので切ってある: `VCPUVectors(false)`)。strace の間は使わない。getpid が 1.75 µs から 36 ns になる (M1)。ふつうの負荷では、これらの呼び出しはシステムコールの 0.2〜27% (シェルが 100 個のコマンドを動かすと 513 回、`apk info` で 48 回、python の起動で 15 回) で、時間は測れるほどには変わらない (`/bin/true` を 300 回が 157 ms から 155 ms)。
 
 ## macOS の閉じ込め
 
@@ -241,7 +235,7 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 ## macOS (Hypervisor.framework なし)
 
 - Hypervisor.framework が VM を作れない Mac (仮想マシン: GitHub のランナー) では、ゲストのコードを `bacon-stub` (`tools/darwin/bacon-stub.c`) のプロセスの中で直接動かす (`internal/vm/stub_darwin_arm64.go`)。Linux の KVM なしの版と同じ考えで、スタブのメモリ、スレッド、例外は Mach の task port で扱う (`internal/mach`)。`BACON_BACKEND=stub|interp` で選べる。
-- Mac のページは 16 KB なので、`mm` はゲストの 4 KB のページを 16 KB のブロックにまとめて置く (`vm.PhysMem.NewBlockSpace`)。システムコールは、`svc` を共有メモリで受け渡す踏み台への分岐に書き換える。448 GB より下は使えないので、そこに固定した Go のプログラムはコードを翻訳し (`internal/xlate`)、そのほかはインタープリター (`internal/a64`) で動かす。
+- Mac のページは 16 KB なので、`mm` はゲストの 4 KB のページを 16 KB のブロックにまとめて置く (`vm.PhysMem.NewBlockSpace`)。システムコールは、`svc` を共有メモリで受け渡す踏み台への分岐に書き換える。448 GB より下は使えないので、そこに固定したプログラム (静的なもの、動的リンクで PIE でないもの) はコードを翻訳し (`internal/xlate`)、翻訳できないものはインタープリター (`internal/a64`) で動かす。
 - 詳しくは [docs/macos-without-hvf.md](docs/macos-without-hvf.md)。イメージを作る人向けには [docs/image-authors.md](docs/image-authors.md)。
 
 ## ARM64 の Windows (WHP なし)
@@ -254,4 +248,4 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 
 - ARM64 WHP の資料が少ない。定義値は Windows SDK の WinHvPlatformDefs.h と QEMU の WHPX arm64 実装を参照する。
 - 大文字小文字の区別: upper ディレクトリはディレクトリ単位の case-sensitive 属性を立てるか、ファイル名をエンコードする。
-- 分離: dockless と同様に信頼できないイメージ用ではない (ホスト側プロセスはユーザー権限で動く)。Linux と macOS では、コンテナのプロセスを閉じ込めて、乗っ取られても届く範囲を狭める (Landlock と seccomp、Seatbelt)。Windows はまだ閉じ込めない (AppContainer で囲う予定)。`BACON_LOCKDOWN=require` は、閉じ込められない OS ではコンテナの起動を失敗させる。
+- 分離: dockless と同様に信頼できないイメージ用ではない (ホスト側プロセスはユーザー権限で動く)。Linux と macOS では、コンテナのプロセスを閉じ込めて、乗っ取られても届く範囲を狭める (Landlock と seccomp、Seatbelt)。Windows では特権などを捨てるだけで、届くファイルは絞れない (AppContainer で囲う予定)。`BACON_LOCKDOWN=require` は、閉じ込められない OS ではコンテナの起動を失敗させる。

@@ -32,13 +32,13 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 | 共有ページキャッシュ | ✅ | ✅ | ✅ |
 | ホストの変更に追従する bind mount | ✅ | ✅ | ✅ (inotify) |
 | `IMAGE@container` として見えるプロセス | ✅ タスクマネージャー | ✅ `ps`、アクティビティモニタ | ✅ `ps`、`top` |
-| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio。ホストが再生する音を録ると無音 | ✅ PulseAudio、PipeWire |
+| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio。ホストが再生する音を録るには macOS 14.2 以降 | ✅ PulseAudio、PipeWire |
 | [GPU](../advanced/devices/gpu.mdx) | ⚠️ CUDA は試作、Vulkan は実験的 | ⚠️ Vulkan、実験的 | ⚠️ Vulkan、実験的 |
-| [ビデオコーデック](../advanced/devices/video.mdx) | ✅ H.264、HEVC | — | ❌ |
+| [ビデオコーデック](../advanced/devices/video.mdx) | ✅ H.264、HEVC | ✅ H.264、HEVC | ❌ |
 | [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ 実験的 | ✅ 実験的 | ✅ 実験的。systemd 258 以降 |
 | イベントログ (`bacon install events`) | ✅ | ❌ | ❌ |
 | [トレイのアプリ](./ui/index.mdx#アプリで開く) | ✅ | ✅ | ✅ パッケージ `bacon-desktop` |
-| コンテナのプロセスの閉じ込め (Landlock、seccomp) | — | — | ✅ |
+| コンテナのプロセスの閉じ込め (Seatbelt。Landlock、seccomp) | — | ✅ | ✅ |
 | [モニター](./ui/index.mdx) (`bacon ui`) | ✅ | ✅ | ✅ |
 
 macOS では、サウンドと GPU には cgo ありのビルドが要る。インストーラーのものはそうなっている。

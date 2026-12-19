@@ -18,7 +18,7 @@ name decides what the container may do:
 | Host | Plays and records through |
 |---|---|
 | Windows | WASAPI in shared mode, so Windows mixes the container with other programs |
-| macOS | Core Audio. macOS asks once whether the terminal may use the microphone |
+| macOS | Core Audio. macOS asks once whether the terminal may use the microphone, and for what the host plays (a process tap, macOS 14.2 or later) whether it may record system audio |
 | Linux | The desktop's sound server: PulseAudio, or PipeWire with `pipewire-pulse` |
 
 On Linux, `bacon serve` has to run as the user of the desktop. It finds the server by `PULSE_SERVER`, or at
@@ -41,7 +41,8 @@ Recording opens the host's microphone while a program records, and only then. ba
 </Callout>
 
 - The PulseAudio monitor source (`parec -d bacon_output.monitor`) records everything the host plays, not just
-  the container. It counts as recording. On macOS it records silence.
+  the container. It counts as recording. On macOS it needs 14.2 or later and "Screen & System Audio
+  Recording" for the app that runs bacon; until then it records silence.
 - The ALSA card has no mixer elements, so `amixer` and `alsamixer` show nothing. Use `pactl`, or the volume
   control of the host.
 - `ffmpeg -f pulse` ends without waiting for its last fraction of a second, which is then cut off.

@@ -41,7 +41,9 @@ bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `ins
 | IPv6 subnets, `internal` networks | ❌ | Ignored |
 | `network_mode: service:...`, `--network container:...` | ✅ | See [Networks](#networks) for the differences |
 | `--memory`, `--cpus`, `--cpuset-cpus`, `--pids-limit`, `docker update` | ✅ | See [Limits](#limits) |
-| `--init`, `--read-only`, `--tmpfs`, `--ulimit`, `--group-add`, `--dns`, `--network none`, `-P`, `--volumes-from` | ✅ | |
+| `--init`, `--read-only`, `--tmpfs`, `--ulimit`, `--group-add`, `--dns`, `--network none`, `-P`, `--volumes-from` | ✅ | The sizes of `--tmpfs` and `--shm-size` hold (`ENOSPC`) |
+| `--network host` | ✅ | Ports that the container listens on are host ports; see [Networks](#networks) |
+| File locks in bind mounts and volumes | ✅ | Also against other containers and host programs; see [Volumes and bind mounts](#volumes-and-bind-mounts) |
 | `docker pause`, `commit`, `diff`, `export`, `import`, `search` | ✅ | |
 | `--cpu-shares`, `--memory-swap`, disk I/O limits, `--pid host`, `--ipc host`, other log drivers | ❌ | A warning when the container is created |
 | `host.docker.internal`, `host-gateway` | ✅ | |
@@ -108,13 +110,29 @@ A container can share the network of another that runs (`network_mode: service:.
 what one listens on is reached through the published ports of the other. Different from Docker, files
 like `/proc/net/tcp` list only a container's own sockets, and abstract Unix sockets are not shared.
 
+With `--network host`, every port that the container listens on is published as the same port of the
+host (on `127.0.0.1`, or on all addresses with "Ports on all addresses"), and connections to its
+loopback addresses that no program of the container takes go to the host's. As in Docker, `-p` and
+`-P` are discarded with a warning there, as with `--network none`.
+
+The DNS server at `127.0.0.11` forwards other names to `--dns`, or else to the DNS servers of the
+host, as programs on the host would ask: for a domain that has servers of its own (a VPN, Tailscale's
+MagicDNS, `/etc/resolver/*` on macOS, the NRPT on Windows) to those, otherwise to the general ones. It
+reads them again every 2 seconds, and uses 8.8.8.8 and 1.1.1.1 only if the host has none. Without
+`--dns-search`, the search domains are the host's. As in Docker, on the default network the `--dns`
+servers are in `/etc/resolv.conf` themselves unless the container has links.
+
 ## Limits
 
 A container has 2 GiB of memory, or what `--memory` (`mem_limit`) gives, at least 256 MB; it takes from
 the host only what its programs use. `--cpus`, `--cpu-quota` and `--cpuset-cpus` limit how many
-processors it keeps busy, and `--pids-limit` its processes and threads. `docker update` changes them,
-the memory from the next start. `/sys/fs/cgroup` in the container shows the limits, so the JVM, Go, .NET
-and Node size themselves by them.
+processors it keeps busy, and `--pids-limit` its processes and threads. `--cpuset-cpus` is also a
+cpuset: `sched_getaffinity` (and so `nproc`) reports those CPUs, and the container has no more virtual
+processors than that. `docker update` changes them, the memory from the next start. `/sys/fs/cgroup`
+in the container shows the limits, so the JVM, Go, .NET and Node size themselves by them.
+
+The `size` of `--tmpfs` and `--shm-size` (64 MiB without it, as in Docker) limit those file systems:
+beyond them writes fail with `ENOSPC`, and `df` shows their size and use.
 
 ## Volumes and bind mounts
 
@@ -128,10 +146,13 @@ bacon run -v data:/var/lib/postgresql/data postgres:alpine              # named 
   so every user of the container can write there.
 - In a **named volume** the mode is 755, so only root can write until the container changes that.
 - A new volume gets the files that the image has at its mount point, with their owners and modes,
-  unless it is mounted with `nocopy`.
+  unless it is mounted with `nocopy`. So does one below a bind mount, such as `/app/node_modules`
+  under `-v .:/app`.
 - Owners, modes and times that a container sets in either stay with the files, for other containers
   too. On Windows they are kept as WSL keeps them; on Linux and macOS in the attribute
   `user.containers.override_stat`, as Podman does.
+- File locks (`flock`, `fcntl`) on their files also hold against other containers and host programs,
+  so two containers can share one SQLite database. On Windows they hold only between containers.
 
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 this once:

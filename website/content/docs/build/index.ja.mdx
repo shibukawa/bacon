@@ -168,7 +168,7 @@ Homebrew のフォーミュラ (`shibukawa/tap/bacon-engine`) を更新する。
 | `internal/guestguard` | コンテナからの Engine API の接続を断る |
 | `internal/shim` | API サーバーのコンテナを動かす子プロセス |
 | `internal/container` | コンテナの組み立て (rootfs、マウント、`/etc`) |
-| `internal/lockdown` | コンテナを動かすプロセスを閉じ込める (Linux: Landlock、seccomp) |
+| `internal/lockdown` | コンテナを動かすプロセスを閉じ込める (Linux: Landlock、seccomp。macOS: Seatbelt) |
 | `internal/image` | OCI レジストリのクライアントとイメージのストア |
 | `internal/build` | イメージのビルド。BuildKit の LLB を bacon のコンテナで実行する |
 | `internal/scaffold` | `bacon init` のファイル。プラットフォームごとの Dockerfile と compose.yaml |

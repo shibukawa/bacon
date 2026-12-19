@@ -25,7 +25,7 @@ and the container gets no access to one.
 | AMD | Media Foundation | tested: Radeon of a Ryzen 9 4900HS |
 | Intel | Media Foundation | not tested in bacon |
 | Qualcomm (ARM64) | Media Foundation | tested: Adreno X2-45 (H.264 both ways, HEVC encoder; that Windows offered no HEVC decoder) |
-| Apple Silicon (macOS) | VideoToolbox | not tested in bacon; hwmediacodec was tested on an M3 |
+| Apple Silicon (macOS) | VideoToolbox | tested: M1 (below) |
 
 The devices offer only the codecs that the host has in hardware. On Linux hosts
 hwmediacodec uses VA-API, Intel's VPL or NVIDIA's libraries; a container with the device may load them and open

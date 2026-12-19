@@ -86,9 +86,18 @@ A kernel without Landlock gets a warning, and the container runs without it.
 | `off` | Do not confine |
 </Tab>
 <Tab value="macOS">
+As on Linux, the process that runs a container, and that of each build step, confines itself before guest
+code runs, here with a Seatbelt sandbox: it can read only the image layers, the system's own files and what
+it binds, write only its own files and its read-write binds, and start only `bacon-stub` and virglrenderer's
+render server. Mach services, IOKit and the network stay open, as Hypervisor.framework, Core Audio and Metal
+need them. `BACON_LOCKDOWN` works as on Linux. Refusals appear in the system log
+(`log show --predicate 'eventMessage CONTAINS "Sandbox:"'`).
+
 With Hypervisor.framework, guest code runs in a VM partition with no kernel in it. Without it
 ([`bacon-stub`](./without-hypervisor.mdx)), the stub process enters a sandbox that allows nothing
-(`(deny default)`) before it is handed to bacon: files, network and processes are refused to it.
+(`(deny default)`) before it is handed to bacon: files, network and processes are refused to it. Inside a
+confined container's process it cannot make a sandbox of its own, and that process's sandbox gives it next
+to nothing instead.
 </Tab>
 <Tab value="Windows">
 With the Windows Hypervisor Platform, guest code runs in a VM partition with no kernel in it. Without it

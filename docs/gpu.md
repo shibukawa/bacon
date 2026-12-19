@@ -120,29 +120,28 @@ The macOS installer and the Homebrew formula include virglrenderer, its render s
 bacon run --rm --gpus all IMAGE vulkaninfo --summary
 ```
 
-Only a bacon built from source needs these steps:
+Only a bacon built from source needs these steps. Fetch the release of
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib/tree/main/virglrenderer) that the installer
+takes, checked against the SHA-256 in `tools/package/main.go`:
 
 ```
-bacon run --rm --gpus all debian:trixie-slim sh -c \
-  'apt-get update && apt-get install -y mesa-vulkan-drivers vulkan-tools && vulkaninfo --summary'
-```
-
-They are built by [bacon-contrib](https://github.com/shibukawa/bacon-contrib/tree/main/virglrenderer)
-(`build-macos.sh`, with attestations). With a bacon built from source, fetch the same release, checked
-against the SHA-256 in `internal/virgl/release.go`, as the installer does:
-
-```
-go run ./tools/package virgl -out ~/bacon-virgl
+go run ./tools/package virglrenderer -out ~/bacon-virgl
 export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ and libexec/ beside bacon's bin/
+bacon run --rm --gpus all IMAGE vulkaninfo --summary
+```
+
+or build virglrenderer into the same directory with Homebrew's MoltenVK:
+
+```
+brew install molten-vk vulkan-loader vulkan-headers meson ninja
+tools/darwin/build-virglrenderer.sh ~/bacon-virgl
 ```
 
 bacon looks for the library in `$BACON_VIRGL_LIB`, in `lib/` beside the `bin/` directory of bacon
 (through links such as `/usr/local/bin/bacon`), then in Homebrew's `lib`. The render server comes
-from `../libexec` beside the library, or from `$RENDER_SERVER_EXEC_PATH`. It opens `libvulkan.dylib`,
-`libvulkan.1.dylib`, then `libMoltenVK.dylib` by name, so bacon sets `DYLD_FALLBACK_LIBRARY_PATH` to
-the library's directory, then Homebrew's `lib`, unless it is already set. Without a Vulkan loader it
-uses MoltenVK directly. If Homebrew's `vulkan-loader` is installed, it is found first, and then needs
-Homebrew's `molten-vk` too.
+from `../libexec` beside the library, or from `$RENDER_SERVER_EXEC_PATH`. It opens `libvulkan` (the
+Vulkan loader, or MoltenVK) by name, so bacon sets `DYLD_FALLBACK_LIBRARY_PATH` to the library's
+directory, then Homebrew's `lib`, unless it is already set.
 
 ### Results
 
@@ -159,8 +158,8 @@ CPU), two runs each:
 
 Work on the GPU runs as fast as on the host. Each submission costs about 150 us more.
 
-With what the installer ships (virglrenderer 9dd17211, MoltenVK 1.4.2 used without a loader) on an
-Apple M1, macOS 27.2, the same image sees `Virtio-GPU Venus (Apple M1)`, Vulkan 1.2, and
+With virglrenderer 9dd17211 and MoltenVK 1.4.2 from bacon-contrib (MoltenVK used without a loader) on
+an Apple M1, macOS 27.2, the same image sees `Virtio-GPU Venus (Apple M1)`, Vulkan 1.2, and
 `vk_compute.c` passes at 135-148 Gsteps/s, 184 us per empty submit and wait.
 
 llama.cpp `llama-bench` (build 06e5baa, Qwen2.5 0.5B Instruct Q4_K_M, `-ngl 99`), tokens/s:

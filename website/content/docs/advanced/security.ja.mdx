@@ -82,9 +82,16 @@ Landlock のないカーネルでは警告を出し、閉じ込めずにコン�
 | `off` | 閉じ込めない |
 </Tab>
 <Tab value="macOS">
+Linux と同じく、コンテナを動かすプロセスと、ビルドの各段のプロセスは、ゲストのコードが動く前に自分を閉じ込める。こちらは
+Seatbelt のサンドボックスで、読めるのはイメージのレイヤー、システムのファイル、バインドしたものだけ、書けるのは自分のファイルと
+書き込めるバインドだけ、起動できるのは `bacon-stub` と virglrenderer のレンダーサーバーだけである。Hypervisor.framework、
+Core Audio、Metal が使うので、Mach のサービス、IOKit、ネットワークは閉じない。`BACON_LOCKDOWN` は Linux と同じ。拒否は
+システムのログに出る (`log show --predicate 'eventMessage CONTAINS "Sandbox:"'`)。
+
 Hypervisor.framework では、ゲストのコードはカーネルのない VM のパーティションで動く。それがない場合
 ([`bacon-stub`](./without-hypervisor.mdx))、スタブのプロセスは bacon に渡される前に、何も許さないサンドボックス
-(`(deny default)`) に入る: ファイル、ネットワーク、プロセスは拒まれる。
+(`(deny default)`) に入る: ファイル、ネットワーク、プロセスは拒まれる。閉じ込めたコンテナのプロセスの中では
+サンドボックスを重ねられないので、代わりにそのプロセスのサンドボックスがスタブにほぼ何も許さない。
 </Tab>
 <Tab value="Windows">
 Windows Hypervisor Platform では、ゲストのコードはカーネルのない VM のパーティションで動く。それがない場合
