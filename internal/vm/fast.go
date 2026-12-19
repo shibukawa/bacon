@@ -1,16 +1,18 @@
-//go:build linux && amd64
+//go:build (linux && amd64) || (darwin && arm64)
 
 package vm
 
 // The host's side of the fast path of system calls, which answers getpid()
 // and its kin, set_tid_address and rt_sigprocmask in the guest without
-// leaving the VM, in the KVM stub's SYSCALL entry (fast_linux_amd64.go). It
-// keeps a per-VP area, which the guest cannot reach, and which the host
-// fills before each Run and reads back after it.
+// leaving the VM: in the KVM stub's SYSCALL entry (fast_linux_amd64.go), and
+// in the EL1 vectors on Hypervisor.framework (arm64.VCPUVectors,
+// fast_darwin_arm64.go). Both keep the same per-VP area, which the guest
+// cannot reach, and which the host fills before each Run and reads back
+// after it.
 
 import "encoding/binary"
 
-// The area's fields.
+// The area's fields (arm64.Fast* are the same).
 const (
 	fastEnabled = 0
 	fastPID     = 8

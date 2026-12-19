@@ -93,6 +93,9 @@ func (m *Machine) cancelVP(i uint32) error {
 
 func (v *VCPU) hvInit() error { return nil }
 
+// hvKick: no fast path of system calls here.
+func (v *VCPU) hvKick() bool { return false }
+
 func (v *VCPU) getRegs(names []reg, vals []uint64) error {
 	v.ip.getRegs(names, vals)
 	return nil
