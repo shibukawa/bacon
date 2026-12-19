@@ -8,9 +8,13 @@
 // kernel modules, BPF...). It applies to every thread of the process and to
 // the processes it starts (the stubs of the KVM-less backends).
 //
+// On macOS, a Seatbelt profile (sandbox_init) limits the files the same way,
+// and the programs it may start; it too applies to the processes it starts
+// (the stubs of the backend without Hypervisor.framework).
+//
 // On Windows the process gives up what it does not need: privileges that
 // reach beyond the user's files, starting programs, and DLLs from elsewhere.
-// The files of the user stay within its reach. On macOS nothing is done.
+// The files of the user stay within its reach.
 package lockdown
 
 import "os"
@@ -25,6 +29,13 @@ type Policy struct {
 	Ptrace  bool     // may trace its own children (the ptrace backend)
 	Run     []string // with Exec: programs, and directories of them, that it may start besides memfds (the GPU helper)
 	Offline bool     // may not make sockets but Unix ones (the GPU helper)
+
+	// Programs are the only programs that it may start on macOS
+	// (virglrenderer's render server); they are also readable.
+	Programs []string
+	// Stubs are programs that it may start on macOS, which may then do next
+	// to nothing but load (bacon-stub, which guest code runs in).
+	Stubs []string
 }
 
 // Disabled reports whether BACON_LOCKDOWN=off asks not to confine.
