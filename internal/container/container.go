@@ -124,7 +124,7 @@ type Spec struct {
 	HostNetwork string `json:",omitempty"`
 	// ReadOnly makes the root file system read-only; mounts stay as they are.
 	ReadOnly bool `json:",omitempty"`
-	// ShmSize: kernel.Kernel.ShmSize.
+	// ShmSize: kernel.Kernel.ShmSize; 0 means DefaultShmSize, as in Docker.
 	ShmSize int64 `json:",omitempty"`
 	// Tmpfs are file systems in memory, empty at each start.
 	Tmpfs []Tmpfs `json:",omitempty"`
@@ -304,7 +304,7 @@ func (c *Container) boot() error {
 	k.Audio = spec.Audio
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
-	k.ShmSize = spec.ShmSize
+	k.ShmSize = spec.shmSize()
 	c.configure()
 	k.SetupMounts()
 	for port, addr := range spec.Publish {
@@ -568,7 +568,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		}
 	}
 	c.K.HostPorts, c.K.OnSighting, c.K.OnBurst, c.K.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
-	c.K.ShmSize = spec.ShmSize
+	c.K.ShmSize = spec.shmSize()
 	c.configure()
 	if spec.Network != nil {
 		if err := c.K.JoinNetwork(spec.Network); err != nil {
@@ -581,6 +581,18 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		c.rewatch(b)
 	}
 	return c, nil
+}
+
+// DefaultShmSize is the size of /dev/shm without docker run --shm-size, as
+// in Docker.
+const DefaultShmSize = 64 << 20
+
+// shmSize is the size of /dev/shm.
+func (spec *Spec) shmSize() int64 {
+	if spec.ShmSize > 0 {
+		return spec.ShmSize
+	}
+	return DefaultShmSize
 }
 
 // cpuLimits returns the CPU limits that the kernel shows in its cgroup.

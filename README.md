@@ -370,8 +370,8 @@ These options of `docker run` work as in Docker:
 - `--read-only` makes the root file system read-only (`EROFS`); volumes, bind mounts and tmpfs
   mounts stay writable.
 - `--tmpfs PATH[:size=...,mode=...]` and `--mount type=tmpfs` are file systems in memory that are
-  empty at each start; `size` and `--shm-size` (for `/dev/shm`) limit them (`ENOSPC`). Without
-  `--shm-size`, `/dev/shm` has no limit.
+  empty at each start; `size` and `--shm-size` (for `/dev/shm`) limit them (`ENOSPC`). As in
+  Docker, `/dev/shm` has 64 MiB without `--shm-size`, also in the containers of a build.
 - `--ulimit` sets the initial limits of all processes; `--pids-limit` makes `fork` and `clone`
   fail with `EAGAIN` beyond that many threads.
 - `--sysctl` takes the names of namespaces a container has of its own (`net.*`, `kernel.shm*`,
