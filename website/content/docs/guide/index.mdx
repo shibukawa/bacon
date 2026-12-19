@@ -18,18 +18,21 @@ bacon ui            # the monitor, in the browser
 
 ## How it works
 
-Docker Desktop runs a Linux VM, and all containers share its kernel. The VM is up while Docker
-Desktop runs, whether containers run or not.
+Docker Desktop runs a Linux VM, and all containers share its kernel: the system calls of their
+programs go to a real Linux kernel. The VM is up while Docker Desktop runs, whether containers run
+or not.
 
-<DockerDesktopDiagram title="Docker Desktop: containers share the kernel of one Linux VM" />
+<DockerDesktopDiagram title="Docker Desktop: system calls go to the Linux kernel of a VM" />
 
 bacon gives each container a partition of the hypervisor (Windows Hypervisor Platform,
 Hypervisor.framework or KVM) with **no kernel in it**. The programs of the container run natively
 in user mode, and each system call, page fault or other exception leaves the partition and
-returns to a process of bacon on the host, which answers it as a Linux kernel would: files,
-processes, signals, sockets, `/proc`.
+returns to a process of bacon on the host (`postgres@container`). That process emulates the Linux
+kernel: it answers the call as Linux would (files, processes, signals, sockets, `/proc`), with
+calls to the host OS. `bacon serve`, like Docker Desktop, is an app on the host: it serves the
+Docker Engine API and the monitor, and starts a process for each container.
 
-<BaconDiagram title="bacon: a partition per container, with no kernel; system calls exit to bacon" />
+<BaconDiagram title="bacon: system calls exit the partition and are translated into calls to the host OS" />
 
 What follows from that:
 
@@ -65,7 +68,7 @@ process. A system call or fault of the guest becomes a signal or an exception of
 which bacon answers through shared memory, as gVisor's systrap does. bacon chooses this mode by
 itself when the hypervisor is missing.
 
-<StubDiagram title="Without a hypervisor: guest code runs in a stub process" />
+<StubDiagram title="Without a hypervisor: the program runs in a stub process; its system calls are translated the same way" />
 
 Programs compute as fast as with a hypervisor (sometimes faster, without the second level of
 address translation) and system calls cost less, but starting programs and page faults cost
