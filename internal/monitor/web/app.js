@@ -160,7 +160,7 @@ function route() {
   page?.close();
   const [, kind, id, tab] = location.hash.split("/");
   const c = id && rows.find(c => c.ID.startsWith(id));
-  for (const a of document.querySelectorAll("#sections a")) a.ariaCurrent = a.hash === (["traces", "map"].includes(kind) || Object.hasOwn(lists, kind) ? "#/" + kind : "#/") ? "page" : null;
+  for (const a of document.querySelectorAll("#sections a, #settings")) a.ariaCurrent = a.hash === (["traces", "map"].includes(kind) || Object.hasOwn(lists, kind) ? "#/" + kind : "#/") ? "page" : null;
   const trace = /^[0-9a-f]{32}$/.test(id) ? id : null;
   page = Object.hasOwn(lists, kind) ? new lists[kind]() : kind === "traces" ? (trace ? new Trace(trace) : new Traces()) : kind === "map" ? new ServiceMap(trace) : kind !== "c" ? new Overview() : c ? new Container(c.ID, Object.hasOwn(tabs, tab) ? tab : "logs") : missing();
   main.replaceChildren(page.el);

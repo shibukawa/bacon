@@ -21,6 +21,9 @@ header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; back
 #sections { display: flex; gap: 16px; }
 #sections a { color: var(--text2); }
 #sections a[aria-current] { color: var(--text); font-weight: 600; }
+/* Settings are of bacon serve, not of what it runs: apart, on the right. */
+#settings { margin-left: auto; color: var(--text2); }
+#settings[aria-current] { color: var(--text); font-weight: 600; }
 #connection { color: var(--text2); }
 main { padding: 16px 20px 32px; max-width: 1500px; margin: 0 auto; }
 a { color: var(--link); text-decoration: none; }
