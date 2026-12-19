@@ -274,6 +274,22 @@ type StackOptions struct {
 	ExecFn    string
 	VDSO      uint64
 	Platform  string // AT_PLATFORM ("aarch64", "x86_64")
+	// Phdrs are program headers for the program to see instead of its
+	// own (AT_PHDR), copied with the strings; their PT_PHDR is set to
+	// where they are.
+	Phdrs []byte
+}
+
+// setPHDR sets the address of the PT_PHDR among the 64-bit program headers
+// b (phent bytes each) to at.
+func setPHDR(b []byte, phent int, at uint64) {
+	le := binary.LittleEndian
+	for off := 0; phent >= 56 && off+phent <= len(b); off += phent {
+		if le.Uint32(b[off:]) == 6 { // PT_PHDR
+			le.PutUint64(b[off+16:], at) // p_vaddr
+			le.PutUint64(b[off+24:], at) // p_paddr
+		}
+	}
 }
 
 // BuildStack writes argv/envp/auxv below top and returns the initial SP.
@@ -313,8 +329,21 @@ func BuildStackAuxv(as AddressSpace, top uint64, img *Image, argv, envp []string
 	rnd := make([]byte, 16)
 	rand.Read(rnd)
 	strs = append(strs, rnd...)
+	phdrOff := uint64(0)
+	if len(o.Phdrs) != 0 {
+		for len(strs)%16 != 0 {
+			strs = append(strs, 0)
+		}
+		phdrOff = uint64(len(strs))
+		strs = append(strs, o.Phdrs...)
+	}
 
 	strBase := (top - uint64(len(strs))) &^ 15
+	phdr := img.Phdr
+	if len(o.Phdrs) != 0 {
+		phdr = strBase + phdrOff
+		setPHDR(strs[phdrOff:], int(img.Phent), phdr)
+	}
 	if err := as.Poke(strBase, strs); err != nil {
 		return 0, nil, err
 	}
@@ -324,7 +353,7 @@ func BuildStackAuxv(as AddressSpace, top uint64, img *Image, argv, envp []string
 		secure = 1
 	}
 	auxv := []uint64{
-		AT_PHDR, img.Phdr,
+		AT_PHDR, phdr,
 		AT_PHENT, img.Phent,
 		AT_PHNUM, img.Phnum,
 		AT_PAGESZ, pageSize,

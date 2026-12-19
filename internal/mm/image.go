@@ -18,8 +18,10 @@ type ASImage struct {
 	Pending       []uint64
 	VMAs          []VMAImage
 	// Native is the code that was translated for the backend (SetNative),
-	// to be translated again: start and length.
-	Native [2]uint64
+	// to be translated again: start and length; NativeGo, the ranges of it
+	// that are Go's code (the translation's GoRanges).
+	Native   [2]uint64
+	NativeGo [][2]uint64
 }
 
 // VMAImage is a saved mapping; File and Shared are the caller's numbers.
