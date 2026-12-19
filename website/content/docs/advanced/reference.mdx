@@ -11,13 +11,14 @@ starts: a `bacon serve` that is already running keeps what it started with (`bac
 | Variable | What it does |
 |---|---|
 | `BACON_HOME` | Where bacon keeps images, containers and its settings. Default: `.bacon` in your home directory (`%USERPROFILE%\.bacon` on Windows, `~/.bacon` elsewhere) |
-| `BACON_BACKEND` | Forces what runs guest code, instead of choosing by itself. Linux x86-64: `kvm`, `systrap` or `ptrace`. Linux arm64: `ptrace` or `interp`. macOS: `stub`, or `interp` to interpret every program (slow, for diagnosis). Windows ARM64: `stub`. See [Without a hypervisor](./without-hypervisor.mdx) |
+| `BACON_BACKEND` | Forces what runs guest code, instead of choosing by itself. Linux x86-64: `kvm`, `systrap` or `ptrace`. Linux arm64: `ptrace` or `interp`. macOS: `stub`, or `interp` to interpret every program (slow, for diagnosis). Windows ARM64: `stub`, or `interp`. See [Without a hypervisor](./without-hypervisor.mdx) |
 | `BACON_PAGECACHE_MB` | Size of the shared page cache in MB (default 1024); `0` turns it off. It comes before the monitor's setting |
 | `BACON_BUILD_MEMORY` | RAM of the VM of each `RUN` step of a build, in MB (at least 256; default 4 GB) |
 | `BACON_LOCKDOWN` | Linux and macOS: `require` makes a container fail to start where it cannot be confined (on Windows always), `off` turns the confinement off. See [Security](./security.mdx) |
 | `BACON_STUB` | macOS: where `bacon-stub` is, if it is not next to bacon |
-| `BACON_VIRGL_LIB` | macOS: the virglrenderer library for [Vulkan](./devices/gpu.mdx#macos-vulkan) |
-| `RENDER_SERVER_EXEC_PATH` | macOS: virglrenderer's render server, if it is not in `../libexec` beside the library |
+| `BACON_VIRGL_LIB` | The virglrenderer library for [Vulkan](./devices/gpu.mdx), if it is not where bacon looks (`virglrenderer.dll` on Windows, `libvirglrenderer.1.dylib` on macOS, `libvirglrenderer.so.1` on Linux) |
+| `BACON_GPU_HELPER` | Linux: where `bacon-gpu`, the helper that loads virglrenderer, is, if it is not beside bacon or in `../lib/bacon` |
+| `RENDER_SERVER_EXEC_PATH` | macOS and Linux: virglrenderer's render server, if it is not in `../libexec` beside the library |
 | `HWMEDIACODEC_BACKENDS` | `mediafoundation` skips NVIDIA's codecs for the [video devices](./devices/video.mdx) |
 
 For containers, the usual ones of the Docker CLI apply, such as `DOCKER_HOST`, as do those of Testcontainers
@@ -32,12 +33,13 @@ These help to find out what goes wrong, and slow bacon down or change how it wor
 | `BACON_DEBUG` | Prints how a container ended and what the shared page cache saved |
 | `BACON_TRACE_FAULTS` | With `--strace`, also traces page faults |
 | `BACON_TRACE_DXG` | Prints the GPU calls on `/dev/dxg` (Windows) |
-| `BACON_TRACE_VIRTGPU` | Prints the GPU calls on `/dev/dri/renderD128` (macOS) |
+| `BACON_TRACE_VIRTGPU` | Prints the GPU calls on `/dev/dri/renderD128` (Vulkan) |
 | `BACON_VCPUS` | Number of virtual processors of a container |
 | `BACON_STUB_TRACE`, `BACON_STUB_SLOWCALLS` | Stub backends: log the exceptions of the stubs; turn the fast path of system calls off |
 | `BACON_STUB_SANDBOX_OFF` | Windows stub backend: leaves out parts of the sandbox (`token`, `job`, `mitigations` or `all`) |
 | `BACON_STUB_EAGER_REGS` | Windows stub backend: reads the registers at every stop |
 | `BACON_STUB_NOXLATE`, `BACON_STUB_NOEXEC`, `BACON_STUB_NODATA` | macOS stub backend: interpret programs instead of translating them or mapping their code or data |
+| `BACON_STUB_NOTHUNKS`, `BACON_STUB_NOACCESS`, `BACON_STUB_VDSO_NEAR` | macOS stub backend: leave indirect branches of translated programs as they are; no access slots; put the vDSO of a translated program near its mmap area |
 | `BACON_REMAP_RAM` | macOS: `0` turns remapping of guest RAM off |
 
 `bacon run --strace` traces the system calls of the container to its standard error, and
@@ -54,7 +56,8 @@ These help to find out what goes wrong, and slow bacon down or change how it wor
 | `serve.json` | Where the running `bacon serve` listens, its version and process ID |
 | `serve.log` | The output of a `bacon serve` that started in the background |
 | `docker.sock` | The Engine API, which only you can use (on Windows a named pipe instead) |
-| `settings.json` | The settings of the [monitor](../guide/ui/settings.mdx) |
+| `settings.json` | The settings of the [monitor](../guide/ui/settings.mdx), and of registries (insecure registries, mirrors), as in Docker's `daemon.json` |
+| `certs.d` | Certificates of registries: `certs.d/HOST:PORT/ca.crt`, `client.cert`, `client.key` (on Windows `HOST_PORT`) |
 | `names` | The certificate authority of [HTTPS for names](./local-names.mdx), and `bacon-ca.crt` |
 | `docker-cli` | The docker CLI installed by `bacon install docker-cli` |
 | `bin` | The names under which container processes run (`IMAGE@container`) |

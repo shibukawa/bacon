@@ -179,6 +179,9 @@ the start of the container what is missing.
 
 A helper, `bacon-gpu`, loads these libraries, so a driver that crashes does not take the container with it. It
 is confined like the containers: it reaches the GPUs and their drivers, not your files or the network.
+It is looked for beside bacon and in `../lib/bacon` (`BACON_GPU_HELPER` names another path), and a host
+with the musl C library, such as Alpine, cannot run it. `BACON_VIRGL_LIB` names another
+`libvirglrenderer.so.1`. `bacon serve` runs the containers, so it is the one that needs these variables.
 
 No Linux machine with a GPU was available. With Mesa's software renderer on the host (WSL2 on ARM64, without
 KVM), every result of `vk_compute.c` was right. KVM, x86-64 and real GPUs were not tried.

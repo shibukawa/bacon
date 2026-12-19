@@ -71,6 +71,7 @@ POST /containers/{id}/fork?name=NAME
 - 写しでは、ホストとの接続 (公開したポートのクライアント、外への接続) はリセットされ、標準入力は
   何も読めず、`docker exec` のセッションは引き継がない。
 - bind mount は元のコンテナと共有する。
+- 元のコンテナがまだ持っているファイルのロックは引き継がない。
 
 <Callout type="warn">
 GPU (`--gpus`)、サウンド (`/dev/snd`)、ビデオコーデックのデバイス (`/dev/video10`、`/dev/video11`)
@@ -108,7 +109,7 @@ GPU (`--gpus`)、サウンド (`/dev/snd`)、ビデオコーデックのデバ�
 イメージのコンテナはライブラリのコピーを 1 つだけメモリに持つ。
 
 - 既定では最大 1 GiB を持つ。`BACON_PAGECACHE_MB` で大きさを MB で決め、0 で使わない。モニターの
-  Settings の画面にも同じ設定があり、環境変数が優先する。変更は `bacon serve` を起動し直すと効く。
+  Settings の画面にも同じ設定があり、環境変数が優先する。変更は、コンテナが動いていないときに `bacon serve` を起動し直すと効く。
 - どれかの bacon のプロセスが開いているあいだ残り、`bacon serve` は開いたままにする。Linux では
   memfd で、使っている最後の bacon のプロセスが終わるとカーネルが解放する。
-- Linux で [ハイパーバイザーなし](./without-hypervisor.mdx) で動かすときは、まだ使わない。
+- Linux で [ハイパーバイザーなし](./without-hypervisor.mdx) で動かすときも、スタブがこれを読み取り専用で写す。

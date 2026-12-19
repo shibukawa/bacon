@@ -172,6 +172,9 @@ virglrenderer は、Ubuntu 26.04 のもののように、Venus とレンダー�
 
 これらのライブラリは補助のプログラム `bacon-gpu` が読み込むので、ドライバーが落ちてもコンテナは落ちない。`bacon-gpu` は
 コンテナと同じように閉じ込めてあり、届くのは GPU とそのドライバーで、利用者のファイルやネットワークには届かない。
+`bacon-gpu` は bacon の隣と `../lib/bacon` で探す (`BACON_GPU_HELPER` で別のパスを指定できる)。Alpine のように
+musl の C ライブラリのホストでは動かない。`BACON_VIRGL_LIB` で別の `libvirglrenderer.so.1` を指定できる。コンテナを動かすのは
+`bacon serve` なので、これらの変数が要るのは `bacon serve` である。
 
 GPU のある Linux の機械は手元になかった。ホストの Mesa のソフトウェアの描画 (ARM64 の WSL2、KVM なし) では、
 `vk_compute.c` の結果はすべて正しかった。KVM、x86-64、本物の GPU では試していない。

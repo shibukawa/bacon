@@ -58,7 +58,11 @@ bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `ins
 | `docker logs`, `docker events` | ✅ | `--since`, `--until`; logs `-t`, events `--filter`. Kept in memory only |
 | `docker cp` | ✅ | Running, stopped and never started containers |
 | `docker login`, `pull`, `push` | ✅ | The docker CLI keeps the login; `bacon serve` keeps none |
-| `docker system df`, `system prune`, `network prune`, `volume prune` | ✅ | |
+| `docker system df`, `system prune`, `network prune`, `volume prune` | ✅ | With the filters of Docker; see [Logs and events](#logs-and-events) |
+| Filters of `ps`, `images`, `volume ls`, `network ls` | ✅ | As in Docker; one that bacon does not know is an error |
+| Insecure registries, mirrors, a certificate authority of your own | ✅ | In `settings.json`; see [Registries](#registries) |
+| `strace`, `gdb`, `dlv` in a container | ✅ | See [Processes](#processes) |
+| New namespaces (`unshare`), `io_uring`, BPF, kernel modules, `perf_event_open` | ❌ | Not there; `mount` only of a tmpfs and the virtual file systems, with `--privileged`. See [Processes](#processes) |
 | `docker top`, `docker stats` | ✅ | |
 | Pseudo-terminals, `tmux`, `openpty` | ✅ | |
 | inotify on bind mounts | ✅ | Also for changes made by host programs |
@@ -235,6 +239,31 @@ its settings and the latest runs with duration, exit code and output.
 `docker logs` and `docker events` take `--since` and `--until`, logs also `-t`, and events
 `--filter`. A container's latest 32 MB of output and the latest 1000 events are kept in memory.
 
+`docker ps --filter` takes `id`, `name`, `label`, `status`, `exited`, `health`, `ancestor` (an
+image by name, ID or digest, and images built from it), `before`, `since`, `volume`, `network`,
+`publish`, `expose`, `is-task` and `isolation`. The filters of `images`, `volume ls`,
+`network ls` and of the `prune` commands (`until`, `label`, `label!`; for `docker builder prune`
+also `id`, `type`, `description`, `inuse`, `shared` and `private`) work as in Docker. One that
+bacon does not know is an error, as in Docker.
+
+## Registries
+
+`docker login` checks the login at the registry through `bacon serve`, and the docker CLI keeps it.
+Other settings for registries are in `settings.json` in `BACON_HOME`, as in Docker's `daemon.json`:
+
+```json
+{"InsecureRegistries": ["registry.lan:5000", "192.168.0.0/16"], "RegistryMirrors": ["https://mirror.example.com"]}
+```
+
+The certificates of insecure registries are not checked, and they may speak HTTP. Mirrors are asked
+first for images of Docker Hub. For a registry with a certificate of your own authority, put that as
+`ca.crt` into `certs.d/HOST:PORT` in `BACON_HOME` (on Windows `HOST_PORT`), `~/.docker` or, except
+on Windows, `/etc/docker`; `client.cert` and `client.key` there are shown to the registry.
+
+`bacon serve` reads these when it starts and, as dockerd does, again on `SIGHUP` (`kill -HUP`). If
+they are not valid then, the settings stay as they were and the log says why. Windows has no
+`SIGHUP`: there, restart `bacon serve`.
+
 ## Containers and bacon serve
 
 Containers stay until `docker rm`, also when `bacon serve` ends: the next one lists them as stopped,
@@ -258,6 +287,15 @@ The Linux processes inside are not host processes: `docker top` lists them and `
 the CPU, memory and network use. Inside the container `ps`, `top`, `free`, `netstat` and `ss` work.
 
 `bacon run --strace ...` traces the guest's system calls to the container's standard error.
+
+Debuggers work: `strace`, `gdb` and `dlv` run in a container without further options and see the
+processes of that container (`ptrace`). Only the 64-bit system calls of the container's own
+architecture are there.
+
+File locks, `fallocate`, message queues (System V and POSIX), `splice`, `pidfd_open`, robust
+futexes, CPU timers, seccomp filters and `/sys/fs/cgroup` work. Not there: new namespaces
+(`unshare`), `io_uring`, BPF, kernel modules and `perf_event_open`. `mount` works only in a
+`--privileged` container, and only for a tmpfs and the virtual file systems.
 
 ## Terminals and file watching
 

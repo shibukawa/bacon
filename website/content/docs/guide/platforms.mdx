@@ -23,26 +23,53 @@ Installers exist for Windows ARM64 and x64, macOS on Apple Silicon and Linux x64
 
 ## Features
 
-With the hypervisor of each system:
+With the hypervisor of each system (Linux arm64 has none: it always runs without one):
 
-| Feature | Windows | macOS | Linux |
-|---|---|---|---|
-| `run`, `build`, `bacon serve` with the Docker API, compose | ✅ | ✅ | ✅ |
-| [`bacon fork`](../advanced/memfs-and-fork.mdx) | ✅ | ✅ | ✅ |
-| Shared page cache | ✅ | ✅ | ✅ |
-| Bind mounts following host changes | ✅ | ✅ | ✅ (inotify) |
-| Processes shown as `IMAGE@container` | ✅ Task Manager | ✅ `ps`, Activity Monitor | ✅ `ps`, `top` |
-| [Sound](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio; recording what the host plays needs macOS 14.2 | ✅ PulseAudio, PipeWire |
-| [GPU](../advanced/devices/gpu.mdx) | ⚠️ CUDA, prototype; Vulkan, experimental | ⚠️ Vulkan, experimental | ⚠️ Vulkan, experimental |
-| [Video codecs](../advanced/devices/video.mdx) | ✅ H.264, HEVC | ✅ H.264, HEVC | ❌ |
-| [`.bacon.local` names and HTTPS](../advanced/local-names.mdx) | ✅ experimental | ✅ experimental | ✅ experimental, systemd 258 or newer |
-| Event log (`bacon install events`) | ✅ | ❌ | ❌ |
-| [Tray app](./ui/index.mdx#open-it-in-the-app) | ✅ | ✅ | ✅ package `bacon-desktop` |
-| Confinement of container processes (Seatbelt; Landlock, seccomp) | — | ✅ | ✅ |
-| [Monitor](./ui/index.mdx) (`bacon ui`) | ✅ | ✅ | ✅ |
+| Feature | Windows x64 | Windows ARM64 | macOS | Linux x64 | Linux arm64 |
+|---|---|---|---|---|---|
+| `run`, `build`, `bacon serve` with the Docker API, compose | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Engine API | named pipe | named pipe | Unix socket | Unix socket | Unix socket |
+| [`bacon fork`](../advanced/memfs-and-fork.mdx) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Shared page cache | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Bind mounts following host changes | ✅ | ✅ | ✅ | ✅ inotify | ✅ inotify |
+| Processes shown as `IMAGE@container` | ✅ Task Manager | ✅ Task Manager | ✅ `ps`, Activity Monitor | ✅ `ps`, `top` | ✅ `ps`, `top` |
+| Confinement of container processes | ⚠️ partial | ⚠️ partial | ✅ Seatbelt | ✅ Landlock, seccomp | ✅ Landlock, seccomp |
+| [Sound](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ WASAPI | ✅ Core Audio | ✅ PulseAudio, PipeWire | ✅ PulseAudio, PipeWire |
+| [GPU: CUDA](../advanced/devices/gpu.mdx) | ⚠️ prototype | ⚠️ no CUDA on Adreno | ❌ | ❌ | ❌ |
+| [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ experimental | ⚠️ experimental | ⚠️ experimental | ⚠️ `bacon-gpu`, not tried on a real GPU | ⚠️ `bacon-gpu`, not tried on a real GPU |
+| [Video codecs](../advanced/devices/video.mdx) | ✅ NVIDIA, Media Foundation | ✅ Media Foundation | ✅ VideoToolbox | ⚠️ VA-API, VPL, NVIDIA: not tried yet | ⚠️ not tried yet |
+| [`.bacon.local` names and HTTPS](../advanced/local-names.mdx) | ✅ | ✅ | ✅ | ⚠️ systemd 258 or newer | ⚠️ systemd 258 or newer |
+| Event log (`bacon install events`) | ✅ | ✅ | ❌ | ❌ | ❌ |
+| `bacon service install` | Run key | Run key | launch agent | `systemd --user` | `systemd --user` |
+| `docker` as a name for bacon | `docker.exe` on the user's Path | same | `~/.local/bin/docker` | same | same |
+| [Tray app](./ui/index.mdx#open-it-in-the-app) | ✅ | ✅ | ✅ | ✅ GTK 4, WebKitGTK 6.0 | ✅ |
+| Installer | MSI | MSI | pkg, Homebrew | deb, rpm, Homebrew | deb, rpm, Homebrew |
 
-On macOS, sound and the GPU need a build with cgo; the installers have it. A build with
-`CGO_ENABLED=0` plays silence and has no Vulkan.
+Notes:
+
+- **Confinement on Windows** takes away administrator rights, starting other programs and loading foreign
+  DLLs, but files stay reachable, so `BACON_LOCKDOWN=require` fails there.
+- **macOS** needs a build with cgo for sound and the GPU; the installers have it. A build with
+  `CGO_ENABLED=0` plays silence and has no Vulkan. Recording what the host plays needs macOS 14.2.
+- **Names on Linux** use systemd-resolved; the router listens on ports 18080 and 18443 unless the system
+  lets programs use ports below 1024. The CA goes into the system store and, with `certutil`, into NSS.
+- **The tray app on Linux** needs GTK 4 and WebKitGTK 6.0; GNOME needs the AppIndicator extension to show
+  it in the panel.
+
+## Without a hypervisor
+
+What changes when bacon runs guest code in processes instead
+([Running without a hypervisor](../advanced/without-hypervisor.mdx)):
+
+| | With a hypervisor | Without one |
+|---|---|---|
+| Isolation | a VM boundary per container | guest code is a host process; seccomp, ptrace, Seatbelt or the Windows sandbox keep it in |
+| System calls | an exit per call (2–8 µs) | cheaper (0.6–2.5 µs) |
+| Starting programs, page faults | fast | slower: each fault is a debug event or an exception |
+| Guest memory outside RAM (device windows) | ✅ | ❌ on Linux |
+| Windows x64 | WHP | — (none: WHP is needed) |
+| Linux arm64 | — (no KVM backend) | `ptrace`, or `interp`; the kernel needs 4 KB pages |
+| Low-address static programs on macOS | ✅ | translated (cached in `BACON_HOME`), or interpreted |
 
 ## Speed
 
@@ -60,6 +87,7 @@ BACON_BACKEND=kvm        # Linux: only KVM
 BACON_BACKEND=systrap    # Linux: seccomp, without KVM
 BACON_BACKEND=ptrace     # Linux: ptrace (PTRACE_SYSEMU)
 BACON_BACKEND=stub       # macOS, Windows on ARM64: without the hypervisor
+BACON_BACKEND=interp     # macOS, Linux arm64: an interpreter, slowest
 ```
 
 Without it, bacon uses the hypervisor if it can, and falls back by itself.

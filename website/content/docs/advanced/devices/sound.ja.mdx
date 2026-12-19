@@ -34,7 +34,8 @@ Linux では、デスクトップの利用者として `bacon serve` を動か�
 ## 制限
 
 <Callout type="warn">
-録音は、プログラムが録音しているあいだだけ、ホストのマイクを開く。bacon は先に尋ねない。再生だけでよいコンテナには
+録音は、プログラムが録音しているあいだだけ、ホストのマイクを開く。bacon は先に尋ねない (macOS は、bacon を動かしている
+ターミナルかアプリがマイクを使ってよいかを一度だけ尋ね、それまでは無音を録音する)。再生だけでよいコンテナには
 `/dev/snd/pcmC0D0p` を使うこと。
 </Callout>
 
@@ -53,3 +54,6 @@ Windows 11 x64、`debian:bookworm`: `paplay`、`parec`、`pactl`、`aplay` と `
 
 ARM64 の Linux と WSLg の PulseAudio: `paplay`、`aplay`、`parec`。PipeWire で試したのは bacon 自身の部分だけで、
 コンテナでは試していない。
+
+M1 の macOS 27.2: `alpine` で `pactl`、マイクからとモニターソースからの `parec`。「画面とシステムオーディオの録音」を許可したあとに、
+モニターソースがホストの再生を拾うことは試していない。

@@ -72,6 +72,7 @@ It returns the copy's `Id` and `Ports`. [bacontest](./go-testing.mdx) uses it fo
 - In the copy, connections to the host (clients of published ports, connections out) are reset,
   standard input reads nothing, and `docker exec` sessions are not carried over.
 - Bind mounts are shared with the source.
+- File locks that the source still holds are not carried over.
 
 <Callout type="warn">
 Containers that use the GPU (`--gpus`), sound (`/dev/snd`) or the video codec devices
@@ -110,7 +111,7 @@ image keep one copy of its libraries in memory.
 
 - It holds up to 1 GiB by default. `BACON_PAGECACHE_MB` sets the size in MB, and 0 disables it.
   The monitor's Settings page has the same setting; the environment variable comes first. A change
-  takes effect when `bacon serve` starts again.
+  takes effect when `bacon serve` starts again with no container running.
 - It lasts while some bacon process has it open, and `bacon serve` keeps it open. On Linux it is a
   memfd, which the kernel frees when the last bacon process that uses it ends.
-- It is not used yet when bacon runs [without a hypervisor](./without-hypervisor.mdx) on Linux.
+- [Without a hypervisor](./without-hypervisor.mdx) on Linux, the stubs map it read-only too.

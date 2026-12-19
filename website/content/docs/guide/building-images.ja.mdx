@@ -18,6 +18,13 @@ bacon build -t myapp .
 - `COPY --link` とヒアドキュメント。
 - URL、アーカイブ、git リポジトリの `ADD` (`git` が要る)。
 - ディレクトリかアーカイブへの出力: `-o type=local|tar`。
+- `# syntax=docker/dockerfile:…` は、どの版でも同じフロントエンドを使う。labs の版では、labs の機能がないことを警告で
+  知らせる。ほかのフロントエンドはエラーになる。
+- BuildKit の inline cache と同じく、イメージにキャッシュを入れられる。`--build-arg BUILDKIT_INLINE_CACHE=1` か
+  `--cache-to type=inline` で各ステップのキャッシュのキーをイメージに入れ、`--cache-from IMAGE`
+  (または `type=registry,ref=IMAGE`) で、そのイメージと共通のステップをそこから取る。手元のイメージでも、
+  レジストリから pull したものでもよく、別の機械でも使える。
+- 従来のビルダー (`DOCKER_BUILDKIT=0`) も、buildx と同じくクライアントのログイン情報でベースイメージを pull する。
 
 `RUN` の各手順は 4 GB のメモリを使える。変えるには `BACON_BUILD_MEMORY` (MB 単位) を設定する。ビルドは
 `bacon serve` の中で動くので、効くのは `bacon serve` の環境である:

@@ -36,7 +36,8 @@ Programs reach the devices in two ways, and the image needs no configuration for
 ## Limits
 
 <Callout type="warn">
-Recording opens the host's microphone while a program records, and only then. bacon does not ask first: use
+Recording opens the host's microphone while a program records, and only then. bacon does not ask first (macOS
+asks once whether the terminal or app that runs bacon may use it, and programs record silence until then): use
 `/dev/snd/pcmC0D0p` for containers that only need to play.
 </Callout>
 
@@ -58,3 +59,6 @@ Windows 11 x64, `debian:bookworm`: `paplay`, `parec`, `pactl`, `aplay` and `arec
 
 Linux on ARM64 with the PulseAudio of WSLg: `paplay`, `aplay` and `parec`. With PipeWire, only bacon's own part
 was tried, not a container.
+
+macOS 27.2 on an M1: `pactl`, and `parec` from the microphone and from the monitor source, in `alpine`. That the
+monitor source hears what the host plays once "Screen & System Audio Recording" is allowed was not tried.

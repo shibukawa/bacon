@@ -18,6 +18,14 @@ bacon; the steps run in bacon containers.
 - `COPY --link` and heredocs.
 - `ADD` of URLs, archives and git repositories (needs `git`).
 - Output to a directory or archive: `-o type=local|tar`.
+- `# syntax=docker/dockerfile:…` of any version uses the same frontend. For a labs version a warning
+  says that its labs features are not there; other frontends are an error.
+- A cache in the image, as BuildKit's inline cache: `--build-arg BUILDKIT_INLINE_CACHE=1` or
+  `--cache-to type=inline` puts the cache keys of the steps into the image, and `--cache-from IMAGE`
+  (or `type=registry,ref=IMAGE`) takes the steps that a build shares with it, here or pulled from
+  its registry, also on another machine.
+- The classic builder (`DOCKER_BUILDKIT=0`) pulls base images with the logins of the client, as
+  buildx does.
 
 Each `RUN` step may use 4 GB of memory. Set `BACON_BUILD_MEMORY` (in MB) to change that. Builds
 run in `bacon serve`, so it is the environment of `bacon serve` that counts:

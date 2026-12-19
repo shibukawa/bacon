@@ -100,6 +100,13 @@ confined container's process it cannot make a sandbox of its own, and that proce
 to nothing instead.
 </Tab>
 <Tab value="Windows">
+The process that runs a container, and that of each build step, only gives up what reaches beyond your own
+files and processes: the privileges that a process of an administrator may have, starting programs (where WHP
+runs the container), extension points, and DLLs from the network or of low integrity. Windows has no way to
+limit the files of a running process without taking the bind mounts away too, so it can still reach your
+files: run only images that you trust. `BACON_LOCKDOWN=require` is an error on Windows, and
+`BACON_LOCKDOWN=off` leaves the process as it is. An AppContainer is the plan.
+
 With the Windows Hypervisor Platform, guest code runs in a VM partition with no kernel in it. Without it
 ([the stub backend](./without-hypervisor.mdx)), the stub process runs in a sandbox like Chrome's: a
 restricted token at Low integrity, a job that allows no child processes, and mitigations that keep out win32k,

@@ -13,12 +13,15 @@ The Settings page has settings of `bacon serve`, kept in `settings.json` in `BAC
 
 | Setting | What it does | Takes effect |
 |---|---|---|
-| Ports on all addresses | Published ports without an address (`-p 8080:80`) listen on all addresses of the machine, as with Docker, so that a phone or another machine on the network reaches them. The monitor shows the addresses that others use: of the local network and, on [Tailscale](https://tailscale.com), the Tailscale address. Off (the default): only `127.0.0.1` | For containers that start from then on |
+| Ports on all addresses | Published ports without an address (`-p 8080:80`) listen on all addresses of the machine, as with Docker, so that a phone or another machine on the network reaches them. The monitor shows the addresses that others use: of the local network and, on [Tailscale](https://tailscale.com), the Tailscale address. Off (the default): only `127.0.0.1`. It applies to the ports of `--network host` as well | For containers that start from then on; running ones keep their ports until they start again |
 | Send traces also to | Like `bacon serve -otlp`, which comes first if it is given | For containers that start from then on |
-| Shared page cache | Its size in MB, 0 for none; `BACON_PAGECACHE_MB` comes first | When `bacon serve` starts again |
+| Shared page cache | Its size in MB, 0 for none; `BACON_PAGECACHE_MB` comes first | When `bacon serve` starts again with no container running |
 
 It also turns on [names and HTTPS for containers](../../advanced/local-names.mdx), and
 makes `docker` a [name for bacon](../installation.mdx).
 
 Each setting says when it takes effect. One that a flag of `bacon serve` or an environment variable
 sets cannot be changed on the page, which says so: the flag or the variable comes first.
+
+`settings.json` also holds settings that the page does not show: insecure registries and registry mirrors,
+which you write into it by hand (see [Registries](../docker.mdx#registries)).

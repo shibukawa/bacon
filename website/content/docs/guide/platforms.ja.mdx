@@ -23,26 +23,52 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 
 ## 機能
 
-各システムのハイパーバイザーを使うとき:
+各システムのハイパーバイザーを使うとき (Linux arm64 にはハイパーバイザーの版がなく、いつもハイパーバイザーなしで動く):
 
-| 機能 | Windows | macOS | Linux |
-|---|---|---|---|
-| `run`、`build`、Docker API の `bacon serve`、compose | ✅ | ✅ | ✅ |
-| [`bacon fork`](../advanced/memfs-and-fork.mdx) | ✅ | ✅ | ✅ |
-| 共有ページキャッシュ | ✅ | ✅ | ✅ |
-| ホストの変更に追従する bind mount | ✅ | ✅ | ✅ (inotify) |
-| `IMAGE@container` として見えるプロセス | ✅ タスクマネージャー | ✅ `ps`、アクティビティモニタ | ✅ `ps`、`top` |
-| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ Core Audio。ホストが再生する音を録るには macOS 14.2 以降 | ✅ PulseAudio、PipeWire |
-| [GPU](../advanced/devices/gpu.mdx) | ⚠️ CUDA は試作、Vulkan は実験的 | ⚠️ Vulkan、実験的 | ⚠️ Vulkan、実験的 |
-| [ビデオコーデック](../advanced/devices/video.mdx) | ✅ H.264、HEVC | ✅ H.264、HEVC | ❌ |
-| [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ 実験的 | ✅ 実験的 | ✅ 実験的。systemd 258 以降 |
-| イベントログ (`bacon install events`) | ✅ | ❌ | ❌ |
-| [トレイのアプリ](./ui/index.mdx#アプリで開く) | ✅ | ✅ | ✅ パッケージ `bacon-desktop` |
-| コンテナのプロセスの閉じ込め (Seatbelt。Landlock、seccomp) | — | ✅ | ✅ |
-| [モニター](./ui/index.mdx) (`bacon ui`) | ✅ | ✅ | ✅ |
+| 機能 | Windows x64 | Windows ARM64 | macOS | Linux x64 | Linux arm64 |
+|---|---|---|---|---|---|
+| `run`、`build`、Docker API の `bacon serve`、compose | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Engine API | 名前付きパイプ | 名前付きパイプ | Unix ソケット | Unix ソケット | Unix ソケット |
+| [`bacon fork`](../advanced/memfs-and-fork.mdx) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 共有ページキャッシュ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| ホストの変更に追従する bind mount | ✅ | ✅ | ✅ | ✅ inotify | ✅ inotify |
+| `IMAGE@container` として見えるプロセス | ✅ タスクマネージャー | ✅ タスクマネージャー | ✅ `ps`、アクティビティモニタ | ✅ `ps`、`top` | ✅ `ps`、`top` |
+| コンテナのプロセスの閉じ込め | ⚠️ 一部 | ⚠️ 一部 | ✅ Seatbelt | ✅ Landlock、seccomp | ✅ Landlock、seccomp |
+| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ WASAPI | ✅ Core Audio | ✅ PulseAudio、PipeWire | ✅ PulseAudio、PipeWire |
+| [GPU: CUDA](../advanced/devices/gpu.mdx) | ⚠️ 試作 | ⚠️ Adreno に CUDA はない | ❌ | ❌ | ❌ |
+| [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ `bacon-gpu`。実際の GPU では未試験 | ⚠️ `bacon-gpu`。実際の GPU では未試験 |
+| [ビデオコーデック](../advanced/devices/video.mdx) | ✅ NVIDIA、Media Foundation | ✅ Media Foundation | ✅ VideoToolbox | ⚠️ VA-API、VPL、NVIDIA: まだ試していない | ⚠️ まだ試していない |
+| [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ | ✅ | ✅ | ⚠️ systemd 258 以降 | ⚠️ systemd 258 以降 |
+| イベントログ (`bacon install events`) | ✅ | ✅ | ❌ | ❌ | ❌ |
+| `bacon service install` | Run キー | Run キー | launch agent | `systemd --user` | `systemd --user` |
+| bacon の名前としての `docker` | 利用者の Path に `docker.exe` | 同左 | `~/.local/bin/docker` | 同左 | 同左 |
+| [トレイのアプリ](./ui/index.mdx#アプリで開く) | ✅ | ✅ | ✅ | ✅ GTK 4、WebKitGTK 6.0 | ✅ |
+| インストーラー | MSI | MSI | pkg、Homebrew | deb、rpm、Homebrew | deb、rpm、Homebrew |
 
-macOS では、サウンドと GPU には cgo ありのビルドが要る。インストーラーのものはそうなっている。
-`CGO_ENABLED=0` のビルドは無音を再生し、Vulkan はない。
+補足:
+
+- **Windows での閉じ込め**は、管理者の権限、ほかのプログラムの起動、外部の DLL の読み込みを取り上げる。ファイルには
+  届くままなので、`BACON_LOCKDOWN=require` は Windows では失敗する。
+- **macOS** では、サウンドと GPU に cgo 付きのビルドが要る。インストーラーのものはそうなっている。`CGO_ENABLED=0` の
+  ビルドでは音は無音になり、Vulkan もない。ホストが再生する音を録るには macOS 14.2 以降が要る。
+- **Linux の名前**は systemd-resolved を使う。システムが 1024 番より下のポートをプログラムに許していなければ、ルーターは
+  18080 と 18443 番で待ち受ける。認証局はシステムのストアに、`certutil` があれば NSS にも入れる。
+- **Linux のトレイのアプリ**には GTK 4 と WebKitGTK 6.0 が要る。GNOME でパネルに出すには AppIndicator の拡張が要る。
+
+## ハイパーバイザーなしのとき
+
+bacon がゲストのコードをプロセスの中で動かすときに変わること
+([ハイパーバイザーなしで動かす](../advanced/without-hypervisor.mdx)):
+
+| | ハイパーバイザーあり | ハイパーバイザーなし |
+|---|---|---|
+| 分離 | コンテナごとの VM の境界 | ゲストのコードはホストのプロセス。seccomp、ptrace、Seatbelt、Windows のサンドボックスで囲う |
+| システムコール | 呼び出しごとに exit (2〜8 µs) | 安い (0.6〜2.5 µs) |
+| プログラムの起動、ページフォルト | 速い | 遅い: フォルトのたびにデバッグイベントか例外になる |
+| RAM の外のゲストメモリ (デバイスの窓) | ✅ | Linux では ❌ |
+| Windows x64 | WHP | — (なし。WHP が要る) |
+| Linux arm64 | — (KVM の版はない) | `ptrace` か `interp`。カーネルは 4 KB ページが要る |
+| macOS の低いアドレスの静的なプログラム | ✅ | 翻訳する (`BACON_HOME` にキャッシュ)、またはインタープリターで動かす |
 
 ## 速さ
 
@@ -59,6 +85,7 @@ BACON_BACKEND=kvm        # Linux: only KVM
 BACON_BACKEND=systrap    # Linux: seccomp, without KVM
 BACON_BACKEND=ptrace     # Linux: ptrace (PTRACE_SYSEMU)
 BACON_BACKEND=stub       # macOS, Windows on ARM64: without the hypervisor
+BACON_BACKEND=interp     # macOS, Linux arm64: an interpreter, slowest
 ```
 
 指定しなければ、bacon は使えればハイパーバイザーを使い、使えなければ自分で切り替える。

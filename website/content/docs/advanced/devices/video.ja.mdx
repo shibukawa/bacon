@@ -22,14 +22,15 @@ ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/N
 
 ## GPU
 
-資料とテストがあるのは Windows と macOS である。Linux にはまだこのデバイスがない。
+テストしたのは Windows と macOS である。Linux のホストでは、hwmediacodec が VA-API、Intel の VPL、NVIDIA のライブラリを使う。
+コンテナのプロセスはそれらを読み込み、そのデバイス (`/dev/dri`、`/dev/nvidia*`) を開けるが、Linux ではまだどのコーデックも試していない。
 
 | GPU | ホストで使うもの | 状態 |
 |---|---|---|
 | NVIDIA (x64) | NVDEC、NVENC | テスト済み: RTX 2060 Max-Q |
 | AMD | Media Foundation | テスト済み: Ryzen 9 4900HS の Radeon |
 | Intel | Media Foundation | bacon ではテストしていない |
-| Qualcomm (ARM64) | Media Foundation | テストしていない。ビルドは通る |
+| Qualcomm (ARM64) | Media Foundation | テスト済み: Adreno X2-45 (H.264 は両方向、HEVC はエンコーダー。その機械の Windows には HEVC のデコーダーがなかった) |
 | Apple Silicon (macOS) | VideoToolbox (ハードウェアだけ) | テスト済み: M1 |
 
 GPU が複数あれば NVIDIA が先になる。それを飛ばすには、(コンテナではなく) bacon の環境に
@@ -56,5 +57,13 @@ CUDA、NVENC、NVDEC を直接使うプログラムには、[`--gpus all`](./gpu
 
 ## テストしたもの
 
-テストした両方の GPU で、1080p60 の H.264 と HEVC。デコードしたフレームは、B フレームがあっても、シークの後でも、
+上の NVIDIA と AMD の GPU で、1080p60 の H.264 と HEVC。デコードしたフレームは、B フレームがあっても、シークの後でも、
 (GStreamer では) 大きさが変わっても、ffmpeg のソフトウェアデコーダーのものと一致する。
+
+macOS では、Apple M1 と Hypervisor.framework、ffmpeg 6.1 と GStreamer の入った `alpine:3.22` で、H.264 と HEVC を両方向:
+
+- ffmpeg は 1080p60 の 600 フレームを約 3 秒でエンコードし、フレームは欠けず、8 Mbit/s で PSNR は約 40 dB。
+- ffmpeg のデコーダーは、B フレームのあるストリームでもシークの後でも、ソフトウェアデコーダーと同じ画像を出す。
+- GStreamer は 720p の 300 フレームをエンコードし、それと 1080p のストリームを同じ画像にデコードする。
+
+macOS で試していないもの: スタブのバックエンド (Hypervisor.framework のない Mac)、ストリームの途中での大きさの変化。

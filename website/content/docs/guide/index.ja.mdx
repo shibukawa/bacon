@@ -7,6 +7,7 @@ bacon は、docker のコマンドを受け付け、Docker Engine API を提供�
 `docker`、`docker compose`、Testcontainers がそのまま使える。linux/arm64 と linux/amd64 のイメージを、
 手を加えずに Windows、macOS、Linux で動かす。Docker Desktop と違って Linux の VM を起動しない。
 **Linux カーネルはどこにもない**。Linux のシステムコールのインターフェイスは、bacon 自身が Go で実装している。
+どのホストも、自分のアーキテクチャのイメージだけを動かす。別のアーキテクチャのエミュレーションはない。
 
 ```sh
 bacon run --rm -it alpine sh
@@ -52,8 +53,9 @@ Linux のシステムコールを NT カーネルのドライバーで扱う WSL
 すべてユーザーモードで、利用者の権限で動く。
 
 <Callout type="warn">
-  パーティションはコンテナどうしを隔てるが、bacon は信頼できないイメージ向けではない。bacon のプロセスは
-  利用者の権限で動く。[セキュリティ](../advanced/security.mdx)を参照。
+  パーティションはコンテナどうしを隔て、Linux と macOS では各コンテナのホスト側のプロセスが、コンテナに要るファイルだけに
+  自分を閉じ込める。Windows では一部の特権を手放すだけで、利用者のファイルに届くので、信頼できるイメージだけを動かす。
+  [セキュリティ](../advanced/security.mdx)を参照。
 </Callout>
 
 ## ハイパーバイザーなし

@@ -128,7 +128,8 @@ Containers run in `bacon serve`. You rarely start it yourself:
   containers.
 - `bacon service install` starts it at login and keeps it (a launch agent on macOS, a
   `systemd --user` unit on Linux, the Run key on Windows); `bacon service uninstall` takes that
-  back. Use it to have containers with a restart policy back after logging in.
+  back. Use it to have containers with a restart policy back after logging in. It is started again
+  when it crashes, but not after `bacon serve stop`.
 - A `bacon serve` of another version is replaced when it has no running containers.
 
 The [app](./ui/index.mdx#open-it-in-the-app) starts `bacon serve` too, and keeps it while
@@ -140,8 +141,9 @@ Images and containers are stored under `~/.bacon` (`%USERPROFILE%\.bacon` on Win
 ## Uninstall
 
 Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall` on macOS,
-`apt remove` on Linux) stops `bacon serve` with its containers and the app. On Windows and macOS it
-also removes the name `docker` and `bacon service` of the user who removes it.
+`sudo apt remove` or `sudo dnf remove` on Linux) stops `bacon serve` with its containers and the app,
+and removes the name `docker` and `bacon service` of the user who removes it. On Linux that is the
+user who ran `sudo` or `pkexec`; an upgrade leaves them.
 
 It leaves `~/.bacon` with your images and containers, and what `bacon install events` and
 `bacon install names` registered: undo those first.
