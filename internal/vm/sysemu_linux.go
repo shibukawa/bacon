@@ -22,9 +22,9 @@ package vm
 // stub. Guest threads keep their OS thread locked for life (kernel.Thread),
 // so a stub mostly serves one guest thread.
 //
-// This file has nothing specific to x86-64; it is built for amd64 only
-// until sysemu_linux_arm64.go exists. The architecture provides, in
-// sysemu_linux_<arch>.go:
+// arm64 does it another way (stub_linux_arm64.go); what both use is in
+// sestub_linux.go. sysemu_linux_amd64.go provides what is specific to
+// x86-64:
 //
 //	type seRegs                              // NT_PRSTATUS
 //	func (*seRegs) pc() uint64
@@ -36,7 +36,6 @@ package vm
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -51,14 +50,6 @@ import (
 // seCancelSig is what cancelVP sends a stub.
 const seCancelSig = unix.SIGUSR1
 
-// si_code values.
-const (
-	segvMapErr    = 1
-	segvAccErr    = 2
-	busAdrAln     = 1
-	fpeIntDivCode = 1
-)
-
 const (
 	ptraceSysemu   = 31 // PTRACE_SYSEMU (x86-64 and arm64)
 	ptraceSysGood  = 0x80
@@ -66,59 +57,8 @@ const (
 	syscallOpExit  = 2
 )
 
-// Descriptors of the stub.
-const (
-	seFDCode = 3 // its executable, also mapped as the trampoline
-	seFDRAM  = 4 // guest RAM
-)
-
-// The stub's executable: one page, loaded at seELFBase, that is also the
-// trampoline (mapped at seTrampVA).
-const (
-	seELFBase   = 0x40_0000
-	seCodeOff   = 0x80  // system call instruction, then a trap
-	seMaskOff   = 0x100 // 8 zero bytes: an empty signal mask
-	seProgOff   = 0x108 // struct sock_fprog
-	seFilterOff = 0x120 // its instructions
-	sePage      = 0x1000
-)
-
 // seTrampIP is where the trampoline's system call instruction is.
 const seTrampIP = seTrampVA + seCodeOff
-
-// seImage builds the stub's executable.
-func seImage() []byte {
-	b := make([]byte, sePage)
-	le := binary.LittleEndian
-	copy(b, "\x7fELF\x02\x01\x01")
-	le.PutUint16(b[16:], 2) // ET_EXEC
-	le.PutUint16(b[18:], seELFMachine)
-	le.PutUint32(b[20:], 1)
-	le.PutUint64(b[24:], seELFBase+seCodeOff) // entry; never runs
-	le.PutUint64(b[32:], 64)                  // program headers
-	le.PutUint16(b[52:], 64)
-	le.PutUint16(b[54:], 56)
-	le.PutUint16(b[56:], 1)
-	ph := b[64:]
-	le.PutUint32(ph[0:], 1) // PT_LOAD
-	le.PutUint32(ph[4:], 5) // R X
-	le.PutUint64(ph[16:], seELFBase)
-	le.PutUint64(ph[24:], seELFBase)
-	le.PutUint64(ph[32:], sePage)
-	le.PutUint64(ph[40:], sePage)
-	le.PutUint64(ph[48:], sePage)
-	copy(b[seCodeOff:], append(append([]byte{}, seSyscallInsn...), seTrapInsn...))
-	f := seFilter()
-	le.PutUint16(b[seProgOff:], uint16(len(f)))
-	le.PutUint64(b[seProgOff+8:], seELFBase+seFilterOff)
-	for i, ins := range f {
-		o := seFilterOff + 8*i
-		le.PutUint16(b[o:], ins.Code)
-		b[o+2], b[o+3] = ins.Jt, ins.Jf
-		le.PutUint32(b[o+4:], ins.K)
-	}
-	return b
-}
 
 // seFilter is the stub's seccomp filter: mmap, munmap and mprotect from the
 // trampoline, nothing else. (Under PTRACE_SYSEMU, system calls stop before
@@ -145,47 +85,9 @@ func seFilter() []unix.SockFilter {
 
 // seCode is the stub's executable in a read-only memfd, made once.
 var seCode = sync.OnceValues(func() (*os.File, error) {
-	fd, err := unix.MemfdCreate("bacon-stub", unix.MFD_CLOEXEC|unix.MFD_EXEC)
-	if errors.Is(err, unix.EINVAL) { // before Linux 6.3
-		fd, err = unix.MemfdCreate("bacon-stub", unix.MFD_CLOEXEC)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("vm: memfd for the stub: %w", err)
-	}
-	rw := os.NewFile(uintptr(fd), "bacon-stub")
-	defer rw.Close()
-	if _, err := rw.Write(seImage()); err != nil {
-		return nil, err
-	}
-	// execve refuses a file that is open for writing.
-	return os.Open(fmt.Sprintf("/proc/self/fd/%d", fd))
+	code := append(append([]byte{}, seSyscallInsn...), seTrapInsn...)
+	return seCodeFile(seImage(seELFMachine, code, seFilter()))
 })
-
-// seRAM backs guest RAM with a memfd (PhysMem.ram).
-type seRAM struct{ f *os.File }
-
-func (r seRAM) commit(addr unsafe.Pointer, off, size uint64) error {
-	p, err := unix.MmapPtr(int(r.f.Fd()), int64(off), addr, uintptr(size),
-		unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED|unix.MAP_FIXED)
-	if err != nil {
-		return fmt.Errorf("mmap(guest RAM %d at %#x): %w", size, off, err)
-	}
-	if p != addr {
-		return fmt.Errorf("mmap moved %p to %p", addr, p)
-	}
-	return nil
-}
-
-func (r seRAM) decommit(addr unsafe.Pointer, off, size uint64) error {
-	// The next commit maps the same range of the memfd again and takes its
-	// pages as zero (ramChunk.zero), so they must not keep what they held.
-	// Punching a hole reads back as zero; should it fail (on shmem it only
-	// does for a sealed file), the pages are cleared instead.
-	if err := unix.Fallocate(int(r.f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, int64(off), int64(size)); err != nil {
-		clear(unsafe.Slice((*byte)(addr), size))
-	}
-	return hostDecommit(addr, size)
-}
 
 // seMachine is the part of a Machine without a hypervisor.
 type seMachine struct {
@@ -204,21 +106,10 @@ func newSE(cfg Config, sys bool) (*seMachine, *PhysMem, error) {
 	if _, err := seCode(); err != nil {
 		return nil, nil, err
 	}
-	fd, err := unix.MemfdCreate("bacon-ram", unix.MFD_CLOEXEC)
+	f, mem, err := seRAMFile(cfg.RAM)
 	if err != nil {
-		return nil, nil, fmt.Errorf("vm: memfd for guest RAM: %w", err)
-	}
-	f := os.NewFile(uintptr(fd), "bacon-ram")
-	if err := f.Truncate(int64(cfg.RAM)); err != nil {
-		f.Close()
 		return nil, nil, err
 	}
-	mem, err := NewPhysMem(RAMBase, cfg.RAM)
-	if err != nil {
-		f.Close()
-		return nil, nil, err
-	}
-	mem.ram = seRAM{f}
 	sm := &seMachine{ram: f, stubs: map[int]*seStub{}, vps: make([]atomic.Pointer[seStub], cfg.VCPU)}
 	if sys {
 		sm.ctx = make([]*seStub, cfg.VCPU)
@@ -389,24 +280,6 @@ func (s *seStub) kill() {
 			}
 		}
 	}
-}
-
-// ptrace makes a request with a pointer, which must be converted to a
-// uintptr in the call of RawSyscall6 itself: buffers on the stack move when
-// it grows.
-func ptrace(req int, pid int, addr uintptr, data unsafe.Pointer) error {
-	if _, _, e := unix.RawSyscall6(unix.SYS_PTRACE, uintptr(req), uintptr(pid), addr, uintptr(data), 0, 0); e != 0 {
-		return e
-	}
-	return nil
-}
-
-// ptraceVal makes a request whose data is a value.
-func ptraceVal(req int, pid int, data uintptr) error {
-	if _, _, e := unix.RawSyscall6(unix.SYS_PTRACE, uintptr(req), uintptr(pid), 0, data, 0, 0); e != 0 {
-		return e
-	}
-	return nil
 }
 
 func (s *seStub) getRegs() error {

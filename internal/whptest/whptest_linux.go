@@ -2,18 +2,17 @@ package whptest
 
 import (
 	"os"
-	"runtime"
 	"strings"
 )
 
 // missing says what this machine lacks to run virtual processors, if anything.
-// Without KVM, x86-64 runs guest code in traced processes (vm.NewMachine),
-// which needs ptrace.
+// Without KVM (always on arm64), guest code runs in traced processes
+// (vm.NewMachine), which needs ptrace.
 func missing() string {
-	if runtime.GOARCH != "amd64" {
-		return "no hypervisor backend for Linux on " + runtime.GOARCH + " yet"
-	}
 	backend := os.Getenv("BACON_BACKEND")
+	if backend == "interp" {
+		return ""
+	}
 	if backend != "ptrace" && backend != "systrap" {
 		err := kvmOpen()
 		if err == nil {

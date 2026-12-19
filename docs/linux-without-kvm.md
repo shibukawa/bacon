@@ -1,6 +1,7 @@
 # Linux で KVM を使わずに動かす
 
 状態: 段階 0 から 3 までを x86-64 で実装した (`internal/vm/sysemu_linux*.go`)。設計は 2026-12-15、実装も同じ日。
+arm64 は 2026-12-19 に実装した (`internal/vm/stub_linux_arm64.go`)。以下の説明は、「arm64」の節のほかは x86-64 のもの。
 2026-12-18 に、ptrace の代わりにスタブの中で `SIGSYS` を受ける systrap を加え (`internal/vm/systrap_linux*`、下の「systrap」)、既定にした。
 `/dev/kvm` を開けなければ自動で systrap になり、それも動かなければ ptrace になる。`BACON_BACKEND=systrap`、`ptrace`、`kvm` で 1 つに決められる。
 
@@ -29,7 +30,7 @@ Linux の普通の Docker (runc) は、namespace と cgroup でプロセスを�
 | 場所 | KVM | Docker | bacon (ptrace) |
 |---|---|---|---|
 | 入れ子の仮想化のないクラウドの VM (EC2 の普通のインスタンスなど) | ない | root があれば動く | 動く見込み。root なしで、Windows と macOS と同じ bacon として |
-| WSL2 (arm64 の Windows、nested を切った x64) | ない | 動く (WSL2 の中で dockerd) | 動く見込み |
+| WSL2 (arm64 の Windows、nested を切った x64) | ない | 動く (WSL2 の中で dockerd) | arm64 は動く。x64 は動く見込み |
 | 共有サーバー、HPC (root なし、`kvm` グループなし) | 使えない | rootless Docker を管理者が許していれば | 動く見込み |
 | CI のコンテナジョブ (privileged でない) | ない | 中では使えない | ptrace が塞がれていなければ動く |
 | Cloud Run 第 2 世代、Fargate | ない | 使えない (特権がない) | 試していない (下の「分かっていないこと」) |
@@ -247,17 +248,27 @@ AMD Ryzen AI 9 365 (Zen 5)、Linux 7.3。この機械は VM から出るたび�
 | 2 | fork、exec、スレッド、信号、キャンセル | 済。`bacon run alpine sh` でパイプ、fork、信号 |
 | 3 | 残りのテスト | 済。`BACON_BACKEND=ptrace go test ./...` がすべて通る。`testdata/x64` は「segv: trapno/err」を除いて通る |
 | 4 | 測って、遅い所を「速くする」の方法で直す | フラッシュの範囲と、systrap が済。`BACON_BACKEND=systrap go test ./...` がすべて通る |
-| 5 | arm64 | まだ |
+| 5 | arm64 | 済 (下の「arm64」)。WSL2 で `go test ./...` がすべて通る |
 
-## arm64 に持っていくとき
+## arm64
 
-`sysemu_linux.go` はアーキテクチャに依存しない (いまは `amd64` だけでビルドしている)。`sysemu_linux_arm64.go` に次を書けば動くはずである。
+`internal/vm/stub_linux_arm64.go`。x86-64 の版 (`sysemu_linux.go`) を移したのではなく、macOS と Windows のスタブと同じ形にした。レジスタはインタープリター (`interp_arm64.go`) の CPU に置き、スタブがそれを動かす。メモリの写し方とフォルトの扱いは `stub_arm64.go` を使う。スタブの実行ファイル、memfd の RAM、ptrace の呼び出しは x86-64 と共通 (`sestub_linux.go`)。KVM 版はないので、いつもこれを使う。`BACON_BACKEND=interp` で全部を解釈実行する。
 
-- `seRegs` (`NT_PRSTATUS` の `user_pt_regs`)、`pc`、`setCall` (x8 に番号、x0〜x5 に引数)、`noSyscall` (arm64 には `orig_rax` がない。システムコールの再開を止める方法を調べる)
-- `seTrampVA` (48 ビットなら `0xFFFF_FFFF_F000` の手前)、`seELFMachine` (183)、`seAuditArch` (`AUDIT_ARCH_AARCH64`)、`seSyscallInsn` (`svc #0`)、`seTrapInsn` (`brk #0`)、`seMaxInsn` (4)
-- `seLookup` (`internal/arm64` の表をたどる)
-- `hv_linux_arm64.go` の `hvRun` などを、`vm_arm64.go` の形に合わせて se の版で満たす。浮動小数点は `NT_PRFPREG`、TLS は `NT_ARM_TLS`。
-- 信号から例外への変換。`vm_arm64.go` の ESR の形に合わせる。
+x86-64 と違うところ:
+
+- **システムコールは seccomp の `SECCOMP_RET_TRACE` で受ける。** arm64 の Linux は、`PTRACE_SYSEMU` の停止で x7 を 0 に見せ、続けるときに元の値に戻す。fork のときに x7 を写せず、信号からの復帰で x7 を戻せない。seccomp の停止ではそうならない。ゲストのシステムコールは番号を -1 にして飛ばし (`NT_ARM_SYSTEM_CALL`)、bacon 自身の mmap などだけを通す。どちらかは bacon の状態で決まるので、ゲストが踏み台に飛んでも実行されない (`TestPtraceTrampoline`)。
+- **ポインター認証 (PAC) を切る。** 鍵はプロセスごとに違うので、あるスタブで署名した戻りアドレスは、fork した子のスタブでは検証に失敗する。`PR_PAC_SET_ENABLED_KEYS` で切ると、`PACIASP` と `AUTIASP` は何もしない。
+- **命令キャッシュ。** bacon が書いたコードをスタブに実行可能で写す前に、キャッシュをそろえる (`arm64.SyncICache`)。
+- **コードは書き換えない。** macOS と Windows のスタブと違い、`svc` も `TPIDR_EL0` もそのまま動き、書き込めて実行できるページ (JIT) も直接動く。
+- ゲストに見せる CPU の機能 (HWCAP) は、スタブが動かせない命令を解釈実行することがあるため、インタープリターと同じ (AES、SHA などはない)。
+
+4 KB ページと 48 ビットのアドレスのカーネルが要る。
+
+確かめたもの: Snapdragon X2 の Windows 11 の WSL2 (Ubuntu 26.04、カーネル 6.18、`/dev/kvm` なし) で、すべてのパッケージのテスト、alpine、debian (apt、fork 200 回)、node (JIT、worker)、python (スレッド、multiprocessing)、redis-benchmark。
+
+速さ: `os.getppid()` は Python から 1 回 5〜30 µs。bacon のスレッドとスタブが同じコアにいれば 5 µs (`taskset` で 1 つのコアに固定するといつもこう)、別のコアなら 30 µs で、どちらになるかはホストのスケジューラーしだい。スタブを bacon のスレッドと同じコアに寄せれば速くなる見込みだが、まだしていない。systrap は x86-64 だけにある。
+
+WSL2 のこのカーネルでは Landlock が使えず、コンテナの閉じ込め (`internal/lockdown`) は確かめていない。
 
 ## 分かっていないこと
 

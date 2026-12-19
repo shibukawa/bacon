@@ -69,5 +69,5 @@ not notarized, since there is no Developer ID.
 ## Linux
 
 One package, `bacon`, as `.deb` and `.rpm`: `/usr/bin/bacon`, and bacon-docker in
-`/usr/lib/bacon/docker-cli`. Only x64: bacon does not run containers on Linux on arm64
-yet. `postinstall.sh` says how to get access to `/dev/kvm` and changes nothing.
+`/usr/lib/bacon/docker-cli`. Only x64: there is no package for arm64 yet, though
+bacon runs there. `postinstall.sh` says how to get access to `/dev/kvm` and changes nothing.

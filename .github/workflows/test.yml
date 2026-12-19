@@ -95,8 +95,9 @@ jobs:
           - os: ubuntu-24.04
             containers: true
             backend: systrap
-          # There is no backend for Linux on arm64 yet: the tests that run
-          # containers are skipped, the rest has to pass.
+          # On arm64, guest code runs in traced processes (there is no KVM
+          # backend). No images are pulled: the tests that need one are
+          # skipped, the rest has to pass.
           - os: ubuntu-24.04-arm
             containers: false
     runs-on: ${{ matrix.os }}

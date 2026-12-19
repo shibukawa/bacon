@@ -140,7 +140,10 @@ filter takes away system calls that it never makes (namespaces, mounts, tracing 
 BPF, kernel modules). A kernel without Landlock gets a warning; `BACON_LOCKDOWN=require` makes such
 a start fail and `BACON_LOCKDOWN=off` turns the confinement off.
 
-Not yet on Linux: arm64 hosts, sound output (it is discarded), GPUs and video codecs, and an
+On arm64 hosts (WSL2 on Windows on ARM, for one), guest code always runs in traced processes: there
+is no KVM backend. The kernel must have 4 KB pages.
+
+Not yet on Linux: KVM on arm64, sound output (it is discarded), GPUs and video codecs, and an
 event log. Each exit from the guest costs what the host's CPU and mitigations make it cost: a
 system call took 7 µs on a Zen 5 laptop whose kernel puts an IBPB on every VM exit (VMScape,
 SRSO).
