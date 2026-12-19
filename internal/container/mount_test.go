@@ -3,6 +3,7 @@ package container
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -61,17 +62,27 @@ func TestPopulateVolume(t *testing.T) {
 		data.Parent.Child("greeting").Target = "sub/f"
 		return c
 	}
+	// Windows makes symbolic links only with a privilege (or developer
+	// mode), and keeps no Unix permission bits.
+	links := true
+	if dir := t.TempDir(); os.Symlink("x", filepath.Join(dir, "l")) != nil {
+		links = false
+	}
+	filled := []string{"greeting", "sub"}
+	if !links {
+		filled = []string{"sub"}
+	}
 	empty, full, nocopy := t.TempDir(), t.TempDir(), t.TempDir()
 	os.WriteFile(filepath.Join(full, "mine"), []byte("x"), 0o644)
 	for _, tc := range []struct {
-		host      string
-		populate  bool
-		want      []string
-		wantFiles string
+		host     string
+		populate bool
+		want     []string
+		filled   bool
 	}{
-		{empty, true, []string{"greeting", "sub"}, "deep"},
-		{full, true, []string{"mine"}, ""},
-		{nocopy, false, nil, ""},
+		{empty, true, filled, true},
+		{full, true, []string{"mine"}, false},
+		{nocopy, false, nil, false},
 	} {
 		c := newRoot()
 		c.Spec.Binds = []Bind{{Host: tc.host, Guest: "/data", Populate: tc.populate, OwnerOnly: true}}
@@ -87,11 +98,18 @@ func TestPopulateVolume(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.host, got, tc.want)
 		}
-		if tc.wantFiles != "" {
-			b, err := os.ReadFile(filepath.Join(tc.host, "greeting")) // through the link
-			if err != nil || string(b) != tc.wantFiles {
-				t.Errorf("greeting: %q, %v", b, err)
+		if !tc.filled {
+			continue
+		}
+		if b, err := os.ReadFile(filepath.Join(tc.host, "sub", "f")); err != nil || string(b) != "deep" {
+			t.Errorf("sub/f: %q, %v", b, err)
+		}
+		if links {
+			if b, err := os.ReadFile(filepath.Join(tc.host, "greeting")); err != nil || string(b) != "deep" {
+				t.Errorf("greeting, through the link: %q, %v", b, err)
 			}
+		}
+		if runtime.GOOS != "windows" {
 			if fi, err := os.Stat(filepath.Join(tc.host, "sub", "f")); err != nil || fi.Mode().Perm() != 0o640 {
 				t.Errorf("sub/f: %v, %v", fi, err)
 			}
