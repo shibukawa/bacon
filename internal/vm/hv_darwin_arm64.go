@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sync"
 	"sync/atomic"
 
 	"github.com/shibukawa/bacon/internal/arm64"
@@ -23,12 +24,14 @@ type machState struct {
 	ids []atomic.Uint64 // per VP index: the vCPU's ID + 1 while it is bound
 	ip  *ipMachine      // set for the interpreter (interp_arm64.go)
 	st  *stubMachine    // and for the stub backend (stub_darwin_arm64.go)
+	pan sync.Once       // probes PAN for SCTLR (fastInit)
 }
 
 type vpState struct {
 	c     *hvf.VCPU
 	vtOff uint64 // guest counter = host counter - vtOff
 	ip    *ipVP
+	fast  Fast // the area of the fast path in the scratch page, if b is set
 }
 
 var hvfRegs = [numRegs]hvf.Reg{
@@ -100,6 +103,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 	m := &Machine{
 		machState: machState{hv: hv, ids: make([]atomic.Uint64, cfg.VCPU)},
 		Mem:       mem, tcr: arm64.TCR(arm64.IPSForBits(ipa)),
+		fastPath: true,
 	}
 	m.vpPool.init(cfg.VCPU)
 	if err := m.buildKernel(cfg.VCPU); err != nil {
@@ -192,7 +196,7 @@ func (m *Machine) cancelVP(i uint32) error {
 	return nil
 }
 
-func (v *VCPU) hvInit() error { return nil }
+func (v *VCPU) hvInit() error { return v.fastInit() }
 
 func hvfNames(names []reg, buf *[48]hvf.Reg) []hvf.Reg {
 	n := buf[:len(names)]
@@ -261,7 +265,20 @@ func (v *VCPU) hvRun(e *vpExit) error {
 		return v.ip.run(v, e)
 	}
 	var x hvf.Exit
-	if err := v.c.Run(&x); err != nil {
+	if v.kicked {
+		if err := v.c.SetPendingIRQ(true); err != nil {
+			return err
+		}
+	}
+	err := v.c.Run(&x)
+	if v.kicked {
+		// The IRQ may stay pending after a run that left for another
+		// reason.
+		if err := v.c.SetPendingIRQ(false); err != nil {
+			return err
+		}
+	}
+	if err != nil {
 		return err
 	}
 	switch x.Reason {

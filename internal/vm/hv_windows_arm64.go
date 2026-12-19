@@ -165,6 +165,9 @@ func (m *Machine) cancelVP(i uint32) error {
 }
 
 // hvInit prepares the VP for initMode.
+// hvKick: WHP has no fast path of system calls (fast_other.go).
+func (v *VCPU) hvKick() bool { return false }
+
 func (v *VCPU) hvInit() error {
 	if v.ip != nil {
 		return nil

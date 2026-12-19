@@ -1,9 +1,9 @@
-//go:build !(linux && amd64)
+//go:build !(linux && amd64) && !(darwin && arm64)
 
 package vm
 
 // Fast is the fast path of system calls in the guest, which only KVM on
-// x86-64 has (fast_linux_amd64.go).
+// x86-64 and Hypervisor.framework have (fast.go).
 type Fast struct{}
 
 // FastIDs are what the fast path answers getpid() and its kin with.

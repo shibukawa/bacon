@@ -135,7 +135,9 @@ const (
 //	      ldp x1, x2, [sp], #16
 //	      eret
 //	hvcword: hvc #8
-func VCPUVectors() []byte {
+//
+// With fast, system calls go through the fast path first (fast.go).
+func VCPUVectors(fast bool) []byte {
 	b := VectorTable()
 	b = append(b, make([]byte, 4096-len(b))...)
 	stub := append(append([]uint32{}, fastSyncStub...), // 0-11, hvc at 11
@@ -170,8 +172,21 @@ func VCPUVectors() []byte {
 		panic("arm64: vcpu stub layout changed")
 	}
 	copy(b[VCPUStubOff:], Words(stub...))
-	entry := VecLowerA64Sync * VectorStride
-	copy(b[entry:], Words(B(VCPUStubOff-int32(entry))))
+	entry, to := VecLowerA64Sync*VectorStride, VCPUStubOff
+	if fast {
+		code, fixup := fastCode()
+		if VCPUFastOff+4*len(code) > len(b) || VCPUStubOff+4*vcpuStubLen > VCPUFastOff {
+			panic("arm64: the fast path does not fit")
+		}
+		copy(b[VCPUFastOff:], Words(code...))
+		to = VCPUFastOff
+		cur := VecCurSPxSync * VectorStride
+		put32(b[cur:], B(int32(fixup-cur)))
+		for j := cur + 4; j < cur+VectorStride; j += 4 {
+			put32(b[j:], BRK0)
+		}
+	}
+	put32(b[entry:], B(int32(to-entry)))
 	for j := entry + 4; j < entry+VectorStride; j += 4 {
 		put32(b[j:], BRK0)
 	}
