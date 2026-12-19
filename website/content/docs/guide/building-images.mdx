@@ -1,0 +1,71 @@
+---
+title: Building images
+description: Build Dockerfiles with BuildKit's own frontend, run by bacon containers, and start a project with bacon init.
+---
+
+```
+bacon build -t myapp .
+```
+
+`bacon build` builds a Dockerfile in `bacon serve`, through buildx, and so do `bacon compose build`
+and the classic builder of other clients. The Dockerfile frontend is BuildKit's own, compiled into
+bacon; the steps run in bacon containers.
+
+## What works
+
+- Multi-stage builds and the build cache. `docker builder prune` empties the cache.
+- `RUN --mount` with `bind`, `cache`, `tmpfs` and `secret`.
+- `COPY --link` and heredocs.
+- `ADD` of URLs, archives and git repositories (needs `git`).
+- Output to a directory or archive: `-o type=local|tar`.
+
+Each `RUN` step may use 4 GB of memory. Set `BACON_BUILD_MEMORY` (in MB) to change that. Builds
+run in `bacon serve`, so it is the environment of `bacon serve` that counts:
+
+```
+bacon serve stop
+BACON_BUILD_MEMORY=8192 bacon serve
+```
+
+<Callout type="warn" title="Not supported">
+  Other platforms than the host's, `--push`, `--ssh`, `--cache-from` / `--cache-to` with external
+  caches, attestations, git submodules, custom frontends, and prune filters.
+</Callout>
+
+Build for the host's platform and push the image afterwards with `docker push`.
+
+## Debugging a step
+
+```
+bacon build --strace -t myapp .
+```
+
+builds without buildx and traces the system calls of the `RUN` steps, as `bacon run --strace` does
+for a container.
+
+## Starting a project: bacon init
+
+`init`, which comes only with Docker Desktop, bacon has as well:
+
+```
+bacon init
+```
+
+It asks a few questions about the project in the current directory and writes a `Dockerfile`,
+`compose.yaml`, `.dockerignore` and `README.Docker.md`. It tells the kind of project from its files:
+Go, Python, Node, Rust, Java, PHP, ASP.NET, or other. It replaces existing files only when you say
+yes.
+
+Then:
+
+```
+bacon compose up --build
+```
+
+See [Compose](./compose.mdx).
+
+## Images for the modes without a hypervisor
+
+Where bacon runs without a hypervisor (GitHub's macOS and Windows on ARM runners, for example),
+images run as they are, but some executables start more slowly. A few build choices make images run
+at full speed there; see [Running without a hypervisor](../advanced/without-hypervisor.mdx).

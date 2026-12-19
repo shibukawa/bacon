@@ -1,0 +1,73 @@
+{
+  "cli": "bacon",
+  "version": "bacon 0.0.0-dev (88ef6a2c54c1, linux/amd64)",
+  "os": "linux",
+  "arch": "amd64",
+  "cpu": "AMD Ryzen AI 9 365 w/ Radeon 880M",
+  "memoryMB": 60896,
+  "date": "2026-12-19T08:10:09Z",
+  "runs": 3,
+  "tests": [
+    {
+      "id": "start",
+      "name": "Start and remove a container (alpine true)",
+      "value": 43.337,
+      "unit": "ms",
+      "all": [
+        43.337,
+        54.126,
+        42.889
+      ]
+    },
+    {
+      "id": "postgres",
+      "name": "Start PostgreSQL until it accepts connections",
+      "value": 3058.95,
+      "unit": "ms",
+      "all": [
+        3577.807,
+        3058.95,
+        2647.837
+      ]
+    },
+    {
+      "id": "syscalls",
+      "name": "1,000,000 system calls (dd bs=1), start included",
+      "value": 15142.81,
+      "unit": "ms",
+      "all": [
+        15044.35,
+        15144.647,
+        15142.81
+      ]
+    },
+    {
+      "id": "exec",
+      "name": "Run /bin/true 200 times (fork and exec), start included",
+      "value": 252.149,
+      "unit": "ms",
+      "all": [
+        252.149,
+        246.559,
+        260.545
+      ]
+    },
+    {
+      "id": "files",
+      "name": "Copy /usr and /lib with tar and remove the copy, start included",
+      "value": 140.475,
+      "unit": "ms",
+      "all": [
+        124.034,
+        162.553,
+        140.475
+      ]
+    },
+    {
+      "id": "memory",
+      "name": "Host memory taken by 10 idle containers",
+      "value": 153.6484375,
+      "unit": "MB"
+    }
+  ]
+}

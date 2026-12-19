@@ -1,0 +1,136 @@
+---
+title: GPU
+description: --gpus all gives containers the host GPU, for CUDA on Windows and Vulkan on macOS (prototype).
+---
+
+```
+bacon run --gpus all IMAGE ...
+```
+
+| Host | What the container gets | State |
+|---|---|---|
+| Windows | CUDA (and the other user-mode libraries of the Windows driver), as in WSL2 | Prototype, tested on NVIDIA |
+| macOS (Apple Silicon) | Vulkan through Mesa's Venus driver, virglrenderer and MoltenVK | Experimental |
+| Linux | Nothing yet | — |
+
+<Callout type="warn">
+`--gpus` gives the container access to the host's GPU driver. Use it for trusted images only. A container
+with a GPU cannot be [forked](../memfs-and-fork.mdx).
+</Callout>
+
+`--gpus all` is the only form, and the Docker API does not support it yet: use `bacon run`.
+
+## Windows: CUDA
+
+Nothing has to be installed in the image. As with WSL2, the Linux user-mode libraries come from the Windows
+driver:
+
+```
+CUDA program -> libcuda.so (WSL build) -> ioctl(/dev/dxg) -> bacon -> D3DKMT* (gdi32.dll) -> GPU driver
+```
+
+bacon implements `/dev/dxg`, the interface WSL2 exposes. Its calls mirror the D3DKMT functions of Windows;
+bacon translates them and calls the driver. The private data of the driver is passed on untouched, so
+nothing here is specific to one GPU vendor. Like WSL2, bacon mounts the libraries of the driver read-only at
+`/usr/lib/wsl/lib` and the driver store at `/usr/lib/wsl/drivers`.
+
+### Results
+
+RTX 2060 Max-Q, driver 512.78 (CUDA 11.6), Windows 11 x86-64. The results of every copy and kernel were
+checked.
+
+| `cuda_bench.py` | WSL2 | bacon |
+|---|---|---|
+| create context | 206 ms | 156 ms |
+| pageable copy, up / down | 3.2 / 3.6 GB/s | 2.5 / 2.5 GB/s |
+| pinned copy, up / down | 6.6 / 6.5 GB/s | 6.2 / 6.8 GB/s |
+| compute kernel | 117 ms | 116 ms |
+| launch + sync | 32 µs | 45 µs |
+
+Also passed: `nvidia-smi`, 20 runs in a row, three processes in one container, and three containers at once.
+PyTorch 1.13.1+cu116 from pip, in `python:3.10-slim`, trains a small network (300 steps in 7.4 s) and its
+matrix product matches the CPU's.
+
+### AMD and Intel
+
+CUDA itself runs only on NVIDIA GPUs.
+
+- **AMD**: on the integrated GPU of a Ryzen 9 4900HS, a test that uses no vendor library (device, queue,
+  fences, waiting, program memory mapped for the GPU) passes in bacon as in WSL2. That shows that bacon
+  reaches AMD's driver, not that programs can compute on it. ROCm was not tried: AMD does not support that
+  GPU under WSL.
+- **Intel**: no Intel GPU was available. Intel's OpenCL runtime (`intel-opencl-icd` in `ubuntu:24.04`)
+  starts, loads libdxcore and queries the adapters, then stops, as neither GPU was Intel's.
+
+To try an Intel GPU with a current driver:
+
+```
+bacon run --rm --gpus all ubuntu:24.04 sh -c "apt-get update; apt-get install -y intel-opencl-icd clinfo; clinfo -l"
+```
+
+### Limits
+
+- The guest CPU has AVX2 and FMA if the host has them, but no AVX-512 or AMX.
+- All processes of a container share one GPU address space, because the driver sees a single Windows
+  process (bacon).
+- Not implemented: sync files, native fences, sharing with the host, process enumeration and the feature
+  query. They are reported as unsupported.
+
+## macOS: Vulkan
+
+The image brings Mesa (`mesa-vulkan-drivers` in Debian and Ubuntu, 25.0 or newer); bacon brings
+virglrenderer:
+
+```
+Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
+  -> virglrenderer -> virgl_render_server -> Vulkan loader -> MoltenVK -> Metal
+```
+
+bacon implements the DRM device `/dev/dri/renderD128` that Venus uses and passes its command streams straight
+to virglrenderer. There is no virtual GPU device in between.
+
+### Setup
+
+virglrenderer is not part of bacon; build it once:
+
+```
+brew install molten-vk vulkan-loader vulkan-headers meson ninja
+tools/darwin/build-virglrenderer.sh ~/bacon-virgl
+export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ beside bacon's bin/
+bacon run --rm --gpus all IMAGE vulkaninfo --summary
+```
+
+The render server comes from `../libexec` beside the library, or from `RENDER_SERVER_EXEC_PATH`. bacon needs
+cgo for this: a build with `CGO_ENABLED=0` has no Vulkan (see [Build](../../build/index.mdx)).
+
+### Results
+
+Apple M2, macOS 27.2, `debian:trixie-slim` with Mesa 25.0.7. The guest sees `Virtio-GPU Venus (Apple M2)`,
+Vulkan 1.2.
+
+| `vk_compute.c` | MoltenVK on the host | Venus in bacon | llvmpipe (CPU) in bacon |
+|---|---|---|---|
+| compute | 131–161 Gsteps/s | 130–155 Gsteps/s | 4.6 Gsteps/s |
+| empty submit + wait | 18–21 µs | 170 µs | 42 µs |
+
+llama.cpp `llama-bench` (Qwen2.5 0.5B Instruct Q4_K_M, `-ngl 99`), tokens per second:
+
+| | Metal on the host | Vulkan (MoltenVK) on the host | Venus in bacon |
+|---|---|---|---|
+| pp512 | 2789 | 1613 | 1609 |
+| tg128 | 146 | 56.7 | 56.8 |
+
+Work on the GPU runs as fast as on the host; each submission costs about 150 µs more. llama.cpp runs as fast
+as its Vulkan backend does natively on the host. That backend is slower than its Metal one on Apple GPUs; the
+gap comes from MoltenVK, not from bacon.
+
+### Limits
+
+- Compute and offscreen rendering only. There is no display (no WSI surface or swapchain).
+- Vulkan 1.2 and the features MoltenVK has. Mesa 25.0 or newer is needed in the image.
+- Only Venus: no OpenGL (virgl), and no DRM syncobjs.
+
+## Tests
+
+`testdata/gpu` has the programs above: `dxg_generic.py` (any vendor), `cuda_basic.py`, `cuda_bench.py`,
+`torch_train.py` and `vk_compute.c`. `BACON_TRACE_DXG=1` prints the calls that bacon gets on `/dev/dxg`.

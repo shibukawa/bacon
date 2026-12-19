@@ -1,0 +1,218 @@
+---
+title: Running without a hypervisor
+description: How bacon runs the same containers where no hypervisor is available — CI runners, virtual machines, WSL2 — and what it costs.
+---
+
+bacon normally runs each container in a hypervisor partition: WHP on Windows, Hypervisor.framework
+on macOS, KVM on Linux. Many places have no hypervisor to give: GitHub's macOS and Windows on ARM
+runners, Macs and PCs that are themselves virtual machines, cloud VMs without nested
+virtualization, CI containers, and WSL2 on Windows on ARM.
+
+There bacon runs the guest's code **directly in small helper processes** (stubs), with the same
+Linux implementation in Go behind them. The images, the commands and the features are the same;
+only the cost of some operations changes. No privileges are needed.
+
+## How the backend is chosen
+
+| Host | With a hypervisor | Without one | `BACON_BACKEND` |
+|---|---|---|---|
+| Windows ARM64 | WHP | stub processes, chosen when WHP is missing | `stub`, `interp` |
+| Windows x64 | WHP | none: WHP is required | |
+| macOS (Apple Silicon) | Hypervisor.framework | `bacon-stub` processes, chosen when Hypervisor.framework cannot create VMs and `bacon-stub` is next to bacon | `stub`, `interp` |
+| Linux x86-64 | KVM | systrap; ptrace where seccomp cannot be used | `kvm`, `systrap`, `ptrace` |
+| Linux arm64 | (no KVM backend) | always traced processes | `ptrace`, `interp` |
+
+`BACON_BACKEND` empty (the default) chooses as above; a value forces one. `interp` interprets
+every instruction, slowly: it is there to tell bugs of the stub apart.
+
+`bacon report` shows which backend runs (see [Reference](./reference.mdx)).
+
+<Callout type="warn">
+Without a hypervisor there is no VM boundary: guest code runs as an ordinary host process, and
+the protection rests on the host kernel's seccomp, ptrace and sandboxing, as with gVisor's
+platforms without KVM. bacon is not meant for untrusted images either way; see
+[Security](./security.mdx).
+</Callout>
+
+
+## Linux without KVM
+
+Used when `/dev/kvm` is missing or cannot be opened: cloud VMs without nested virtualization,
+WSL2 on arm64 Windows, CI containers, shared machines without the `kvm` group. It needs neither
+root nor a daemon.
+
+**systrap** (the default on x86-64). Each guest thread runs in a stub process whose memory is the
+guest RAM (a memfd), mapped as the guest's page tables say. A seccomp filter turns every system call
+of the guest into a signal, whose handler in the stub hands it to bacon through shared memory, as
+in gVisor's systrap. It needs no ptrace.
+
+**ptrace** (`PTRACE_SYSEMU`). Used where seccomp cannot be used. Every system call stops the stub
+and wakes bacon, which is slower. It does not work where `kernel.yama.ptrace_scope` is 3 or a
+container blocks ptrace.
+
+**arm64** hosts always run guest code in traced processes; there is no KVM backend for arm64. The
+kernel must have 4 KB pages and 48-bit addresses. It was checked on WSL2 on Windows 11 on a
+Snapdragon X2 (Ubuntu 26.04, kernel 6.18, no `/dev/kvm`): all package tests, alpine, debian (apt,
+200 forks), node (JIT, workers), python (threads, multiprocessing) and redis-benchmark.
+
+Measured in an `alpine:3.20` container on an AMD Ryzen AI 9 365 (Zen 5) with Linux 7.3, best of 3,
+container start included. This machine puts an IBPB on every VM exit (VMScape, SRSO), which makes
+KVM slower than elsewhere. gvx is a port of gVisor's Sentry, measured for comparison.
+
+| | KVM | ptrace | systrap | gvx (KVM) | gvx (systrap) |
+|---|---|---|---|---|---|
+| One trip to bacon and back (`BenchmarkX64Syscall`) | 5.2 µs | 5.8 µs | 1.5 µs | | |
+| 1 million system calls (`dd bs=1`) | 6.97 s | 6.15 s | 1.73 s | 1.28 s | 2.18 s |
+| 2 million lines from awk through `sort -n` | 32.3 s | 22.2 s | 12.1 s | 12.4 s | 14.6 s |
+| `/bin/true` 200 times | 0.36 s | 1.03 s | 0.48 s | 0.40 s | 0.38 s |
+| 2,000 small files | 0.95 s | 0.83 s | 0.65 s | 0.30 s | 0.18 s |
+| Computation only (an awk loop) | 8.32 s | 8.42 s | 8.36 s | 8.33 s | 8.40 s |
+
+System calls are cheaper than with KVM, computation costs the same, and work that forks and
+execs a lot is somewhat slower: systrap starts a stub for each address space (about 0.5 ms).
+
+Differences the guest can see:
+
+- `CPUID` runs on the host as it is: AVX-512 and AMX are not hidden, as they are with KVM.
+- The shared page cache is not used yet; file pages are cached in each container only.
+- The guest cannot use the page at `0x7FFF_FFFF_E000`, and calls to the fixed vsyscall address end
+  the process.
+
+Design notes (Japanese):
+[linux-without-kvm.md](https://github.com/shibukawa/bacon/blob/main/docs/linux-without-kvm.md).
+
+
+## macOS without Hypervisor.framework
+
+Used where Hypervisor.framework cannot create VMs: a Mac that is itself a virtual machine, such as
+a GitHub runner. bacon's CI on macOS runs its container tests this way.
+
+Guest code runs in `bacon-stub`, a small C program that the package installs next to bacon. bacon
+maps the guest's memory into it, rewrites every `svc` (system call) instruction of the code it
+maps so that it reaches bacon, and receives faults as Mach exceptions. The stub enters a sandbox
+that allows nothing (`(deny default)`) before it runs guest code, so files, network and processes
+are out of its reach. bacon finds the stub next to itself or at `BACON_STUB`.
+
+macOS reserves the lowest 4 GB of every process (and, on macOS 27, 64 GB to 448 GB), and maps
+memory in 16 KB pages. So:
+
+- Programs still see 4 KB pages; bacon maps 16 KB blocks whose pages fit together, and emulates
+  accesses where they do not.
+- Position-independent executables (most dynamically linked programs) run directly.
+- Static Go programs, which load at a fixed low address, are translated once at `exec` and cached
+  in `$BACON_HOME/cache/xlate`.
+- Other executables at a fixed low address are interpreted, at about 90 MIPS on an M1. In the
+  images checked (`alpine`, `redis:alpine`, `python:3-alpine`, `postgres:17`,
+  `postgres:17-alpine`), the only one was `gosu`.
+
+Measured on an Apple M1, macOS 27.2:
+
+| | Hypervisor.framework | Stub | Interpreter |
+|---|---|---|---|
+| Start `postgres:17-alpine` (initdb included) | 1.4 s | 3.7 s | 42 s |
+| Start `postgres:17` (Debian, entrypoint `gosu`) | 1.0 s | 2.1 s | |
+| `md5` and aggregates over 20,000 rows (`postgres:17-alpine`) | 0.08 s | 0.16 s | 7 s |
+| A loop of 1 million in busybox `sh` | 1.9 s | 2.0–2.5 s | |
+| Hello world of a static Go program (translated) | 0.08 s | 0.11 s | 5.5 s |
+| One system call | about 2 µs | 1.5–2.5 µs | |
+
+Computation runs as fast as with Hypervisor.framework or faster. Starting programs is slower,
+because each `exec` takes hundreds of faults: one `exec` of postgres takes about 30 ms against
+14 ms.
+
+Design notes (Japanese):
+[macos-without-hvf.md](https://github.com/shibukawa/bacon/blob/main/docs/macos-without-hvf.md).
+Building the stub: see [Build](../build/index.mdx).
+
+
+## Windows on ARM without WHP
+
+Used when the Windows Hypervisor Platform is missing, for example on GitHub's `windows-11-arm`
+runners. bacon's CI on Windows on ARM runs its container tests this way. On x64 Windows, WHP is
+required.
+
+The stub is a 1 KB ARM64 executable with no imports, started suspended in a sandbox. bacon maps the
+guest's memory into it, rewrites its `svc` instructions, and handles its exceptions through the
+debugging API. The sandbox gives the stub a token with no privileges and Low integrity that
+cannot open the user's files, bacon or other stubs, and a job that allows one process and no
+desktop or clipboard. Unlike macOS, the lowest 2 GB are usable, so static Go and C programs run
+directly without translation.
+
+Measured on a Snapdragon X, Windows 11 26H1 (build 28000), as the time of the whole `bacon run --rm`,
+including about 150 ms for bacon itself to start:
+
+| | WHP | Stub | Interpreter |
+|---|---|---|---|
+| `true` in `alpine` | 0.16 s | 0.16 s | 0.14 s |
+| A loop of 1 million in busybox `sh` | 2.2 s | 1.5 s | 153 s |
+| `dd` of 512 bytes, 200,000 times | 3.2 s | 0.53 s | 0.76 s |
+| `exec` of `/bin/true`, 100 times | 0.24 s | 0.26 s | 0.30 s |
+| `python3 -c 'print(sum(range(10**6)))'` | 0.26 s | 0.25 s | 2.1 s |
+| `getppid` 200,000 times in a static Go program | 1.4 s | 0.15 s | |
+| One system call | about 8 µs | 0.6–1.3 µs | |
+
+System calls are faster than with WHP, where each one leaves the partition. Starting programs is
+slower: each `exec` maps the views of a new address space again, and a fault is a debug event
+(about 25 µs). On the GitHub runner, system calls took 1.7–3.2 µs and a fault that bacon handles
+73 µs.
+
+`BACON_STUB_SANDBOX_OFF` with `token`, `job`, `mitigations` (or `all`) turns parts of the sandbox
+off, to investigate problems.
+
+Design notes (Japanese):
+[windows-without-whp.md](https://github.com/shibukawa/bacon/blob/main/docs/windows-without-whp.md).
+
+
+## Images that run at full speed everywhere
+
+bacon runs images as they are. For the stub on macOS, a program's code runs directly only when it
+can be loaded where bacon chooses. If you build images:
+
+- Build executables as **position-independent executables (PIE)**, or link static executables that
+  cannot be PIE **above 1 TB** (`0x100_0000_0000`).
+- Keep `PT_LOAD` segments aligned to **64 KB**, the default of arm64 toolchains. Do not link with
+  `-z max-page-size=4096`.
+
+| Executable | Loaded at | Runs directly on the macOS stub |
+|---|---|---|
+| Dynamically linked C/C++ (PIE, the default on Debian, Ubuntu, Alpine, Fedora) | where bacon chooses | yes |
+| Static C with `-static-pie` | where bacon chooses | yes |
+| Static C with `-static` | `0x400000` | no, interpreted |
+| Go, default build (`CGO_ENABLED=0`) | `0x10000` | no, translated |
+| Go, `-buildmode=pie` | where bacon chooses | yes, but needs glibc's loader |
+| Go or static C linked above 1 TB | `0x100_0000_0000` and up | yes |
+
+Go, linked high (still an ordinary static executable that runs on any Linux, `scratch` and
+`distroless/static` included; only for `GOARCH=arm64`):
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags='-T=0x10000011000' ./cmd/server
+```
+
+`-buildmode=pie` asks for glibc's dynamic loader (`/lib/ld-linux-aarch64.so.1`) even with
+`CGO_ENABLED=0`, so it fails with "Exec format error" on Alpine, `scratch` and `distroless/static`.
+
+C, static PIE, or linked high when it cannot be PIE (both checked with musl):
+
+```sh
+gcc -O2 -static-pie -fPIE -o tool tool.c
+gcc -O2 -static -no-pie -Wl,-Ttext-segment=0x10000000000 -o tool tool.c
+```
+
+Rust's `aarch64-unknown-linux-gnu` target builds PIE. Its `aarch64-unknown-linux-musl` target
+links statically and not as PIE (as of Rust 1.100), so link it high as for C (not checked yet).
+
+Check an executable:
+
+```sh
+readelf -lW ./tool | grep -E 'Type:|LOAD|INTERP'
+```
+
+- `Type: DYN` is PIE: fine.
+- `Type: EXEC` is fine when the first `LOAD` address is `0x10000000000` or higher.
+- The alignment of the `LOAD` lines (the last column) should be `0x10000` (64 KB), or at least
+  `0x4000` (16 KB).
+
+Small helpers that `exec` the real program at once (`gosu`, `su-exec`, `tini`, `dumb-init`) hardly
+notice either way. More:
+[image-authors.md](https://github.com/shibukawa/bacon/blob/main/docs/image-authors.md).

@@ -1,0 +1,6 @@
+{
+  "title": "ビルド",
+  "description": "ソースから bacon をビルドする",
+  "root": true,
+  "pages": ["index"]
+}

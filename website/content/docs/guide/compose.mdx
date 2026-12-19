@@ -1,0 +1,123 @@
+---
+title: Compose
+description: Run several containers together with docker compose, health checks and depends_on included.
+---
+
+`bacon compose` is Docker's own `docker compose`, run by bacon's
+[docker CLI](./installation.mdx#the-docker-cli) against `bacon serve`:
+
+```
+bacon compose up -d
+bacon compose ps
+bacon compose logs -f
+bacon compose down
+```
+
+With the name `docker` given to bacon, `docker compose` is the same.
+
+`bacon serve` runs each container in a process of its own, so any number can run together.
+
+## An example
+
+```yaml title="compose.yaml"
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: example
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      start_period: 10s
+    volumes:
+      - data:/var/lib/postgresql/data
+
+  web:
+    build: .
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  data:
+```
+
+```
+bacon compose up -d --wait
+```
+
+`web` starts once `db` is healthy, and `--wait` returns when all services run and are healthy.
+
+## What works
+
+| Compose feature | Notes |
+|---|---|
+| Services, networks, names, aliases, `links` | Containers on the same network reach all ports of each other by service name |
+| `ports:` | TCP and UDP; on `127.0.0.1` unless an address is given |
+| `build:` | Through buildx and BuildKit's frontend, see [Building images](./building-images.mdx) |
+| `healthcheck:`, `depends_on: condition: service_healthy` | Start period and start interval included |
+| `docker compose up --wait` | |
+| `restart:` | `always`, `unless-stopped`, `on-failure[:N]` |
+| `ipam`, `ipv4_address` | IPv4 subnets only |
+| `extra_hosts`, `host-gateway` | |
+| `secrets:` (`file`, `environment`) | A `file` secret is a bind mount, see below |
+| `configs:` (`content`) | |
+| Volumes and bind mounts | As in [Docker commands](./docker.mdx#volumes-and-bind-mounts) |
+
+<Callout type="warn" title="Not supported">
+  `network_mode: service:...`, IPv6 subnets, `internal` networks, and Swarm (`docker secret`,
+  `docker service`).
+</Callout>
+
+## Secrets
+
+Secrets (`file`, `environment`) and configs (`content`) of a compose file work. A `file` secret is a
+bind mount, so it has mode 777 in the container, which programs that check permissions, such as
+`ssh` with a private key, refuse. For a secret that only one user may read, use `environment` and
+set `mode`, `uid` and `gid` where the service uses it.
+
+## Projects in the monitor
+
+The [monitor](./monitor.mdx) has buttons for all containers of a compose project:
+
+- start, stop and restart them in the order of `depends_on`: those that others depend on start first
+  and stop last;
+- remove the project like `docker compose down`, with its networks and, if you say so, its volumes
+  (`down -v`). A removed project comes back with `docker compose up`.
+
+The map of the monitor places services by who calls whom, also from `depends_on` and `links`.
+
+## Names for the services
+
+On Windows and macOS, services with a published TCP port can be opened by name:
+`http://SERVICE.PROJECT.bacon.local/`, and `http://SERVICE.bacon.local/` if nothing else is called
+so. See [Local names and HTTPS](../advanced/local-names.mdx).
+
+## Starting a new project
+
+`bacon init` writes a `Dockerfile` and a `compose.yaml` for the project in the current directory; see
+[Building images](./building-images.mdx#starting-a-project-bacon-init).
+
+## Try it: examples/share
+
+[examples/share](https://github.com/shibukawa/bacon/tree/main/examples/share) is a small file
+sharing service made to show what the monitor sees: a web front end, Redis for sessions and a
+cache, a gRPC service and an HTTP storage service, and visitors that use it all the time.
+
+```
+cd examples/share
+bacon compose --profile traffic up -d --build
+bacon ui
+```
+
+Open `http://127.0.0.1:8080` and upload something from `samples`. Leave out `--profile traffic` to
+see only what you do yourself.
+
+```
+bacon compose --profile traffic down -v
+```
+
+deletes it all again.

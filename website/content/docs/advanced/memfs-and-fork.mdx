@@ -1,0 +1,116 @@
+---
+title: In-memory containers and fork
+description: Keep a container's writable layer in memory, and copy a running container into a new one that continues from the same state.
+---
+
+Two features of bacon have no counterpart in Docker: a writable layer that lives only in memory,
+and `bacon fork`, which copies a **running** container. Together they make a seeded database a
+template that each test copies in tens of milliseconds.
+
+## In-memory writable layer
+
+```
+bacon run -d --name pg --memfs -e POSTGRES_PASSWORD=pw postgres:alpine
+```
+
+`--memfs` keeps the container's writable layer in memory and discards all changes when the
+container stops. Through the Docker API, and so in compose, the same is asked for with the label
+`bacon.memfs` (any value but `0` or `false`) or a tmpfs on `/` (`--tmpfs /`, or
+`--mount type=tmpfs,target=/`):
+
+```yaml
+services:
+  db:
+    image: postgres:17-alpine
+    labels:
+      bacon.memfs: "true"
+```
+
+Everything the programs write goes to memory, including the data directories that images declare
+as `VOLUME`, which bacon keeps in the writable layer. There is no disk I/O, and forks of such a
+container are faster. The container's settings stay until `docker rm`, as for other containers;
+only its files start again from the image.
+
+## Forking a running container
+
+`bacon fork` copies a running container into a new running container that continues from the
+same state: processes, memory, open files and the writable layer. Start and seed a database
+once, then fork it for each test and run them in parallel:
+
+```
+bacon run -d --name pg --memfs -e POSTGRES_PASSWORD=pw postgres:alpine
+bacon exec pg psql -U postgres -f seed.sql
+bacon fork --name test1 -p 0:5432 pg      # prints the ID; stderr: 5432/tcp -> 127.0.0.1:56269
+bacon fork --name test2 -p 0:5432 --rm pg
+```
+
+`-p HOSTPORT:CONTAINERPORT` publishes the copy's ports. Host port 0 picks a free one, which
+`docker port` and `docker ps` show. The source's port bindings are not taken over.
+
+### The API
+
+bacon adds one call to the Docker Engine API:
+
+```
+POST /containers/{id}/fork?name=NAME
+```
+
+The body is optional:
+
+```json
+{"HostConfig":{"PortBindings":{"5432/tcp":[{"HostPort":"0"}]},"AutoRemove":true},"Labels":{"k":"v"}}
+```
+
+It returns the copy's `Id` and `Ports`. [bacontest](./go-testing.mdx) uses it for Go tests.
+
+### What the copy gets
+
+- The source pauses only while its state is written: tens of milliseconds for Redis or
+  PostgreSQL with an in-memory writable layer. A writable layer on disk is copied meanwhile.
+- The copy runs in a new process from that checkpoint. Hypervisors map guest memory for one VM per
+  process, so a copy always runs in another process.
+- In the copy, connections to the host (clients of published ports, connections out) are reset,
+  standard input reads nothing, and `docker exec` sessions are not carried over.
+- Bind mounts are shared with the source.
+
+<Callout type="warn">
+Containers that use the GPU (`--gpus`), sound (`/dev/snd`) or the video codec devices
+(`/dev/video10`, `/dev/video11`) cannot be forked.
+</Callout>
+
+### How long it takes
+
+Measured with `postgres:17-alpine` holding 100,000 rows, a writable layer of about 1,000 files,
+through the API with curl, at steady state
+([fork-performance.md](https://github.com/shibukawa/bacon/blob/main/docs/fork-performance.md)):
+
+| Host | Guest RAM | Fork through the API |
+|---|---|---|
+| macOS, Apple M2 | 24 MB | 45–47 ms (`bacon fork` from the CLI: about 70 ms) |
+| Linux, AMD Ryzen AI, KVM, ext4 on NVMe | 35 MB | 66–74 ms |
+| Windows 11 arm64, Snapdragon X2 Plus, NTFS, Defender on | 24 MB | 220–300 ms (median about 265 ms) |
+
+The first fork after the source wrote a lot is slower (about 95 ms on macOS), because the file
+system first writes the dirty data out before it can clone it.
+
+Where the time goes:
+
+- macOS clones the writable layer at once with APFS `clonefile`.
+- Linux copies it 4 files at a time with `copy_file_range` (reflinks on btrfs and XFS), and keeps
+  the checkpoint in memory (`/dev/shm`).
+- Windows copies the layer file by file, 8 at a time. That copy is the largest cost left: creating
+  files on NTFS with Defender costs about 80 µs each.
+- On every OS the copy maps guest RAM from the checkpoint instead of reading it.
+
+## The shared page cache
+
+Containers share the memory of unmodified image file pages (executables, libraries) through a
+page cache in shared memory that every container's VM maps read-only, so containers of the same
+image keep one copy of its libraries in memory.
+
+- It holds up to 1 GiB by default. `BACON_PAGECACHE_MB` sets the size in MB, and 0 disables it.
+  The monitor's Settings page has the same setting; the environment variable comes first. A change
+  takes effect when `bacon serve` starts again.
+- It lasts while some bacon process has it open, and `bacon serve` keeps it open. On Linux it is a
+  memfd, which the kernel frees when the last bacon process that uses it ends.
+- It is not used yet when bacon runs [without a hypervisor](./without-hypervisor.mdx) on Linux.

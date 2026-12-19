@@ -3,23 +3,20 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "sync": "node scripts/sync-docs.mjs",
-    "predev": "npm run sync",
     "dev": "next dev",
-    "prebuild": "npm run sync",
     "build": "next build",
     "start": "serve out",
-    "types:check": "npm run sync && next typegen && tsc --noEmit"
+    "types:check": "next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@fumadocs/language": "^0.2.22",
     "cn": "^0.5.2",
     "fumadocs-core": "17.0.2",
     "fumadocs-mdx": "16.1.5",
     "fumadocs-ui": "17.0.2",
     "next": "16.5.3",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "zod": "^4.0.0"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
@@ -27,8 +24,9 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "github-slugger": "^2.0.0",
+    "gifenc": "^1.0.3",
     "postcss": "^8.5.34",
+    "puppeteer-core": "^26.3.0",
     "serve": "^14.2.8",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2"
