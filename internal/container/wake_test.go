@@ -132,6 +132,16 @@ func runGuest(t *testing.T, g guest, cmd []string, change func(*Spec)) {
 // guestOutput is the output of cmd, which must succeed.
 func guestOutput(t *testing.T, g guest, cmd []string, change func(*Spec)) string {
 	t.Helper()
+	code, out := guestExit(t, g, cmd, change)
+	if code != 0 {
+		t.Fatalf("exit code %d, output %q", code, out)
+	}
+	return out
+}
+
+// guestExit is the exit code and the output of cmd.
+func guestExit(t *testing.T, g guest, cmd []string, change func(*Spec)) (int, string) {
+	t.Helper()
 	var out syncBuf
 	spec := Spec{Image: g.im, Cmd: cmd, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out}
 	if os.Getenv("BACON_TEST_TRACE") != "" {
@@ -153,11 +163,9 @@ func guestOutput(t *testing.T, g guest, cmd []string, change func(*Spec)) string
 	go func() { done <- c.Wait() }()
 	select {
 	case code := <-done:
-		if code != 0 {
-			t.Fatalf("exit code %d, output %q", code, out.String())
-		}
+		return code, out.String()
 	case <-time.After(time.Minute):
 		t.Fatalf("still running after a minute, output %q", out.String())
 	}
-	return out.String()
+	return 0, ""
 }

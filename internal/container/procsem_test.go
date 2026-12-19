@@ -40,11 +40,27 @@ func TestSeccomp(t *testing.T) {
 // TestCPUTimers runs testdata/cputimer: a CPU profile of runtime/pprof, and
 // ITIMER_PROF, ITIMER_VIRTUAL and POSIX timers on CPU clocks, go by CPU
 // time.
+//
+// The program exits with 1 if it measured something else. A busy host can
+// cause that: the CPU time of a thread includes what the host takes away from
+// it (cputime.go), and signals come late. Then it runs again; timers that do
+// not go by CPU time fail every time.
 func TestCPUTimers(t *testing.T) {
 	if runtime.GOARCH != "arm64" {
 		t.Skip("its SIGPROF handler is arm64 code")
 	}
-	runGuestGo(t, "cputimer")
+	g := guestImage(t, "cputimer")
+	const tries = 5
+	for i := 1; ; i++ {
+		code, out := guestExit(t, g, []string{"/cputimer"}, nil)
+		if code == 0 && out == "ok\n" {
+			return
+		}
+		if code != 1 || i == tries {
+			t.Fatalf("try %d: exit code %d, output %q", i, code, out)
+		}
+		t.Logf("try %d: %q", i, out)
+	}
 }
 
 // TestCPUSleep runs testdata/cpusleep: clock_nanosleep on CPU clocks.
