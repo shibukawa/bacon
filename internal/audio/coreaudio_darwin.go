@@ -191,7 +191,7 @@ func (s *stream) openDevice() (*device, error) {
 		default:
 			return nil, errors.New("macOS denies recording what the host plays (System Settings > Privacy & Security > Screen & System Audio Recording, the app that runs bacon)")
 		}
-		d.tap =(*C.bacon_tap)(C.calloc(1, C.sizeof_bacon_tap))
+		d.tap = (*C.bacon_tap)(C.calloc(1, C.sizeof_bacon_tap))
 		if err := status(C.bacon_tap_open(d.tap)); err != nil {
 			C.free(unsafe.Pointer(d.tap))
 			return nil, fmt.Errorf("cannot tap what the host plays (macOS 14.2 or later is needed): %w", err)
