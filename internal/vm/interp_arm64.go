@@ -57,6 +57,11 @@ type ipVP struct {
 	needFlush bool // the TLB was flushed since the last native run
 	vStale    bool // V, FPCR and FPSR are in the stub's thread, not in cpu
 	vDirty    bool // V, FPCR and FPSR in cpu must go to the stub's thread
+	// xStale: X, SP and NZCV are in the stub's thread, not in cpu (PC is):
+	// it stopped at a fault that may need nobody to look at them. What
+	// reads or writes them gets them first (syncX).
+	xStale  bool
+	scratch []byte // the vCPU's, for the SPSR it reported (syncX)
 }
 
 // nativeRunner runs guest code natively for an interpreted vCPU.
@@ -66,6 +71,8 @@ type nativeRunner interface {
 	run(v *VCPU, p *ipVP) (*a64.Exception, error)
 	// getV loads V, FPCR and FPSR from the native thread into c.
 	getV(c *a64.CPU) error
+	// getX loads X, SP and NZCV from the native thread into c.
+	getX(c *a64.CPU) error
 }
 
 // flush forgets cached translations: the interpreter's TLB, and the
@@ -85,6 +92,27 @@ func (p *ipVP) syncV() {
 		}
 	}
 	p.vStale = false
+}
+
+// syncX makes cpu hold X, SP and NZCV; at EL1 (the kernel deals with an
+// exception), SPSR too, which had cpu's NZCV.
+func (p *ipVP) syncX() {
+	if !p.xStale {
+		return
+	}
+	p.xStale = false
+	if p.native == nil {
+		return
+	}
+	if err := p.native.getX(&p.cpu); err != nil {
+		panic(err) // as syncV
+	}
+	if p.el1 {
+		p.spsr = p.spsr&^0xF000_0000 | p.cpu.NZCV
+		if p.scratch != nil {
+			binary.LittleEndian.PutUint64(p.scratch[arm64.ScratchSPSR:], p.spsr)
+		}
+	}
 }
 
 func (p *ipVP) getQ(q *[32][2]uint64) {
@@ -213,6 +241,9 @@ func (m *Machine) ipCancel(i uint32) {
 
 func (p *ipVP) reg(r reg) uint64 {
 	c := &p.cpu
+	if p.xStale && (r < rSP0 || r == rSP0 || r == rSPSR1 || r == rPSTATE && !p.el1) {
+		p.syncX()
+	}
 	switch {
 	case r < rSP0:
 		return c.X[r-rX0]
@@ -258,6 +289,9 @@ func (p *ipVP) reg(r reg) uint64 {
 
 func (p *ipVP) setReg(r reg, v uint64) {
 	c := &p.cpu
+	if p.xStale && (r < rSP0 || r == rSP0 || r == rSPSR1 || r == rELR1 || r == rPC || r == rPSTATE) {
+		p.syncX()
+	}
 	if r < rSP0 {
 		c.X[r-rX0] = v
 		return
@@ -327,6 +361,10 @@ func (p *ipVP) enter(pc, pstate uint64) {
 		p.el1, p.pc1 = true, pc
 		return
 	}
+	if p.xStale && (pc != p.cpu.PC || pstate&0xF000_0000 != p.cpu.NZCV) {
+		// Not where it stopped (but what changes it gets them first).
+		p.syncX()
+	}
 	p.el1 = false
 	p.cpu.PC = pc
 	p.cpu.NZCV = pstate & 0xF000_0000
@@ -350,6 +388,7 @@ func (p *ipVP) pastHvc(scratch []byte) {
 		p.flush()
 	}
 	if flags&arm64.ResumeRet != 0 {
+		p.syncX()
 		p.cpu.X[0] = le.Uint64(scratch[arm64.ScratchRet:])
 	}
 	p.eret()
@@ -416,6 +455,7 @@ func (p *ipVP) run(v *VCPU, e *vpExit) error {
 		esr = arm64.ECSPAlign<<26 | il
 	}
 	p.esr, p.elr, p.spsr, p.far = esr, elr, c.NZCV, far
+	p.scratch = v.scratch
 	le := binary.LittleEndian
 	le.PutUint64(v.scratch[arm64.ScratchESR:], esr)
 	le.PutUint64(v.scratch[arm64.ScratchELR:], elr)

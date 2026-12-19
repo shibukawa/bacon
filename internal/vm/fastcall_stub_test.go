@@ -1,3 +1,5 @@
+//go:build arm64 && (darwin || windows)
+
 package vm_test
 
 import (
@@ -13,15 +15,16 @@ import (
 )
 
 // System calls in a loop, natively in the stub: they take the fast path,
-// and the registers and flags around them survive.
+// and the registers (vector ones too) and flags around them survive.
 func TestStubFastSyscalls(t *testing.T) {
 	for _, top := range []uint64{64 << 10, 32<<10 + 16} {
-		fastSyscalls(t, top)
+		fastSyscalls(t, 0, top)
 	}
 }
 
-// fastSyscalls runs them with the stack's top that far into its mapping.
-func fastSyscalls(t *testing.T, top uint64) {
+// fastSyscalls runs them with the stack's top that far into its mapping,
+// with the code at base (0: the PIE base).
+func fastSyscalls(t *testing.T, base, top uint64) {
 	whptest.Need(t)
 	m, err := vm.NewMachine(vm.Config{RAM: 64 << 20, VCPU: 2})
 	if err != nil {
@@ -35,13 +38,21 @@ func fastSyscalls(t *testing.T, top uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := as.PIEBase()
+	stack := as.PIEBase() + 1<<20
+	if base == 0 {
+		base = as.PIEBase()
+	} else {
+		as.SetBrk(base + 16384) // an executable there, as the loader sets it
+	}
 	const n = 50000
 	code := arm64.Words(
 		arm64.MOVZ(9, n, 0), // fits in 16 bits
 		arm64.MOVZ(10, 0, 0),
 		arm64.MOVZ(16, 0x1234, 0), // x16 and x30 are what the slot saves
 		arm64.MOVZ(30, 0x5678, 0),
+		arm64.MOVZ(11, 0x4242, 0),
+		0x9E670160, // fmov d0, x11: vector registers survive too
+		0x9E67017F, // fmov d31, x11
 		// loop:
 		arm64.MOVZ(8, 172, 0), // getpid
 		0xF1000529,            // subs x9, x9, #1
@@ -50,6 +61,10 @@ func fastSyscalls(t *testing.T, top uint64) {
 		0x54FFFF81, // b.ne loop (-16)
 		0x8B10014A, // add x10, x10, x16
 		0x8B1E014A, // add x10, x10, x30
+		0x9E66000C, // fmov x12, d0
+		0x8B0C014A, // add x10, x10, x12
+		0x9E6603EC, // fmov x12, d31
+		0x8B0C014A, // add x10, x10, x12
 		0xAA0A03E0, // mov x0, x10
 		arm64.MOVZ(8, 93, 0),
 		arm64.SVC(0),
@@ -60,7 +75,6 @@ func fastSyscalls(t *testing.T, top uint64) {
 	if err := as.Poke(base, code); err != nil {
 		t.Fatal(err)
 	}
-	stack := base + 1<<20
 	if _, err := as.MapAnon(stack, 64<<10, mm.PROT_READ|mm.PROT_WRITE, true, "stack"); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +109,7 @@ func fastSyscalls(t *testing.T, top uint64) {
 			calls++
 			v.ReturnSyscall(&tr, 7)
 		case tr.Kind == vm.TrapSyscall && tr.Nr == 93:
-			if want := uint64(7*n + 0x1234 + 0x5678); calls != n || tr.Args[0] != want {
+			if want := uint64(7*n + 0x1234 + 0x5678 + 2*0x4242); calls != n || tr.Args[0] != want {
 				t.Fatalf("%d calls, exit with %d; want %d, %d", calls, tr.Args[0], n, want)
 			}
 			fast := vm.FastCalls() - before

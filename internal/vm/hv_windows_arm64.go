@@ -3,6 +3,7 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"os"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -15,7 +16,8 @@ import (
 
 type machState struct {
 	Part *whp.Partition
-	ip   *ipMachine // set for the interpreter (interp_arm64.go), instead of Part
+	ip   *ipMachine   // set for the interpreter (interp_arm64.go), instead of Part
+	st   *stubMachine // and for the stub backend (stub_windows_arm64.go)
 }
 
 type vpState struct {
@@ -56,6 +58,11 @@ var fpNames = func() []whp.Reg {
 func NewMachine(cfg Config) (*Machine, error) {
 	if UseInterpreter() {
 		return newInterpMachine(cfg)
+	}
+	if UseStub() || !whp.Present() && os.Getenv("BACON_BACKEND") == "" {
+		// Without WHP (CI runners, Windows in a VM without nested
+		// virtualization), guest code runs in stub processes.
+		return newStubMachine(cfg)
 	}
 	if !whp.Present() {
 		return nil, errors.New("Windows Hypervisor Platform is not available (enable the \"Windows Hypervisor Platform\" optional feature)")
@@ -102,7 +109,13 @@ func (m *Machine) Close() {
 	if m.Part != nil {
 		m.Part.Close()
 	}
+	if m.st != nil {
+		m.st.close()
+	}
 	m.Mem.Close()
+	if m.st != nil {
+		m.st.closeRAM()
+	}
 }
 
 // A WHP partition has all its VPs from the start (see whp.NewPartition), and
@@ -112,6 +125,17 @@ func (m *Machine) Close() {
 func (m *Machine) bindVP(v *VCPU, idx uint32) error {
 	if m.ip != nil {
 		m.ipBind(v, idx)
+		if m.st != nil {
+			p, err := m.st.proc(idx)
+			if err != nil {
+				m.ipUnbind(v)
+				return err
+			}
+			v.ip.native = p
+			// The stubs' threads may hold another guest thread's vector
+			// registers: the first run writes this one's.
+			v.ip.vDirty = true
+		}
 	}
 	return nil
 }
@@ -127,6 +151,14 @@ func (m *Machine) unbindVP(v *VCPU) {
 func (m *Machine) cancelVP(i uint32) error {
 	if m.ip != nil {
 		m.ipCancel(i)
+		if m.st != nil {
+			m.st.mu.Lock()
+			p := m.st.procs[i]
+			m.st.mu.Unlock()
+			if p != nil {
+				p.cancel()
+			}
+		}
 		return nil
 	}
 	return m.Part.Cancel(i)

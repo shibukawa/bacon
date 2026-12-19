@@ -460,7 +460,13 @@ type AddressSpace struct {
 	tlbLog  tlbLog
 
 	native any // see SetNative
+
+	released atomic.Bool // see Released
 }
+
+// Released reports whether Release was called: nothing runs the address
+// space any more.
+func (as *AddressSpace) Released() bool { return as.released.Load() }
 
 // SetNative attaches what a backend needs to run the program's code
 // natively (vm's translation of a program at low addresses), for the
@@ -860,6 +866,12 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 // SetBrk sets the initial break (loader): start plus the layout's offset.
 func (as *AddressSpace) SetBrk(start uint64) {
 	as.mu.Lock()
+	as.layout.Window = 0
+	if w, ok := as.basePhys().(windower); ok {
+		if addr, size := w.WindowAfter(start); size != 0 {
+			as.layout.Window, start = addr, addr+size
+		}
+	}
 	as.brkStart = pageUp(start) + as.layout.BrkOffset
 	if as.align > PageSize {
 		// Memory mapped in blocks: the heap's first page ends a block, so
@@ -1277,6 +1289,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 
 // Release frees all pages and tables.
 func (as *AddressSpace) Release() {
+	as.released.Store(true)
 	as.mu.Lock()
 	as.unmapLocked(0, UserTop)
 	as.tables.Free()
