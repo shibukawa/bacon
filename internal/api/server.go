@@ -136,6 +136,8 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /containers/{id}", s.containerDelete)
 	m.HandleFunc("POST /containers/{id}/exec", s.execCreate)
 	m.HandleFunc("POST /containers/{id}/fork", s.containerFork)
+	m.HandleFunc("POST /containers/{id}/pause", s.containerPause)
+	m.HandleFunc("POST /containers/{id}/unpause", s.containerUnpause)
 	m.HandleFunc("POST /exec/{id}/start", s.execStart)
 	m.HandleFunc("POST /exec/{id}/resize", s.execResize)
 	m.HandleFunc("GET /exec/{id}/json", s.execInspect)
@@ -193,10 +195,12 @@ func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	cs := s.D.list()
-	running, stopped := 0, 0
+	running, paused, stopped := 0, 0, 0
 	for _, c := range cs {
 		c.mu.Lock()
-		if c.state == "running" {
+		if c.paused && c.state == "running" {
+			paused++
+		} else if c.state == "running" {
 			running++
 		} else {
 			stopped++
@@ -206,7 +210,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	ims, _ := s.D.Store.Visible()
 	host, _ := os.Hostname()
 	writeJSON(w, 200, map[string]any{
-		"ID": "bacon", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": 0,
+		"ID": "bacon", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": paused,
 		"ContainersStopped": stopped, "Images": len(ims), "Driver": "bacon-layers",
 		"DriverStatus": [][2]string{}, "MemoryLimit": true, "SwapLimit": false,
 		"CpuCfsPeriod": false, "CpuCfsQuota": false, "IPv4Forwarding": true,
@@ -457,9 +461,9 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, c := range s.D.list() {
 		c.mu.Lock()
-		state := c.state
+		state := c.dockerStateLocked()
 		c.mu.Unlock()
-		if !all && state != "running" && state != "restarting" {
+		if !all && state != "running" && state != "paused" && state != "restarting" {
 			continue
 		}
 		if !matchFilters(c, state, filters) {
@@ -563,7 +567,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	state := map[string]any{
 		// As in Docker, a container that waits to be restarted runs.
-		"Status": c.state, "Running": c.state == "running" || c.state == "restarting", "Paused": false, "Restarting": c.state == "restarting",
+		"Status": c.dockerStateLocked(), "Running": c.state == "running" || c.state == "restarting", "Paused": c.paused && c.state == "running", "Restarting": c.state == "restarting",
 		"OOMKilled": false, "Dead": false, "Pid": 0, "ExitCode": c.exitCode, "Error": c.errMsg,
 		"StartedAt": fmtTime(c.startedAt), "FinishedAt": fmtTime(c.finishedAt),
 	}

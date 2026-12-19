@@ -393,6 +393,19 @@ func (s *Shim) Signal(sig int) { s.conn.send(message{Op: opSignal, Signal: sig})
 // Kill ends all processes of the container.
 func (s *Shim) Kill() { s.conn.send(message{Op: opKill}) }
 
+// Pause stops all threads of the running container until Resume. Signals
+// sent meanwhile take effect then.
+func (s *Shim) Pause() error {
+	_, err := s.call(message{Op: opPause}, nil)
+	return err
+}
+
+// Resume undoes Pause.
+func (s *Shim) Resume() error {
+	_, err := s.call(message{Op: opResume}, nil)
+	return err
+}
+
 // Processes lists the processes in the container.
 func (s *Shim) Processes() ([]kernel.ProcInfo, error) {
 	r, err := s.call(message{Op: opTop}, nil)

@@ -101,6 +101,9 @@ const (
 
 	opKillGroup = "killgroup" // process ID, started by opExec, and its children
 
+	opPause  = "pause"  // stop all threads of the container (docker pause)
+	opResume = "resume" // let them go on
+
 	opData  = "data"
 	opEOF   = "eof"   // the sender has no more data
 	opAck   = "ack"   // the receiver consumed Size bytes

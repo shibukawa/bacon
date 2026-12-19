@@ -55,11 +55,14 @@ func (d *Daemon) Fork(src *Ctr, name string, req ForkRequest) (*Ctr, error) {
 	c := d.newCtr(name, cfg, host, src.Image)
 	c.mounts, c.nets = src.mounts, nets
 	src.mu.Lock()
-	sh, running := src.shim, src.state == "running"
+	sh, running, paused := src.shim, src.state == "running", src.paused
 	c.rows, c.cols = src.rows, src.cols
 	src.mu.Unlock()
 	if !running {
 		return nil, conflict(fmt.Sprintf("Container %s is not running", src.ID[:12]))
+	}
+	if paused {
+		return nil, conflict(fmt.Sprintf("Container %s is paused, unpause the container before forking it", src.ID[:12]))
 	}
 	ck, err := sh.Checkpoint(c.ID)
 	if err == nil {

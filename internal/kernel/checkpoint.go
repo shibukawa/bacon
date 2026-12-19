@@ -454,6 +454,9 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 	if !k.Running() {
 		return errors.New("kernel: the container is not running")
 	}
+	if k.Paused() {
+		return errors.New("kernel: the container is paused")
+	}
 	if err := k.freeze(); err != nil {
 		return err
 	}

@@ -635,3 +635,70 @@ func TestCollector(t *testing.T) {
 	s.Kill()
 	<-p.Done()
 }
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *lockedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Len()
+}
+
+// TestRealPause pauses a container that prints all the time: it prints nothing
+// until it is resumed, and a signal sent meanwhile takes effect then.
+func TestRealPause(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "keepfs")
+	t.Setenv(roleEnv, "real")
+	s, err := Launch(store.Root, strings.Repeat("p", 64), false, Label{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var out lockedBuffer
+	p, err := s.Start(container.Spec{Image: im, Cmd: []string{"/keepfs", "tick"}, RAM: 256 << 20, Stdout: &out, Stderr: &out}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); out.Len() < 20; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no output")
+		}
+	}
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Pause(); err != nil { // again: nothing happens
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // output on its way
+	n := out.Len()
+	s.Signal(15)
+	time.Sleep(300 * time.Millisecond)
+	if m := out.Len(); m != n {
+		t.Errorf("output went on while paused: %d bytes, then %d", n, m)
+	}
+	select {
+	case <-p.Done():
+		t.Fatal("the signal took effect while paused")
+	default:
+	}
+	if st, err := s.Stats(); err != nil || st.Limit == 0 {
+		t.Errorf("stats while paused: %+v %v", st, err)
+	}
+	if err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if code := result(t, p); code != 143 {
+		t.Errorf("exit code %d, want 143", code)
+	}
+}

@@ -134,6 +134,7 @@ type Ctr struct {
 	shim         *shim.Shim           // from the first start by this daemon until removal
 	proc         *shim.Process        // the main process, once started
 	state        string               // created, running, restarting, exited, removing
+	paused       bool                 // while running: its threads are stopped (docker pause)
 	pid          int
 	exitCode     int
 	startedAt    time.Time
@@ -624,6 +625,7 @@ func (c *Ctr) startLocked(restore bool) error {
 		if c.state != "removing" {
 			c.state = "exited"
 		}
+		c.paused = false
 		c.exitCode = code
 		if err != nil {
 			c.errMsg = err.Error()
@@ -774,6 +776,7 @@ func (c *Ctr) Stop(timeout time.Duration, sig int) {
 		}
 	}
 	sh.Signal(sig)
+	c.unpauseToEnd()
 	select {
 	case <-exitCh:
 		return
@@ -814,7 +817,8 @@ func (c *Ctr) Kill(sig int) error {
 	// As in Docker, the signals that end it keep the restart policy from
 	// starting it again; others leave that to how the program ends.
 	stop := kernel.SignalNumber(cmp.Or(c.Config.StopSignal, c.Image.Config.Config.StopSignal))
-	if sig == 9 || sig == cmp.Or(stop, 15) {
+	ends := sig == 9 || sig == cmp.Or(stop, 15)
+	if ends {
 		c.markStoppedLocked()
 	}
 	c.mu.Unlock()
@@ -822,6 +826,11 @@ func (c *Ctr) Kill(sig int) error {
 		sh.Kill()
 	} else {
 		sh.Signal(sig)
+	}
+	// Like Docker, which resumes a paused container for these signals;
+	// others wait until it is unpaused.
+	if ends {
+		c.unpauseToEnd()
 	}
 	return nil
 }
@@ -893,6 +902,9 @@ func (c *Ctr) statusString() string {
 	switch c.state {
 	case "running":
 		s := "Up " + humanDuration(time.Since(c.startedAt))
+		if c.paused {
+			return s + " (Paused)"
+		}
 		switch st := c.healthStatusLocked(); st {
 		case healthNone:
 		case healthStarting:
@@ -954,6 +966,9 @@ func (d *Daemon) NewExec(c *Ctr, cfg ExecConfig) (*Exec, error) {
 	if !running {
 		return nil, conflict(fmt.Sprintf("container %s is not running", c.ID))
 	}
+	if c.isPaused() {
+		return nil, conflict(fmt.Sprintf("Container %s is paused, unpause the container before exec", c.ID))
+	}
 	e := &Exec{ID: container.NewID(), Ctr: c, Config: cfg, done: make(chan struct{})}
 	d.mu.Lock()
 	d.execs[e.ID] = e
@@ -981,11 +996,15 @@ func (e *Exec) Start(stdin io.Reader, stdout, stderr io.Writer, rows, cols uint1
 	e.mu.Unlock()
 	c := e.Ctr
 	c.mu.Lock()
-	sh, running := c.shim, c.state == "running"
+	sh, running, paused := c.shim, c.state == "running", c.paused
 	c.mu.Unlock()
 	if !running {
 		close(e.done)
 		return conflict("container is not running")
+	}
+	if paused {
+		close(e.done)
+		return conflict(fmt.Sprintf("Container %s is paused, unpause the container before exec", c.ID))
 	}
 	if !e.Config.AttachStdin {
 		stdin = nil

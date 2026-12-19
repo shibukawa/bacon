@@ -208,6 +208,15 @@ func (g *fakeGuest) checkpoint(newID string) (uintptr, error) {
 	}
 	return 0, nil
 }
+func (g *fakeGuest) pause() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.main == nil {
+		return errors.New("container is not running")
+	}
+	return nil
+}
+func (g *fakeGuest) resume() {}
 func (g *fakeGuest) end(remove bool) {
 	if remove || !g.keep {
 		os.RemoveAll(g.dir)
@@ -613,6 +622,22 @@ func TestCheckpointAndPorts(t *testing.T) {
 	}
 	if _, err := s.Checkpoint("bad"); err == nil || err.Error() != "cannot copy" {
 		t.Errorf("error: %v", err)
+	}
+}
+
+func TestPauseMessages(t *testing.T) {
+	s := launch(t)
+	if err := s.Pause(); err == nil || err.Error() != "container is not running" {
+		t.Errorf("pause before start: %v", err)
+	}
+	if _, err := s.Start(spec("wait"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Pause(); err != nil {
+		t.Error("pause:", err)
+	}
+	if err := s.Resume(); err != nil {
+		t.Error("resume:", err)
 	}
 }
 

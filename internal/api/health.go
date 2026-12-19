@@ -185,6 +185,9 @@ func (c *Ctr) monitorHealth(sh *shim.Shim, main *shim.Process, argv []string, st
 			return
 		case <-time.After(probeDelay(hc, status, time.Since(startedAt))):
 		}
+		if c.isPaused() { // a probe could not start
+			continue
+		}
 		r := runProbe(sh, argv, timeout)
 		if f := c.d.OnCheck; f != nil {
 			f(c, r.Start, r.End)
