@@ -13,6 +13,7 @@ import { getMDXComponents } from '@/components/mdx';
 import type { Metadata } from 'next';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
 import { i18n } from '@/lib/i18n';
+import { Footer } from '@/components/footer';
 import { basePath, gitConfig, repoUrl } from '@/lib/shared';
 
 export default async function Page(props: PageProps<'/[lang]/docs/[[...slug]]'>) {
@@ -43,6 +44,7 @@ export default async function Page(props: PageProps<'/[lang]/docs/[[...slug]]'>)
         />
       </DocsBody>
       <EditOnGitHub href={sourceUrl.replace('/blob/', '/edit/')} />
+      <Footer lang={lang} className="mt-8" />
     </DocsPage>
   );
 }
