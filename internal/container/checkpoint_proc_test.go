@@ -92,9 +92,22 @@ func TestCheckpointProcessState(t *testing.T) {
 	}
 	defer r.Remove()
 	defer r.Close()
-	time.Sleep(time.Second)
-	after := counter(t, r)
-	if o := out2.String(); after <= before || strings.Contains(o, "bad") {
+	// Some steps, however long a busy machine takes to begin with them.
+	start := time.Now()
+	var after int
+	var o string
+	for {
+		after, o = counter(t, r), out2.String()
+		if after >= before+5 && strings.Count(o, "\n") >= 5 || strings.Contains(o, "bad") || time.Since(start) > 40*time.Second {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Logf("the copy went from %d to %d in %v", before, after, time.Since(start).Round(time.Millisecond))
+	if after < before+5 || strings.Contains(o, "bad") {
+		// Where its threads are: in the guest, waiting for a VP, blocked.
+		buf := make([]byte, 1<<20)
+		t.Logf("%s", buf[:runtime.Stack(buf, true)])
 		t.Fatalf("the copy did not go on from %d (now %d): %q", before, after, o)
 	}
 }
