@@ -40,7 +40,8 @@ func checkExporters(exps []*controlapi.Exporter) error {
 // exported is the part of a result that goes into an image.
 type exported struct {
 	ref    *ref
-	config []byte // may be nil
+	config []byte        // may be nil
+	cache  []inlineEntry // cache keys to put into the image (inline cache)
 }
 
 // pick evaluates the single result of a build.
@@ -106,6 +107,9 @@ func (j *job) exportImage(out *exported, names []string) (im *image.Image, err e
 	t.start()
 	defer func() { t.finish(false, err) }()
 
+	if j.cache.inline {
+		out.cache = j.cache.entries(out.ref.layers)
+	}
 	raw, err := imageConfig(out)
 	if err != nil {
 		return nil, err
@@ -194,6 +198,11 @@ func imageConfig(out *exported) ([]byte, error) {
 	}
 	if err := put("rootfs", map[string]any{"type": "layers", "diff_ids": diffIDs}); err != nil {
 		return nil, err
+	}
+	if out.cache != nil {
+		if err := put(inlineCacheKey, out.cache); err != nil {
+			return nil, err
+		}
 	}
 	if c := m["created"]; c == nil || string(c) == "null" {
 		if err := put("created", now); err != nil {

@@ -101,22 +101,20 @@ type HostConfig struct {
 	// DeviceRequests asks for GPUs (docker run --gpus).
 	DeviceRequests []DeviceRequest `json:"DeviceRequests,omitempty"`
 	Memory         int64           `json:"Memory"`
-	Init           *bool           `json:"Init,omitempty"`
-	Privileged     bool            `json:"Privileged"`
-	CapAdd         []string        `json:"CapAdd"`
-	CapDrop        []string        `json:"CapDrop"`
-	SecurityOpt    []string        `json:"SecurityOpt"`
-	Mounts         []Mount         `json:"Mounts"`
-	ConsoleSize    [2]uint         `json:"ConsoleSize"`
+	// Resources has the CPU limits (docker run --cpus, --cpu-quota,
+	// --cpu-period, --cpuset-cpus), which the container's cgroup shows, and
+	// what else docker update changes.
+	Resources
+	Init        *bool    `json:"Init,omitempty"`
+	Privileged  bool     `json:"Privileged"`
+	CapAdd      []string `json:"CapAdd"`
+	CapDrop     []string `json:"CapDrop"`
+	SecurityOpt []string `json:"SecurityOpt"`
+	Mounts      []Mount  `json:"Mounts"`
+	ConsoleSize [2]uint  `json:"ConsoleSize"`
 	// Tmpfs maps mount points to options (docker run --tmpfs).
 	Tmpfs map[string]string `json:"Tmpfs,omitempty"`
 
-	// CPU limits (docker run --cpus, --cpu-quota, --cpu-period,
-	// --cpuset-cpus), which the container's cgroup shows.
-	NanoCpus        int64             `json:"NanoCpus"`
-	CpuQuota        int64             `json:"CpuQuota"`
-	CpuPeriod       int64             `json:"CpuPeriod"`
-	CpusetCpus      string            `json:"CpusetCpus"`
 	PublishAllPorts bool              `json:"PublishAllPorts"`
 	ReadonlyRootfs  bool              `json:"ReadonlyRootfs"`
 	ShmSize         int64             `json:"ShmSize"`

@@ -4,6 +4,7 @@
 //	keepfs change     change files of the image, create others, then list
 //	keepfs list       print /img and /new with all metadata
 //	keepfs wait FILE  create FILE, then wait forever
+//	keepfs tick       print a counter every 5 ms, forever
 package main
 
 import (
@@ -37,6 +38,11 @@ func main() {
 		fmt.Println("ready")
 		for {
 			time.Sleep(time.Hour)
+		}
+	case "tick":
+		for i := 0; ; i++ {
+			fmt.Println(i)
+			time.Sleep(5 * time.Millisecond)
 		}
 	}
 }

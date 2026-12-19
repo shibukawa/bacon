@@ -93,6 +93,8 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 - キャッシュキーは「操作 + 入力のキー」のハッシュ。コピー元のファイルは mtime を除いた内容でハッシュする。記録は `<BACON_HOME>/buildcache`。
 - RUN はステップごとに子プロセス (`bacon build-step`) で実行する。WHP では 1 プロセスが同時にゲストメモリを割り当てられるパーティションは 1 つだけで、2 つ目の `WHvMapGpaRange` は 0xc0370008 で失敗する (Windows 11 26300 x64 で確認)。子の stdin を閉じると中断になるので、親が落ちても残らない。
 - キャッシュマウントはどの sharing 指定でも排他 (`locked` 相当)。ロックはファイルで行い、別プロセスのビルドとも競合しない。
+- **--cache-from** (`internal/build/cachefrom.go`): キャッシュキーはステップと見える内容だけで決まり、別のマシンでも同じになる。`BUILDKIT_INLINE_CACHE=1` か `--cache-to type=inline` のとき、イメージのレイヤを作ったステップのキーと、その出力が下から何枚目までのレイヤかを設定の `bacon.buildcache.v0` に入れる。BuildKit の inline cache (`moby.buildkit.cache.v0`) とは形式が違うので名前を分けている。`--cache-from` のイメージ (なければプルする) のキーは、記録がないときにだけ使う。使えないもの (キーのないイメージ、プルできないもの、イメージ以外のキャッシュ) はビルドの警告にする。
+- **# syntax=**: フロントエンドのイメージは動かせないので、docker/dockerfile (と -upstream) はどの版も組み込みのもので処理する。labs の版には labs の機能 (`dfunset`、`dfreset` のビルドタグ) がないと警告する。それ以外はエラー。
 
 ## API サーバのコンテナ
 
@@ -111,6 +113,10 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 - **異常終了**: 子が落ちてもそのコンテナだけが終了コード 255 で終わり、stderr の末尾が `State.Error` に入る。次の start は最後に保存した木から始まる (なければイメージの状態から)。その後の作成、削除、属性の変更は失われる。
 - **フォーク**: 元の子がチェックポイントを書き、新しい子がそこから続ける (`bacon fork`)。全スレッドを止める必要があるので、その間だけ出力のフロー制御を外す。外さないと、遅い受け手を待つスレッドが止まれず失敗する。
 - **ポート**: ポートはゲストが listen したときに子が開く。それでは競合を報告できないので、サーバが start のときに予約を調べる。
+- **pause**: フォークと同じ凍結点 (`kernel/freeze.go`) で全スレッドを止め、unpause まで留める。cgroup freezer と同じく、止まっている間のシグナルは保留になり、kill したスレッドも再開してから終わる。Docker と同じく SIGKILL と停止シグナルを送ったときは再開させる。ホストからゲストに通知する処理 (`Kernel.enter`: exec、ファイルの通知) は凍結の終わりを待つので、exec と cp による書き込みは 409 で断り、ヘルスチェックは飛ばす。
+- **diff / commit / export**: 書き込みレイヤの木は子にしかないので、子が比べる (`container.FilesChanges`、`FilesDiff`、`FilesExport`)。サーバより長く残ったコンテナには起動時のスナップショットがないので、イメージのレイヤから木を作り直し、パスで比べる (`vfs.Changes`)。内容はレイヤ (`BlobData.Layer`) と位置が同じなら同じとみなす。ディレクトリは時刻だけの変化を数えない。`/etc/hosts` など Docker ではバインドマウントのファイルは含めない。
+- **レジストリ** (`internal/image/registry.go`): `BACON_HOME` の `daemon.json` (`insecure-registries`、`registry-mirrors`) と `certs.d` を serve の起動時に読み、レジストリのホストごとの `http.Transport` を作る。insecure なものは証明書を確かめない HTTPS をまず試し、だめなら HTTP にする (結果はホストごとに覚える)。ミラーは Docker Hub のプルにだけ使い、マニフェストが取れたミラーで続け、ないブロブは Docker Hub から取る。
+- **/info**: MemTotal はホストの物理メモリ、OperatingSystem はホストの OS とバックエンド (`vm.Selected` で一度だけ小さなマシンを作って調べる)。KernelVersion はコンテナに見える `6.12.0-bacon`。`-m` がないコンテナの VM は 2 GiB。
 - ログ、attach、状態、イベントはサーバ側 (`internal/api`) が持つ。
 - **ログ**: 出力はコンテナごとに新しいほうから 32 MB を覚え、クライアントはそれぞれの位置から読む (`logBuffer`)。遅いクライアントのために出力を捨てず、コンテナの write を待たせる。
   - attach は Docker と同じく、1 MB 遅れると追いつくまで待つ (端末の一時停止でコンテナも止まる)。

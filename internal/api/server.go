@@ -111,6 +111,7 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /images/json", s.imagesList)
 	m.HandleFunc("POST /images/create", s.imagesCreate)
+	m.HandleFunc("GET /images/search", s.imagesSearch)
 	m.HandleFunc("GET /images/{name...}", s.imageGet)
 	m.HandleFunc("DELETE /images/{name...}", s.imageDelete)
 	m.HandleFunc("POST /images/{name...}", s.imagePost)
@@ -136,6 +137,12 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /containers/{id}", s.containerDelete)
 	m.HandleFunc("POST /containers/{id}/exec", s.execCreate)
 	m.HandleFunc("POST /containers/{id}/fork", s.containerFork)
+	m.HandleFunc("POST /containers/{id}/pause", s.containerPause)
+	m.HandleFunc("POST /containers/{id}/unpause", s.containerUnpause)
+	m.HandleFunc("GET /containers/{id}/changes", s.containerChanges)
+	m.HandleFunc("GET /containers/{id}/export", s.containerExport)
+	m.HandleFunc("POST /containers/{id}/update", s.containerUpdate)
+	m.HandleFunc("POST /commit", s.commit)
 	m.HandleFunc("POST /exec/{id}/start", s.execStart)
 	m.HandleFunc("POST /exec/{id}/resize", s.execResize)
 	m.HandleFunc("GET /exec/{id}/json", s.execInspect)
@@ -182,7 +189,7 @@ func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 		"GoVersion":     runtime.Version(),
 		"Os":            "linux",
 		"Arch":          image.Arch,
-		"KernelVersion": "6.12.0-bacon",
+		"KernelVersion": kernelRelease,
 		"BuildTime":     time.Now().Format(time.RFC3339),
 		"Components": []map[string]any{{
 			"Name": "Engine", "Version": Version,
@@ -193,10 +200,12 @@ func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	cs := s.D.list()
-	running, stopped := 0, 0
+	running, paused, stopped := 0, 0, 0
 	for _, c := range cs {
 		c.mu.Lock()
-		if c.state == "running" {
+		if c.paused && c.state == "running" {
+			paused++
+		} else if c.state == "running" {
 			running++
 		} else {
 			stopped++
@@ -205,23 +214,24 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 	}
 	ims, _ := s.D.Store.Visible()
 	host, _ := os.Hostname()
+	osName, osVersion := operatingSystem()
 	writeJSON(w, 200, map[string]any{
-		"ID": "bacon", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": 0,
+		"ID": "bacon", "Containers": len(cs), "ContainersRunning": running, "ContainersPaused": paused,
 		"ContainersStopped": stopped, "Images": len(ims), "Driver": "bacon-layers",
 		"DriverStatus": [][2]string{}, "MemoryLimit": true, "SwapLimit": false,
 		"CpuCfsPeriod": false, "CpuCfsQuota": false, "IPv4Forwarding": true,
 		"Debug": false, "NFd": 0, "NGoroutines": runtime.NumGoroutine(),
 		"SystemTime": time.Now().Format(time.RFC3339Nano), "LoggingDriver": "json-file",
 		"CgroupDriver": "none", "CgroupVersion": "2", "NEventsListener": 0,
-		"KernelVersion": "6.12.0-bacon", "OperatingSystem": "bacon (Linux syscall emulation on Windows Hypervisor Platform)",
-		"OSVersion": "", "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
+		"KernelVersion": kernelRelease, "OperatingSystem": osName,
+		"OSVersion": osVersion, "OSType": "linux", "Architecture": map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[image.Arch],
 		"IndexServerAddress": "https://index.docker.io/v1/", "NCPU": runtime.NumCPU(),
-		"MemTotal": 8 << 30, "DockerRootDir": s.D.Store.Root, "Name": host,
+		"MemTotal": memTotal(), "DockerRootDir": s.D.Store.Root, "Name": host,
 		"ServerVersion": Version, "Labels": []string{}, "ExperimentalBuild": false,
 		"SecurityOptions": []string{}, "Runtimes": map[string]any{"bacon": map[string]string{"path": "bacon"}},
 		"DefaultRuntime": "bacon", "Swarm": map[string]any{"LocalNodeState": "inactive"},
 		"Plugins":        map[string]any{"Volume": []string{"local"}, "Network": []string{"bridge"}, "Log": []string{"json-file"}},
-		"RegistryConfig": map[string]any{"IndexConfigs": map[string]any{}, "InsecureRegistryCIDRs": []string{}},
+		"RegistryConfig": registryInfo(),
 	})
 }
 
@@ -276,6 +286,10 @@ func (s *Server) imagesList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) imagesCreate(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	if q.Get("fromSrc") != "" {
+		s.imagesImport(w, r)
+		return
+	}
 	ref := q.Get("fromImage")
 	if tag := q.Get("tag"); tag != "" {
 		if strings.HasPrefix(tag, "sha256:") {
@@ -320,8 +334,8 @@ func (s *Server) imageGet(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(im.RawConfig, &cfg)
 		out := map[string]any{
 			"Id": im.ID, "RepoTags": sum["RepoTags"], "RepoDigests": sum["RepoDigests"],
-			"Parent": "", "Comment": "", "Created": im.Config.Created, "DockerVersion": "",
-			"Author": "", "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
+			"Parent": "", "Comment": cmp.Or(cfg["comment"], any("")), "Created": im.Config.Created, "DockerVersion": "",
+			"Author": cmp.Or(cfg["author"], any("")), "Config": cfg["config"], "Architecture": image.Arch, "Os": "linux",
 			"Size": im.Size, "VirtualSize": im.Size,
 			"GraphDriver": map[string]any{"Name": "bacon-layers", "Data": map[string]string{}},
 			"RootFS":      map[string]any{"Type": "layers", "Layers": im.Config.RootFS.DiffIDs},
@@ -466,10 +480,10 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, c := range s.D.list() {
 		c.mu.Lock()
-		state := c.state
+		state := c.dockerStateLocked()
 		c.mu.Unlock()
 		// As in Docker, a status filter lists stopped containers without all.
-		if !all && state != "running" && state != "restarting" && len(filters["status"]) == 0 {
+		if !all && state != "running" && state != "paused" && state != "restarting" && len(filters["status"]) == 0 {
 			continue
 		}
 		if !pf.match(c, state) {
@@ -552,7 +566,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	state := map[string]any{
 		// As in Docker, a container that waits to be restarted runs.
-		"Status": c.state, "Running": c.state == "running" || c.state == "restarting", "Paused": false, "Restarting": c.state == "restarting",
+		"Status": c.dockerStateLocked(), "Running": c.state == "running" || c.state == "restarting", "Paused": c.paused && c.state == "running", "Restarting": c.state == "restarting",
 		"OOMKilled": false, "Dead": false, "Pid": 0, "ExitCode": c.exitCode, "Error": c.errMsg,
 		"StartedAt": fmtTime(c.startedAt), "FinishedAt": fmtTime(c.finishedAt),
 	}

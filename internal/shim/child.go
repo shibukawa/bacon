@@ -31,6 +31,9 @@ type guest interface {
 	// checkpoint returns a handle of the checkpoint file for the server
 	// to take over, or 0 (see container.Checkpoint).
 	checkpoint(newID string) (uintptr, error)
+	// pause stops all threads of the running container until resume.
+	pause() error
+	resume()
 	ports() (tcp, udp map[uint16]string)
 	peerAddr() string
 	setPeers([]kernel.Peer)
@@ -178,6 +181,15 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 			}()
 		case opCheckpoint:
 			go s.checkpoint(m)
+		case opPause:
+			go s.pause(m)
+		case opResume:
+			// Not through control, where a signal may wait for the
+			// threads that this resumes.
+			go func() {
+				g.resume()
+				s.conn.send(message{Op: opReply, ID: m.ID})
+			}()
 		case opPorts:
 			go func() {
 				tcp, udp := g.ports()
@@ -265,6 +277,19 @@ func (s *server) checkpoint(m message) {
 	h, err := s.g.checkpoint(m.NewID)
 	s.freeOutput(false)
 	r := message{Op: opReply, ID: m.ID, Handle: uint64(h)}
+	if err != nil {
+		r.Error = err.Error()
+	}
+	s.conn.send(r)
+}
+
+// pause stops the container's threads. Like a checkpoint, that would fail
+// with one that waits for a slow reader of its output.
+func (s *server) pause(m message) {
+	s.freeOutput(true)
+	err := s.g.pause()
+	s.freeOutput(false)
+	r := message{Op: opReply, ID: m.ID}
 	if err != nil {
 		r.Error = err.Error()
 	}
@@ -543,6 +568,24 @@ func (g *realGuest) checkpoint(newID string) (uintptr, error) {
 	return g.c.Checkpoint(g.store, newID)
 }
 
+func (g *realGuest) pause() error {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	k := g.running()
+	if k == nil {
+		return errors.New("container is not running")
+	}
+	return k.Pause()
+}
+
+func (g *realGuest) resume() {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.c != nil && g.c.K != nil {
+		g.c.K.Resume()
+	}
+}
+
 func (g *realGuest) ports() (tcp, udp map[uint16]string) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -590,6 +633,7 @@ func (g *realGuest) end(remove bool) {
 	}
 	g.mu.RUnlock()
 	if k != nil {
+		k.Resume() // a paused container would never end
 		k.Kill()
 		k.Wait()
 	}
@@ -644,6 +688,7 @@ func (p *mainProcess) wait() int {
 	// An exec may have started its process after the end of the container
 	// killed the others. No more can start once it is out of the way.
 	p.g.mu.Lock()
+	p.k.Resume()
 	p.k.Kill()
 	p.g.mu.Unlock()
 	code := p.k.Wait()

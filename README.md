@@ -227,6 +227,11 @@ a page cache in a shared memory section that every container's VM maps read-only
 up to 1 GiB by default (`BACON_PAGECACHE_MB`, 0 disables it) and lasts while some bacon process
 has it open; `bacon serve` keeps it open.
 
+Each container is a virtual machine with 2 GiB of RAM, unless `-m` (`--memory`, `mem_limit` in
+compose) gives another size, of at least 256 MiB (less is rounded up). `docker stats` shows that
+size as the limit; `docker inspect` shows `Memory` as it was given (0 without `-m`, as in Docker),
+and `docker info` the memory of the host, which the virtual machines of all containers share.
+
 The memory of a container's process grows with what the programs in it use. Memory that they
 free goes back to Windows after about 3 to 10 seconds, so that a program that needs it again soon
 is not slowed down. It is returned in pieces of 2 MB that are entirely free, so somewhat more
@@ -288,9 +293,45 @@ Docker. A container's latest 32 MB of output and the latest 1000 events are kept
 
 `docker cp` works with running and stopped containers, and with ones that were never started.
 
+`docker pause` stops all threads of a container where they are, as the cgroup freezer does; the
+container stays running for `docker ps` and `docker inspect`, and `docker stats` and `docker top`
+keep working. As in Docker, `docker exec` (and `docker cp` into it) is refused until
+`docker unpause`, other signals wait until then, and `docker stop`, `docker kill` and
+`docker rm -f` resume it so that it ends.
+
+`docker diff`, `docker commit` (with `--change`, `--author` and `--message`; it pauses the
+container meanwhile unless `--pause=false`) and `docker export` work, also with stopped
+containers. As with the bind mounts of Docker, `/etc/hosts`, `/etc/hostname` and
+`/etc/resolv.conf` are not part of them. `docker import` takes a tar (also compressed) from a
+file, standard input or an `http(s)` URL, with `--change`, `--message` and `--platform`; a path on
+the machine of `bacon serve` is refused.
+
+`docker update` changes the restart policy at once. Memory and CPU values (`--memory`, `--cpus`,
+`--cpu-shares`, `--cpuset-cpus`, …) are kept and shown by `docker inspect`; a container gets its
+limits when it starts, so for a running one they take effect at its next start, as a warning
+says. What bacon does not keep, like `--pids-limit` or limits of single block devices, is named in
+a warning.
+
+`docker search` asks Docker Hub (through the registry mirrors, if there are any), or the registry
+that the term starts with, with `--limit` and `--filter` (`stars`, `is-official`,
+`is-automated`).
+
 `docker login` checks the login at the registry through `bacon serve`, as Docker does, and the
 docker CLI keeps it; `docker pull` and `docker push` then send it along. `bacon serve` keeps no
 logins itself.
+
+Registries with a certificate of their own, without TLS, and mirrors of Docker Hub are set up as
+for dockerd, in `BACON_HOME`, and read when `bacon serve` starts:
+
+- `daemon.json` takes Docker's `insecure-registries` (`host:port` or a CIDR) and
+  `registry-mirrors` (`https://…` URLs, tried in order for pulls from Docker Hub; what a mirror
+  does not have comes from Docker Hub). Other keys are ignored with a warning; invalid entries
+  keep `bacon serve` from starting.
+- `certs.d/<host:port>/` takes CA certificates to trust (`*.crt`) and a client certificate
+  (`client.cert` with `client.key`), as `/etc/docker/certs.d` (on Windows with `_` for `:`).
+
+As in Docker, an insecure registry is tried with HTTPS without checking its certificate, then with
+HTTP, and `localhost` and `127.0.0.0/8` are always insecure. `docker info` shows the settings.
 
 `docker system df` (with `-v`) shows the space of images, containers, volumes and the build cache,
 and `docker system prune` (with `-a` and `--volumes`) and `docker network prune` and
@@ -611,13 +652,24 @@ bacon build -t myapp .
 `bacon build --strace` builds without buildx and traces the system calls of the RUN steps.
 
 The Dockerfile frontend is BuildKit's own, compiled in; the steps run in bacon containers.
+`# syntax=docker/dockerfile:…` (any version) uses it; for a labs version a warning says that its
+labs features are not there.
 Multi-stage builds, the build cache, `RUN --mount` (bind, cache, tmpfs, secret), `COPY --link`,
 heredocs, `ADD` of URLs, archives and git repositories (needs `git`), and `-o type=local|tar`
 work. `docker builder prune` empties the cache. Each RUN step may use 4 GB of memory; set
-`BACON_BUILD_MEMORY` (in MB) to change that.
+`BACON_BUILD_MEMORY` (in MB) to change that. The classic builder (`DOCKER_BUILDKIT=0`) pulls base
+images with the logins of the client (`X-Registry-Config`), as buildx does.
 
-Not supported: other platforms than the host's, `--push`, `--ssh`, `--cache-from`/`--cache-to`
-with external caches, attestations, git submodules and custom frontends.
+As with BuildKit's inline cache, `--build-arg BUILDKIT_INLINE_CACHE=1` or `--cache-to type=inline`
+puts the cache keys of the steps into the image, and `--cache-from IMAGE` (or
+`type=registry,ref=IMAGE`) takes the steps that a build shares with that image from it, here or
+pulled from its registry, also on another machine. The keys are in bacon's own format, so only
+images built by bacon have them; for other images a warning says that they are not used.
+
+Not supported: other platforms than the host's, `--push`, `--ssh`, other caches than images
+(`--cache-from type=local|gha|s3|…`, which are named in a warning, `--cache-to` other than
+`inline`), BuildKit's cache in images built by BuildKit, attestations, git submodules and frontends
+other than docker/dockerfile in `# syntax=` (an error: frontend images cannot run).
 
 ## Users and capabilities
 

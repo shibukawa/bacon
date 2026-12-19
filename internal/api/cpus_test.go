@@ -17,16 +17,16 @@ func TestCPULimits(t *testing.T) {
 		bad           bool
 	}{
 		{host: HostConfig{}},
-		{host: HostConfig{NanoCpus: 1.5e9}, quota: 150000, period: 100000},
-		{host: HostConfig{CpuQuota: 50000, CpuPeriod: 200000}, quota: 50000, period: 200000},
-		{host: HostConfig{CpuQuota: -1}},
-		{host: HostConfig{CpusetCpus: "0"}, cpuset: "0"},
-		{host: HostConfig{NanoCpus: 1e9, CpuQuota: 1000}, bad: true},
-		{host: HostConfig{NanoCpus: int64(runtime.NumCPU()+1) * 1e9}, bad: true},
-		{host: HostConfig{CpuPeriod: 10}, bad: true},
-		{host: HostConfig{CpuQuota: 10}, bad: true},
-		{host: HostConfig{CpusetCpus: "0-100000"}, bad: true},
-		{host: HostConfig{CpusetCpus: "x"}, bad: true},
+		{host: HostConfig{Resources: Resources{NanoCpus: 1.5e9}}, quota: 150000, period: 100000},
+		{host: HostConfig{Resources: Resources{CpuQuota: 50000, CpuPeriod: 200000}}, quota: 50000, period: 200000},
+		{host: HostConfig{Resources: Resources{CpuQuota: -1}}},
+		{host: HostConfig{Resources: Resources{CpusetCpus: "0"}}, cpuset: "0"},
+		{host: HostConfig{Resources: Resources{NanoCpus: 1e9, CpuQuota: 1000}}, bad: true},
+		{host: HostConfig{Resources: Resources{NanoCpus: int64(runtime.NumCPU()+1) * 1e9}}, bad: true},
+		{host: HostConfig{Resources: Resources{CpuPeriod: 10}}, bad: true},
+		{host: HostConfig{Resources: Resources{CpuQuota: 10}}, bad: true},
+		{host: HostConfig{Resources: Resources{CpusetCpus: "0-100000"}}, bad: true},
+		{host: HostConfig{Resources: Resources{CpusetCpus: "x"}}, bad: true},
 	} {
 		var spec container.Spec
 		err := cpuLimits(c.host, &spec)
