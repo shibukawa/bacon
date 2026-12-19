@@ -2,8 +2,6 @@ package api
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"time"
 
@@ -152,12 +150,7 @@ func (d *Daemon) Volumes() []VolumeInfo {
 		}
 	}
 	out := []VolumeInfo{}
-	ents, _ := os.ReadDir(filepath.Join(d.Store.Root, "volumes"))
-	for _, e := range ents {
-		v, err := d.volume(e.Name())
-		if err != nil {
-			continue
-		}
+	for _, v := range d.volumes() {
 		i := VolumeInfo{Name: v.Name, Project: v.Labels["com.docker.compose.project"], Created: v.CreatedAt, Containers: append([]string{}, users[v.Name]...)}
 		sort.Strings(i.Containers)
 		out = append(out, i)

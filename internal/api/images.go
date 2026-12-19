@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -33,30 +34,69 @@ func registryAuth(r *http.Request) image.Credentials {
 	if err != nil {
 		return nil
 	}
-	var a struct {
-		Username      string `json:"username"`
-		Password      string `json:"password"`
-		Auth          string `json:"auth"` // base64 "user:password"
-		IdentityToken string `json:"identitytoken"`
-	}
+	var a authConfig
 	if json.Unmarshal(b, &a) != nil {
 		return nil
+	}
+	user, secret := a.login()
+	if user == "" && secret == "" {
+		return nil
+	}
+	return func(string) (string, string, error) { return user, secret, nil }
+}
+
+// authConfig is the AuthConfig of the Engine API, which docker login sends
+// in the body of POST /auth and other commands in X-Registry-Auth.
+type authConfig struct {
+	Username      string `json:"username"`
+	Password      string `json:"password"`
+	Auth          string `json:"auth"` // base64 "user:password"
+	ServerAddress string `json:"serveraddress"`
+	IdentityToken string `json:"identitytoken"`
+}
+
+// login returns the user and the secret. An empty user with a secret is an
+// OAuth refresh token.
+func (a authConfig) login() (user, secret string) {
+	if a.IdentityToken != "" {
+		return "", a.IdentityToken
 	}
 	if a.Username == "" && a.Auth != "" {
 		if up, err := base64.StdEncoding.DecodeString(a.Auth); err == nil {
 			if u, p, ok := strings.Cut(string(up), ":"); ok {
-				a.Username, a.Password = u, p
+				return u, p
 			}
 		}
 	}
-	switch {
-	case a.IdentityToken != "":
-		// An empty user with a secret is an OAuth refresh token.
-		return func(string) (string, string, error) { return "", a.IdentityToken, nil }
-	case a.Username != "":
-		return func(string) (string, string, error) { return a.Username, a.Password, nil }
+	if a.Username == "" {
+		return "", ""
 	}
-	return nil
+	return a.Username, a.Password
+}
+
+// auth implements POST /auth, with which docker login checks a login before
+// the CLI keeps it. The daemon keeps nothing: later commands send the login
+// again in X-Registry-Auth.
+func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
+	var a authConfig
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+		writeErr(w, badRequest(err.Error()))
+		return
+	}
+	user, secret := a.login()
+	if secret == "" {
+		writeErr(w, badRequest("a username and password, or an identity token, are required"))
+		return
+	}
+	if err := image.Login(r.Context(), a.ServerAddress, user, secret); err != nil {
+		if errors.Is(err, image.ErrUnauthorized) {
+			writeErr(w, &apiError{401, err.Error()})
+		} else {
+			writeErr(w, &apiError{500, err.Error()})
+		}
+		return
+	}
+	writeJSON(w, 200, map[string]string{"Status": "Login Succeeded", "IdentityToken": ""})
 }
 
 // jsonStream starts a streamed JSON message response (pull, push, load).

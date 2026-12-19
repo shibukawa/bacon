@@ -1,0 +1,25 @@
+# Made by {{.Prog}} init. Start the application with:
+#   {{.Prog}} compose up --build
+# The Compose reference is at https://docs.docker.com/reference/compose-file/
+
+services:
+  server:
+    build:
+      context: .
+{{- if .port}}
+    ports:
+      - {{.port}}:{{.containerPort}}
+{{- end}}
+
+# A database, for example, goes beside the server:
+#
+#   db:
+#     image: postgres
+#     restart: always
+#     environment:
+#       POSTGRES_PASSWORD: example
+#     volumes:
+#       - db-data:/var/lib/postgresql/data
+#
+# volumes:
+#   db-data:

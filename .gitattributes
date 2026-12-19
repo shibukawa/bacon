@@ -1,0 +1,3 @@
+# Embedded in the program and compared byte for byte: LF on every OS (a
+# Windows checkout would make the generated files CRLF).
+internal/scaffold/templates/** text eol=lf

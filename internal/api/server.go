@@ -107,6 +107,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /version", s.version)
 	m.HandleFunc("GET /info", s.info)
 	m.HandleFunc("GET /events", s.eventsH)
+	m.HandleFunc("POST /auth", s.auth)
 
 	m.HandleFunc("GET /images/json", s.imagesList)
 	m.HandleFunc("POST /images/create", s.imagesCreate)
@@ -139,14 +140,18 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /exec/{id}/resize", s.execResize)
 	m.HandleFunc("GET /exec/{id}/json", s.execInspect)
 
+	m.HandleFunc("GET /system/df", s.systemDF)
+
 	m.HandleFunc("GET /volumes", s.volumesList)
 	m.HandleFunc("POST /volumes/create", s.volumeCreate)
+	m.HandleFunc("POST /volumes/prune", s.volumesPrune)
 	m.HandleFunc("GET /volumes/{name}", s.volumeInspect)
 	m.HandleFunc("DELETE /volumes/{name}", s.volumeDelete)
 	s.buildRoutes()
 	m.HandleFunc("GET /networks", s.networksList)
 	m.HandleFunc("GET /networks/{id}", s.networkInspect)
 	m.HandleFunc("POST /networks/create", s.networkCreate)
+	m.HandleFunc("POST /networks/prune", s.networksPrune)
 	m.HandleFunc("DELETE /networks/{id}", s.networkDelete)
 	m.HandleFunc("POST /networks/{id}/connect", s.networkConnect)
 	m.HandleFunc("POST /networks/{id}/disconnect", s.networkDisconnect)
@@ -460,17 +465,22 @@ func (s *Server) containersList(w http.ResponseWriter, r *http.Request) {
 		if !matchFilters(c, state, filters) {
 			continue
 		}
-		labels := merged(c.Image.Config.Config.Labels, c.Config.Labels)
-		out = append(out, map[string]any{
-			"Id": c.ID, "Names": []string{"/" + c.Name}, "Image": c.Config.Image, "ImageID": c.Image.ID,
-			"Command": cmdString(c), "Created": c.Created.Unix(), "Ports": c.ports(), "Labels": labels,
-			"State": state, "Status": c.statusString(),
-			"HostConfig":      map[string]string{"NetworkMode": c.networkMode()},
-			"NetworkSettings": map[string]any{"Networks": c.networksInfo()},
-			"Mounts":          c.mountsInfo(),
-		})
+		out = append(out, c.summary(state))
 	}
 	writeJSON(w, 200, out)
+}
+
+// summary is the container in docker ps.
+func (c *Ctr) summary(state string) map[string]any {
+	labels := merged(c.Image.Config.Config.Labels, c.Config.Labels)
+	return map[string]any{
+		"Id": c.ID, "Names": []string{"/" + c.Name}, "Image": c.Config.Image, "ImageID": c.Image.ID,
+		"Command": cmdString(c), "Created": c.Created.Unix(), "Ports": c.ports(), "Labels": labels,
+		"State": state, "Status": c.statusString(),
+		"HostConfig":      map[string]string{"NetworkMode": c.networkMode()},
+		"NetworkSettings": map[string]any{"Networks": c.networksInfo()},
+		"Mounts":          c.mountsInfo(),
+	}
 }
 
 // parseFilters reads {"label":["a=b"]} and, from current clients,
