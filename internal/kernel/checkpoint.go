@@ -622,6 +622,8 @@ func newSaver(k *Kernel, o CheckpointOptions, cw *countWriter) *saver {
 				return extProc, false
 			case n == k.cgRoot:
 				return extCgroup, false
+			case n == k.mqRoot && n != nil:
+				return extMqueue, false
 			case k.cgRoot != nil && n.FS == k.cgRoot.FS:
 				id := s.cgroupFile(n)
 				return id, id == 0 // one that a program made: a plain node
@@ -637,7 +639,8 @@ func newSaver(k *Kernel, o CheckpointOptions, cw *countWriter) *saver {
 // Numbers of vfs.Saver.Ext: what this kernel has in every container.
 const (
 	extProc   = 1
-	extCgroup = 2 // and what is in it, by name
+	extCgroup = 2 // and what is in it, by name, from 3 on
+	extMqueue = 1 << 30
 )
 
 func (s *saver) fail(format string, args ...any) {

@@ -166,6 +166,11 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 				return l.k.procRoot
 			case ext == extCgroup:
 				return l.k.cgRoot
+			case ext == extMqueue:
+				if l.k.mqRoot == nil {
+					l.k.mqRoot = l.k.mqueueDir()
+				}
+				return l.k.mqRoot
 			case ext-extCgroup-1 < len(names):
 				return l.k.cgRoot.Child(names[ext-extCgroup-1])
 			}

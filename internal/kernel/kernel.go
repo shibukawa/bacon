@@ -95,6 +95,7 @@ type Kernel struct {
 	sharedObjs  map[*vfs.Inode]*mm.SharedObject
 	procRoot    *vfs.Inode // mounted at /proc
 	cgRoot      *vfs.Inode // mounted at /sys/fs/cgroup
+	mqRoot      *vfs.Inode // /dev/mqueue
 	shmFS       *vfs.FS    // of /dev/shm
 	cpuGone     cpuTimes   // of processes that are no more; under mu
 	pidsMax     uint64     // times Limits.Pids was reached; under mu
