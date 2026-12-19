@@ -94,6 +94,13 @@ type HostConfig struct {
 	ConsoleSize    [2]uint         `json:"ConsoleSize"`
 	// Tmpfs maps mount points to options (docker run --tmpfs).
 	Tmpfs map[string]string `json:"Tmpfs,omitempty"`
+
+	// CPU limits (docker run --cpus, --cpu-quota, --cpu-period,
+	// --cpuset-cpus), which the container's cgroup shows.
+	NanoCpus   int64  `json:"NanoCpus"`
+	CpuQuota   int64  `json:"CpuQuota"`
+	CpuPeriod  int64  `json:"CpuPeriod"`
+	CpusetCpus string `json:"CpusetCpus"`
 }
 
 type CreateRequest struct {
