@@ -109,7 +109,7 @@ kernel が vCPU を止めるとき (TLB のシュートダウン、シグナル)
 | `msr tpidr_el0, xN` | `brk #0xB5C`。bacon が値を覚え、窓の中のその場所用のスロット (`msr` と、元の場所の次への `b`) からスレッドを続ける |
 | `mrs xN, tpidr_el0` | そのまま |
 
-`mrs ctr_el0` などの例外になる命令は、その命令だけをインタープリター (`internal/a64`) で実行する。
+`mrs ctr_el0` などの例外になる命令は、その命令だけをインタープリター (`internal/a64`) で実行する。そのため、ゲストに見せる CPU の機能 (HWCAP) はインタープリターが実行できるもの (`vm.InterpFeatures`) に限る。いまは WHP と同じ (AES、PMULL、SHA1、SHA256、半精度、RDM、内積を含む)。
 
 ### 低いアドレスの ELF
 

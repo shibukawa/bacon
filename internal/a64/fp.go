@@ -1,15 +1,13 @@
 package a64
 
-import (
-	"math"
-	"math/bits"
-)
+import "math"
 
 // Scalar floating point. Arithmetic is done with Go's float32 and float64,
 // which the arm64 compiler turns into the same instructions, so NaN
 // propagation matches the hardware's. Only the default rounding mode
 // (to nearest) is implemented; FPCR.RMode, FZ and DN are ignored, and the
-// cumulative exception flags of FPSR are not set.
+// cumulative exception flags of FPSR are not set. Half precision, and the
+// conversions to and from it, are exact in all that (fp16.go).
 
 // fpType: 0 single, 1 double, 3 half.
 const (
@@ -274,81 +272,6 @@ func intToFP(ft uint32, v uint64, unsigned bool, n uint32, fbits uint32) uint64 
 	return b64(f)
 }
 
-// Half precision conversions (IEEE binary16).
-
-func half2single(h uint64) uint64 {
-	sign := uint32(h>>15&1) << 31
-	exp := uint32(h >> 10 & 0x1F)
-	frac := uint32(h & 0x3FF)
-	switch {
-	case exp == 0x1F:
-		if frac == 0 {
-			return uint64(sign | 0x7F800000)
-		}
-		return uint64(sign | 0x7FC00000 | frac<<13) // quieted
-	case exp == 0:
-		if frac == 0 {
-			return uint64(sign)
-		}
-		// Subnormal: normalize.
-		s := bits.LeadingZeros32(frac) - 21
-		frac = frac << uint(s) & 0x3FF
-		return uint64(sign | uint32(127-15-s+1)<<23 | frac<<13)
-	}
-	return uint64(sign | (exp+127-15)<<23 | frac<<13)
-}
-
-func half2double(h uint64) uint64 {
-	if h>>10&0x1F == 0x1F && h&0x3FF != 0 {
-		return uint64(h>>15&1)<<63 | 0x7FF8000000000000 | (h&0x3FF)<<42
-	}
-	return b64(float64(f32(half2single(h))))
-}
-
-// double2half rounds to nearest even.
-func double2half(f float64) uint64 {
-	b := math.Float64bits(f)
-	sign := b >> 63 << 15
-	if f != f {
-		return sign | 0x7E00 | b>>42&0x1FF
-	}
-	a := math.Abs(f)
-	if a >= 65520 { // rounds to infinity
-		return sign | 0x7C00
-	}
-	if a < math.Ldexp(1, -25) { // rounds to zero (ties to even at 2^-25)
-		if a == math.Ldexp(1, -25) {
-			return sign
-		}
-		return sign
-	}
-	// Scale so that the result's least significant bit is 1.0.
-	exp := math.Ilogb(a)
-	if exp < -14 {
-		exp = -14
-	}
-	m := math.RoundToEven(math.Ldexp(a, 10-exp))
-	if m >= 2048 {
-		m /= 2
-		exp++
-	}
-	if exp > 15 {
-		return sign | 0x7C00
-	}
-	mi := uint64(m)
-	if mi < 1024 { // subnormal
-		return sign | mi
-	}
-	return sign | uint64(exp+15)<<10 | mi&0x3FF
-}
-
-func single2half(v uint64) uint64 {
-	if isNaN32(v) {
-		return uint64(v>>31&1)<<15 | 0x7E00 | v>>13&0x1FF
-	}
-	return double2half(float64(f32(v)))
-}
-
 // vfpExpandImm expands an 8-bit floating-point immediate.
 func vfpExpandImm(imm8 uint32, ft uint32) uint64 {
 	sign := uint64(imm8 >> 7)
@@ -372,6 +295,9 @@ func (c *CPU) fpScalar(insn uint32) bool {
 		return c.undefined(insn)
 	}
 	ft := insn >> 22 & 3
+	if ft == ftHalf && c.Feat.FP16 {
+		return c.fpScalarHalf(insn)
+	}
 	rd := insn & 31
 	rn := insn >> 5 & 31
 	rm := insn >> 16 & 31
@@ -557,18 +483,10 @@ func (c *CPU) fp1(insn, ft, rd, rn uint32) bool {
 			} else {
 				res = b32(float32(f64(v)))
 			}
-		case ft == ftHalf && to == ftSingle:
-			res = half2single(v & 0xFFFF)
-		case ft == ftHalf && to == ftDouble:
-			res = half2double(v & 0xFFFF)
-		case ft == ftSingle && to == ftHalf:
-			res = single2half(v & 0xFFFFFFFF)
-		case ft == ftDouble && to == ftHalf:
-			if isNaN64(v) {
-				res = v>>63<<15 | 0x7E00 | v>>42&0x1FF
-			} else {
-				res = double2half(f64(v))
-			}
+		case ft == ftHalf:
+			res = c.cvtFromHalf(v&0xFFFF, to == ftDouble)
+		default:
+			res = c.cvtToHalf(v, ft == ftDouble)
 		}
 		c.setV(rd, res)
 		c.PC += 4

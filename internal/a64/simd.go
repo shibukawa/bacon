@@ -226,6 +226,12 @@ func (c *CPU) simd(insn uint32) bool {
 		return c.undefined(insn)
 	}
 	switch {
+	case insn&0x0F208400 == 0x0E008400:
+		return c.threeSameExtra(insn, scalar)
+	case insn&0x0F60C400 == 0x0E400400:
+		return c.threeSameFP16(insn, scalar)
+	case insn&0x0F7E0C00 == 0x0E780800:
+		return c.twoMiscFP16(insn, scalar)
 	case !scalar && insn&0x9FE08400 == 0x0E000400:
 		return c.simdCopy(insn)
 	case scalar && insn&0xDFE0FC00 == 0x5E000400:
@@ -492,10 +498,20 @@ func (c *CPU) modImm(insn uint32) bool {
 	q := insn>>30&1 != 0
 	op := insn >> 29 & 1
 	cmode := insn >> 12 & 15
-	if insn>>11&1 != 0 {
-		return c.undefined(insn) // FMOV (half)
-	}
 	imm8 := insn>>16&7<<5 | insn>>5&31
+	if insn>>11&1 != 0 { // FMOV (vector, immediate), half precision
+		if op != 0 || cmode != 15 || !c.Feat.FP16 {
+			return c.undefined(insn)
+		}
+		imm := replicate(vfpExpandImm(imm8, ftHalf), 16)
+		hi := imm
+		if !q {
+			hi = 0
+		}
+		c.V[insn&31] = [2]uint64{imm, hi}
+		c.PC += 4
+		return true
+	}
 	imm, _ := advSIMDExpandImm(op, cmode, imm8)
 	rd := insn & 31
 	if cmode == 15 && op == 1 && !q {
@@ -1135,8 +1151,11 @@ func (c *CPU) acrossLanes(insn uint32) bool {
 	opcode := insn >> 12 & 31
 	rn := insn >> 5 & 31
 	rd := insn & 31
+	if (opcode == 0x0C || opcode == 0x0F) && !u {
+		return c.acrossLanesFP16(insn)
+	}
 	if opcode == 0x0C || opcode == 0x0F {
-		if !u || size&1 != 0 || !q {
+		if size&1 != 0 || !q {
 			return c.undefined(insn)
 		}
 		a := c.get(rn, 32, 4)
@@ -1206,6 +1225,9 @@ func (c *CPU) scalarPairwise(insn uint32) bool {
 	opcode := insn >> 12 & 31
 	rn := insn >> 5 & 31
 	rd := insn & 31
+	if !u && (opcode == 0x0C || opcode == 0x0D || opcode == 0x0F) {
+		return c.scalarPairwiseFP16(insn)
+	}
 	if !u {
 		if opcode != 0x1B || size != 3 {
 			return c.undefined(insn)
@@ -1381,8 +1403,18 @@ func (c *CPU) threeDiff(insn uint32, scalar bool) bool {
 			r[i] = p
 		}
 	case 14: // PMULL
-		if u || size != 0 {
-			return c.undefined(insn) // PMULL.1Q needs the crypto extension
+		if u || size == 1 || size == 2 || size == 3 && !c.Feat.AES {
+			return c.undefined(insn)
+		}
+		if size == 3 { // PMULL{2} .1Q, FEAT_PMULL
+			x, y := c.V[rn][0], c.V[rm][0]
+			if q {
+				x, y = c.V[rn][1], c.V[rm][1]
+			}
+			lo, hi := clmul64(x, y)
+			c.V[rd] = [2]uint64{lo, hi}
+			c.PC += 4
+			return true
 		}
 		a, b := half(rn, 8), half(rm, 8)
 		for i := 0; i < 8; i++ {
@@ -1488,6 +1520,21 @@ func (c *CPU) shiftImm(insn uint32, scalar bool) bool {
 		c.PC += 4
 		return true
 	case 0x1C, 0x1F: // SCVTF, UCVTF, FCVTZS, FCVTZU (fixed point)
+		if esize == 16 && c.Feat.FP16 {
+			fbits := uint32(rshift)
+			a := c.get(rn, 16, n)
+			var r lanes
+			for i := 0; i < n; i++ {
+				if opcode == 0x1C {
+					r[i] = c.intToHalf(a[i], u, 16, fbits)
+				} else {
+					r[i] = c.hToInt(a[i], rnZero, u, 16, fbits)
+				}
+			}
+			c.put(rd, 16, n, &r)
+			c.PC += 4
+			return true
+		}
 		if esize < 32 {
 			return c.undefined(insn)
 		}
@@ -1596,6 +1643,23 @@ func (c *CPU) byElement(insn uint32, scalar bool) bool {
 			return c.undefined(insn) // FCMLA
 		}
 		return c.byElementFP(insn, scalar)
+	case size == 2 && !scalar && (!u && opcode&11 == 0 || u && opcode&11 == 8):
+		// FMLAL, FMLSL, FMLAL2, FMLSL2
+		return c.fmlal(insn, opcode&4 != 0, u, int(h<<2|l<<1|mbit))
+	case opcode == 14 && size == 2 && !scalar: // SDOT, UDOT
+		if !c.Feat.DotProd {
+			return c.undefined(insn)
+		}
+		w := c.elem(rm|mbit<<4, int(h<<1|l), 32)
+		_, n := geometry(q, 2)
+		a, d := c.get(rn, 32, n), c.get(rd, 32, n)
+		var r lanes
+		for i := 0; i < n; i++ {
+			r[i] = dot4(d[i], a[i], w, u)
+		}
+		c.put(rd, 32, n, &r)
+		c.PC += 4
+		return true
 	}
 	var index int
 	switch size {
@@ -1615,13 +1679,14 @@ func (c *CPU) byElement(insn uint32, scalar bool) bool {
 	b := c.elem(rm, index, esize)
 	m := ones(esize)
 	switch {
-	case !u && opcode == 8, u && (opcode == 0 || opcode == 4), opcode == 12 || opcode == 13:
-		// MUL, MLA, MLS, SQDMULH, SQRDMULH: same-size results.
+	case !u && opcode == 8, u && (opcode == 0 || opcode == 4), opcode == 12 || opcode == 13, u && opcode == 15:
+		// MUL, MLA, MLS, SQDMULH, SQRDMULH, SQRDMLAH, SQRDMLSH:
+		// same-size results.
 		if scalar && opcode < 12 {
 			return c.undefined(insn)
 		}
-		if u && opcode >= 12 {
-			return c.undefined(insn) // SQRDMLAH
+		if u && (opcode == 12 || !c.Feat.RDM) {
+			return c.undefined(insn)
 		}
 		if scalar {
 			n = 1
@@ -1637,6 +1702,8 @@ func (c *CPU) byElement(insn uint32, scalar bool) bool {
 				r[i] = (d[i] + a[i]*b) & m
 			case opcode == 4:
 				r[i] = (d[i] - a[i]*b) & m
+			case u:
+				r[i] = c.sqrdmlah(d[i], a[i], b, esize, opcode == 15)
 			default:
 				r[i] = c.sqdmulh(a[i], b, esize, opcode == 13)
 			}
@@ -1693,4 +1760,65 @@ func (c *CPU) byElement(insn uint32, scalar bool) bool {
 	}
 	c.PC += 4
 	return true
+}
+
+// Three same (extra): SQRDMLAH, SQRDMLSH (FEAT_RDM), SDOT, UDOT
+// (FEAT_DotProd).
+func (c *CPU) threeSameExtra(insn uint32, scalar bool) bool {
+	q := insn>>30&1 != 0
+	u := insn>>29&1 != 0
+	size := insn >> 22 & 3
+	rm := insn >> 16 & 31
+	opcode := insn >> 11 & 15
+	rn := insn >> 5 & 31
+	rd := insn & 31
+	switch {
+	case u && opcode <= 1 && (size == 1 || size == 2) && c.Feat.RDM:
+		esize, n := geometry(q, size)
+		if scalar {
+			n = 1
+		}
+		a, b, d := c.get(rn, esize, n), c.get(rm, esize, n), c.get(rd, esize, n)
+		var r lanes
+		for i := 0; i < n; i++ {
+			r[i] = c.sqrdmlah(d[i], a[i], b[i], esize, opcode == 1)
+		}
+		c.put(rd, esize, n, &r)
+	case opcode == 2 && size == 2 && !scalar && c.Feat.DotProd:
+		_, n := geometry(q, 2)
+		a, b, d := c.get(rn, 32, n), c.get(rm, 32, n), c.get(rd, 32, n)
+		var r lanes
+		for i := 0; i < n; i++ {
+			r[i] = dot4(d[i], a[i], b[i], u)
+		}
+		c.put(rd, 32, n, &r)
+	default:
+		return c.undefined(insn)
+	}
+	c.PC += 4
+	return true
+}
+
+// sqrdmlah is SQRDMLAH (or SQRDMLSH): acc + (2*x*y [negated] + rounding)
+// >> esize, saturated; acc<<esize drops out of the shift.
+func (c *CPU) sqrdmlah(acc, x, y uint64, esize uint32, sub bool) uint64 {
+	p := sx(x, esize) * sx(y, esize)
+	if sub {
+		p = -p
+	}
+	return c.satS(sx(acc, esize)+(p+1<<(esize-2))>>(esize-1), esize)
+}
+
+// dot4 adds the dot product of the bytes of x and y to the 32-bit acc.
+func dot4(acc, x, y uint64, unsigned bool) uint64 {
+	s := uint32(acc)
+	for j := 0; j < 4; j++ {
+		a, b := x>>(8*j)&0xFF, y>>(8*j)&0xFF
+		if unsigned {
+			s += uint32(a * b)
+		} else {
+			s += uint32(int32(int8(a)) * int32(int8(b)))
+		}
+	}
+	return uint64(s)
 }

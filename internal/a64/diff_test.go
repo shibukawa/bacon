@@ -79,7 +79,7 @@ func (d *differ) check(insns []uint32, st native.State) bool {
 	before := append([]byte(nil), d.buf...)
 
 	c := &CPU{Bus: bufBus{unsafe.Pointer(&d.buf[0]), uintptr(len(d.buf))},
-		Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+		Feat: allFeatures}
 	copy(c.X[:27], st.X[:])
 	c.NZCV, c.FPCR, c.FPSR, c.V = st.NZCV, st.FPCR, st.FPSR, st.V
 	// Interpret the instructions one by one, at the addresses the host
@@ -116,7 +116,7 @@ func (d *differ) check(insns []uint32, st native.State) bool {
 		}
 	}
 	if c.FPSR != nst.FPSR&0xF800009F && checkFPSR {
-		d.t.Errorf("%s: FPSR = %#x, want %#x", disasm(insns), c.FPSR, nst.FPSR)
+		d.t.Errorf("%s: FPSR = %#x, want %#x (FPCR %#x)", disasm(insns), c.FPSR, nst.FPSR, st.FPCR)
 		ok = false
 	}
 	for i := range got {
@@ -128,6 +128,11 @@ func (d *differ) check(insns []uint32, st native.State) bool {
 	}
 	return ok
 }
+
+// allFeatures are the optional features the host is expected to have
+// (all Apple M1 has).
+var allFeatures = Features{LSE: true, CRC32: true, RCPC: true, AES: true, SHA1: true, SHA2: true,
+	SHA512: true, SHA3: true, FP16: true, FHM: true, RDM: true, DotProd: true}
 
 // checkFPSR compares the cumulative floating-point exception flags too.
 var checkFPSR = false
@@ -184,7 +189,7 @@ func (d *differ) runFamilies(families []template, n int) {
 		defer func() { d.t.Logf("%-20s %d checked", tp.name, checked) }()
 		for i := 0; i < n && fails < 3; i++ {
 			w := d.fill(tp)
-			probe := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
 			probe.X[31] = 0
 			if !probe.decodes(w) {
 				continue
@@ -248,7 +253,7 @@ func (d *differ) runMem(families []memFamily, n int) {
 		fails, checked := 0, 0
 		for i := 0; i < n && fails < 3; i++ {
 			w := d.fill(mf.template)
-			probe := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
 			if !probe.decodes(w) && probe.exc.Kind == ExcUndefined {
 				continue
 			}
@@ -393,7 +398,7 @@ func (d *differ) runFP(families []template, n int) {
 		fails, checked := 0, 0
 		for i := 0; i < n && fails < 3; i++ {
 			w := d.fill(tp)
-			probe := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
 			if !probe.decodes(w) {
 				continue
 			}
@@ -435,7 +440,7 @@ func (d *differ) runSIMD(families []template, n int) {
 		fails, checked := 0, 0
 		for i := 0; i < n && fails < 3; i++ {
 			w := d.fill(tp)
-			probe := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
 			if !probe.decodes(w) {
 				continue
 			}
@@ -478,4 +483,101 @@ func TestDiffSIMD(t *testing.T) {
 		{"scalar by element", 0x5F000000, []field{u, size, f(21, 1), f(20, 1), f(16, 4), f(12, 4), f(11, 1), vn, vd}},
 	}
 	d.runSIMD(families, 6000)
+}
+
+// edgeState is randomState with vector lanes often at the extremes of
+// 16- and 32-bit integers (to saturate).
+func (d *differ) edgeState() native.State {
+	st := d.randomState()
+	for i := range st.V {
+		for h := 0; h < 2; h++ {
+			var v uint64
+			for k := 0; k < 4; k++ {
+				var x uint64
+				switch d.rnd.IntN(6) {
+				case 0:
+					x = 0x8000
+				case 1:
+					x = 0x7FFF
+				case 2:
+					x = 0xFFFF
+				case 3:
+					x = 0
+				default:
+					x = uint64(d.rnd.Uint32() & 0xFFFF)
+				}
+				v |= x << (16 * k)
+			}
+			st.V[i][h] = v
+		}
+	}
+	return st
+}
+
+// runState is runSIMD with states from gen, comparing FPSR too.
+func (d *differ) runState(families []template, n int, gen func() native.State) {
+	checkFPSR = true
+	defer func() { checkFPSR = false }()
+	for _, tp := range families {
+		fails, checked := 0, 0
+		for i := 0; i < n && fails < 3; i++ {
+			w := d.fill(tp)
+			probe := &CPU{Bus: bufBus{}, Feat: allFeatures}
+			if !probe.decodes(w) {
+				continue
+			}
+			checked++
+			if !d.check([]uint32{w}, gen()) {
+				d.t.Logf("family %s", tp.name)
+				fails++
+			}
+		}
+		if checked == 0 {
+			d.t.Errorf("%s: nothing decodes", tp.name)
+		}
+		d.t.Logf("%-22s %d checked", tp.name, checked)
+	}
+}
+
+func TestDiffCrypto(t *testing.T) {
+	d := newDiffer(t)
+	families := []template{
+		{"aes", 0x4E284800, []field{f(12, 2), vn, vd}},
+		{"sha 3 reg", 0x5E000000, []field{vm, f(12, 3), vn, vd}},
+		{"sha 2 reg", 0x5E280800, []field{f(12, 2), vn, vd}},
+		{"sha512 3 reg, rax1", 0xCE608000, []field{vm, f(10, 2), vn, vd}},
+		{"sha512su0", 0xCEC08000, []field{vn, vd}},
+		{"eor3, bcax", 0xCE000000, []field{f(21, 1), vm, va, vn, vd}},
+		{"xar", 0xCE800000, []field{vm, f(10, 6), vn, vd}},
+		{"pmull", 0x0E20E000, []field{f(30, 1), f(22, 2), vm, vn, vd}},
+	}
+	d.runState(families, 3000, d.randomState)
+}
+
+// TestFeaturesOff checks that the decoder rejects the optional
+// instructions without their features.
+func TestFeaturesOff(t *testing.T) {
+	for _, w := range []uint32{0x4E284800, 0x5E000000, 0x5E280800, 0xCE608000, 0xCEC08000, 0xCE000000,
+		0xCE800000, 0x0EE0E000, 0x6E808400, 0x2E809400, 0x6F40D000, 0x0E401400, 0x0EF8F800, 0x1EE02800,
+		0x0E20EC00, 0x0F800000, 0x0F00FC00} {
+		c := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
+		if c.decodes(w) {
+			t.Errorf("%08x decodes without the features", w)
+		}
+	}
+}
+
+func TestDiffRDMDot(t *testing.T) {
+	d := newDiffer(t)
+	q, u := f(30, 1), f(29, 1)
+	families := []template{
+		{"three same extra", 0x0E008400, []field{q, u, f(22, 2), vm, f(11, 4), vn, vd}},
+		{"sqrdmlah", 0x2E008400, []field{q, f(22, 2), vm, f(11, 1), vn, vd}},
+		{"sdot, udot", 0x0E809400, []field{q, u, vm, vn, vd}},
+		{"scalar three same extra", 0x5E008400, []field{u, f(22, 2), vm, f(11, 4), vn, vd}},
+		{"sqrdmlah elem", 0x2F00D000, []field{q, f(22, 2), f(21, 1), f(20, 1), f(16, 4), f(13, 1), f(11, 1), vn, vd}},
+		{"scalar sqrdmlah elem", 0x7F00D000, []field{f(22, 2), f(21, 1), f(20, 1), f(16, 4), f(13, 1), f(11, 1), vn, vd}},
+		{"dot elem", 0x0F80E000, []field{q, u, f(21, 1), f(20, 1), f(16, 4), f(11, 1), vn, vd}},
+	}
+	d.runState(families, 3000, d.edgeState)
 }
