@@ -116,7 +116,7 @@ func (d *differ) check(insns []uint32, st native.State) bool {
 		}
 	}
 	if c.FPSR != nst.FPSR&0xF800009F && checkFPSR {
-		d.t.Errorf("%s: FPSR = %#x, want %#x", disasm(insns), c.FPSR, nst.FPSR)
+		d.t.Errorf("%s: FPSR = %#x, want %#x (FPCR %#x)", disasm(insns), c.FPSR, nst.FPSR, st.FPCR)
 		ok = false
 	}
 	for i := range got {
@@ -554,11 +554,12 @@ func TestDiffCrypto(t *testing.T) {
 	d.runState(families, 3000, d.randomState)
 }
 
-// TestDiffCryptoUndefined checks that the decoder rejects what is not
-// there without the features.
-func TestDiffCryptoUndefined(t *testing.T) {
+// TestFeaturesOff checks that the decoder rejects the optional
+// instructions without their features.
+func TestFeaturesOff(t *testing.T) {
 	for _, w := range []uint32{0x4E284800, 0x5E000000, 0x5E280800, 0xCE608000, 0xCEC08000, 0xCE000000,
-		0xCE800000, 0x0EE0E000, 0x6E808400, 0x2E809400, 0x6F40D000, 0x0E401400, 0x0E79F800, 0x0E20EC00} {
+		0xCE800000, 0x0EE0E000, 0x6E808400, 0x2E809400, 0x6F40D000, 0x0E401400, 0x0EF8F800, 0x1EE02800,
+		0x0E20EC00, 0x0F800000, 0x0F00FC00} {
 		c := &CPU{Bus: bufBus{}, Feat: Features{LSE: true, CRC32: true, RCPC: true}}
 		if c.decodes(w) {
 			t.Errorf("%08x decodes without the features", w)

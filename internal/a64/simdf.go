@@ -2,8 +2,8 @@ package a64
 
 import "math"
 
-// Advanced SIMD floating point (single and double; half precision is
-// FEAT_FP16, which the CPU does not claim, except for conversions).
+// Advanced SIMD floating point, single and double precision (half
+// precision is in fp16dec.go).
 
 func fpAdd(ft uint32, a, b uint64) uint64 {
 	return fpOp(ft, a, b, func(x, y float64) float64 { return x + y }, func(x, y float32) float32 { return x + y })
@@ -114,6 +114,9 @@ func (c *CPU) threeSameFP(insn uint32, scalar bool) bool {
 	opcode := insn >> 11 & 31
 	rn := insn >> 5 & 31
 	rd := insn & 31
+	if !scalar && ft == 0 && (!u && opcode == 0x1D || u && opcode == 0x19) {
+		return c.fmlal(insn, a2, u, -1)
+	}
 	esize := uint32(32) << ft
 	n := 64 / int(esize)
 	if q {
@@ -457,7 +460,7 @@ func (c *CPU) twoMiscFP(insn uint32, scalar bool) bool {
 		if ft == ftSingle { // single to half
 			a := c.get(rn, 32, 4)
 			for i := 0; i < 4; i++ {
-				r[i] = single2half(a[i])
+				r[i] = c.cvtToHalf(a[i], false)
 			}
 			c.putHalf(rd, 16, 4, &r, q)
 		} else {
@@ -487,7 +490,7 @@ func (c *CPU) twoMiscFP(insn uint32, scalar bool) bool {
 				off = 4
 			}
 			for i := 0; i < 4; i++ {
-				r[i] = half2single(all[off+i])
+				r[i] = c.cvtFromHalf(all[off+i], false)
 			}
 			c.put(rd, 32, 4, &r)
 		} else {
@@ -633,7 +636,7 @@ func (c *CPU) byElementFP(insn uint32, scalar bool) bool {
 	q := insn>>30&1 != 0
 	u := insn>>29&1 != 0
 	if insn>>23&1 == 0 {
-		return c.undefined(insn) // half precision
+		return c.byElementFP16(insn, scalar)
 	}
 	ft := insn >> 22 & 1
 	l := insn >> 21 & 1

@@ -228,6 +228,10 @@ func (c *CPU) simd(insn uint32) bool {
 	switch {
 	case insn&0x0F208400 == 0x0E008400:
 		return c.threeSameExtra(insn, scalar)
+	case insn&0x0F60C400 == 0x0E400400:
+		return c.threeSameFP16(insn, scalar)
+	case insn&0x0F7E0C00 == 0x0E780800:
+		return c.twoMiscFP16(insn, scalar)
 	case !scalar && insn&0x9FE08400 == 0x0E000400:
 		return c.simdCopy(insn)
 	case scalar && insn&0xDFE0FC00 == 0x5E000400:
@@ -494,10 +498,20 @@ func (c *CPU) modImm(insn uint32) bool {
 	q := insn>>30&1 != 0
 	op := insn >> 29 & 1
 	cmode := insn >> 12 & 15
-	if insn>>11&1 != 0 {
-		return c.undefined(insn) // FMOV (half)
-	}
 	imm8 := insn>>16&7<<5 | insn>>5&31
+	if insn>>11&1 != 0 { // FMOV (vector, immediate), half precision
+		if op != 0 || cmode != 15 || !c.Feat.FP16 {
+			return c.undefined(insn)
+		}
+		imm := replicate(vfpExpandImm(imm8, ftHalf), 16)
+		hi := imm
+		if !q {
+			hi = 0
+		}
+		c.V[insn&31] = [2]uint64{imm, hi}
+		c.PC += 4
+		return true
+	}
 	imm, _ := advSIMDExpandImm(op, cmode, imm8)
 	rd := insn & 31
 	if cmode == 15 && op == 1 && !q {
@@ -1137,8 +1151,11 @@ func (c *CPU) acrossLanes(insn uint32) bool {
 	opcode := insn >> 12 & 31
 	rn := insn >> 5 & 31
 	rd := insn & 31
+	if (opcode == 0x0C || opcode == 0x0F) && !u {
+		return c.acrossLanesFP16(insn)
+	}
 	if opcode == 0x0C || opcode == 0x0F {
-		if !u || size&1 != 0 || !q {
+		if size&1 != 0 || !q {
 			return c.undefined(insn)
 		}
 		a := c.get(rn, 32, 4)
@@ -1208,6 +1225,9 @@ func (c *CPU) scalarPairwise(insn uint32) bool {
 	opcode := insn >> 12 & 31
 	rn := insn >> 5 & 31
 	rd := insn & 31
+	if !u && (opcode == 0x0C || opcode == 0x0D || opcode == 0x0F) {
+		return c.scalarPairwiseFP16(insn)
+	}
 	if !u {
 		if opcode != 0x1B || size != 3 {
 			return c.undefined(insn)
@@ -1500,6 +1520,21 @@ func (c *CPU) shiftImm(insn uint32, scalar bool) bool {
 		c.PC += 4
 		return true
 	case 0x1C, 0x1F: // SCVTF, UCVTF, FCVTZS, FCVTZU (fixed point)
+		if esize == 16 && c.Feat.FP16 {
+			fbits := uint32(rshift)
+			a := c.get(rn, 16, n)
+			var r lanes
+			for i := 0; i < n; i++ {
+				if opcode == 0x1C {
+					r[i] = c.intToHalf(a[i], u, 16, fbits)
+				} else {
+					r[i] = c.hToInt(a[i], rnZero, u, 16, fbits)
+				}
+			}
+			c.put(rd, 16, n, &r)
+			c.PC += 4
+			return true
+		}
 		if esize < 32 {
 			return c.undefined(insn)
 		}
@@ -1608,6 +1643,9 @@ func (c *CPU) byElement(insn uint32, scalar bool) bool {
 			return c.undefined(insn) // FCMLA
 		}
 		return c.byElementFP(insn, scalar)
+	case size == 2 && !scalar && (!u && opcode&11 == 0 || u && opcode&11 == 8):
+		// FMLAL, FMLSL, FMLAL2, FMLSL2
+		return c.fmlal(insn, opcode&4 != 0, u, int(h<<2|l<<1|mbit))
 	case opcode == 14 && size == 2 && !scalar: // SDOT, UDOT
 		if !c.Feat.DotProd {
 			return c.undefined(insn)
