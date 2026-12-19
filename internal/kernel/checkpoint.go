@@ -686,7 +686,7 @@ func (s *saver) kernel(mem *vm.MemImage) {
 	img.Mem = mem
 	img.RAM = k.M.Mem.Size
 	img.VCPUs = k.M.NumVP()
-	img.Hostname, img.Boot, img.CPU = k.Hostname, k.Boot, k.CPU
+	img.Hostname, img.Boot, img.CPU = k.Hostname, k.Boot, k.cpuLimits()
 	img.Clock = k.saveClock()
 	k.mu.Lock()
 	img.NextID, img.ASIDs = k.nextID, k.asids

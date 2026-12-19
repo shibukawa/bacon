@@ -84,8 +84,8 @@ func cpuList(cpus []int) string {
 
 // allowedCPUs returns the CPUs that the container's threads may run on.
 func (k *Kernel) allowedCPUs() []int {
-	if len(k.CPU.Cpus) > 0 {
-		return k.CPU.Cpus
+	if cpus := k.cpuLimits().Cpus; len(cpus) > 0 {
+		return cpus
 	}
 	n := runtime.NumCPU()
 	all := make([]int, n)
@@ -176,14 +176,15 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 			"memory.stat":            cgText(k.memoryStat),
 			"memory.pressure":        val(strings.TrimSuffix(pressure, "\n")),
 			"cpu.max": cgText(func() string {
-				period := k.CPU.Period
+				l := k.cpuLimits()
+				period := l.Period
 				if period <= 0 {
 					period = 100000
 				}
-				if k.CPU.Quota <= 0 {
+				if l.Quota <= 0 {
 					return fmt.Sprintf("max %d\n", period)
 				}
-				return fmt.Sprintf("%d %d\n", k.CPU.Quota, period)
+				return fmt.Sprintf("%d %d\n", l.Quota, period)
 			}),
 			"cpu.max.burst":         val("0"),
 			"cpu.weight":            val("100"),
@@ -191,18 +192,23 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 			"cpu.idle":              val("0"),
 			"cpu.stat":              cgText(k.cpuStatText),
 			"cpu.pressure":          val(strings.TrimSuffix(pressure, "\n")),
-			"cpuset.cpus":           cgText(func() string { return cpuList(k.CPU.Cpus) + "\n" }),
+			"cpuset.cpus":           cgText(func() string { return cpuList(k.cpuLimits().Cpus) + "\n" }),
 			"cpuset.cpus.effective": cgText(func() string { return cpuList(k.allowedCPUs()) + "\n" }),
 			"cpuset.cpus.partition": val("member"),
 			"cpuset.mems":           val(""),
 			"cpuset.mems.effective": val("0"),
-			"pids.max":              val("max"),
-			"pids.current":          num(func() int64 { _, all := k.taskCounts(); return int64(all) }),
-			"pids.events":           val("max 0"),
-			"io.max":                val(""),
-			"io.stat":               val(""),
-			"io.weight":             val("default 100"),
-			"io.pressure":           val(strings.TrimSuffix(pressure, "\n")),
+			"pids.max": cgText(func() string {
+				if n := k.pidsLimit(); n > 0 {
+					return strconv.Itoa(n) + "\n"
+				}
+				return "max\n"
+			}),
+			"pids.current": num(func() int64 { _, all := k.taskCounts(); return int64(all) }),
+			"pids.events":  val("max 0"),
+			"io.max":       val(""),
+			"io.stat":      val(""),
+			"io.weight":    val("default 100"),
+			"io.pressure":  val(strings.TrimSuffix(pressure, "\n")),
 		}
 	}
 	return d
