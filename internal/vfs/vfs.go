@@ -283,6 +283,8 @@ func hostInode(path string, fs *FS) *Inode {
 	case fi.IsDir():
 		n = NewInode(fs, S_IFDIR|perm)
 		n.loaded = false
+	case fi.Mode()&os.ModeNamedPipe != 0:
+		n = NewInode(fs, S_IFIFO|perm)
 	default:
 		n = NewInode(fs, S_IFREG|perm)
 		n.Data = &HostData{Path: path, size: fi.Size()}
@@ -499,6 +501,17 @@ func (n *Inode) Create(name string, mode uint32, uid, gid uint32) (*Inode, error
 			}
 			c.Host = p
 		}
+	default:
+		if n.Host != "" {
+			p := filepath.Join(n.Host, name)
+			ok, err := createHostSpecial(c, p, mode)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				c.Host = p
+			}
+		}
 	}
 	n.SetChild(name, c)
 	return c, nil
@@ -610,8 +623,12 @@ func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
 				return hostErr(err)
 			}
 		}
-		if err := moveHost(c, np); err != nil {
-			return hostErr(err)
+		// A node only in the tree (a socket, or a symbolic link on Windows)
+		// has nothing to move.
+		if c.Host != "" {
+			if err := moveHost(c, np); err != nil {
+				return hostErr(err)
+			}
 		}
 	}
 	src.RemoveChild(oldName)

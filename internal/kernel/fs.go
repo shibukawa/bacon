@@ -1067,13 +1067,10 @@ func (t *Thread) sysSymlinkat(target uint64, dirfd int, linkpath uint64) uint64 
 		return errno(err)
 	}
 	uid, gid := t.creds()
-	if dir.Host != "" {
-		t.P.k.Unsupported("symlink on bind mount")
+	n, err := dir.Symlink(name, tg, uid, gid)
+	if err != nil {
+		return errno(err)
 	}
-	n := vfs.NewInode(dir.FS, S_IFLNK|0o777)
-	n.Target = tg
-	n.UID, n.GID = uid, gid
-	dir.SetChild(name, n)
 	t.P.k.entryEvent(dir, name, n, IN_CREATE)
 	return 0
 }
@@ -1285,6 +1282,7 @@ func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 	}
 	n.Mode = n.Mode&S_IFMT | mode&0o7777
 	n.Ctime = time.Now()
+	n.SetHostMode(n.Mode) // bind mounts
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
@@ -1369,9 +1367,7 @@ func (t *Thread) sysUtimensat(dirfd int, pathname, times uint64, flags int) uint
 		return errno(err)
 	}
 	n.Atime, n.Mtime, n.Ctime = at, mt, now
-	if h, ok := n.Data.(*vfs.HostData); ok && n.Host != "" {
-		_ = h
-	}
+	n.SetHostTimes(at, mt) // bind mounts
 	t.P.k.fileEvent(n, t.at, IN_ATTRIB)
 	return 0
 }
