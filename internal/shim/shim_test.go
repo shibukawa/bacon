@@ -240,6 +240,7 @@ func waitFor(t *testing.T, what string, ch <-chan struct{}) {
 	select {
 	case <-ch:
 	case <-time.After(20 * time.Second):
+		dumpChildren()
 		t.Fatal("timeout waiting for " + what)
 	}
 }

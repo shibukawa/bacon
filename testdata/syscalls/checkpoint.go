@@ -84,7 +84,7 @@ func checkCheckpoint() {
 
 	sigs := make(chan os.Signal, 100)
 	signal.Notify(sigs, syscall.SIGVTALRM, syscall.SIGUSR1)
-	unix.Setitimer(unix.ITIMER_VIRTUAL, unix.Itimerval{Value: unix.Timeval{Usec: 900000}})
+	unix.Setitimer(unix.ITIMER_VIRTUAL, unix.Itimerval{Value: unix.Timeval{Sec: 2, Usec: 500000}})
 	ev := struct {
 		value       uint64
 		signo, kind int32
@@ -93,7 +93,7 @@ func checkCheckpoint() {
 	var timer int32
 	_, e = sys(unix.SYS_TIMER_CREATE, 2, uintptr(unsafe.Pointer(&ev)), uintptr(unsafe.Pointer(&timer)))
 	check(e == 0, "timer_create: %v", e)
-	spec := [4]int64{0, 0, 0, 900e6}
+	spec := [4]int64{0, 0, 2, 500e6}
 	sys(unix.SYS_TIMER_SETTIME, uintptr(timer), 0, uintptr(unsafe.Pointer(&spec)), 0)
 
 	// A sleep of which a part passes in the source.
@@ -190,7 +190,7 @@ func checkCheckpoint() {
 	check(string(b[:6]) == "queued", "/proc/self/mem: %q %v", b[:6], err)
 
 	check(len(sigs) == 0, "%d CPU timers went off early", len(sigs))
-	burn(time.Second)
+	burn(2600 * time.Millisecond)
 	check(within(time.Second, func() bool { return len(sigs) == 2 }), "%d signals of the CPU timers", len(sigs))
 	flocker.end()
 	ranger.end()

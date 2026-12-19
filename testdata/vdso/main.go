@@ -39,6 +39,15 @@ func main() {
 	// The vDSO makes system calls until the TSC is calibrated.
 	time.Sleep(400 * time.Millisecond)
 
+	// Where the host cannot tell the guest's TSC, it goes on with them.
+	begin := time.Now()
+	for range 1000 {
+		nanotime()
+	}
+	if per := time.Since(begin) / 1000; per > 2*time.Microsecond {
+		fail("system calls: %v", per)
+	}
+
 	// The two agree: a system call between two readings of the vDSO falls
 	// between them.
 	for i := range 2000 {

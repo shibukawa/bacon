@@ -46,6 +46,11 @@ const (
 	// microsecond. A system call takes longer than that, so the clock of the
 	// vDSO and that of system calls do not contradict each other.
 	tscMaxSlack = 4000
+	// tscGiveUp is after how many samples without such a range the vDSO
+	// stays with system calls. Where the host is itself a VM, reading the
+	// guest's TSC takes too long to ever find one, and costs time at each
+	// exit.
+	tscGiveUp = 5000
 )
 
 // init reports whether the clocks can go by the TSC.
@@ -109,6 +114,9 @@ func (g *guestTSC) measured(before, guest, after uint64) bool {
 		if g.samples++; g.samples >= tscSamples && g.hi-g.lo <= tscMaxSlack {
 			g.off, g.slack, g.state = g.lo+(g.hi-g.lo)/2, g.hi-g.lo, tscKnown
 			return true
+		}
+		if g.samples >= tscGiveUp {
+			g.state = tscBroken
 		}
 	case tscKnown:
 		if g.off < lo-g.slack || g.off > hi+g.slack {

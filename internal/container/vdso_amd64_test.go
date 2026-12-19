@@ -1,6 +1,7 @@
 package container
 
 import (
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +18,9 @@ func TestVDSO(t *testing.T) {
 	}
 	out := runGuestGoWith(t, "vdso", nil)
 	host := time.Now().UnixNano()
+	if runtime.GOOS == "windows" && strings.HasPrefix(out, "system calls: ") {
+		t.Skip("the guest's TSC cannot be measured on this host, as where it is a VM: ", out)
+	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 3 || lines[2] != "ok" {
 		t.Fatalf("output %q", out)

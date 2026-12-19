@@ -90,7 +90,17 @@ func (t *Thread) shootdown(mem *mm.AddressSpace, gen uint64) {
 // patch writes to the memory of a traced process, also where that may not.
 func (t *Thread) patch(mem *mm.AddressSpace, addr uint64, b []byte) error {
 	defer t.shootdown(mem, mem.TLBGen.Load())
-	return mem.Patch(addr, b)
+	if err := mem.Patch(addr, b); err != nil {
+		return err
+	}
+	// A translation of the code (translateLow) does not have the change, a
+	// breakpoint for example: the program is interpreted from here on.
+	if r, ok := mem.Native().(interface{ TextRange() (uint64, uint64) }); ok {
+		if va, n := r.TextRange(); addr < va+n && addr+uint64(len(b)) > va {
+			mem.SetNative(nil)
+		}
+	}
+	return nil
 }
 
 // sysKcmp tells whether two processes share something.

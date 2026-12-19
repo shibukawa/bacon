@@ -465,7 +465,7 @@ type AddressSpace struct {
 	forkedFrom *AddressSpace // the parent, until this is released (reclaimCOW)
 	cowCopied  []uint64      // pages of the parent's that this copied: va, pa
 
-	native any // see SetNative
+	native atomic.Pointer[any] // see SetNative
 
 	released atomic.Bool // see Released
 }
@@ -495,10 +495,15 @@ func (as *AddressSpace) Released() bool { return as.released.Load() }
 // SetNative attaches what a backend needs to run the program's code
 // natively (vm's translation of a program at low addresses), for the
 // address space and its forks.
-func (as *AddressSpace) SetNative(x any) { as.native = x }
+func (as *AddressSpace) SetNative(x any) { as.native.Store(&x) }
 
 // Native returns what SetNative attached.
-func (as *AddressSpace) Native() any { return as.native }
+func (as *AddressSpace) Native() any {
+	if x := as.native.Load(); x != nil {
+		return *x
+	}
+	return nil
+}
 
 // tlbLog remembers what the last invalidations were for, so that a vCPU
 // whose flushes are costly (vm without a hypervisor) can flush less.
@@ -1504,7 +1509,7 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 		return nil, err
 	}
 	child.layout = as.layout
-	child.native = as.native
+	child.native.Store(as.native.Load())
 	child.brkStart, child.brk = as.brkStart, as.brk
 	child.forkedFrom = as
 	for _, v := range as.vmas {

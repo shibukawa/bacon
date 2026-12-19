@@ -131,6 +131,7 @@ jobs:
           ! test -e /usr/lib/bacon
       - name: Install the app's .deb package
         run: |
+          sudo apt-get update
           sudo apt-get install -y ./dist/bacon_*.deb ./dist/bacon-desktop_*.deb xvfb desktop-file-utils
           desktop-file-validate /usr/share/applications/bacon-desktop.desktop
           test -f /usr/share/icons/hicolor/256x256/apps/bacon-desktop.png

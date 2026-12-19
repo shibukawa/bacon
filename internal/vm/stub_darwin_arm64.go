@@ -365,6 +365,18 @@ func (s *stubProc) cancel() {
 
 // prepare brings the mappings up to date for p's address space.
 func (s *stubProc) prepare(v *VCPU, p *ipVP) {
+	if s.xl != nil && s.owner == p && s.root == p.bus.root && xlateOf(v.TLB) != s.xl {
+		// A debugger changed the program's code: it goes on without the
+		// translation, in which the thread may still wait.
+		if s.parked != nil {
+			if s.parked.p == p {
+				p.syncV()
+			}
+			s.retire()
+		}
+		s.unmapAll()
+		s.xl, s.xlMapped = nil, false
+	}
 	if g := s.sm.shadow.generation(); s.owner != p || s.root != p.bus.root || s.shadowGen != g {
 		s.unmapAll()
 		s.owner, s.root, s.shadowGen = p, p.bus.root, g

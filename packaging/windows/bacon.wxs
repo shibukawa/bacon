@@ -131,8 +131,12 @@
       </Component>
       <Component Directory="VIRGLLICENSES">
         <File Source="$(Stage)\virgl\licenses\NOTICE.txt" KeyPath="yes" />
-        <File Source="$(Stage)\virgl\licenses\virglrenderer-COPYING.txt" />
-        <File Source="$(Stage)\virgl\licenses\patches-LICENSE.txt" />
+      </Component>
+      <Component Directory="VIRGLLICENSES">
+        <File Source="$(Stage)\virgl\licenses\virglrenderer-COPYING.txt" KeyPath="yes" />
+      </Component>
+      <Component Directory="VIRGLLICENSES">
+        <File Source="$(Stage)\virgl\licenses\patches-LICENSE.txt" KeyPath="yes" />
       </Component>
       <Component Directory="APPLICATIONFOLDER">
         <File Source="$(Stage)\LICENSE" KeyPath="yes" />
