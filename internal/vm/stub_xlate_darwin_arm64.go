@@ -542,30 +542,36 @@ func (s *stubProc) patchAccess(p *ipVP) bool {
 	}
 	c := &p.cpu
 	pc := c.PC
+	fail := func(why string) bool {
+		if stubTrace {
+			fmt.Fprintf(os.Stderr, "stub %d: access at %#x (%#x) not through a slot: %s\n", s.stub.PID, pc, s.exc.Code[1], why)
+		}
+		return false
+	}
 	blk := pc &^ blockMask
 	off, ok := s.copyAt[blk]
 	if !ok || s.mapped[blk]&protExec == 0 || !s.winsMapped {
-		return false
+		return fail("not a rewritten copy")
 	}
 	w, ok := guestInsn(p, pc)
 	if !ok {
-		return false
+		return fail("no instruction")
 	}
 	win, ok := window(s.wins, pc)
 	if !ok {
-		return false
+		return fail("out of reach")
 	}
 	site := int64(pc - win)
 	slot, ok := s.sm.fast.accessSlot(site, w)
 	if !ok {
-		return false
+		return fail(fmt.Sprintf("no slot for %08x", w))
 	}
 	sc := &s.sm.shadow
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	at := sc.mem[off+pc&blockMask:][:4]
 	if binary.LittleEndian.Uint32(at) != w {
-		return false
+		return fail("the copy differs")
 	}
 	binary.LittleEndian.PutUint32(at, arm64.B(int32(slot-site)))
 	localICache(at)
@@ -612,15 +618,10 @@ func (s *stubProc) handleAccess(v *VCPU, p *ipVP) (*a64.Exception, bool, error) 
 		return x, true, err
 	}
 	if addr < xlate.AliasBase || addr >= aliasEnd {
-		// The stack, where the register is kept (the first store).
-		if ok, _ := s.mapBlock(v, p, addr); ok {
-			return nil, true, nil
-		}
+		// The access itself, above 4 GB, or the stack where the register
+		// is kept (the first store, before anything is changed): as a fault
+		// of the instruction.
 		restore()
-		if k == 0 {
-			return &a64.Exception{Kind: a64.ExcDataAbort, Addr: addr, Write: true, FSC: a64.FSCTranslation}, true, nil
-		}
-		// The access itself, above 4 GB: as the instruction's.
 		x, err := s.handleExc(v, p, stubExc{kind: excFault, addr: addr})
 		return x, true, err
 	}
