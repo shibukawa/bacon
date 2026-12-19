@@ -243,8 +243,15 @@ host is `host.docker.internal`, or `host-gateway` in `extra_hosts`.
 
 A network can have an IPv4 subnet (`ipam`, `docker network create --subnet`), on which containers
 can have fixed addresses (`ipv4_address`, `docker run --ip`). On all other networks together a
-container has one address. IPv6 subnets and `internal` of networks are ignored, and
-`network_mode: service:...` is not supported.
+container has one address. IPv6 subnets and `internal` of networks are ignored.
+
+`--network none` leaves a container only the loopback interface: nothing it sends leaves it, and
+it has no DNS server. With `--network host` every port the container listens on is a port of the
+host (on `127.0.0.1`, or all addresses where ports are published on them), and connections to its
+loopback addresses that no program of the container takes go to the host's; it keeps its own
+interfaces, and `-p` is ignored with a warning, as in Docker. `--network container:NAME` and
+`network_mode: service:...` are refused: every bacon container has a network stack of its own,
+which another cannot share.
 
 Published ports (`-p`, `ports:`) can be TCP or UDP, also with the same number
 (`-p 5353:5353/tcp -p 5353:5353/udp`). As with TCP, the container sees datagrams to a published
@@ -268,7 +275,10 @@ or the container's process crashes while the container runs, files it created si
 stopped are lost.
 
 `docker logs` and `docker events` take `--since` and `--until`, logs also `-t`, and events
-`--filter`. A container's latest 32 MB of output and the latest 1000 events are kept in memory.
+`--filter`. `docker ps --filter` takes `id`, `name`, `label`, `status`, `exited`, `health`,
+`ancestor` (an image by name, ID or digest, and images built from it), `before`, `since`,
+`volume`, `network`, `publish`, `expose`, `is-task` and `isolation`; others are an error, as in
+Docker. A container's latest 32 MB of output and the latest 1000 events are kept in memory.
 
 `docker cp` works with running and stopped containers, and with ones that were never started.
 
@@ -280,7 +290,44 @@ logins itself.
 and `docker system prune` (with `-a` and `--volumes`) and `docker network prune` and
 `docker volume prune` free it. As in Docker, `docker volume prune` removes only anonymous volumes,
 which a container got for a mount without a name, unless `-a` is given; anonymous volumes made by
-bacon before it had this have no mark and need `-a`. Layers of less than an hour are kept.
+bacon before it had this have no mark and need `-a`. Layers of less than an hour are kept. The
+prune commands take the filters of Docker: `until` and `label`/`label!` for containers, images and
+networks, `dangling` for images, `label`/`label!` and `all` for volumes, and `until`, `id`, `type`
+and `description` for the build cache.
+
+Volumes work as in Docker: a volume that is still empty gets the files that the image has where it
+is mounted (with their modes, owners and links), unless `nocopy` is given (`-v NAME:/path:nocopy`,
+`--mount ...,volume-nocopy`, `volume: nocopy: true`). Each `VOLUME` of the image and each
+`-v /path` or compose `- /path` gets an anonymous volume unless something else is mounted there,
+so `- /app/node_modules` keeps the image's `node_modules` under a bind mount of `/app`.
+`docker rm -v`, `docker compose down -v` and the end of a `--rm` container remove the container's
+anonymous volumes that no other container uses. `--volumes-from NAME[:ro|:rw]` mounts what another
+container mounts.
+
+These options of `docker run` work as in Docker:
+
+- `--init`: bacon's kernel acts as the init. Orphaned processes are reaped, and the main process
+  gets `docker stop` and `docker kill` signals with their default action, so a program without a
+  `SIGTERM` handler ends at once. The main process still has PID 1, and there is no
+  `/sbin/docker-init` process.
+- `--read-only` makes the root file system read-only (`EROFS`); volumes, bind mounts and tmpfs
+  mounts stay writable.
+- `--tmpfs PATH[:size=...,mode=...]` and `--mount type=tmpfs` are file systems in memory that are
+  empty at each start; `size` and `--shm-size` (for `/dev/shm`) limit them (`ENOSPC`). Without
+  `--shm-size`, `/dev/shm` has no limit.
+- `--ulimit` sets the initial limits of all processes; `--pids-limit` makes `fork` and `clone`
+  fail with `EAGAIN` beyond that many threads.
+- `--sysctl` takes the names of namespaces a container has of its own (`net.*`, `kernel.shm*`,
+  `kernel.msg*`, `kernel.sem`, `fs.mqueue.*`, `kernel.domainname`), which show in `/proc/sys`; it
+  refuses others.
+- `--dns`, `--dns-search` and `--dns-option` go into `/etc/resolv.conf`. On a network the
+  container asks the DNS server at `127.0.0.11`, which forwards to the `--dns` servers.
+- `--group-add`, `-P` (`--publish-all`, each exposed port on a free host port) and
+  `--volumes-from`.
+- `docker exec --privileged` gives the process all capabilities.
+
+`--pid`, `--ipc`, `--uts` and `--userns` other than private, and `--runtime`, are ignored with a
+warning in the answer of the create request.
 
 Secrets (`file`, `environment`) and configs (`content`) of a compose file work. A `file` secret is a
 bind mount, so it has mode 777 in the container, which programs that check permissions, such as
@@ -564,7 +611,7 @@ work. `docker builder prune` empties the cache. Each RUN step may use 4 GB of me
 `BACON_BUILD_MEMORY` (in MB) to change that.
 
 Not supported: other platforms than the host's, `--push`, `--ssh`, `--cache-from`/`--cache-to`
-with external caches, attestations, git submodules, custom frontends, and prune filters.
+with external caches, attestations, git submodules and custom frontends.
 
 ## Users and capabilities
 
