@@ -204,6 +204,7 @@ func (l *restorer) kernel() {
 	k.procRoot = k.procDir()
 	k.mqRoot, k.cgroupRoot = k.mqueueDir(), k.cgroupDir()
 	k.CPU = img.CPU
+	k.gov.periods, k.gov.throttled, k.gov.throttledTime = img.CPUStat.Periods, img.CPUStat.Throttled, img.CPUStat.ThrottledTime
 	l.post = append(l.post, func() { k.restoreClock(img.Clock) })
 	k.Net = l.net(img.Net)
 	k.Root = l.ino(img.Root)

@@ -60,6 +60,7 @@ type ckImage struct {
 	FS       *vfs.Image
 	Hostname string
 	CPU      CPULimits
+	CPUStat  ckCPUStat
 	Boot     time.Time
 	NextID   int
 	ASIDs    [256]bool
@@ -92,6 +93,12 @@ type ckImage struct {
 	Locks      []ckLock    // file locks
 	Unsupp     []string
 	Seccomp    []ckSeccomp // filters, which threads share
+}
+
+// ckCPUStat is what cpu.stat counts of throttling (cpumax.go).
+type ckCPUStat struct {
+	Periods, Throttled uint64
+	ThrottledTime      time.Duration
 }
 
 // ckClock is the arch-specific clock state (clock_*.go).
@@ -686,7 +693,9 @@ func (s *saver) kernel(mem *vm.MemImage) {
 	img.Mem = mem
 	img.RAM = k.M.Mem.Size
 	img.VCPUs = k.M.NumVP()
-	img.Hostname, img.Boot, img.CPU = k.Hostname, k.Boot, k.CPU
+	img.Hostname, img.Boot, img.CPU = k.Hostname, k.Boot, k.cpuLimits()
+	g := &k.gov
+	img.CPUStat.Periods, img.CPUStat.Throttled, img.CPUStat.ThrottledTime = g.stat()
 	img.Clock = k.saveClock()
 	k.mu.Lock()
 	img.NextID, img.ASIDs = k.nextID, k.asids

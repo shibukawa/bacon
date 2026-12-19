@@ -70,7 +70,9 @@ type Kernel struct {
 
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts
-	CPU    CPULimits // what the cgroup shows (cgroup.go); set before the first process starts
+	// CPU are the CPU limits (cgroup.go, cpumax.go). Set it before the
+	// first process starts; SetCPULimits changes it later.
+	CPU    CPULimits
 	Boot   time.Time
 	bootID string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
@@ -105,6 +107,8 @@ type Kernel struct {
 	traffic     traffic
 	io          ioCount // only files
 	fz          freezer
+	cpuMu       sync.Mutex // guards CPU once threads run
+	gov         cpuGovernor
 	snd         *sndCard              // nil without audio
 	video       map[*vidFile]struct{} // open codec devices; nil without video
 }
@@ -489,6 +493,7 @@ func (k *Kernel) startThread(t *Thread) {
 	k.fz.mu.Lock()
 	k.fz.active++
 	k.fz.mu.Unlock()
+	k.startGovernor()
 	go t.run()
 }
 
@@ -564,6 +569,14 @@ func (t *Thread) run() {
 			}
 			continue
 		}
+		if t.P.k.gov.on.Load() {
+			// cpu.max: the container used its quota for this period.
+			t.throttleWait()
+			if t.unpark(nil) != nil {
+				return
+			}
+			continue
+		}
 		// Publish inGuest before sampling the TLB generation: a thread that
 		// changes mappings bumps the generation and then checks inGuest, so
 		// either it sees us (and kicks us) or we see its new generation.
@@ -574,7 +587,7 @@ func (t *Thread) run() {
 			flush = true
 			v.FlushGen = gen
 		}
-		if t.kill.Load() || t.signalPending() || t.P.stoppedFlag.Load() || t.P.k.fz.requested() {
+		if t.kill.Load() || t.signalPending() || t.P.stoppedFlag.Load() || t.P.k.fz.requested() || t.P.k.gov.on.Load() {
 			t.inGuest.Store(false)
 			continue
 		}

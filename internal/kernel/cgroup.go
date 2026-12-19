@@ -19,8 +19,8 @@ import (
 //
 // memory.max is the container's RAM (docker run -m), which is all that its
 // programs can use, also without -m. cpu.max is what docker run --cpus or
-// --cpu-quota/--cpu-period asked for; bacon does not throttle the
-// container to it. A cpuset (--cpuset-cpus) is the CPUs that
+// --cpu-quota/--cpu-period asked for, which the threads are throttled to
+// (cpumax.go). A cpuset (--cpuset-cpus) is the CPUs that
 // sched_getaffinity, so nproc, and Cpus_allowed of /proc/PID/status show;
 // as on Linux, /proc/cpuinfo and the CPUs that sysconf of glibc counts stay
 // all of them.
@@ -84,8 +84,8 @@ func cpuList(cpus []int) string {
 
 // allowedCPUs returns the CPUs that the container's threads may run on.
 func (k *Kernel) allowedCPUs() []int {
-	if len(k.CPU.Cpus) > 0 {
-		return k.CPU.Cpus
+	if cpus := k.cpuLimits().Cpus; len(cpus) > 0 {
+		return cpus
 	}
 	n := runtime.NumCPU()
 	all := make([]int, n)
@@ -176,14 +176,15 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 			"memory.stat":            cgText(k.memoryStat),
 			"memory.pressure":        val(strings.TrimSuffix(pressure, "\n")),
 			"cpu.max": cgText(func() string {
-				period := k.CPU.Period
+				l := k.cpuLimits()
+				period := l.Period
 				if period <= 0 {
 					period = 100000
 				}
-				if k.CPU.Quota <= 0 {
+				if l.Quota <= 0 {
 					return fmt.Sprintf("max %d\n", period)
 				}
-				return fmt.Sprintf("%d %d\n", k.CPU.Quota, period)
+				return fmt.Sprintf("%d %d\n", l.Quota, period)
 			}),
 			"cpu.max.burst":         val("0"),
 			"cpu.weight":            val("100"),
@@ -191,7 +192,7 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 			"cpu.idle":              val("0"),
 			"cpu.stat":              cgText(k.cpuStatText),
 			"cpu.pressure":          val(strings.TrimSuffix(pressure, "\n")),
-			"cpuset.cpus":           cgText(func() string { return cpuList(k.CPU.Cpus) + "\n" }),
+			"cpuset.cpus":           cgText(func() string { return cpuList(k.cpuLimits().Cpus) + "\n" }),
 			"cpuset.cpus.effective": cgText(func() string { return cpuList(k.allowedCPUs()) + "\n" }),
 			"cpuset.cpus.partition": val("member"),
 			"cpuset.mems":           val(""),
@@ -237,9 +238,10 @@ func (k *Kernel) cgroupTasks(threads bool) string {
 
 func (k *Kernel) cpuStatText() string {
 	used, _ := k.cpuStat()
+	periods, throttled, d := k.gov.stat()
 	us := func(d time.Duration) int64 { return d.Microseconds() }
-	return fmt.Sprintf("usage_usec %d\nuser_usec %d\nsystem_usec %d\nnr_periods 0\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0\n",
-		us(used.total()), us(used.user), us(used.sys))
+	return fmt.Sprintf("usage_usec %d\nuser_usec %d\nsystem_usec %d\nnr_periods %d\nnr_throttled %d\nthrottled_usec %d\nnr_bursts 0\nburst_usec 0\n",
+		us(used.total()), us(used.user), us(used.sys), periods, throttled, us(d))
 }
 
 // memoryStat is memory.stat. Pages are not told apart by use: all count as

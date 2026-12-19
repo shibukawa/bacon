@@ -250,8 +250,10 @@ than the container uses stays with the process.
 A container has the memory given with `-m` (2 GiB by default) and sees it as the limit of its
 cgroup: `/sys/fs/cgroup` is a read-only cgroup v2 view with `memory.max`, `memory.current`,
 `cpu.max` (from `--cpus` or `--cpu-quota`/`--cpu-period`), `cpu.stat`, `pids.current` and the
-like, by which JVMs, Go, Node and .NET size themselves. bacon does not hold a container's CPU use
-to `--cpus`; `--cpuset-cpus` is what `sched_getaffinity` and so `nproc` report.
+like, by which JVMs, Go, Node and .NET size themselves. A container's CPU use is held to `--cpus`
+as by the CFS bandwidth controller: once its threads used the quota of a period, none runs until
+the next one, and `cpu.stat` counts the periods and the throttling. `--cpuset-cpus` is what
+`sched_getaffinity` and so `nproc` report.
 
 ### Several containers
 
