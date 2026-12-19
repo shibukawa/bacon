@@ -2,7 +2,7 @@
 
 // Minimal DNS server for probing macOS /etc/resolver, Windows NRPT and Linux
 // systemd-resolved behaviour.
-// *.tct.local (and tct.local) -> A 127.0.0.1 (or -a); AAAA -> NOERROR empty; others -> NXDOMAIN.
+// *.bacon.local (and bacon.local) -> A 127.0.0.1 (or -a); AAAA -> NOERROR empty; others -> NXDOMAIN.
 package main
 
 import (
@@ -59,7 +59,7 @@ func main() {
 		}
 		qtype := binary.BigEndian.Uint16(q[end:])
 		lname := strings.ToLower(name)
-		match := lname == "tct.local" || strings.HasSuffix(lname, ".tct.local")
+		match := lname == "bacon.local" || strings.HasSuffix(lname, ".bacon.local")
 		log.Printf("query from=%s name=%s type=%d match=%v", from, name, qtype, match)
 
 		resp := make([]byte, 0, 512)

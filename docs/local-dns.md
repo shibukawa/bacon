@@ -2,7 +2,7 @@
 
 状態: 調査日は 2026-12-14。そのあと Windows と macOS で実装した（`internal/localnames`、3.4）。Linux はまだない。
 
-この記録は調査したときの名前で書いてある。そのあと tct は bacon に、`.tct.local` は `.bacon.local` に名前を変えた。
+調査したときの名前は tct（`.tct.local`）だった。ここでは今の名前の bacon（`.bacon.local`）に書き換えてある。試験に使ったものの名前（`tools/dnsprobe`）も同じ。2.5 までの「実装」は、調査したときのものである。
 
 ## OS ごとの状況
 
@@ -10,7 +10,7 @@
 |---|---|---|---|
 | Windows | NRPT `.bacon.local → 127.0.0.2`、`127.0.0.2:53` で待ち受け。A の答えとルーターの待ち受けも `127.0.0.2` にする（2.3） | 実装したもので、設定画面からの有効化と無効化（UAC）。NRPT から `127.0.0.2` に届き、`Resolve-DnsName`、curl.exe、Go、PowerShell、Chrome、Edge で開けた。kiri と同時に動いた（2.6） | サーバーが止まっているとき、グループポリシーのある機械（2.4） |
 | macOS | `/etc/resolver/bacon.local`、`127.0.0.1:15353` で待ち受け。ルーターは `*:80` と `*:443`（3.4） | OS の resolver、curl、Go、Safari。実装したもので、設定画面からの有効化と無効化（3.4） | Chrome、サーバーが止まっているとき、再起動のあと（3.3） |
-| Linux（KVM） | systemd-resolved に `~tct.local` を登録、`127.0.0.1:<53 以外>` で待ち受け。登録の方法は systemd の版で変わる（4.3、4.4） | VM の中で、glibc、curl、Go、Chrome、Firefox。止まっているとき、再起動のあと、消したあと | 実機での確認、`pkexec` からの登録、80 番と 443 番をどうするか、systemd-resolved のない構成（4.7） |
+| Linux（KVM） | systemd-resolved に `~bacon.local` を登録、`127.0.0.1:<53 以外>` で待ち受け。登録の方法は systemd の版で変わる（4.3、4.4） | VM の中で、glibc、curl、Go、Chrome、Firefox。止まっているとき、再起動のあと、消したあと | 実機での確認、`pkexec` からの登録、80 番と 443 番をどうするか、systemd-resolved のない構成（4.7） |
 
 HTTPS 証明書（6）:
 
@@ -22,9 +22,9 @@ HTTPS 証明書（6）:
 
 ## 1. 要件
 
-### 1.1 `.tct.local` の名前で開発用のサービスを開けるようにする
+### 1.1 `.bacon.local` の名前で開発用のサービスを開けるようにする
 
-- `*.tct.local` のどの名前にも、この機械のループバックのアドレスを 1 つ返す（Windows は `127.0.0.2`、macOS は `127.0.0.1`。理由は 2.3）。あとは HTTP ルーターが Host ヘッダで振り分ける。
+- `*.bacon.local` のどの名前にも、この機械のループバックのアドレスを 1 つ返す（Windows は `127.0.0.2`、macOS は `127.0.0.1`。理由は 2.3）。あとは HTTP ルーターが Host ヘッダで振り分ける。
 - Windows と macOS の両方で、OS 標準の名前解決とブラウザから引けるようにする。
 - 先に入っている kiri（`*.kiri.local`）と共存させる。
 - 管理者権限が要るのは、最初の 1 回の登録だけにする。DNS サーバー本体は、管理者ではない普通のプロセスとして動かす。
@@ -36,9 +36,9 @@ HTTPS 証明書（6）:
 | 機能 | 有効・無効を切り替えたときにすること | 管理者権限 |
 |---|---|---|
 | 通信モニター | 今ある機能。表示・記録を止めるか動かすか | 要らない |
-| Docker エイリアス | コンテナに名前（`<name>.tct.local` など）を作るか消すか | 要らない見込み（Docker の API を使う） |
-| DNS（`.tct.local`） | OS に規則を登録するか消すか。内蔵の DNS サーバーを動かすか止めるか | 登録と削除のときだけ要る |
-| HTTPS 証明書 | ローカル CA を作り、OS の信頼ストアに入れるか外すか。`*.tct.local` の証明書を出すか | 信頼ストアに入れるときと外すときに要る |
+| Docker エイリアス | コンテナに名前（`<name>.bacon.local` など）を作るか消すか | 要らない見込み（Docker の API を使う） |
+| DNS（`.bacon.local`） | OS に規則を登録するか消すか。内蔵の DNS サーバーを動かすか止めるか | 登録と削除のときだけ要る |
+| HTTPS 証明書 | ローカル CA を作り、OS の信頼ストアに入れるか外すか。`*.bacon.local` の証明書を出すか | 信頼ストアに入れるときと外すときに要る |
 
 設定画面に求めること:
 
@@ -73,10 +73,10 @@ Chrome と Edge は独自の DNS を持っているが、NRPT の規則には従
 ### 2.3 kiri との共存
 
 - NRPT にはポートを書けない。`127.0.0.1:53` は kiri が使っている。
-- 管理者でなくても `127.0.0.2:53` を開けた。そこに問い合わせると `foo.tct.local` に 127.0.0.1 が返った。
-- そのため、tct は `.tct.local → 127.0.0.2` の規則にすれば共存できる見込み。
-- **80 番と 443 番も kiri が使っている**。`127.0.0.1` と `::1` の 80 番と 443 番は、WSL の `wslrelay.exe` が待ち受けていて、kiri のルーターにつながっている。`*.tct.local` に `127.0.0.1` を返すと、`http://foo.tct.local/` は kiri のルーターに届く（`Host: foo.tct.local` を `127.0.0.1:80` に送ると、kiri から 404 が返った）。
-- 管理者でなくても `127.0.0.2:80` と `127.0.0.2:443` を開けた。`curl.exe -H "Host: foo.tct.local" http://127.0.0.2/` は tct の試験用のサーバーに届き、kiri は今までどおり `127.0.0.1:80` で答えた。
+- 管理者でなくても `127.0.0.2:53` を開けた。そこに問い合わせると `foo.bacon.local` に 127.0.0.1 が返った。
+- そのため、bacon は `.bacon.local → 127.0.0.2` の規則にすれば共存できる見込み。
+- **80 番と 443 番も kiri が使っている**。`127.0.0.1` と `::1` の 80 番と 443 番は、WSL の `wslrelay.exe` が待ち受けていて、kiri のルーターにつながっている。`*.bacon.local` に `127.0.0.1` を返すと、`http://foo.bacon.local/` は kiri のルーターに届く（`Host: foo.bacon.local` を `127.0.0.1:80` に送ると、kiri から 404 が返った）。
+- 管理者でなくても `127.0.0.2:80` と `127.0.0.2:443` を開けた。`curl.exe -H "Host: foo.bacon.local" http://127.0.0.2/` は bacon の試験用のサーバーに届き、kiri は今までどおり `127.0.0.1:80` で答えた。
 - Chrome と Edge（ヘッドレス）も、`127.0.0.2:80` のページを開けた。ただし、名前はブラウザのオプション（`--host-resolver-rules`）で `127.0.0.2` に向けた。NRPT を通した確認は 2.4 に残っている。
 - そのため Windows では、DNS サーバーの待ち受けだけでなく、**A の答えとルーターの待ち受けも `127.0.0.2` にする**（5.1、5.2）。
 
@@ -89,13 +89,13 @@ Chrome と Edge は独自の DNS を持っているが、NRPT の規則には従
   go run tools/dnsprobe/dns.go -addr 127.0.0.2:53 -a 127.0.0.2
   go run tools/dnsprobe/http.go -addr 127.0.0.2:80
   # 管理者で
-  Add-DnsClientNrptRule -Namespace '.tct.local' -NameServers '127.0.0.2' -Comment 'tct probe (temporary)'
+  Add-DnsClientNrptRule -Namespace '.bacon.local' -NameServers '127.0.0.2' -Comment 'bacon probe (temporary)'
   # 後片付け（管理者で）
-  Get-DnsClientNrptRule | ? Comment -eq 'tct probe (temporary)' | Remove-DnsClientNrptRule -Force
+  Get-DnsClientNrptRule | ? Comment -eq 'bacon probe (temporary)' | Remove-DnsClientNrptRule -Force
   ```
 
-- 規則を入れたうえで、2.2 と同じ表（Resolve-DnsName、getaddrinfo、curl.exe、Go、Chrome、Edge）を `.tct.local` で埋める。
-- tct の DNS サーバーが止まっているときに、名前を引く側がどれだけ待たされるか。`127.0.0.2:53` に直接問い合わせたときは、すぐに失敗した（2.5）。NRPT を通したときも同じかは分からない。
+- 規則を入れたうえで、2.2 と同じ表（Resolve-DnsName、getaddrinfo、curl.exe、Go、Chrome、Edge）を `.bacon.local` で埋める。
+- bacon の DNS サーバーが止まっているときに、名前を引く側がどれだけ待たされるか。`127.0.0.2:53` に直接問い合わせたときは、すぐに失敗した（2.5）。NRPT を通したときも同じかは分からない。
 - グループポリシーで NRPT の規則が配られている機械。そこではローカルの規則が無視される（2.5）。この機械では試せない。
 
 ### 2.5 追加の調査（管理者なしで確かめたこと）
@@ -106,7 +106,7 @@ Chrome と Edge は独自の DNS を持っているが、NRPT の規則には従
 
 - 規則の置き場所は 2 つある。ローカル（`HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig`）と、グループポリシー（`HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig`）である。
 - この機械にはローカルのキーだけがある。そこに kiri の規則と Tailscale の規則（`.ts.net` と逆引き。`100.100.100.100` に向けている）が並んでいる。名前空間が違えば、他のアプリの規則と共存できる。
-- Microsoft の資料（[Name Resolution Policy Table](https://learn.microsoft.com/en-us/windows-server/networking/dns/name-resolution-policy-table)）によると、ドメインのグループポリシーに NRPT の設定が 1 つでもあると、ローカルの設定はすべて無視される。Tailscale はその場合に、グループポリシーの側のキーにも規則を書いている（`net/dns/nrpt_windows.go`）。tct はローカルにだけ書き、グループポリシーの側のキーがあるときは「この機械では DNS を有効にできない」と表示するのが単純である。
+- Microsoft の資料（[Name Resolution Policy Table](https://learn.microsoft.com/en-us/windows-server/networking/dns/name-resolution-policy-table)）によると、ドメインのグループポリシーに NRPT の設定が 1 つでもあると、ローカルの設定はすべて無視される。Tailscale はその場合に、グループポリシーの側のキーにも規則を書いている（`net/dns/nrpt_windows.go`）。bacon はローカルにだけ書き、グループポリシーの側のキーがあるときは「この機械では DNS を有効にできない」と表示するのが単純である。
 - 規則もレジストリのキーも、管理者でなくても読める（`Get-DnsClientNrptRule`）。設定画面は、今の状態を管理者権限なしで調べられる。
 - `nslookup` は NRPT を見ない。`nslookup nosuch-xyz.kiri.local` は「無い」と答え、`Resolve-DnsName` は 127.0.0.1 を返した。確かめるときやサポートの手順では `Resolve-DnsName` を使う。
 
@@ -120,16 +120,16 @@ Chrome と Edge は独自の DNS を持っているが、NRPT の規則には従
 | 待ち受けのない `127.0.0.2:53` に直接問い合わせる | 1 ms で失敗した（接続を切られた）。ICS は答えなかった |
 | 予約されたポートの範囲（`netsh int ipv4 show excludedportrange`） | 53、80、443 は入っていない |
 
-**kiri の登録の手順（tct の補助の手順の手本になる）**
+**kiri の登録の手順（bacon の補助の手順の手本になる）**
 
 - `kiri-admin.ps1 -Dns -Suffix kiri.local [-Off]` は、同じ名前空間の規則を消し、`-Off` でなければ規則を足し、最後に `Clear-DnsClientCache` を呼ぶ。2 回実行しても規則は 1 つである。
 - 管理者の PowerShell に渡すのは、スクリプトのファイルと引数である。スクリプトの本文を符号化して渡す形は、Defender に止められたとスクリプトの注釈に書いてある。
 - `kiri-win.exe` は、実行する前にスクリプトの SHA-256 を、ビルドしたときの値と比べる。
 
-**tct の今の実装**
+**調査したときの bacon の実装**
 
 - ホストの側の DNS サーバー、Host ヘッダで振り分けるルーター、設定画面、管理者として実行する補助の手順は、どれもまだない。
-- コンテナの中の DNS サーバー（`internal/kernel/dns.go`、`127.0.0.11`）は、コンテナの名前に答え、それ以外を外の DNS サーバー（既定は `8.8.8.8` と `1.1.1.1`）に回す。今は `*.tct.local` を引けない。メッセージの組み立てには `golang.org/x/net/dns/dnsmessage` を使っている。ホストの側の DNS サーバーにも同じものを使える。
+- コンテナの中の DNS サーバー（`internal/kernel/dns.go`、`127.0.0.11`）は、コンテナの名前に答え、それ以外を外の DNS サーバー（既定は `8.8.8.8` と `1.1.1.1`）に回す。今は `*.bacon.local` を引けない。メッセージの組み立てには `golang.org/x/net/dns/dnsmessage` を使っている。ホストの側の DNS サーバーにも同じものを使える。
 - ポートの公開（`-p 80:80`）は、アドレスの指定がなければ `127.0.0.1` で待ち受ける（`internal/api/daemon.go`）。kiri が動いている機械では、`127.0.0.1:80` が kiri とぶつかる。
 - `hostos.OpenURL` は `ShellExecute` を呼んでいる。同じ API に `runas` を渡せば、UAC の確認を出して補助の手順を起動できる。
 
@@ -148,7 +148,7 @@ Chrome と Edge は独自の DNS を持っているが、NRPT の規則には従
 
 ### 3.1 方法
 
-`/etc/resolver/tct.local` を置き、管理者ではない普通のプロセスとして `127.0.0.1:15353` で DNS サーバーを動かした。
+`/etc/resolver/bacon.local` を置き、管理者ではない普通のプロセスとして `127.0.0.1:15353` で DNS サーバーを動かした。
 
 ```
 nameserver 127.0.0.1
@@ -157,11 +157,11 @@ port 15353
 
 - 管理者でないと `127.0.0.1:53` は開けなかった（bind: permission denied）。**Windows との違い**。
 - `/etc/resolver` のファイルにはポートを書けるので、53 番でなくても困らない。
-- `scutil --dns` には `domain: tct.local` の規則が mDNS 用の `local` とは別に載った。`.local` に一致する規則がこれと mDNS 用の 2 つあるとき、より長く一致する `tct.local` の方が使われた。
+- `scutil --dns` には `domain: bacon.local` の規則が mDNS 用の `local` とは別に載った。`.local` に一致する規則がこれと mDNS 用の 2 つあるとき、より長く一致する `bacon.local` の方が使われた。
 
 ### 3.2 結果
 
-| 引き方 | `foo.tct.local` | 規則なしの `foo.other.local` |
+| 引き方 | `foo.bacon.local` | 規則なしの `foo.other.local` |
 |---|---|---|
 | 規則を置く前 | 5 秒待って「無い」（mDNS で探した） | — |
 | dscacheutil | 127.0.0.1（すぐ返る） | — |
@@ -169,7 +169,7 @@ port 15353
 | Go の普通のビルド | 127.0.0.1（5 ms） | 5 秒待って「無い」（mDNS で探した） |
 | Go を `CGO_ENABLED=0` でビルド | 127.0.0.1（システムの resolver を使う） | — |
 | Go を `GODEBUG=netdns=go` で実行 | **失敗**（`/etc/resolv.conf` の DNS に問い合わせた） | — |
-| Safari | ページが開いた。HTTP に `Host: safari-probe.tct.local` が届いた | — |
+| Safari | ページが開いた。HTTP に `Host: safari-probe.bacon.local` が届いた | — |
 | 本物の mDNS 名（`<この Mac の名前>.local`） | — | 今までどおり引けた |
 
 - DNS サーバーの記録から、問い合わせが 15353 番に届いていたことを確かめた。mDNS で待たされることもなかった。
@@ -179,7 +179,7 @@ port 15353
 ### 3.3 macOS で残っている確認
 
 - Chrome（この機械に入っていないので試せなかった）
-- tct の DNS サーバーが止まっているときの挙動（待たされるのか、すぐ失敗するのか）
+- bacon の DNS サーバーが止まっているときの挙動（待たされるのか、すぐ失敗するのか）
 - 再起動したあとも規則が残るか（ファイルなので残るはず）
 
 ### 3.4 実装して分かったこと（2026-12-16）
@@ -215,11 +215,11 @@ DNS サーバーは、管理者ではない普通のプロセスとして `127.0
 
 | 名前 | 結果 |
 |---|---|
-| `foo.tct.local`（3 ラベル） | すぐに「無い」（8 ms） |
-| `tct.local`、`nosuch-xyz.local`（2 ラベル） | 5 秒待って「無い」（mDNS で探した） |
+| `foo.bacon.local`（3 ラベル） | すぐに「無い」（8 ms） |
+| `bacon.local`、`nosuch-xyz.local`（2 ラベル） | 5 秒待って「無い」（mDNS で探した） |
 | `<この機械の名前>.local` | すぐ引けた（mDNS） |
 
-- **nss-mdns は 3 ラベル以上の `.local` を扱わなかった**。`strace` で見ると、`foo.tct.local` では avahi に接続せず、そのまま `127.0.0.53`（systemd-resolved）に問い合わせていた。心配していた `[NOTFOUND=return]` は、`*.tct.local` の邪魔をしない。
+- **nss-mdns は 3 ラベル以上の `.local` を扱わなかった**。`strace` で見ると、`foo.bacon.local` では avahi に接続せず、そのまま `127.0.0.53`（systemd-resolved）に問い合わせていた。心配していた `[NOTFOUND=return]` は、`*.bacon.local` の邪魔をしない。
 - 2 ラベルの `.local` は nss-mdns が mDNS で探し、見つからないと `[NOTFOUND=return]` で止まる。DNS までは回らない。
 - systemd-resolved は、登録のない `.local` を DNS サーバーに送らない（`resolvectl query` は「No appropriate name servers or networks for name found」）。Ubuntu は systemd-resolved の mDNS を切ってある（`/usr/lib/systemd/resolved.conf.d/00-disable-mdns.conf`）。
 
@@ -228,33 +228,33 @@ DNS サーバーは、管理者ではない普通のプロセスとして `127.0
 systemd 258 から、特定のドメインを特定の DNS サーバーに任せる設定ファイル（`systemd.dns-delegate(5)`）が使える。ポートも書ける。
 
 ```
-# /etc/systemd/dns-delegate.d/tct.dns-delegate
+# /etc/systemd/dns-delegate.d/bacon.dns-delegate
 [Delegate]
 DNS=127.0.0.1:15353
-Domains=~tct.local
+Domains=~bacon.local
 ```
 
-置いたあと `systemctl reload systemd-resolved` で効いた。`resolvectl status` には、リンクとは別の `Delegate tct` として載った（`Default Route: no`）。
+置いたあと `systemctl reload systemd-resolved` で効いた。`resolvectl status` には、リンクとは別の `Delegate bacon` として載った（`Default Route: no`）。
 
 Ubuntu 26.10 の VM での結果:
 
-| 引き方 | `foo.tct.local` | ほかの名前 |
+| 引き方 | `foo.bacon.local` | ほかの名前 |
 |---|---|---|
 | getent（glibc の `gethostbyname`、`getaddrinfo`） | 127.0.0.1（5 ms） | — |
-| `a.b.tct.local`（4 ラベル） | 127.0.0.1 | — |
+| `a.b.bacon.local`（4 ラベル） | 127.0.0.1 | — |
 | `resolvectl query`、`dig @127.0.0.53` | 127.0.0.1 | — |
 | curl | HTTP サーバーまで届いた（名前を引くのに 1 ms） | — |
 | Go の普通のビルド、`CGO_ENABLED=0`、`GODEBUG=netdns=go`、`netdns=cgo` | どれも 127.0.0.1 | — |
-| Chrome 159（ヘッドレス） | ページが開いた。HTTP に `Host: chrome-probe.tct.local` が届いた | 規則のない `.local` は開けない |
-| Firefox 162（snap、ヘッドレス） | HTTP に `Host: firefox-probe.tct.local` が届いた | — |
-| `tct.local` そのもの（2 ラベル） | **引けない**（5 秒待って「無い」） | — |
+| Chrome 159（ヘッドレス） | ページが開いた。HTTP に `Host: chrome-probe.bacon.local` が届いた | 規則のない `.local` は開けない |
+| Firefox 162（snap、ヘッドレス） | HTTP に `Host: firefox-probe.bacon.local` が届いた | — |
+| `bacon.local` そのもの（2 ラベル） | **引けない**（5 秒待って「無い」） | — |
 | 規則のない `foo.other.local` | — | すぐに「無い」 |
 | 本物の mDNS 名 | — | 今までどおり引けた |
 | `example.com` など | — | 今までどおり引けた |
 
-- DNS サーバーの記録に残ったのは `tct.local` の下の問い合わせだけだった。ほかの名前は tct のサーバーに来ない。
+- DNS サーバーの記録に残ったのは `bacon.local` の下の問い合わせだけだった。ほかの名前は bacon のサーバーに来ない。
 - **純 Go の resolver でも引けた**。`/etc/resolv.conf` が `127.0.0.53` を指していて、そこで systemd-resolved が振り分けるからである。**macOS との違い**。`dig` も `@127.0.0.53` なら引ける。
-- **`tct.local` そのものは glibc からは引けない**。2 ラベルなので nss-mdns が先に取り、mDNS で 5 秒探して止まる（4.2）。curl も Go の普通のビルドも同じだった。nss-mdns のない Debian 13 では引けた（4.4 の (a) で試した）。画面やリンクには `<name>.tct.local` の形だけを使う。
+- **`bacon.local` そのものは glibc からは引けない**。2 ラベルなので nss-mdns が先に取り、mDNS で 5 秒探して止まる（4.2）。curl も Go の普通のビルドも同じだった。nss-mdns のない Debian 13 では引けた（4.4 の (a) で試した）。画面やリンクには `<name>.bacon.local` の形だけを使う。
 - **DNS サーバーが止まっているとき**は、待たされずにすぐ失敗した（6 ms。`resolvectl query` は「Connection refused」）。ほかの名前には影響しなかった。サーバーを動かし直すと、すぐ引けるようになった。
 - **再起動のあと**も規則は残っていた。
 - **消すとき**は、ファイルを消して `systemctl reload systemd-resolved` をすれば、規則はすぐ消えた。
@@ -267,29 +267,29 @@ dns-delegate がないので、ほかの方法が要る。2 つ試した。
 **(a) 全体の設定に書く**
 
 ```
-# /etc/systemd/resolved.conf.d/tct.conf
+# /etc/systemd/resolved.conf.d/bacon.conf
 [Resolve]
 DNS=127.0.0.1:15353
-Domains=~tct.local
+Domains=~bacon.local
 ```
 
-- systemd 255、257、261 のどれでも `*.tct.local` が引けた。
-- ただし、**ほかの名前の問い合わせも tct の DNS サーバーに届く**。全体の DNS サーバーは、どの経路ドメインにも合わない問い合わせの送り先にもなるからである。リンクが DNS サーバーを持っている普通の構成では、リンクの答えが使われるので、外の名前は今までどおり引けた（サーバーが止まっていても同じ）。
-- **利用者が全体の `DNS=` をすでに設定していると壊れる**。Ubuntu 24.04 で、全体に `DNS=10.0.2.3` があり、リンクには DNS サーバーがない構成にして試した。`*.tct.local` を 1 回引くと `Current DNS Server` が tct のサーバーに切り替わり、そのあとは外の名前（`freedesktop.org` など）が引けなくなった。tct のサーバーが NXDOMAIN を返し、それが正しい答えとして扱われるからである。
+- systemd 255、257、261 のどれでも `*.bacon.local` が引けた。
+- ただし、**ほかの名前の問い合わせも bacon の DNS サーバーに届く**。全体の DNS サーバーは、どの経路ドメインにも合わない問い合わせの送り先にもなるからである。リンクが DNS サーバーを持っている普通の構成では、リンクの答えが使われるので、外の名前は今までどおり引けた（サーバーが止まっていても同じ）。
+- **利用者が全体の `DNS=` をすでに設定していると壊れる**。Ubuntu 24.04 で、全体に `DNS=10.0.2.3` があり、リンクには DNS サーバーがない構成にして試した。`*.bacon.local` を 1 回引くと `Current DNS Server` が bacon のサーバーに切り替わり、そのあとは外の名前（`freedesktop.org` など）が引けなくなった。bacon のサーバーが NXDOMAIN を返し、それが正しい答えとして扱われるからである。
 - 設定を読み直す方法が版で違う。255 には `systemctl reload systemd-resolved` がなく（「Job type reload is not applicable」）、`restart` が要る。
-- **消すときは `restart` が要る**。257 と 261 では、ファイルを消して `reload` しただけだと、全体の `DNS Domain: ~tct.local` が残った。`restart` で消えた。
+- **消すときは `restart` が要る**。257 と 261 では、ファイルを消して `reload` しただけだと、全体の `DNS Domain: ~bacon.local` が残った。`restart` で消えた。
 
 **(b) ダミーのリンクに付ける**（Ubuntu 24.04 で試した）
 
 ```
-ip link add tct0 type dummy && ip link set tct0 up
-ip addr add 169.254.53.53/32 dev tct0
-resolvectl dns tct0 127.0.0.1:15353
-resolvectl domain tct0 '~tct.local'
-resolvectl default-route tct0 no
+ip link add bacon0 type dummy && ip link set bacon0 up
+ip addr add 169.254.53.53/32 dev bacon0
+resolvectl dns bacon0 127.0.0.1:15353
+resolvectl domain bacon0 '~bacon.local'
+resolvectl default-route bacon0 no
 ```
 
-- `*.tct.local` が引け、ほかの名前の問い合わせは tct のサーバーに来なかった。全体の設定には触らないので、(a) の問題は起きない。
+- `*.bacon.local` が引け、ほかの名前の問い合わせは bacon のサーバーに来なかった。全体の設定には触らないので、(a) の問題は起きない。
 - リンクにアドレスがないと効かなかった（`Current Scopes: none`）。リンクローカルのアドレスを 1 つ付けると効いた。
 - 上のコマンドは再起動で消える。残すにはリンクと設定を作り直す仕組みが要り、その作り方はネットワークを管理しているもの（NetworkManager か systemd-networkd か）で変わる。ここは試していない。
 
@@ -297,17 +297,17 @@ resolvectl default-route tct0 no
 
 Debian 13 の VM で systemd-resolved を止め、`/etc/resolv.conf` に上流の DNS サーバーを直接書いた。
 
-- `foo.tct.local` は引けない。glibc は `/etc/resolv.conf` の DNS サーバーに送るだけで、ドメインごとに送り先を変える場所がない。
-- NetworkManager の dnsmasq（`/etc/NetworkManager/dnsmasq.d/` に `server=/tct.local/127.0.0.1#<port>`）は、`dns=dnsmasq` にしている機械でしか効かない。試していない。
+- `foo.bacon.local` は引けない。glibc は `/etc/resolv.conf` の DNS サーバーに送るだけで、ドメインごとに送り先を変える場所がない。
+- NetworkManager の dnsmasq（`/etc/NetworkManager/dnsmasq.d/` に `server=/bacon.local/127.0.0.1#<port>`）は、`dns=dnsmasq` にしている機械でしか効かない。試していない。
 - `/etc/hosts` はワイルドカードが使えない。Docker エイリアスを足すたびに管理者権限が要るので、要件に合わない。
 
 ### 4.6 ポート
 
 - 管理者でないプロセスは 1024 番より下を開けない（`net.ipv4.ip_unprivileged_port_start = 1024`）。`127.0.0.1:53` も `127.0.0.2:53` も開けなかった。**Windows との違い**。macOS と同じく、DNS は 53 番以外で待ち受ける。
-- **80 番と 443 番も同じ理由で開けない**（開発機でも「Permission denied」）。Windows のように `127.0.0.2` にしても変わらない（`127.0.0.2:8080` は開けたが、`127.0.0.2:80` と `127.0.0.2:443` は開けなかった）。`http://foo.tct.local/` をポートなしで開けるようにするには、DNS とは別に次のどれかが要る。
+- **80 番と 443 番も同じ理由で開けない**（開発機でも「Permission denied」）。Windows のように `127.0.0.2` にしても変わらない（`127.0.0.2:8080` は開けたが、`127.0.0.2:80` と `127.0.0.2:443` は開けなかった）。`http://foo.bacon.local/` をポートなしで開けるようにするには、DNS とは別に次のどれかが要る。
   - `net.ipv4.ip_unprivileged_port_start=80` にする（管理者権限が要る）。VM で、管理者でないプロセスが 80 番と 443 番を開けるようになった。機械のすべてのプロセスに効く。
-  - tct の実行ファイルに `setcap cap_net_bind_service=+ep` を付ける（管理者権限が要る）。ファイルを置き換えると消える（コピーには付いてこなかった）ので、更新のたびに付け直すことになる。
-  - ポートを付けた URL（`http://foo.tct.local:8080/`）で済ませる。管理者権限は要らない。
+  - bacon の実行ファイルに `setcap cap_net_bind_service=+ep` を付ける（管理者権限が要る）。ファイルを置き換えると消える（コピーには付いてこなかった）ので、更新のたびに付け直すことになる。
+  - ポートを付けた URL（`http://foo.bacon.local:8080/`）で済ませる。管理者権限は要らない。
 
 ### 4.7 Linux で残っている確認
 
@@ -315,12 +315,12 @@ Debian 13 の VM で systemd-resolved を止め、`/etc/resolv.conf` に上流�
 
   ```sh
   sudo mkdir -p /etc/systemd/dns-delegate.d
-  printf '[Delegate]\nDNS=127.0.0.1:15353\nDomains=~tct.local\n' | sudo tee /etc/systemd/dns-delegate.d/tct.dns-delegate
+  printf '[Delegate]\nDNS=127.0.0.1:15353\nDomains=~bacon.local\n' | sudo tee /etc/systemd/dns-delegate.d/bacon.dns-delegate
   sudo systemctl reload systemd-resolved
   go run tools/dnsprobe/dns.go &
-  getent hosts foo.tct.local
+  getent hosts foo.bacon.local
   # 後片付け
-  sudo rm /etc/systemd/dns-delegate.d/tct.dns-delegate && sudo systemctl reload systemd-resolved
+  sudo rm /etc/systemd/dns-delegate.d/bacon.dns-delegate && sudo systemctl reload systemd-resolved
   ```
 
 - 設定画面から `pkexec` で登録する流れ（認証のダイアログが出るか、SSH 越しのときにどうなるか）。
@@ -336,9 +336,9 @@ Debian 13 の VM で systemd-resolved を止め、`/etc/resolv.conf` に上流�
 
 | OS | 登録先 | DNS サーバーの待ち受け | A の答え、ルーターの待ち受け | 管理者権限 |
 |---|---|---|---|---|
-| Windows | NRPT `.tct.local → 127.0.0.2` | `127.0.0.2:53` | `127.0.0.2`、`127.0.0.2:80` と `127.0.0.2:443` | 規則の登録と削除だけ |
-| macOS | `/etc/resolver/tct.local`（`nameserver 127.0.0.1`、`port <53 以外>`） | `127.0.0.1:<53 以外>` | `127.0.0.1` | ファイルの作成と削除だけ |
-| Linux（systemd 258 以降） | `/etc/systemd/dns-delegate.d/tct.dns-delegate`（`DNS=127.0.0.1:<53 以外>`、`Domains=~tct.local`）。置いたあとと消したあとに `systemctl reload systemd-resolved` | `127.0.0.1:<53 以外>` | `127.0.0.1`。ルーターのポートは未定（4.6） | ファイルの作成と削除、reload だけ |
+| Windows | NRPT `.bacon.local → 127.0.0.2` | `127.0.0.2:53` | `127.0.0.2`、`127.0.0.2:80` と `127.0.0.2:443` | 規則の登録と削除だけ |
+| macOS | `/etc/resolver/bacon.local`（`nameserver 127.0.0.1`、`port <53 以外>`） | `127.0.0.1:<53 以外>` | `127.0.0.1` | ファイルの作成と削除だけ |
+| Linux（systemd 258 以降） | `/etc/systemd/dns-delegate.d/bacon.dns-delegate`（`DNS=127.0.0.1:<53 以外>`、`Domains=~bacon.local`）。置いたあとと消したあとに `systemctl reload systemd-resolved` | `127.0.0.1:<53 以外>` | `127.0.0.1`。ルーターのポートは未定（4.6） | ファイルの作成と削除、reload だけ |
 | Linux（systemd 257 以前） | 未定（4.4 の (a) か (b)） | `127.0.0.1:<53 以外>` | 同上 | 同上の見込み |
 | Linux（systemd-resolved なし） | 対象にするか未定（4.5） | — | — | — |
 
@@ -350,23 +350,23 @@ Debian 13 の VM で systemd-resolved を止め、`/etc/resolv.conf` に上流�
 
 ### 5.2 DNS サーバーが返す答え
 
-- `tct.local` と `*.tct.local` の A には、ルーターが待ち受けているアドレスを返す（Windows は `127.0.0.2`、macOS は `127.0.0.1`）。
+- `bacon.local` と `*.bacon.local` の A には、ルーターが待ち受けているアドレスを返す（Windows は `127.0.0.2`、macOS は `127.0.0.1`）。
 - AAAA には NOERROR で答えなしを返す（`::1` も返すなら、ルーターが IPv6 でも待ち受ける必要がある）。
 - それ以外の名前には NXDOMAIN を返す。
-- `tct.local` そのものは、nss-mdns のある Linux では引けない（4.3）。答えは返すが、画面やリンクには使わない。
+- `bacon.local` そのものは、nss-mdns のある Linux では引けない（4.3）。答えは返すが、画面やリンクには使わない。
 
 ### 5.3 53 番以外のポートの決め方（macOS と Linux）
 
-ポートは OS の設定ファイルに書くので、あとから変えると管理者権限がまた要る。「管理者権限は最初の 1 回だけ」にするには、ポートを固定して設定画面で変えられるようにし、そのポートを他のアプリが使っていたら DNS をエラーの状態にしてそう表示するのが単純である。まだ決めていない。
+ポートは OS の設定ファイルに書くので、あとから変えると管理者権限がまた要る。「管理者権限は最初の 1 回だけ」にするには、ポートを固定して設定画面で変えられるようにし、そのポートを他のアプリが使っていたら DNS をエラーの状態にしてそう表示するのが単純である。調査のときは決めていなかった。macOS の実装では 15353 に固定した（`localnames.DNSPort`、3.4）。
 
 ### 5.4 気をつける点
 
-- **純 Go の resolver は `/etc/resolver` を読まない**。`netgo` タグでビルドしたものや `GODEBUG=netdns=go` で動かしたものは失敗する。tct 自身や、tct が呼ぶ Go 製のツールは netgo でビルドしない。これは macOS だけの話で、Linux では純 Go の resolver でも引けた（4.3）。
+- **純 Go の resolver は `/etc/resolver` を読まない**。`netgo` タグでビルドしたものや `GODEBUG=netdns=go` で動かしたものは失敗する。bacon 自身や、bacon が呼ぶ Go 製のツールは netgo でビルドしない。これは macOS だけの話で、Linux では純 Go の resolver でも引けた（4.3）。
 - macOS の `dig` と `nslookup` も `/etc/resolver` を読まない。確かめるときやサポートの手順では `dscacheutil -q host -a name <name>` を使う。
 - Windows の `nslookup` は NRPT を見ない（2.5）。確かめるときやサポートの手順では `Resolve-DnsName <name>` を使う。
-- Docker のコンテナの中からは、ホストの `/etc/resolver` も NRPT も systemd-resolved の規則も効かない。コンテナの中から `.tct.local` を引く必要があるかは、Docker エイリアスの機能の要件として別に決める。引かせるなら、コンテナの中の DNS サーバー（`127.0.0.11`）が自分で答えればよい（2.5）。
-- Windows では、グループポリシーの NRPT がある機械でローカルの規則が効かない（2.5）。設定画面は、規則を登録したあとに `.tct.local` の名前を実際に引いて、効いているかを確かめる。
-- 設定画面で DNS を無効にしたときは、DNS サーバーを止めるだけでなく、OS の規則も消す。規則だけが残ると、`.tct.local` を引くたびに答えのないサーバーに問い合わせることになる。Linux では、規則が残っていてもすぐ失敗するだけで、待たされはしなかった（4.3）。
+- Docker のコンテナの中からは、ホストの `/etc/resolver` も NRPT も systemd-resolved の規則も効かない。コンテナの中から `.bacon.local` を引く必要があるかは、Docker エイリアスの機能の要件として別に決める。引かせるなら、コンテナの中の DNS サーバー（`127.0.0.11`）が自分で答えればよい（2.5）。
+- Windows では、グループポリシーの NRPT がある機械でローカルの規則が効かない（2.5）。設定画面は、規則を登録したあとに `.bacon.local` の名前を実際に引いて、効いているかを確かめる。
+- 設定画面で DNS を無効にしたときは、DNS サーバーを止めるだけでなく、OS の規則も消す。規則だけが残ると、`.bacon.local` を引くたびに答えのないサーバーに問い合わせることになる。Linux では、規則が残っていてもすぐ失敗するだけで、待たされはしなかった（4.3）。
 
 ## 6. HTTPS 証明書（Windows で一部、Linux は VM で試した）
 
@@ -374,16 +374,16 @@ Debian 13 の VM で systemd-resolved を止め、`/etc/resolv.conf` に上流�
 
 ### 6.1 方式
 
-- tct がローカル CA を 1 つ作り、OS の信頼ストアに入れる。サーバー証明書はその CA で出す（mkcert と同じ形）。
-- サーバー証明書は、ルーターが TLS の SNI を見て、その名前の証明書をその場で出す。ワイルドカードの `*.tct.local` は 1 段の名前にしか効かず、`a.b.tct.local` にも `tct.local` そのものにも効かないので、1 枚のワイルドカード証明書では足りない。Windows と Linux で、`*.tct.local` の証明書が `a.b.tct.local` に使えないことと、名前ごとに出せば通ることを確かめた（6.4、6.6）。kiri も名前ごとに出している。
-- 管理者権限が要るのは、CA を信頼ストアに入れるときと外すときだけにする。サーバー証明書は tct の中で出すので要らない。Linux では、ブラウザの分は管理者権限なしで入れられた（6.6）。
+- bacon がローカル CA を 1 つ作り、OS の信頼ストアに入れる。サーバー証明書はその CA で出す（mkcert と同じ形）。
+- サーバー証明書は、ルーターが TLS の SNI を見て、その名前の証明書をその場で出す。ワイルドカードの `*.bacon.local` は 1 段の名前にしか効かず、`a.b.bacon.local` にも `bacon.local` そのものにも効かないので、1 枚のワイルドカード証明書では足りない。Windows と Linux で、`*.bacon.local` の証明書が `a.b.bacon.local` に使えないことと、名前ごとに出せば通ることを確かめた（6.4、6.6）。kiri も名前ごとに出している。
+- 管理者権限が要るのは、CA を信頼ストアに入れるときと外すときだけにする。サーバー証明書は bacon の中で出すので要らない。Linux では、ブラウザの分は管理者権限なしで入れられた（6.6）。
 
 ### 6.2 OS ごとの信頼ストア
 
 | OS | 入れる先 | 管理者権限 | 確かめること |
 |---|---|---|---|
 | Windows | 現在のユーザーの「信頼されたルート証明機関」（`Cert:\CurrentUser\Root`） | 要らない。ただし入れるときに Windows が確認のダイアログを出す | Chrome と Edge がこれを使うか。コンピューターの方（`LocalMachine\Root`）に入れるなら管理者権限が要る |
-| macOS | システムのキーチェーン（`security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain`） | 要る | ログインキーチェーンに入れるだけで足りるか。足りても、信頼の設定を変えるときに認証のダイアログが出るか |
+| macOS | システムのキーチェーン（`security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain`）。実装では、ログインキーチェーンの利用者の信頼設定にした（3.4） | 要る（ログインキーチェーンなら要らないが、macOS がパスワードか Touch ID を求める） | ログインキーチェーンに入れるだけで足りるか。足りても、信頼の設定を変えるときに認証のダイアログが出るか |
 | Linux: コマンドとライブラリ | `/usr/local/share/ca-certificates` と `update-ca-certificates`（Debian 系。Ubuntu 26.10 で確かめた）、`/etc/pki/ca-trust/source/anchors` と `update-ca-trust`（Fedora 系。試していない） | 要る | Fedora 系 |
 | Linux: Chrome | 利用者の NSS データベース（`~/.pki/nssdb`）。確かめた（6.6） | 要らない。ただし `certutil` が要る | snap や Flatpak の Chromium |
 | Linux: Firefox | プロファイルのデータベース。確かめた（6.6） | 要らない。ただし `certutil` が要る | プロファイルが複数あるとき |
@@ -394,11 +394,11 @@ Debian 13 の VM で systemd-resolved を止め、`/etc/resolv.conf` に上流�
 
 ### 6.3 気をつける点
 
-- **CA の秘密鍵**: 漏れると、その機械に対してどのサイトの証明書でも偽造できる。tct の設定のディレクトリに、本人しか読めない権限で置く。無効にしたときは、信頼ストアから外すだけでなく秘密鍵も消す。
-- **名前の制約**: CA 証明書に X.509 の Name Constraints を付け、`tct.local` の下しか出せないようにすれば、鍵が漏れたときの被害を小さくできる。Windows では、curl.exe（Schannel）、Go、Node、Python が制約を守った（6.4）。Linux では、curl、wget、Go、OpenSSL、Python、Node に加えて、Chrome と Firefox も守った（6.6）。Windows のブラウザと macOS は確かめていない。守らない環境があるなら、効き目は「守る環境では」に限られる。DNS の名前の制約は IP アドレスには及ばないので、kiri と同じく IP アドレスをすべて除外する。
-- **有効期間**: サーバー証明書は短くし（398 日以下）、期限が近づいたら tct が出し直す。CA は長くしてよいが、作り直すと信頼ストアに登録し直すことになり、管理者権限がまた要る。
+- **CA の秘密鍵**: 漏れると、その機械に対してどのサイトの証明書でも偽造できる。bacon の設定のディレクトリに、本人しか読めない権限で置く。無効にしたときは、信頼ストアから外すだけでなく秘密鍵も消す。
+- **名前の制約**: CA 証明書に X.509 の Name Constraints を付け、`bacon.local` の下しか出せないようにすれば、鍵が漏れたときの被害を小さくできる。Windows では、curl.exe（Schannel）、Go、Node、Python が制約を守った（6.4）。Linux では、curl、wget、Go、OpenSSL、Python、Node に加えて、Chrome と Firefox も守った（6.6）。Windows のブラウザと macOS は確かめていない。守らない環境があるなら、効き目は「守る環境では」に限られる。DNS の名前の制約は IP アドレスには及ばないので、kiri と同じく IP アドレスをすべて除外する。
+- **有効期間**: サーバー証明書は短くし（398 日以下）、期限が近づいたら bacon が出し直す。CA は長くしてよいが、作り直すと信頼ストアに登録し直すことになり、管理者権限がまた要る。
 - **失効の確認**: Windows の curl.exe は証明書の失効を確認する。失効を調べる先（CRL、OCSP）のない試験用の証明書は、`--ssl-no-revoke` を付けないと通らなかった（6.4）。CA を信頼ストアに入れても止まったので、名前の証明書に CRL の配布点を書き、ルーターが空の CRL を返すことにした（2.6）。
-- **443 番ポート**: ルーターが 443 番で待ち受けられるか。Windows は、管理者でなくても `127.0.0.2:443` を開けた。`127.0.0.1:443` は kiri が使っているので、80 番と同じく `127.0.0.2` で待ち受ける（5.1）。macOS は `127.0.0.1:53` を開けなかったので、`127.0.0.1:443` も開けない見込み。そのときに別のポート（URL にポートが付く）にするか、ほかの方法を探すかは決めていない。Linux は 1024 番より下に権限が要る。`127.0.0.2` にしても同じだった（4.6）。
+- **443 番ポート**: ルーターが 443 番で待ち受けられるか。Windows は、管理者でなくても `127.0.0.2:443` を開けた。`127.0.0.1:443` は kiri が使っているので、80 番と同じく `127.0.0.2` で待ち受ける（5.1）。macOS は `127.0.0.1:53` を開けなかったので、`127.0.0.1:443` も開けない見込み。そのときに別のポート（URL にポートが付く）にするか、ほかの方法を探すかは、調査のときは決めていなかった。実装では `*:443` で待ち受け、ループバック以外からの接続を切る（3.4）。Linux は 1024 番より下に権限が要る。`127.0.0.2` にしても同じだった（4.6）。
 - **外すとき**: 入れた場所ごとに外し方が違い、跡が残るものがある（Linux は 6.6）。入れた場所を設定に記録しておき、無効にするときにすべて外す。
 - **コンテナの中**: ホストの信頼ストアはコンテナに効かない。コンテナ同士を HTTPS でつなぐ必要があるなら、CA の証明書をコンテナに入れる仕組みが別に要る。DNS と同じく、Docker エイリアスの機能の要件として決める。
 
@@ -414,27 +414,27 @@ Debian 13 の VM で systemd-resolved を止め、`/etc/resolv.conf` に上流�
 
 [tools/dnsprobe/https.go](../tools/dnsprobe/https.go) を、管理者ではない普通のプロセスとして動かした。
 
-- CA の鍵はメモリの中にだけ置く。CA の証明書には、kiri と同じ形の名前制約を付けた（許可するのは `tct.local`、IP アドレスはすべて除外）。
+- CA の鍵はメモリの中にだけ置く。CA の証明書には、kiri と同じ形の名前制約を付けた（許可するのは `bacon.local`、IP アドレスはすべて除外）。
 - `127.0.0.2:443` では、接続してきた名前（SNI）ごとに証明書を発行する。クライアントが拒むかを見るために、制約の外の名前にも発行する。
-- `127.0.0.2:8443` では、証明書 1 枚を使う。SAN には `*.tct.local` と `tct.local` の 2 つを書いた。
+- `127.0.0.2:8443` では、証明書 1 枚を使う。SAN には `*.bacon.local` と `bacon.local` の 2 つを書いた。
 
 CA は信頼ストアに入れず、CA のファイルを各クライアントに直接渡した（理由は 6.5）。名前は `--resolve` などで `127.0.0.2` に向けた。
 
 | 接続先 | curl.exe 8.22（Schannel、`--cacert`） | Go 1.27（`RootCAs`） | Node 26（`NODE_EXTRA_CA_CERTS`） | Python 3.15（`cafile`） |
 |---|---|---|---|---|
-| 名前ごと: `foo.tct.local` | 200 | 200 | 200 | つながった |
-| 名前ごと: `a.b.tct.local` | 200 | 200 | 200 | つながった |
+| 名前ごと: `foo.bacon.local` | 200 | 200 | 200 | つながった |
+| 名前ごと: `a.b.bacon.local` | 200 | 200 | 200 | つながった |
 | 名前ごと: `foo.other.test`（制約の外） | 拒んだ（名前制約） | 拒んだ（名前制約） | 拒んだ（名前制約） | 拒んだ（名前制約） |
-| ワイルドカード: `foo.tct.local` | 200 | 200 | 200 | つながった |
-| ワイルドカード: `tct.local` | 200 | 200 | 200 | つながった |
-| ワイルドカード: `a.b.tct.local` | 拒んだ（名前が合わない） | 拒んだ（名前が合わない） | 拒んだ（名前が合わない） | 拒んだ（名前が合わない） |
+| ワイルドカード: `foo.bacon.local` | 200 | 200 | 200 | つながった |
+| ワイルドカード: `bacon.local` | 200 | 200 | 200 | つながった |
+| ワイルドカード: `a.b.bacon.local` | 拒んだ（名前が合わない） | 拒んだ（名前が合わない） | 拒んだ（名前が合わない） | 拒んだ（名前が合わない） |
 
 curl.exe の列は `--ssl-no-revoke` を付けた結果である（下の「分かったこと」）。
 
 **分かったこと**
 
-- **名前制約は 4 つとも守った**。Windows の証明書の検証（curl.exe の Schannel。エラーは `0x4000`、許可されていない名前制約）、Go、OpenSSL（Node と Python）のどれも、`tct.local` の外の名前の証明書を拒んだ。CA の鍵が漏れても、`tct.local` の外のサイトにはなりすませない。
-- **ワイルドカードは 1 段しか覆わない**。`*.tct.local` の証明書は `a.b.tct.local` に使えない。名前ごとに発行すれば、何段の名前でも通る。
+- **名前制約は 4 つとも守った**。Windows の証明書の検証（curl.exe の Schannel。エラーは `0x4000`、許可されていない名前制約）、Go、OpenSSL（Node と Python）のどれも、`bacon.local` の外の名前の証明書を拒んだ。CA の鍵が漏れても、`bacon.local` の外のサイトにはなりすませない。
+- **ワイルドカードは 1 段しか覆わない**。`*.bacon.local` の証明書は `a.b.bacon.local` に使えない。名前ごとに発行すれば、何段の名前でも通る。
 - **curl.exe は失効の確認で止まる**。`--ssl-no-revoke` を付けないと、6 つとも「the revocation status is unknown」で失敗した。試験用の証明書には、失効を調べる先（CRL、OCSP）を書いていない。CA を信頼ストアに入れたときも同じになるかは、確かめていない（6.5）。
 - **Node は Windows の信頼ストアを読まない**。CA を渡さないと `UNABLE_TO_VERIFY_LEAF_SIGNATURE` で失敗した。エラーの文面は `--use-system-ca` を案内している。
 - 管理者でなくても `127.0.0.2:443` を開けた（2.5）。
@@ -455,12 +455,12 @@ curl.exe の列は `--ssl-no-revoke` を付けた結果である（下の「分�
 試すときの手順:
 
 ```powershell
-go run tools/dnsprobe/https.go -wild 127.0.0.2:8443 -ca $env:TEMP\tct-probe-ca.crt
-certutil -user -addstore Root $env:TEMP\tct-probe-ca.crt
-curl.exe --resolve foo.tct.local:443:127.0.0.2 https://foo.tct.local/
+go run tools/dnsprobe/https.go -wild 127.0.0.2:8443 -ca $env:TEMP\bacon-probe-ca.crt
+certutil -user -addstore Root $env:TEMP\bacon-probe-ca.crt
+curl.exe --resolve foo.bacon.local:443:127.0.0.2 https://foo.bacon.local/
 curl.exe --resolve foo.other.test:443:127.0.0.2 https://foo.other.test/   # 拒まれるはず
 # 後片付け
-certutil -user -delstore Root "tct probe CA (temporary)"
+certutil -user -delstore Root "bacon probe CA (temporary)"
 ```
 
 試験用の CA の鍵はプロセスのメモリにしかなく、プロセスを止めれば消える。CA の有効期間は 7 日にしてある。
@@ -477,8 +477,8 @@ go run tools/dnsprobe/https.go -addr 127.0.0.1:18443 -wild 127.0.0.1:18444 -ca c
 go run tools/dnsprobe/https.go -addr 127.0.0.1:18445 -constrain "" -ca ca-plain.crt
 ```
 
-- 18443 番は名前ごとの発行、18444 番はワイルドカード（`*.tct.local` と `tct.local`）である。CA の証明書は Windows の試験（6.4）と同じ形で、名前制約が付いている。
-- `*.tct.local` の名前は dns-delegate（4.3）で引いた。`foo.other.test` と `tct.local` は `/etc/hosts` に書いた。
+- 18443 番は名前ごとの発行、18444 番はワイルドカード（`*.bacon.local` と `bacon.local`）である。CA の証明書は Windows の試験（6.4）と同じ形で、名前制約が付いている。
+- `*.bacon.local` の名前は dns-delegate（4.3）で引いた。`foo.other.test` と `bacon.local` は `/etc/hosts` に書いた。
 - 6.4 と違い、CA は信頼ストアに入れた。クライアントには CA のファイルを渡していない。
 - クライアントは、Ubuntu のパッケージで入れた curl 8.20、wget、OpenSSL 4.0、Python 3.14（`urllib` と `requests`）、Node 24 と、Go 1.27（[tools/dnsprobe/get.go](../tools/dnsprobe/get.go)）、Chrome 159、Firefox 162（snap）。ブラウザはヘッドレスで動かし、HTTPS サーバーの記録に要求が届いたかで判定した。
 
@@ -500,12 +500,12 @@ go run tools/dnsprobe/https.go -addr 127.0.0.1:18445 -constrain "" -ca ca-plain.
 
 | 接続先 | コマンド | Chrome | Firefox |
 |---|---|---|---|
-| 名前ごと: `foo.tct.local` | 通った | 通った | 通った |
-| 名前ごと: `a.b.tct.local` | 通った | 通った | 通った |
+| 名前ごと: `foo.bacon.local` | 通った | 通った | 通った |
+| 名前ごと: `a.b.bacon.local` | 通った | 通った | 通った |
 | 名前ごと: `foo.other.test`（制約の外） | 拒んだ（名前制約） | 拒んだ | 拒んだ |
-| ワイルドカード: `foo.tct.local` | 通った | 通った | — |
-| ワイルドカード: `tct.local` | 通った | — | — |
-| ワイルドカード: `a.b.tct.local` | 拒んだ（名前が合わない） | 拒んだ | 拒んだ |
+| ワイルドカード: `foo.bacon.local` | 通った | 通った | — |
+| ワイルドカード: `bacon.local` | 通った | — | — |
+| ワイルドカード: `a.b.bacon.local` | 拒んだ（名前が合わない） | 拒んだ | 拒んだ |
 | 名前制約のない CA の `foo.other.test`（比べるため） | — | 通った | 通った |
 
 **分かったこと**
@@ -514,13 +514,13 @@ go run tools/dnsprobe/https.go -addr 127.0.0.1:18445 -constrain "" -ca ca-plain.
 - **ブラウザの分は管理者権限なしで登録できる**。1.2 の表では「信頼ストアに入れるときと外すときに要る」としたが、Linux で管理者権限が要るのは、コマンドとライブラリの分だけである。
 - **名前制約は、ブラウザも含めてどれも守った**。Chrome と Firefox が `foo.other.test` を拒んだのが制約のためであることは、制約のない CA では通ることで確かめた。
 - **ワイルドカードは 1 段しか覆わない**。Windows（6.4）と同じである。
-- **`certutil` は標準では入っていない**（`libnss3-tools` のパッケージ。開発機にもなかった）。管理者権限なしの方法を使うには、これを入れてもらうか、tct が NSS のデータベースを自分で書く必要がある。
+- **`certutil` は標準では入っていない**（`libnss3-tools` のパッケージ。開発機にもなかった）。管理者権限なしの方法を使うには、これを入れてもらうか、bacon が NSS のデータベースを自分で書く必要がある。
 - `~/.pki/nssdb` は、開発機にも VM にもなかった。`certutil -N --empty-password` で作ってから入れたら、Chrome が読んだ。
 - Firefox が snap のとき、プロファイルは `~/snap/firefox/common/.mozilla/firefox/<profile>/` にある。
 - **Firefox のポリシーの注意**:
   - `ImportEnterpriseRoots` は効かなかった（システムのストアを読むようにはならない）。
   - `Certificates.Install` に `/usr/local/share/ca-certificates/` の下のパスを書いても読まなかった。`/etc/firefox/policies/` の下に置いたファイルは読んだ。
-  - **ポリシーを消しても信頼が残った**。Firefox が CA をプロファイルのデータベースに書き込むからである。そのときの名前は Firefox が決める（`tct probe CA (temporary) - tct probe`。CN と O をつないだもの）。`certutil -L` で名前を調べて `certutil -D` で消すと、拒むようになった。
+  - **ポリシーを消しても信頼が残った**。Firefox が CA をプロファイルのデータベースに書き込むからである。そのときの名前は Firefox が決める（`bacon probe CA (temporary) - bacon probe`。CN と O をつないだもの）。`certutil -L` で名前を調べて `certutil -D` で消すと、拒むようになった。
 - **curl は失効の確認で止まらなかった**。Windows の curl.exe（6.4）と違い、何も付けずに通った。
 - **Node はシステムのストアを読んだ**。Windows の Node 26（6.4）と違う。Python の `requests` も読んだ。どちらも Ubuntu のパッケージだからで、配布元の Node や pip で入れた certifi は自分のルート証明書を持っているので、同じにはならない見込み（試していない）。
 - **外すとき**:
@@ -530,7 +530,7 @@ go run tools/dnsprobe/https.go -addr 127.0.0.1:18445 -constrain "" -ca ca-plain.
 ### 6.7 Linux で残っている確認
 
 - 開発機と、画面のあるブラウザ。VM のヘッドレスでしか試していない。Chrome のポリシーを置いたときに「組織によって管理されています」と出るかも見る。
-- `certutil` がないときにどうするか（入れてもらうか、Chrome と Firefox のポリシーを管理者で置くか、NSS のデータベースを tct が書くか）。
+- `certutil` がないときにどうするか（入れてもらうか、Chrome と Firefox のポリシーを管理者で置くか、NSS のデータベースを bacon が書くか）。
 - snap や Flatpak の Chromium。NSS データベースの場所が違う見込み。
 - Firefox のプロファイルが複数あるとき、あとからプロファイルが増えたとき。
 - Fedora 系など、ほかのディストリビューション（6.2）。
