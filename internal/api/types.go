@@ -40,6 +40,7 @@ type Mount struct {
 }
 
 type VolumeOptions struct {
+	NoCopy bool              `json:"NoCopy,omitempty"`
 	Labels map[string]string `json:"Labels,omitempty"`
 }
 
@@ -85,6 +86,10 @@ type HostConfig struct {
 	// DeviceRequests asks for GPUs (docker run --gpus).
 	DeviceRequests []DeviceRequest `json:"DeviceRequests,omitempty"`
 	Memory         int64           `json:"Memory"`
+	NanoCpus       int64           `json:"NanoCpus"`  // docker run --cpus, in 1e-9 CPUs
+	CpuQuota       int64           `json:"CpuQuota"`  // µs per CpuPeriod (--cpu-quota)
+	CpuPeriod      int64           `json:"CpuPeriod"` // µs (--cpu-period)
+	PidsLimit      *int64          `json:"PidsLimit"` // --pids-limit; 0 or -1 for none
 	Init           *bool           `json:"Init,omitempty"`
 	Privileged     bool            `json:"Privileged"`
 	CapAdd         []string        `json:"CapAdd"`

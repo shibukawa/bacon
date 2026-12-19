@@ -65,6 +65,7 @@ const (
 	MSG_EOR          = 0x80
 	MSG_WAITALL      = 0x100
 	MSG_NOSIGNAL     = 0x4000
+	MSG_WAITFORONE   = 0x10000
 	MSG_CMSG_CLOEXEC = 0x40000000
 
 	SHUT_RD   = 0
@@ -2103,6 +2104,8 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 			cnt++
 		}
 		return uint64(cnt), true
+	case SYS_RECVMMSG:
+		return t.sysRecvmmsg(i(a0), a1, a2, i(a3), a4), true
 	case SYS_SHUTDOWN:
 		return t.sysShutdown(i(a0), i(a1)), true
 	case SYS_SETSOCKOPT:
@@ -2111,6 +2114,51 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysGetsockopt(i(a0), i(a1), i(a2), a3, a4), true
 	}
 	return 0, false
+}
+
+// sysRecvmmsg receives up to vlen messages into the struct mmsghdr array at
+// vec (64 bytes each: a msghdr, then msg_len). With MSG_WAITFORONE only the
+// first waits. As on Linux, the timeout is looked at after each message,
+// and an error after the first message ends the call with what it got.
+func (t *Thread) sysRecvmmsg(fd int, vec, vlen uint64, flags int, timeout uint64) uint64 {
+	const maxVlen = 1024 // UIO_MAXIOV
+	vlen = min(vlen, maxVlen)
+	var deadline time.Duration
+	if timeout != 0 {
+		var b [16]byte
+		if err := t.P.MM.CopyIn(timeout, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+		sec, nsec := int64(binary.LittleEndian.Uint64(b[0:])), int64(binary.LittleEndian.Uint64(b[8:]))
+		if sec < 0 || nsec < 0 || nsec >= 1e9 {
+			return errno(EINVAL)
+		}
+		deadline = t.P.k.monoNow() + time.Duration(sec)*time.Second + time.Duration(nsec)
+	}
+	cnt := uint64(0)
+	for ; cnt < vlen; cnt++ {
+		f := flags &^ MSG_WAITFORONE
+		if cnt > 0 && flags&MSG_WAITFORONE != 0 {
+			f |= MSG_DONTWAIT
+		}
+		r := t.sysRecvmsg(fd, vec+cnt*64, f)
+		if int64(r) < 0 {
+			if cnt == 0 {
+				return r
+			}
+			break
+		}
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], uint32(r))
+		if err := t.P.MM.CopyOut(vec+cnt*64+56, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+		if timeout != 0 && t.P.k.monoNow() >= deadline {
+			cnt++
+			break
+		}
+	}
+	return cnt
 }
 
 func (s *socket) v6only() bool {

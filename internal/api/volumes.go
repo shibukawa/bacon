@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,6 +134,24 @@ func (d *Daemon) removeVolume(name string) error {
 	return nil
 }
 
+// removeAnonymousVolumes removes the anonymous volumes of c, a removed
+// container, that no other container uses (docker rm -v, docker run --rm).
+// Named volumes stay, as in Docker.
+func (d *Daemon) removeAnonymousVolumes(c *Ctr) {
+	for _, m := range c.mounts {
+		if m.Volume == "" {
+			continue
+		}
+		v, err := d.volume(m.Volume)
+		if err != nil {
+			continue
+		}
+		if _, anon := v.Labels[anonymousLabel]; anon {
+			d.removeVolume(m.Volume) // fails while another container uses it
+		}
+	}
+}
+
 // mount is a bind mount or volume of a container.
 type mount struct {
 	container.Bind
@@ -138,11 +159,15 @@ type mount struct {
 }
 
 // resolveMountsLocked turns the mounts of a create request into host
-// directories, creating missing volumes. The caller holds d.volMu until the
-// container is registered, so that the volumes cannot be removed meanwhile.
-func (d *Daemon) resolveMountsLocked(host HostConfig) ([]mount, error) {
+// directories, creating missing volumes. Each path of volumes (VOLUME of the
+// image, docker run -v /path) that no mount covers gets an anonymous volume,
+// as in Docker. Volumes are filled from the image when the container mounts
+// them empty, unless nocopy. The caller holds d.volMu until the container
+// is registered, so that the volumes cannot be removed meanwhile.
+func (d *Daemon) resolveMountsLocked(host HostConfig, volumes map[string]struct{}) ([]mount, error) {
 	var out []mount
 	var labels []map[string]string // of out
+	covered := map[string]bool{}
 	for _, s := range host.Binds {
 		b, err := parseBind(s)
 		if err != nil {
@@ -152,6 +177,8 @@ func (d *Daemon) resolveMountsLocked(host HostConfig) ([]mount, error) {
 		// "name:/path" is a volume; host paths have a separator or drive.
 		if !strings.ContainsAny(b.Host, `/\:`) {
 			m.Volume = b.Host
+		} else {
+			m.Populate = false
 		}
 		out, labels = append(out, m), append(labels, nil)
 	}
@@ -162,8 +189,10 @@ func (d *Daemon) resolveMountsLocked(host HostConfig) ([]mount, error) {
 		case "bind", "":
 		case "volume":
 			m.Volume = hm.Source
+			m.Populate = true
 			if hm.VolumeOptions != nil {
 				l = hm.VolumeOptions.Labels
+				m.Populate = !hm.VolumeOptions.NoCopy
 			}
 			if m.Volume == "" {
 				m.Volume = container.NewID()
@@ -171,9 +200,22 @@ func (d *Daemon) resolveMountsLocked(host HostConfig) ([]mount, error) {
 			}
 		default:
 			// tmpfs: the container's upper layer already behaves like it here.
+			covered[path.Clean(hm.Target)] = true
 			continue
 		}
 		out, labels = append(out, m), append(labels, l)
+	}
+	for p := range host.Tmpfs {
+		covered[path.Clean(p)] = true
+	}
+	for _, m := range out {
+		covered[path.Clean(m.Guest)] = true
+	}
+	for _, p := range slices.Sorted(maps.Keys(volumes)) {
+		if !covered[path.Clean(p)] {
+			m := mount{Bind: container.Bind{Guest: p, Populate: true}, Volume: container.NewID()}
+			out, labels = append(out, m), append(labels, map[string]string{anonymousLabel: ""})
+		}
 	}
 	for _, m := range out { // before creating any
 		if m.Volume != "" {

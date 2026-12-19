@@ -411,3 +411,61 @@ func checkpointCopy(c *Container, store *image.Store, nid string) (uintptr, erro
 	}
 	return ck, err
 }
+
+// TestCheckpointLocks checks that the copy of a container keeps the file
+// locks of its processes.
+func TestCheckpointLocks(t *testing.T) {
+	whptest.Need(t)
+	store, err := image.Open(image.DefaultRoot())
+	if err != nil {
+		whptest.Skip(t, err)
+	}
+	im, err := store.Lookup("alpine")
+	if err != nil {
+		whptest.Skip(t, "needs the alpine image:", err)
+	}
+	var out syncBuf
+	spec := Spec{
+		Image: im, RAM: 256 << 20, MemFS: true, Stdout: &out, Stderr: &out,
+		Cmd: []string{"sh", "-c", `flock /tmp/l -c 'touch /tmp/held; sleep 600'`},
+	}
+	c, err := Create(store, testID(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Remove()
+	if err := c.Start(); err != nil {
+		c.Close()
+		t.Fatal(err)
+	}
+	for i := 0; run(t, c, "sh", "-c", "test -e /tmp/held && echo yes") != "yes"; i++ {
+		if i == 100 {
+			c.Close()
+			t.Fatalf("the lock was not taken; output %q", out.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	const probe = `flock -n /tmp/l true && echo free || echo held`
+	if got := run(t, c, "sh", "-c", probe); got != "held" {
+		c.Close()
+		t.Fatalf("source: the lock is %s", got)
+	}
+	nid := testID()
+	ck, err := checkpointCopy(c, store, nid)
+	c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Restore(store, nid, spec, ckFile(store, nid, ck))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Remove()
+	defer r.Close()
+	if got := run(t, r, "sh", "-c", probe); got != "held" {
+		t.Fatalf("copy: the lock is %s", got)
+	}
+	if got := run(t, r, "sh", "-c", `grep -c FLOCK /proc/locks`); got != "1" {
+		t.Errorf("copy: %s flock locks in /proc/locks, want 1", got)
+	}
+}

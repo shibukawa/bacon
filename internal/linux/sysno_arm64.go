@@ -183,6 +183,7 @@ const (
 	SYS_MADVISE                = 233
 	SYS_RT_TGSIGQUEUEINFO      = 240
 	SYS_ACCEPT4                = 242
+	SYS_RECVMMSG               = 243
 	SYS_WAIT4                  = 260
 	SYS_PRLIMIT64              = 261
 	SYS_SYNCFS                 = 267

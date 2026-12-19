@@ -100,7 +100,8 @@ func (k *Kernel) procDir() *vfs.Inode {
 				return map[string]*vfs.Inode{"cards": genText(func() string { return sndCards })}
 			})
 		}
-		m["cgroups"] = genText(func() string { return "#subsys_name\thierarchy\tnum_cgroups\tenabled\n" })
+		m["cgroups"] = genText(k.procCgroups)
+		m["locks"] = genText(k.procLocks)
 		return m
 	})
 }
@@ -231,7 +232,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"net":          k.procNet(),
 			"mounts":       genText(k.mountsText),
 			"mountinfo": genText(func() string {
-				return "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n3 1 0:3 / /dev rw - tmpfs tmpfs rw\n"
+				return "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw - proc proc rw\n3 1 0:3 / /dev rw - tmpfs tmpfs rw\n" + sysMountinfo + cgroupMountinfo
 			}),
 			"cgroup":        genText(func() string { return "0::/\n" }),
 			"limits":        genText(p.limitsText),
@@ -539,7 +540,7 @@ func (p *Process) limitsText() string {
 }
 
 func (k *Kernel) mountsText() string {
-	return "overlay / overlay rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0\nsysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0\n"
+	return "overlay / overlay rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0\nsysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0\n" + cgroupMounts
 }
 
 // SetupMounts populates /proc, /dev, /sys and /dev/shm on the root.
@@ -603,8 +604,8 @@ func (k *Kernel) SetupMounts() {
 	for _, d := range []string{"fs", "kernel", "class", "devices", "bus"} {
 		sys.SetChild(d, vfs.NewInode(sys.FS, S_IFDIR|0o555))
 	}
-	cg := vfs.NewInode(sys.FS, S_IFDIR|0o555)
-	sys.Child("fs").SetChild("cgroup", cg)
+	k.cgroupRoot = k.cgroupDir()
+	sys.Child("fs").SetChild("cgroup", k.cgroupRoot)
 	if k.Video {
 		k.setupVideo(dev, sys)
 	}

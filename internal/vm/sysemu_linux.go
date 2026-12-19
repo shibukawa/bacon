@@ -98,6 +98,9 @@ type seMachine struct {
 
 	st  *stMachine // systrap (systrap_linux.go); nil: ptrace
 	ctx []*seStub  // systrap: the VPs' registers
+	// cpuid: CPUID faults in the stubs, and bacon answers it
+	// (cpuid_linux_amd64.go).
+	cpuid bool
 }
 
 // newSE prepares guest RAM in a memfd.

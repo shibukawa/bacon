@@ -147,8 +147,8 @@ ptrace だけで作った。単純で、止まった相手の状態をすべて�
 
 ### ゲストから見える違い
 
-- **CPUID**: KVM 版は、ゲストに見せる CPUID を bacon が決めている (AVX-512 と AMX を隠し、`NoAVX` なら AVX も隠す)。こちらでは CPUID はホストでそのまま実行され、隠せない。`Machine.HasAVX` はホストのとおりになり、`Config.NoAVX` は効かない。`TestX64CPUIDTellsTheTruth` はこのため飛ばす。CPU によっては `arch_prctl(ARCH_SET_CPUID)` で CPUID を例外にできるが、使っていない。
-- **AVX-512**: ホストにあればゲストも使う。しかし `Regs` は YMM までしか持たないので、bacon が作る信号の枠にも、fork や clone で写すレジスタにも、ZMM の上半分、ZMM16〜31、マスクレジスタは入らない。同じスレッドの中ではスタブに残るので普段は困らないが、信号ハンドラがそれらを壊すと、戻った先では壊れたままになる。
+- **CPUID**: KVM 版は、ゲストに見せる CPUID を bacon が決めている (AVX-512、AMX、AVX10、APX を隠し、`NoAVX` なら AVX も隠す)。systrap のスタブは、CPU が許せば (`cpuid_fault`。Intel は Ivy Bridge から、AMD は最近のもの) `arch_prctl(ARCH_SET_CPUID, 0)` で CPUID を例外にし、bacon が同じ規則で答える (`internal/vm/cpuid_linux_amd64.go`、`hideVector`)。`Config.NoAVX` も効く。ただし XCR0 はホストのままなので、XSAVE の葉 (0xD) はホストの値を返す。glibc の動的リンカーはその大きさで XSAVEC の置き場所を取るので、隠すと溢れる。CPUID を例外にできない CPU と ptrace の方式では、CPUID はホストでそのまま実行され、`Machine.HasAVX` はホストのとおりになる。`TestX64CPUIDTellsTheTruth` はそのときだけ飛ばす。
+- **AVX-512**: CPUID を例外にできれば隠れるので、ゲストは使わない (glibc も x86-64-v3 を選ぶ)。できないときは、ホストにあればゲストも使う。しかし `Regs` は YMM までしか持たないので、bacon が作る信号の枠にも、fork や clone で写すレジスタにも、ZMM の上半分、ZMM16〜31、マスクレジスタは入らない。同じスレッドの中ではスタブに残るので普段は困らないが、信号ハンドラがそれらを壊すと、戻った先では壊れたままになる。
 - **ページフォルトのエラーコード**: 写していないページへの書き込みは、読み込みとして報告される (上)。`mm` が直せない場合 (どこにも写っていないアドレス) はそのまま `SIGSEGV` になり、sigcontext の `err` に書き込みのビットが立たない。`stress.c` の「segv: trapno/err」はこのため失敗する。
 - **`int 0x80`**: `PTRACE_SYSEMU` では `syscall` と同じように止まり、区別していない。64 ビットのシステムコールとして処理される (KVM 版では #GP になる)。
 - **vsyscall**: 固定アドレス (`0xffffffffff600000`) の呼び出しは、ホストのカーネルがエミュレートしようとし、seccomp のフィルターでスタブが殺される。KVM 版ではページフォルトになる。
@@ -200,7 +200,7 @@ ptrace の方式のように、止まっているスタブのマッピングを�
 | 計算だけ (awk のループ) | 8.32 s | 8.42 s | 8.36 s | 8.33 s | 8.40 s |
 | `gcc -O2 stress.c` (3 回の最も速いもの) | 0.27 s | | 0.24 s | | |
 
-systrap では `testdata/x64` の `stress.c` がすべて通る (ptrace の方式で失敗する「segv: trapno/err」も)。`avx.c` の「cpuid: avx needs osxsave」は、CPUID がホストのものなので失敗する (ptrace と同じ)。
+systrap では `testdata/x64` の `stress.c` がすべて通る (ptrace の方式で失敗する「segv: trapno/err」も)。`avx.c` の「cpuid: avx needs osxsave」は、CPUID を例外にできない CPU と ptrace の方式では、CPUID がホストのものなので失敗する。
 
 gvx の KVM が速いのは、Sentry を VM の中で動かし、システムコールのたびに VM から出ないからである。bacon の KVM は出るたびに IBPB を払う。
 

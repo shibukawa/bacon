@@ -157,7 +157,12 @@ func newRestorer(c *Checkpoint, o RestoreOptions, moved map[uint64]uint64) *rest
 			_, err := c.r.ReadAt(b, c.blobOff+off)
 			return b, err
 		},
-		Ext: func(int) *vfs.Inode { return l.k.procRoot },
+		Ext: func(id int) *vfs.Inode {
+			if id == 2 {
+				return l.k.cgroupRoot
+			}
+			return l.k.procRoot
+		},
 	}
 	return l
 }
@@ -191,6 +196,7 @@ func (l *restorer) kernel() {
 	k.fz.cond.L = &k.fz.mu
 	l.k = k
 	k.procRoot = k.procDir()
+	k.cgroupRoot = k.cgroupDir()
 	l.post = append(l.post, func() { k.restoreClock(img.Clock) })
 	k.Net = l.net(img.Net)
 	k.Root = l.ino(img.Root)
@@ -210,6 +216,23 @@ func (l *restorer) kernel() {
 		}
 	}
 	k.init = l.proc(img.Init)
+	for _, r := range img.Locks {
+		n := fileLock{kind: lockKind(r.Kind), write: r.Write, start: r.Start, end: r.End, pid: r.PID}
+		if r.FDTable != 0 {
+			t := l.fdts[r.FDTable-1]
+			if t == nil {
+				continue
+			}
+			n.owner = t
+			k.locks.posix.Add(1)
+		} else {
+			f := l.file(r.File)
+			f.locks.Store(&k.locks)
+			n.owner = f
+		}
+		il := k.locks.get(l.ino(r.Inode))
+		il.locks = append(il.locks, n)
+	}
 	if img.IPC != nil {
 		k.ipcs = l.ipc(img.IPC)
 	}
@@ -287,6 +310,8 @@ func (l *restorer) proc(id int) *Process {
 		threads: map[int]*Thread{}, children: map[int]*Process{},
 		stopReport: r.StopReport, contReport: r.ContReport,
 	}
+	p.pdeathSig.Store(r.PdeathSig)
+	p.subreaper.Store(r.Subreaper)
 	if p.rlimits == nil {
 		p.rlimits = map[int][2]uint64{}
 	}
@@ -345,7 +370,7 @@ func (l *restorer) fdTable(id int, live bool) *FDTable {
 	}
 	t := l.fdts[id-1]
 	if t == nil {
-		t = &FDTable{fds: map[int]fdEntry{}}
+		t = &FDTable{fds: map[int]fdEntry{}, locks: &l.k.locks}
 		l.fdts[id-1] = t
 		for fd, e := range l.img.FDTables[id-1].FDs {
 			t.fds[fd] = fdEntry{l.file(e.File), e.CloExec}

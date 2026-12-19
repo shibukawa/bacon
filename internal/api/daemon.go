@@ -263,7 +263,7 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	}()
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
-	mounts, err := d.resolveMountsLocked(host)
+	mounts, err := d.resolveMountsLocked(host, merged(im.Config.Config.Volumes, cfg.Volumes))
 	if err != nil {
 		return nil, err
 	}
@@ -319,6 +319,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 		RAM: 2 << 30, Trace: c.d.Trace, Publish: map[uint16]string{}, PublishUDP: map[uint16]string{},
 		Rows: c.rows, Cols: c.cols,
 	}
+	// --network none: only the loopback device, as in Docker, and so
+	// nothing to publish.
+	spec.NoNetwork = host.NetworkMode == "none"
 	caps, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop)
 	if err != nil {
 		return spec, badRequest(err.Error())
@@ -335,6 +338,19 @@ func (c *Ctr) spec() (container.Spec, error) {
 		if spec.RAM < 256<<20 {
 			spec.RAM = 256 << 20
 		}
+		spec.Limits.Memory = spec.RAM
+	}
+	switch {
+	case host.NanoCpus > 0 && (host.CpuQuota > 0 || host.CpuPeriod > 0):
+		return spec, badRequest("Conflicting options: Nano CPUs and CPU Period cannot both be set")
+	case host.NanoCpus > 0:
+		spec.Limits.CPUPeriod = 100000
+		spec.Limits.CPUQuota = max(host.NanoCpus*spec.Limits.CPUPeriod/1e9, 1000)
+	case host.CpuQuota > 0:
+		spec.Limits.CPUQuota, spec.Limits.CPUPeriod = host.CpuQuota, host.CpuPeriod
+	}
+	if host.PidsLimit != nil && *host.PidsLimit > 0 {
+		spec.Limits.Pids = *host.PidsLimit
 	}
 	// A tmpfs on / (docker run --tmpfs / or --mount type=tmpfs,target=/)
 	// or the "bacon.memfs" label (-l bacon.memfs) keeps the writable layer in
@@ -379,6 +395,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 		}
 	}
 	for port, binds := range host.PortBindings {
+		if spec.NoNetwork {
+			break
+		}
 		p, proto, _ := strings.Cut(port, "/")
 		publish := spec.Publish
 		switch proto {
@@ -438,9 +457,15 @@ func parseBind(s string) (container.Bind, error) {
 		rest, opts = rest[:j], rest[j+1:]
 	}
 	b.Guest = rest
+	// A volume is filled from the image unless nocopy says not to (the
+	// caller decides whether it is a volume).
+	b.Populate = true
 	for _, o := range strings.Split(opts, ",") {
-		if o == "ro" {
+		switch o {
+		case "ro":
 			b.ReadOnly = true
+		case "nocopy":
+			b.Populate = false
 		}
 	}
 	return b, nil
@@ -646,7 +671,10 @@ func (c *Ctr) startLocked(restore bool) error {
 		c.mu.Unlock()
 		c.event("die", map[string]string{"exitCode": strconv.Itoa(code)})
 		if c.Host.AutoRemove && !restart {
-			c.d.Remove(c, true)
+			// As docker run --rm: its anonymous volumes go with it.
+			if c.d.Remove(c, true) == nil {
+				c.d.removeAnonymousVolumes(c)
+			}
 		}
 	}()
 	return nil

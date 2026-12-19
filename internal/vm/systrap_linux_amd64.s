@@ -137,6 +137,13 @@ sigsdone:
 	SYSCALL
 	TESTQ AX, AX
 	JNE fail
+	// CPUID faults, so that bacon answers it (cpuid_linux_amd64.go). The
+	// helper and the threads after it inherit that. Where the CPU cannot,
+	// this fails and CPUID runs as it is.
+	MOVL $0x1012, DI // ARCH_SET_CPUID
+	XORL SI, SI
+	MOVL $SYS_ARCH_PRCTL, AX
+	SYSCALL
 	MOVL $38, DI // PR_SET_NO_NEW_PRIVS
 	MOVL $1, SI
 	XORL DX, DX

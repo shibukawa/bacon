@@ -86,6 +86,46 @@ func TestNetworksPrune(t *testing.T) {
 	}
 }
 
+// TestRemoveVolumes checks that docker rm -v removes the container's
+// anonymous volumes, and keeps named ones and those another container uses.
+func TestRemoveVolumes(t *testing.T) {
+	s := testServer(t, t.TempDir())
+	shared := addCtr(t, s, "s", HostConfig{Mounts: []Mount{{Type: "volume", Target: "/shared"}}}, NetworkingConfig{})
+	anonShared := shared.mounts[0].Volume
+	c := addCtr(t, s, "c", HostConfig{
+		Binds:  []string{"named:/named", anonShared + ":/also"},
+		Mounts: []Mount{{Type: "volume", Target: "/anon"}},
+	}, NetworkingConfig{})
+	anon := c.mounts[2].Volume
+	plain := addCtr(t, s, "p", HostConfig{Mounts: []Mount{{Type: "volume", Target: "/kept"}}}, NetworkingConfig{})
+	kept := plain.mounts[0].Volume
+
+	call(t, s, "DELETE", "/containers/"+c.ID+"?v=1", "", 204)
+	call(t, s, "DELETE", "/containers/"+plain.ID, "", 204)
+	left := names(call(t, s, "GET", "/volumes", "", 200)["Volumes"])
+	want := []string{anonShared, kept, "named"}
+	slices.Sort(want)
+	if !slices.Equal(left, want) {
+		t.Errorf("volumes left: %v, want %v (not %s)", left, want, anon)
+	}
+}
+
+// TestNetworkNone checks that --network none leaves only the loopback
+// device, and publishes nothing.
+func TestNetworkNone(t *testing.T) {
+	s := testServer(t, t.TempDir())
+	for mode, isolated := range map[string]bool{"none": true, "": false, "bridge": false} {
+		c := addCtr(t, s, "n", HostConfig{NetworkMode: mode, PortBindings: map[string][]PortBinding{"80/tcp": {{HostPort: "8080"}}}}, NetworkingConfig{})
+		spec, err := c.spec()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.NoNetwork != isolated || (len(spec.Publish) == 0) != isolated {
+			t.Errorf("network %q: isolated %v, publish %v", mode, spec.NoNetwork, spec.Publish)
+		}
+	}
+}
+
 func TestParseUntil(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	for s, want := range map[string]time.Time{

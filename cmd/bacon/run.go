@@ -41,6 +41,8 @@ type runOptions struct {
 	memfs, strace, inProcess                       bool
 	name, workdir, user, hostname, entrypoint      string
 	network, restart, memory, gpus, platform, pull string
+	cpus                                           float64
+	pidsLimit                                      int64
 	stopSignal                                     string
 	stopTimeout                                    int
 	env, envFile, publish, volume, addHost         []string
@@ -63,6 +65,8 @@ func runFlags(o *runOptions) *pflag.FlagSet {
 	fs.StringVarP(&o.hostname, "hostname", "h", "", "hostname")
 	fs.StringVar(&o.entrypoint, "entrypoint", "\x00", "override the entrypoint")
 	fs.StringVarP(&o.memory, "memory", "m", "", "memory of the container, like 512m or 4g")
+	fs.Float64Var(&o.cpus, "cpus", 0, "number of CPUs, like 1.5")
+	fs.Int64Var(&o.pidsLimit, "pids-limit", 0, "most processes and threads (0 or -1 for no limit)")
 	fs.StringVar(&o.network, "network", "", "connect to a network")
 	fs.StringArrayVarP(&o.label, "label", "l", nil, "set a label KEY=VALUE")
 	fs.StringVar(&o.restart, "restart", "", "restart policy: no, always, unless-stopped, on-failure[:N]")
@@ -294,6 +298,13 @@ func (o *runOptions) createRequest(ref string, cmd []string) (*api.CreateRequest
 		}
 		h.Memory = n
 	}
+	if o.cpus < 0 {
+		return nil, fmt.Errorf("invalid --cpus %v", o.cpus)
+	}
+	h.NanoCpus = int64(o.cpus * 1e9)
+	if o.pidsLimit != 0 {
+		h.PidsLimit = &o.pidsLimit
+	}
 	if o.restart != "" {
 		name, n, _ := strings.Cut(o.restart, ":")
 		h.RestartPolicy.Name = name
@@ -333,6 +344,14 @@ func (o *runOptions) createRequest(ref string, cmd []string) (*api.CreateRequest
 		h.PortBindings[cp] = append(h.PortBindings[cp], api.PortBinding{HostIP: ip, HostPort: hp})
 	}
 	for _, v := range o.volume {
+		if strings.HasPrefix(v, "/") && !strings.Contains(v, ":") {
+			// -v /path: an anonymous volume, as docker sends it.
+			if c.Volumes == nil {
+				c.Volumes = map[string]struct{}{}
+			}
+			c.Volumes[v] = struct{}{}
+			continue
+		}
 		b, err := bindFlag(v)
 		if err != nil {
 			return nil, err

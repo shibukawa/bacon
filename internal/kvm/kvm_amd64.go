@@ -5,6 +5,7 @@ package kvm
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -26,7 +27,12 @@ const (
 	getXsave          = 0x9000AEA4
 	setXsave          = 0x5000AEA5
 	setXCRs           = 0x4188AEA7
+	setDeviceAttr     = 0x4018AEE1
 )
+
+// CapVCPUAttributes is KVM_CAP_VCPU_ATTRIBUTES: KVM_SET_DEVICE_ATTR on a
+// vCPU, which sets its TSC offset (Linux 5.16).
+const CapVCPUAttributes = 127
 
 const (
 	syncRegs = 1 // KVM_SYNC_X86_REGS
@@ -135,6 +141,25 @@ func (c *VCPU) SetCPUID(e []CPUIDEntry) error {
 	copy(unsafe.Slice((*CPUIDEntry)(unsafe.Pointer(&buf[8])), len(e)), e)
 	if err := c.ioctl(setCPUID2, unsafe.Pointer(&buf[0])); err != nil {
 		return fmt.Errorf("kvm: set CPUID: %w", err)
+	}
+	return nil
+}
+
+// SetTSCOffset makes the guest's TSC the host's plus off
+// (KVM_VCPU_TSC_CTRL, KVM_VCPU_TSC_OFFSET). KVM makes it start at 0 when
+// the vCPU is created, and vCPUs created a second or more apart would not
+// agree.
+func (c *VCPU) SetTSCOffset(off int64) error {
+	v := new(int64) // on the heap: the kernel reads it through an integer
+	*v = off
+	attr := struct {
+		flags, group uint32
+		attr, addr   uint64
+	}{addr: uint64(uintptr(unsafe.Pointer(v)))}
+	err := c.ioctl(setDeviceAttr, unsafe.Pointer(&attr))
+	runtime.KeepAlive(v)
+	if err != nil {
+		return fmt.Errorf("kvm: set TSC offset: %w", err)
 	}
 	return nil
 }
