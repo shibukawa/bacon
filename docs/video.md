@@ -11,7 +11,8 @@ bacon run --rm --device /dev/video10 -v C:\video:/v my-ffmpeg \
 ## How it works
 
 ```
-ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC or Media Foundation
+ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/NVENC, Media Foundation
+                                                                          or VideoToolbox (macOS)
 ```
 
 The container sees a V4L2 memory-to-memory decoder (`/dev/video10`) and encoder (`/dev/video11`), the
@@ -25,9 +26,18 @@ and the container gets no access to one.
 | AMD | Media Foundation | tested: Radeon of a Ryzen 9 4900HS |
 | Intel | Media Foundation | not tested in bacon |
 | Qualcomm (ARM64) | Media Foundation | not tested; builds |
+| Apple Silicon (macOS) | VideoToolbox | tested: M1 |
 
 With several GPUs NVIDIA comes first. Set `HWMEDIACODEC_BACKENDS=mediafoundation` in the environment
 of bacon (not of the container) to skip it.
+
+On macOS (Apple Silicon) hwmediacodec uses VideoToolbox, with the hardware encoders and decoders
+only. The device and its formats are the same as on Windows:
+
+```
+bacon run --rm --device /dev/video10 -v ~/video:/v my-ffmpeg \
+  ffmpeg -c:v h264_v4l2m2m -i /v/in.mp4 -c:v hevc_v4l2m2m -b:v 6M /v/out.mp4
+```
 
 `--gpus all` (see [gpu.md](gpu.md)) is the other way to NVIDIA's codecs, for programs that use
 CUDA, NVENC or NVDEC directly.
@@ -53,3 +63,18 @@ CUDA, NVENC or NVDEC directly.
 
 1080p60 H.264 and HEVC on both GPUs above. Decoded frames are identical to ffmpeg's software decoder,
 also with B-frames, after seeking and (GStreamer) across size changes.
+
+macOS: Apple M1, macOS 27.2, Hypervisor.framework, `alpine:3.22` with ffmpeg 6.1 and GStreamer from
+its packages. H.264 and HEVC both ways:
+
+- ffmpeg encodes 600 frames of 1080p60 (`testsrc2`, from NV12 and from YU12) in about 3 s, every
+  frame present, PSNR about 40 dB at 8 Mbit/s. Encoding 1, 30, 31, 150 and 600 frames gives as
+  many frames.
+- ffmpeg's decoder gives the same pictures as its software decoder for those streams, for a libx264
+  stream with B-frames, and after seeking into it.
+- GStreamer: `v4l2h264enc` and `v4l2h265enc` encode 300 frames of 720p; `v4l2h264dec` and
+  `v4l2h265dec` decode them, and the 1080p stream above, to the same pictures as ffmpeg's software
+  decoder.
+
+Not tested on macOS: the stub backend (Macs without Hypervisor.framework), size changes in
+mid-stream.

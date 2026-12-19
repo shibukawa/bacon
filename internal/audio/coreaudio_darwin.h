@@ -24,7 +24,8 @@ void bacon_audio_free(bacon_audio *a);
 void bacon_audio_init(void);
 AudioObjectID bacon_default_device(int input);
 OSStatus bacon_play_open(bacon_audio *a, double rate, uint32_t bitmap, double *latency);
-OSStatus bacon_record_open(bacon_audio *a, double rate, uint32_t period, double *latency);
+// bacon_record_open records the default input device, or the device of uid.
+OSStatus bacon_record_open(bacon_audio *a, double rate, uint32_t period, CFStringRef uid, double *latency);
 OSStatus bacon_audio_start(bacon_audio *a);
 OSStatus bacon_audio_stop(bacon_audio *a);
 void bacon_audio_close(bacon_audio *a);
@@ -34,6 +35,23 @@ void bacon_play_flush(bacon_audio *a);
 uint32_t bacon_record_read(bacon_audio *a, float *dst, uint32_t max);
 void bacon_record_flush(bacon_audio *a);
 uint64_t bacon_audio_calls(bacon_audio *a);
+
+// bacon_tap is a tap of what every process plays (macOS 14.2), in a private
+// aggregate device whose UID is uid.
+typedef struct {
+	AudioObjectID tap, agg;
+	CFStringRef uid;
+} bacon_tap;
+
+OSStatus bacon_tap_open(bacon_tap *t);
+void bacon_tap_close(bacon_tap *t);
+
+// bacon_tap_access says whether macOS lets this process (its responsible
+// app) record system audio; bacon_tap_request asks the user, without
+// waiting for the answer.
+enum { BACON_TAP_UNKNOWN = -1, BACON_TAP_ALLOWED, BACON_TAP_DENIED, BACON_TAP_UNDECIDED };
+int bacon_tap_access(void);
+void bacon_tap_request(void);
 
 // bacon_mic_access returns the AVAuthorizationStatus of the microphone:
 // 0 not decided yet, 1 restricted, 2 denied, 3 allowed. bacon_mic_request

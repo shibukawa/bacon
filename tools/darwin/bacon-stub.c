@@ -28,6 +28,9 @@
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations" // sandbox_init
 
+// libsystem_sandbox; 1 if pid is in a sandbox (operation NULL, no filter).
+int sandbox_check(pid_t pid, const char *operation, int type, ...);
+
 typedef struct {
 	mach_msg_header_t h;
 	mach_msg_body_t b;
@@ -46,8 +49,11 @@ int main(void) {
 		return 12;
 	// Confined before bacon has the task port, so before any of its threads
 	// can run: sending to a port it already holds needs no rights.
+	// A sandbox cannot be put inside another: if bacon's process is
+	// confined (internal/lockdown), the stub is already in its sandbox,
+	// whose profile gives the stub (by its path) as little as this one.
 	char *err = NULL;
-	if (sandbox_init("(version 1)\n(deny default)\n", 0, &err) != 0)
+	if (sandbox_check(getpid(), NULL, 0) != 1 && sandbox_init("(version 1)\n(deny default)\n", 0, &err) != 0)
 		return 13;
 	hello m = {0};
 	m.h.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSG_TYPE_COPY_SEND, 0, 0, MACH_MSGH_BITS_COMPLEX);

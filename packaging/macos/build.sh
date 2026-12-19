@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds bacon-$VERSION-macos-arm64.pkg into $OUT, on a Mac with the Xcode
-# command line tools (sound and the GPU need cgo).
+# command line tools (sound and the GPU need cgo) and network access the first
+# time (virglrenderer, tools/darwin/build-virglrenderer.sh).
 #
 #   VERSION=1.2.3 packaging/macos/build.sh
 #
@@ -19,7 +20,10 @@ prefix=usr/local/bacon
 # The package bacon: the command, its licence and the uninstaller.
 root=$stage/bacon
 mkdir -p "$root/$prefix/bin" "$root/usr/local/bin"
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
+# For macOS 13, as the package says (Distribution.xml), not for the SDK's
+# version: newer calls (process taps, macOS 14.2) are looked up when used.
+CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-O2 -g -mmacosx-version-min=13.0" \
+	CGO_LDFLAGS=-mmacosx-version-min=13.0 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
 	-ldflags "-X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$root/$prefix/bin/bacon" ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$prefix/bin/bacon"
@@ -27,6 +31,14 @@ codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$pre
 # (internal/vm/stub_darwin_arm64.go). Linked for macOS 12: see the source.
 cc -O2 -arch arm64 -Wl,-platform_version,macos,11.0,12.0 -o "$root/$prefix/bin/bacon-stub" tools/darwin/bacon-stub.c
 codesign -f -s - --entitlements tools/darwin/stub.entitlements "$root/$prefix/bin/bacon-stub"
+# virglrenderer and MoltenVK, for --gpus all: bacon finds lib/ and libexec/
+# beside its bin/ (internal/virgl). Built once into $VIRGL (kept between runs).
+VIRGL=${VIRGL:-packaging/macos/_virgl}
+sh tools/darwin/build-virglrenderer.sh "$VIRGL"
+mkdir -p "$root/$prefix/lib" "$root/$prefix/libexec" "$root/$prefix/share"
+cp "$VIRGL/lib/libvirglrenderer.1.dylib" "$VIRGL/lib/libMoltenVK.dylib" "$root/$prefix/lib/"
+cp "$VIRGL/libexec/virgl_render_server" "$root/$prefix/libexec/"
+cp -R "$VIRGL/share/licenses" "$root/$prefix/share/"
 cp LICENSE NOTICE "$root/$prefix/"
 cp packaging/macos/uninstall.sh "$root/$prefix/uninstall"
 chmod 755 "$root/$prefix/uninstall"

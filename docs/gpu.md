@@ -49,7 +49,9 @@ containers at once. PyTorch 1.13.1+cu116 from pip, in `python:3.10-slim`, trains
 - A write by another thread while its memory is being moved to a contiguous buffer can be lost.
 - The end of an allocation that uses program memory is unknown to bacon, so the whole rest of the
   mapping is moved.
-- `--gpus all` is the only form, and the Docker API does not support it yet.
+- `bacon run` takes only `--gpus all`. The Docker API (`docker run --gpus`, compose's `gpus:` and
+  `deploy.resources.reservations.devices`) takes any request with the `gpu` capability or the
+  `nvidia` driver, and gives the container all GPUs: counts, device IDs and options are ignored.
 - Not implemented: sync files, native fences, sharing with the host, process enumeration and the
   feature query. They are reported as unsupported.
 - Opening shared resources (not fences) and most of the rarely used calls are untested.
@@ -110,16 +112,30 @@ Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
 
 ### Setup
 
+The installer ships virglrenderer (Venus only), its render server and MoltenVK in
+`/usr/local/bacon/lib` and `/usr/local/bacon/libexec`, so nothing else has to be installed:
+
 ```
-brew install molten-vk vulkan-loader vulkan-headers meson ninja
-tools/darwin/build-virglrenderer.sh ~/bacon-virgl
-export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ beside bacon's bin/
-bacon run --rm --gpus all IMAGE vulkaninfo --summary
+bacon run --rm --gpus all debian:trixie-slim sh -c \
+  'apt-get update && apt-get install -y mesa-vulkan-drivers vulkan-tools && vulkaninfo --summary'
 ```
 
-The render server comes from `../libexec` beside the library, or from `$RENDER_SERVER_EXEC_PATH`.
-It opens `libvulkan` by name, so bacon sets `DYLD_FALLBACK_LIBRARY_PATH` to include Homebrew's
-`lib` unless it is already set.
+With a bacon built from source, build them with the script the installer uses. It needs only the
+Xcode command line tools: meson and ninja come from PyPI into a temporary venv, MoltenVK is the
+prebuilt release (its digest is checked), and nothing is installed outside the prefix.
+
+```
+tools/darwin/build-virglrenderer.sh ~/bacon-virgl
+export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ and libexec/ beside bacon's bin/
+```
+
+bacon looks for the library in `$BACON_VIRGL_LIB`, in `lib/` beside the `bin/` directory of bacon
+(through links such as `/usr/local/bin/bacon`), then in Homebrew's `lib`. The render server comes
+from `../libexec` beside the library, or from `$RENDER_SERVER_EXEC_PATH`. It opens `libvulkan.dylib`,
+`libvulkan.1.dylib`, then `libMoltenVK.dylib` by name, so bacon sets `DYLD_FALLBACK_LIBRARY_PATH` to
+the library's directory, then Homebrew's `lib`, unless it is already set. Without a Vulkan loader it
+uses MoltenVK directly. If Homebrew's `vulkan-loader` is installed, it is found first, and then needs
+Homebrew's `molten-vk` too.
 
 ### Results
 
@@ -135,6 +151,10 @@ CPU), two runs each:
 | empty submit + wait | 18-21 us | 170 us | 42 us |
 
 Work on the GPU runs as fast as on the host. Each submission costs about 150 us more.
+
+With what the installer ships (virglrenderer 9dd17211, MoltenVK 1.4.2 used without a loader) on an
+Apple M1, macOS 27.2, the same image sees `Virtio-GPU Venus (Apple M1)`, Vulkan 1.2, and
+`vk_compute.c` passes at 135-148 Gsteps/s, 184 us per empty submit and wait.
 
 llama.cpp `llama-bench` (build 06e5baa, Qwen2.5 0.5B Instruct Q4_K_M, `-ngl 99`), tokens/s:
 

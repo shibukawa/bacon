@@ -44,9 +44,10 @@ hypervisor entitlement, which it needs.
 
 Without the dialogs: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=2` installs for you,
 `ALLUSERS=1` (as administrator) for all users.
-Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `apt remove`) stops
-`bacon serve` with its containers and the app and, on Windows and macOS, removes the name `docker` and
-`bacon service` of the user who removes it. It leaves `~/.bacon` with your images and containers,
+Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `sudo apt remove`,
+`sudo dnf remove`) stops `bacon serve` with its containers and the app, and removes the name `docker`
+and `bacon service` of the user who removes it (on Linux, the user who ran sudo or pkexec; upgrades
+leave them). It leaves `~/.bacon` with your images and containers,
 and what `bacon install events` and `bacon install names` registered: undo those first. [packaging](packaging/README.md) tells how the installers are built.
 
 ## Build
@@ -94,13 +95,22 @@ bacon looks for it next to itself or at `BACON_STUB`; `BACON_BACKEND=stub` force
 [docs/macos-without-hvf.md](docs/macos-without-hvf.md), and [docs/image-authors.md](docs/image-authors.md)
 for building images that run at full speed there.
 
+As on Linux, the process that runs a container, and that of each build step, confines itself before
+guest code runs, here with a Seatbelt sandbox: it can read only the image layers, the system's own
+files and what it binds, write only its own files and its read-write binds, and start only
+`bacon-stub` and virglrenderer's render server (`bacon-stub` itself gets next to nothing). Mach
+services, IOKit and the network stay open, as Hypervisor.framework, Core Audio and Metal need them.
+`BACON_LOCKDOWN=off` turns it off.
+
 `bacon run`, `bacon build`, `bacon serve` (with the Docker CLI), `bacon fork`, the shared page cache and
 bind mounts following host changes work, and container processes show up in `ps` and Activity
 Monitor as `IMAGE@container`. Sound plays and records through Core Audio; macOS asks once whether
-the terminal may use the microphone. `bacon run --gpus all` gives Vulkan programs the GPU through
-Mesa's Venus driver, virglrenderer and MoltenVK (experimental; build virglrenderer with
-`tools/darwin/build-virglrenderer.sh`, see [docs/gpu.md](docs/gpu.md#macos-vulkan)). Not yet on
-macOS: recording what the host plays (it records silence), and writing events to the system log.
+the terminal may use the microphone, and, for recording what the host plays (macOS 14.2 or later),
+whether it may record system audio (see [docs/audio.md](docs/audio.md)). `bacon run --gpus all`
+gives Vulkan programs the GPU through Mesa's Venus driver, virglrenderer and MoltenVK
+(experimental; the package installs virglrenderer, see [docs/gpu.md](docs/gpu.md#macos-vulkan)).
+H.264 and HEVC encode and decode on VideoToolbox (see [docs/video.md](docs/video.md)). Not yet
+on macOS: writing events to the system log.
 
 ### Linux (experimental)
 
@@ -691,6 +701,12 @@ FIFOs stay in the container.
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 `git config --global --add safe.directory DIR` once.
 
+On Linux (Landlock and seccomp) and macOS (Seatbelt), the host process of each container is confined
+to the files that the container needs, in case a guest takes it over through a bug of bacon's (see
+[Linux](#linux-experimental) and [macOS](#macos-experimental)). On Windows it is not confined yet
+(an AppContainer is the plan): it has your rights, so run only images that you trust, and
+`BACON_LOCKDOWN=require` makes containers fail to start rather than run unconfined.
+
 ## Layout
 
 ```
@@ -714,7 +730,7 @@ internal/linux       Linux ABI constants (syscall numbers and open flags per arc
 internal/mm          address spaces: VMAs, demand paging, COW, mmap
 internal/loader      ELF loader, initial stack
 internal/kernel      Linux system calls, processes, signals, files, sockets, procfs
-internal/audio       sound devices of Windows (WASAPI)
+internal/audio       sound devices of the host (WASAPI, Core Audio)
 internal/pulse       PulseAudio server for containers
 internal/video       helpers for the V4L2 codec devices
 internal/vfs         container file system over image layer tars
