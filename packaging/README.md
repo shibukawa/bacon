@@ -13,8 +13,9 @@ installed program, and removes that user's name `docker` and `bacon service`. Th
 Windows and macOS also have the tray app, bacon-desktop, built from `gui` (a module of its own, for
 [Wails](https://wails.io)); its icon is drawn by `gui/icon` and written by `gui/mkicon`.
 
-Other files of bacon-contrib go in the same way when bacon uses them (virglrenderer, once bacon
-runs Vulkan on Windows): `tools/package` fetches and checks them, and the installers carry them.
+Other files of bacon-contrib go in the same way: `tools/package` fetches and checks them, and the
+installers carry them. The macOS package has virglrenderer and MoltenVK (`tools/package virgl`); the
+MSI will, once bacon runs Vulkan on Windows.
 
 | System | Script | Tools | Result |
 |---|---|---|---|
@@ -61,9 +62,9 @@ from `Info.plist` here and `bacon.icns` made by `gui/mkicon` and `iconutil`), si
 relocatable, so that the installer does not put it where another copy was found. bacon goes to
 `/usr/local/bacon` (`bin/bacon`, `bin/bacon-stub`, `docker-cli/`, `uninstall`) with the link
 `/usr/local/bin/bacon`. Beside `bin/` are virglrenderer and MoltenVK for `--gpus all`
-(`lib/libvirglrenderer.1.dylib`, `lib/libMoltenVK.dylib`, `libexec/virgl_render_server`, their
-licenses in `share/licenses/`), which `tools/darwin/build-virglrenderer.sh` builds (or reuses from
-`$VIRGL`, by default `packaging/macos/_virgl`).
+(`lib/libvirglrenderer.1.dylib`, `lib/libvulkan.dylib` which is MoltenVK, `libexec/virgl_render_server`,
+their licenses in `share/licenses/`), the release of bacon-contrib that `internal/virgl/release.go`
+names, fetched and checked by `go run ./tools/package virgl`.
 
 bacon is built for macOS 13 (`-mmacosx-version-min`), the package's minimum; what newer macOS
 has (process taps, 14.2) is looked up when used. Its embedded `Info.plist`

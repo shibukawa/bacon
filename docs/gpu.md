@@ -120,12 +120,12 @@ bacon run --rm --gpus all debian:trixie-slim sh -c \
   'apt-get update && apt-get install -y mesa-vulkan-drivers vulkan-tools && vulkaninfo --summary'
 ```
 
-With a bacon built from source, build them with the script the installer uses. It needs only the
-Xcode command line tools: meson and ninja come from PyPI into a temporary venv, MoltenVK is the
-prebuilt release (its digest is checked), and nothing is installed outside the prefix.
+They are built by [bacon-contrib](https://github.com/shibukawa/bacon-contrib/tree/main/virglrenderer)
+(`build-macos.sh`, with attestations). With a bacon built from source, fetch the same release, checked
+against the SHA-256 in `internal/virgl/release.go`, as the installer does:
 
 ```
-tools/darwin/build-virglrenderer.sh ~/bacon-virgl
+go run ./tools/package virgl -out ~/bacon-virgl
 export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ and libexec/ beside bacon's bin/
 ```
 

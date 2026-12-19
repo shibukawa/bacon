@@ -2,6 +2,7 @@
 // packaging/README.md). It runs on the system that the installer is for.
 //
 //	go run ./tools/package contrib -goarch arm64 -out stage/docker-cli
+//	go run ./tools/package virgl -goos darwin -goarch arm64 -out stage/virgl
 //	go run ./tools/package wxs -dir stage/docker-cli -ref DOCKERCLIFOLDER -group DockerCli -out docker-cli.wxs
 //	go run ./tools/package rtf -in LICENSE -out license.rtf
 package main
@@ -30,6 +31,8 @@ func main() {
 	switch os.Args[1] {
 	case "contrib":
 		err = contrib(os.Args[2:])
+	case "virgl":
+		err = virglPkg(os.Args[2:])
 	case "wxs":
 		err = wxs(os.Args[2:])
 	case "rtf":
@@ -47,6 +50,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   package contrib [-goos OS] [-goarch ARCH] -out DIR
                                               bacon-docker of bacon-contrib, checked, into DIR
+  package virgl [-goos OS] [-goarch ARCH] -out DIR
+                                              virglrenderer of bacon-contrib, checked, into DIR
   package wxs -dir DIR -ref ID -group ID -out FILE
                                               a WiX fragment with every file below DIR
   package rtf [-font NAME] -in FILE -out FILE plain text as RTF, for the license pages`)
