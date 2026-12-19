@@ -18,8 +18,8 @@ import (
 // slot up (unbindVP), which costs some 35 us. Threads give their VP up only
 // when another thread needs one (see vpPool), so this is rare.
 
-// hasFastCalls: nothing speaks against them here, but they are not tried yet.
-const hasFastCalls = false
+// hasFastCalls: the EL1 stub answers getpid() and its kin (fast_arm64.go).
+const hasFastCalls = true
 
 type machState struct {
 	hv  *hvf.VM

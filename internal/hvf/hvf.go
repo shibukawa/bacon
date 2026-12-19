@@ -42,7 +42,6 @@ var (
 	vcpuSetSIMDReg      = cfunc.New(framework, "hv_vcpu_set_simd_fp_reg")
 	vcpuGetVTimerOffset = cfunc.New(framework, "hv_vcpu_get_vtimer_offset")
 	vcpusExit           = cfunc.New(framework, "hv_vcpus_exit")
-	vcpuSetPendingIntr  = cfunc.New(framework, "hv_vcpu_set_pending_interrupt")
 	osRelease           = cfunc.New("", "os_release")
 	machContinuousTime  = cfunc.New("", "mach_continuous_time")
 	machAbsoluteTime    = cfunc.New("", "mach_absolute_time")
@@ -54,7 +53,7 @@ var load = sync.OnceValue(func() error {
 	for _, f := range []*cfunc.Func{
 		vmConfigCreate, vmConfigSetIPASize, vmConfigGetMaxIPA, vmGetMaxVCPUCount, vmCreate, vmDestroy, vmMap, vmUnmap,
 		vcpuCreate, vcpuDestroy, vcpuRun, vcpuGetReg, vcpuSetReg, vcpuGetSysReg, vcpuSetSysReg,
-		vcpuGetSIMDReg, vcpuSetSIMDReg, vcpuGetVTimerOffset, vcpusExit, vcpuSetPendingIntr, osRelease,
+		vcpuGetSIMDReg, vcpuSetSIMDReg, vcpuGetVTimerOffset, vcpusExit, osRelease,
 	} {
 		if _, err := f.Find(); err != nil {
 			return fmt.Errorf("Hypervisor.framework: %w", err)
@@ -145,8 +144,6 @@ var (
 	TpidrEl0   = sys(3, 3, 13, 0, 2)
 	TpidrEl1   = sys(3, 0, 13, 0, 4)
 	CntkctlEl1 = sys(3, 0, 14, 1, 0)
-	// ID registers, read only.
-	IdAa64Mmfr1El1 = sys(3, 0, 0, 7, 1)
 )
 
 // Xn returns the name of general register n (0-30).
@@ -434,17 +431,6 @@ func (c *VCPU) VTimerOffset() (uint64, error) {
 	var off uint64
 	r, _ := vcpuGetVTimerOffset.Call(uintptr(c.id), uintptr(unsafe.Pointer(&off)))
 	return off, result("hv_vcpu_get_vtimer_offset", r)
-}
-
-// SetPendingIRQ makes an IRQ pending for the vCPU (or not): the guest takes
-// it when it unmasks IRQs.
-func (c *VCPU) SetPendingIRQ(pending bool) error {
-	p := uintptr(0)
-	if pending {
-		p = 1
-	}
-	r, _ := vcpuSetPendingIntr.Call(uintptr(c.id), 0, p) // HV_INTERRUPT_TYPE_IRQ
-	return result("hv_vcpu_set_pending_interrupt", r)
 }
 
 // Exit makes the vCPU with the given ID leave the guest (Run returns
