@@ -139,7 +139,7 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 - **ポート**: ポートはゲストが listen したときに子が開く。それでは競合を報告できないので、サーバが start のときに予約を調べる。
 - **pause**: フォークと同じ凍結点 (`kernel/freeze.go`) で全スレッドを止め、unpause まで留める。cgroup freezer と同じく、止まっている間のシグナルは保留になり、kill したスレッドも再開してから終わる。Docker と同じく SIGKILL と停止シグナルを送ったときは再開させる。ホストからゲストに通知する処理 (`Kernel.enter`: exec、ファイルの通知) は凍結の終わりを待つので、exec と cp による書き込みは 409 で断り、ヘルスチェックは飛ばす。
 - **diff / commit / export**: 書き込みレイヤの木は子にしかないので、子が比べる (`container.FilesChanges`、`FilesDiff`、`FilesExport`)。サーバより長く残ったコンテナには起動時のスナップショットがないので、イメージのレイヤから木を作り直し、パスで比べる (`vfs.Changes`)。内容はレイヤ (`BlobData.Layer`) と位置が同じなら同じとみなす。ディレクトリは時刻だけの変化を数えない。`/etc/hosts` など Docker ではバインドマウントのファイルは含めない。
-- **レジストリ** (`internal/image/registry.go`): `BACON_HOME` の `daemon.json` (`insecure-registries`、`registry-mirrors`) と `certs.d` を serve の起動時に読み、レジストリのホストごとの `http.Transport` を作る。insecure なものは証明書を確かめない HTTPS をまず試し、だめなら HTTP にする (結果はホストごとに覚える)。ミラーは Docker Hub のプルにだけ使い、マニフェストが取れたミラーで続け、ないブロブは Docker Hub から取る。
+- **レジストリ** (`internal/image/registry.go`): `BACON_HOME` の `daemon.json` (`insecure-registries`、`registry-mirrors`) と `certs.d` を serve の起動時と SIGHUP で読み (`Daemon.ReloadConfig`、確かめてから入れ替え、だめなら前の設定のまま。Windows は SIGHUP がないので起動時だけ)、レジストリのホストごとの `http.Transport` を作る。insecure なものは証明書を確かめない HTTPS をまず試し、だめなら HTTP にする (結果はホストごとに覚える)。ミラーは Docker Hub のプルにだけ使い、マニフェストが取れたミラーで続け、ないブロブは Docker Hub から取る。
 - **/info**: MemTotal はホストの物理メモリ、OperatingSystem はホストの OS とバックエンド (`vm.Selected` で一度だけ小さなマシンを作って調べる)。KernelVersion はコンテナに見える `6.12.0-bacon`。`-m` がないコンテナの VM は 2 GiB。
 - ログ、attach、状態、イベントはサーバ側 (`internal/api`) が持つ。
 - **ログ**: 出力はコンテナごとに新しいほうから 32 MB を覚え、クライアントはそれぞれの位置から読む (`logBuffer`)。遅いクライアントのために出力を捨てず、コンテナの write を待たせる。

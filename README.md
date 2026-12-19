@@ -333,12 +333,15 @@ docker CLI keeps it; `docker pull` and `docker push` then send it along. `bacon 
 logins itself.
 
 Registries with a certificate of their own, without TLS, and mirrors of Docker Hub are set up as
-for dockerd, in `BACON_HOME`, and read when `bacon serve` starts:
+for dockerd, in `BACON_HOME`, and read when `bacon serve` starts. As with dockerd, `SIGHUP`
+(`kill -HUP`) makes `bacon serve` read them again: if `daemon.json` is not valid, the settings
+stay as they were and the log says why; `docker info` shows the new ones, and `docker events`
+a `daemon reload`. Windows has no `SIGHUP`: there, restart `bacon serve`.
 
 - `daemon.json` takes Docker's `insecure-registries` (`host:port` or a CIDR) and
   `registry-mirrors` (`https://…` URLs, tried in order for pulls from Docker Hub; what a mirror
   does not have comes from Docker Hub). Other keys are ignored with a warning; invalid entries
-  keep `bacon serve` from starting.
+  keep `bacon serve` from starting (or, on `SIGHUP`, the old settings).
 - `certs.d/<host:port>/` takes CA certificates to trust (`*.crt`) and a client certificate
   (`client.cert` with `client.key`), as `/etc/docker/certs.d` (on Windows with `_` for `:`).
 

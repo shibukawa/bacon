@@ -42,8 +42,8 @@ func SetRegistryConfig(c RegistryConfig) {
 		c.Mirrors[i] = strings.TrimSuffix(m, "/")
 	}
 	regConfig.Store(&c)
-	transports = sync.Map{}
-	schemes = sync.Map{}
+	transports.Clear() // certs.d is read again, too
+	schemes.Clear()
 }
 
 // CurrentRegistryConfig returns what SetRegistryConfig set.
