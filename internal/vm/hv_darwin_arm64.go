@@ -52,22 +52,33 @@ func init() {
 // bacon starts.
 func MayStartProcesses() bool { return true }
 
+// usesStub reports whether NewMachine runs guest code in the stub process:
+// when asked to, or on a Mac that cannot create VMs (a virtual one: CI
+// runners) if there is a stub. A bacon without the entitlement is a mistake
+// to report, not a reason to use the stub.
+func usesStub() bool {
+	if UseInterpreter() {
+		return false
+	}
+	if UseStub() {
+		return true
+	}
+	err := hvf.Unavailable()
+	if err == nil || err == hvf.ErrNotSigned || os.Getenv("BACON_BACKEND") != "" {
+		return false
+	}
+	_, perr := stubPath()
+	return perr == nil
+}
+
 func NewMachine(cfg Config) (*Machine, error) {
 	if UseInterpreter() {
 		return newInterpMachine(cfg)
 	}
-	if UseStub() {
+	if usesStub() {
 		return newStubMachine(cfg)
 	}
 	if err := hvf.Unavailable(); err != nil {
-		// A Mac that cannot create VMs (a virtual one: CI runners) runs
-		// guest code in the stub process instead, if there is one. A
-		// bacon without the entitlement is a mistake to report.
-		if err != hvf.ErrNotSigned && os.Getenv("BACON_BACKEND") == "" {
-			if _, perr := stubPath(); perr == nil {
-				return newStubMachine(cfg)
-			}
-		}
 		return nil, err
 	}
 	if cfg.RAM == 0 {
