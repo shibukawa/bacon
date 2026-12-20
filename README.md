@@ -179,11 +179,14 @@ and what every user of the machine may read (Windows, Program Files), and write 
 `bacon serve` opens the files of its binds for it. `BACON_LOCKDOWN` works the same there. On macOS a Seatbelt sandbox confines it (see
 [macOS](#macos-experimental)).
 
-On arm64 hosts (WSL2 on Windows on ARM, for one), guest code always runs in traced processes: there
-is no KVM backend. The kernel must have 4 KB pages.
+On arm64 hosts, bacon runs linux/arm64 images on KVM too. KVM answers a guest's `hvc` itself, so
+the EL1 stub reports to bacon with a store to a page that has no memory behind it (an MMIO exit).
+This was only tried in QEMU with emulated EL2 (TCG), not on arm64 hardware with KVM. Without KVM
+(WSL2 on Windows on ARM, for one), guest code runs in traced processes, for which the kernel must
+have 4 KB pages; `BACON_BACKEND=kvm`, `ptrace` or `interp` forces one.
 
 `--gpus all` gives Vulkan programs the GPU (see [docs/gpu.md](docs/gpu.md#linux-vulkan) for what to
-install); it is new and was only tried with a software renderer. Not yet on Linux: KVM on arm64.
+install); it is new and was only tried with a software renderer.
 Each exit from the guest costs what the host's CPU and mitigations make it cost: a system call took
 7 µs on a Zen 5 laptop whose kernel puts an IBPB on every VM exit (VMScape, SRSO).
 
@@ -812,7 +815,7 @@ internal/mach        Mach calls without cgo: the stub process, its memory and ex
 internal/winstub     NT calls for the stub process: placeholders, views, debug objects (ARM64 Windows)
 internal/a64         AArch64 interpreter (without Hypervisor.framework or WHP)
 internal/xlate       translation of Go programs at low addresses (likewise)
-internal/kvm         /dev/kvm bindings (Linux, x86-64)
+internal/kvm         /dev/kvm bindings (Linux, x86-64 and arm64)
 internal/vm          partition, guest RAM, vCPUs, trap decoding (vm_arm64.go / vm_amd64.go,
                      one hv_<os>_<arch>.go per hypervisor; sysemu_linux*.go without KVM)
 internal/hostos      small OS-dependent helpers (process groups, locks, private files)

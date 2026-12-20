@@ -1,9 +1,10 @@
-//go:build linux && amd64
+//go:build linux && (amd64 || arm64)
 
 // Package kvm wraps the parts of the Linux KVM API (/dev/kvm) that bacon
-// needs: a VM with memory slots and vCPUs that run until an exit. Only
-// x86-64 is done so far; arm64 lacks synchronized registers and would
-// need another way to read them at exits.
+// needs: a VM with memory slots and vCPUs that run until an exit. On
+// x86-64 the registers are synchronized through the run structure
+// (kvm_amd64.go); arm64 has no such thing and reads and writes them one by
+// one (kvm_arm64.go).
 package kvm
 
 import (
@@ -110,23 +111,26 @@ type VM struct {
 	mmapSize int
 }
 
-// NewVM creates a VM.
-func NewVM() (*VM, error) {
+// capability is one that a VM needs.
+type capability struct {
+	cap  uintptr
+	name string
+}
+
+// newVM creates a VM of type typ, if the kernel has the capabilities in need.
+func newVM(typ uintptr, need []capability) (*VM, error) {
 	s, err := sys()
 	if err != nil {
 		return nil, Open()
 	}
-	for _, c := range []struct {
-		cap  uintptr
-		name string
-	}{{CapSyncRegs, "synchronized registers"}, {CapImmediateExit, "immediate exit"}, {CapReadonlyMem, "read-only memory"}} {
+	for _, c := range need {
 		if Check(c.cap) == 0 {
 			return nil, fmt.Errorf("kvm: the kernel lacks %s (KVM_CAP %d)", c.name, c.cap)
 		}
 	}
 	var fd uintptr
 	for {
-		fd, err = ioctl(s, createVM, 0)
+		fd, err = ioctl(s, createVM, typ)
 		if err != unix.EINTR {
 			break
 		}
@@ -146,10 +150,18 @@ func NewVM() (*VM, error) {
 // Close destroys the VM (once its vCPUs are closed).
 func (vm *VM) Close() { unix.Close(vm.fd) }
 
-func (vm *VM) ioctl(req uintptr, arg unsafe.Pointer) error {
-	_, err := ioctl(vm.fd, req, uintptr(arg))
-	return err
+// ioctlPtr is ioctl with a pointer, which converted in the call of
+// unix.Syscall keeps what it points to where it is until the call returns
+// (rule 4 of unsafe.Pointer). Converted before, a stack that grows in
+// between could move it.
+func ioctlPtr(fd int, req uintptr, arg unsafe.Pointer) error {
+	if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), req, uintptr(arg)); e != 0 {
+		return e
+	}
+	return nil
 }
+
+func (vm *VM) ioctl(req uintptr, arg unsafe.Pointer) error { return ioctlPtr(vm.fd, req, arg) }
 
 type memoryRegion struct {
 	slot, flags         uint32
@@ -167,15 +179,16 @@ func (vm *VM) SetMemory(slot uint32, flags uint32, gpa, size uint64, host uintpt
 }
 
 // VCPU is one virtual processor. Its shared run structure has the exit
-// information and, synchronized at each exit and entry, the registers.
+// information (and on x86-64 the registers).
 type VCPU struct {
-	fd  int
-	run unsafe.Pointer // struct kvm_run
-	vm  *VM
+	fd   int
+	run  unsafe.Pointer // struct kvm_run
+	vm   *VM
+	arch vcpuArch
 }
 
-// NewVCPU creates vCPU id.
-func (vm *VM) NewVCPU(id uint32) (*VCPU, error) {
+// newVCPU creates vCPU id and maps its run structure.
+func (vm *VM) newVCPU(id uint32) (*VCPU, error) {
 	fd, err := ioctl(vm.fd, createVCPU, uintptr(id))
 	if err != nil {
 		return nil, fmt.Errorf("kvm: create vCPU %d: %w", id, err)
@@ -186,9 +199,7 @@ func (vm *VM) NewVCPU(id uint32) (*VCPU, error) {
 		unix.Close(int(fd))
 		return nil, fmt.Errorf("kvm: map vCPU %d: %w", id, err)
 	}
-	c := &VCPU{fd: int(fd), run: unsafe.Pointer(&b[0]), vm: vm}
-	*c.field32(offValidRegs) = syncRegs
-	return c, nil
+	return &VCPU{fd: int(fd), run: unsafe.Pointer(&b[0]), vm: vm}, nil
 }
 
 // Close destroys the vCPU.
@@ -197,10 +208,7 @@ func (c *VCPU) Close() {
 	unix.Close(c.fd)
 }
 
-func (c *VCPU) ioctl(req uintptr, arg unsafe.Pointer) error {
-	_, err := ioctl(c.fd, req, uintptr(arg))
-	return err
-}
+func (c *VCPU) ioctl(req uintptr, arg unsafe.Pointer) error { return ioctlPtr(c.fd, req, arg) }
 
 func (c *VCPU) field32(off uintptr) *uint32 { return (*uint32)(unsafe.Add(c.run, off)) }
 func (c *VCPU) field64(off uintptr) *uint64 { return (*uint64)(unsafe.Add(c.run, off)) }
@@ -210,31 +218,7 @@ const (
 	offImmediateExit = 0 // u8 at 1, after request_interrupt_window; the word at 0 is changed atomically
 	offExitReason    = 8
 	offExit          = 32 // union of the exit details
-	offValidRegs     = 288
-	offDirtyRegs     = 296
-	offSyncRegs      = 304
 )
-
-// Run enters the guest until an exit, whose reason it returns. A signal
-// or RequestExit makes it fail with EINTR.
-func (c *VCPU) Run() (uint32, error) {
-	dirty := *c.field64(offDirtyRegs) != 0
-	var saved Regs
-	if dirty {
-		saved = *c.Regs()
-	}
-	*c.field32(offExitReason) = 0
-	if _, err := ioctl(c.fd, run, 0); err != nil {
-		if err == unix.EINTR && dirty && *c.field32(offExitReason) != ExitIntr {
-			// Stopped before entering (RequestExit): KVM did not load the
-			// registers but wrote the old ones over them.
-			*c.Regs() = saved
-			c.MarkRegs()
-		}
-		return 0, err
-	}
-	return *c.field32(offExitReason), nil
-}
 
 // RequestExit makes the current or next Run return EINTR soon; may be
 // called from any thread. Only Run's EINTR shows that it took effect, and
@@ -246,29 +230,6 @@ func (c *VCPU) RequestExit() {
 // ClearExit undoes RequestExit; it reports whether there was a request.
 func (c *VCPU) ClearExit() bool {
 	return atomic.AndUint32(c.field32(offImmediateExit), ^uint32(0xFF00))&0xFF00 != 0
-}
-
-// RequestWindow makes Run return ExitIRQWindowOpen as soon as the guest
-// enables interrupts (with no interrupt controller in the kernel), until
-// ClearWindow.
-func (c *VCPU) RequestWindow() {
-	atomic.OrUint32(c.field32(offImmediateExit), 1)
-}
-
-func (c *VCPU) ClearWindow() {
-	atomic.AndUint32(c.field32(offImmediateExit), ^uint32(0xFF))
-}
-
-// IO returns the details of an ExitIO: the port, whether it was OUT, the
-// access size and the data.
-func (c *VCPU) IO() (port uint16, out bool, size uint8, data []byte) {
-	p := unsafe.Add(c.run, offExit)
-	dir := *(*uint8)(p)
-	size = *(*uint8)(unsafe.Add(p, 1))
-	port = *(*uint16)(unsafe.Add(p, 2))
-	count := *(*uint32)(unsafe.Add(p, 4))
-	off := *(*uint64)(unsafe.Add(p, 8))
-	return port, dir == 1, size, unsafe.Slice((*byte)(unsafe.Add(c.run, off)), int(size)*int(count))
 }
 
 // ExitData returns the first n bytes of the exit details.

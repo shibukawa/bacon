@@ -173,6 +173,9 @@ func (m *Machine) cancelVP(i uint32) error {
 	return m.Part.Cancel(i)
 }
 
+// afterLoad has nothing to do: the stub in a checkpoint's RAM is this one.
+func (m *Machine) afterLoad() error { return nil }
+
 // hvInit prepares the VP for initMode.
 func (v *VCPU) hvInit() error {
 	if v.ip != nil {

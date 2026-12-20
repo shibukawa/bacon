@@ -21,7 +21,7 @@ func TestBursts(t *testing.T) {
 	s.carried(true, make([]byte, 2000), preciseNow())
 	time.Sleep(3 * time.Duration(burstGap))
 	s.carried(true, make([]byte, 30), preciseNow())
-	time.Sleep(3 * time.Duration(burstGap))
+	waitBursts(&mu, &got, 3)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -53,10 +53,23 @@ func TestBursts(t *testing.T) {
 	h2 := &socket{k: k, family: AF_INET}
 	h2.carried(true, []byte(http2Preface+http2Rest), preciseNow())
 	h2.carried(false, make([]byte, 9), preciseNow())
-	time.Sleep(3 * time.Duration(burstGap))
+	waitBursts(&mu, &got, 5)
 	mu.Lock()
 	if len(got) != 5 || !got[3].Shared || !got[4].Shared || got[3].Conn == in.Conn {
 		t.Errorf("HTTP/2: %+v", got[3:])
+	}
+}
+
+// waitBursts waits until n bursts were reported: each ends a while after its
+// last bytes (burstGap), later on a slow or busy host.
+func waitBursts(mu *sync.Mutex, got *[]Burst, n int) {
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Duration(burstGap)) {
+		mu.Lock()
+		have := len(*got)
+		mu.Unlock()
+		if have >= n {
+			break
+		}
 	}
 }
 

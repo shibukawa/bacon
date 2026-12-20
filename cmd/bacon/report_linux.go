@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,15 +35,17 @@ func host(root string) hostReport {
 			h.CPUFlags = append(h.CPUFlags, f)
 		}
 	}
+	// x86-64 shows a VM in the flags; arm64 does not.
+	x86 := runtime.GOARCH == "amd64"
 	if flags["hypervisor"] {
 		h.Virtualized = "yes"
-	} else if len(flags) > 0 {
+	} else if x86 && len(flags) > 0 {
 		h.Virtualized = "no"
 	}
 	h.MemTotal, h.MemFree = memInfo()
 
 	h.Hypervisor = append(h.Hypervisor, kv{"/dev/kvm", devKVM()})
-	if !flags["vmx"] && !flags["svm"] && len(flags) > 0 {
+	if x86 && !flags["vmx"] && !flags["svm"] && len(flags) > 0 {
 		h.Hypervisor = append(h.Hypervisor, kv{"Virtualization", "the CPU shows neither vmx nor svm (off in the firmware, or a VM without nested virtualization)"})
 	}
 	for _, m := range []string{"kvm_intel", "kvm_amd"} {
