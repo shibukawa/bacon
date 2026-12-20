@@ -273,7 +273,7 @@ func (c *Container) boot() error {
 		vcpus = min(vcpus, uint32(bits.OnesCount64(c))) // --cpuset-cpus
 	}
 	c.setReadOnly(false) // after a run with ReadOnlyRoot
-	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store), XlateCache: xlateCache(c.store)})
+	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store, vm.CacheUnit()), XlateCache: xlateCache(c.store)})
 	vm.DropToken() // before any guest code runs
 	if err != nil {
 		return err
@@ -505,7 +505,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		c.layers = append(c.layers, lf)
 		layers[lf.Name()] = lf
 	}
-	m, err := vm.NewMachine(vm.Config{RAM: cp.RAM(), VCPU: cp.VCPUs(), Shared: pcache.Default(c.store), XlateCache: xlateCache(c.store)})
+	m, err := vm.NewMachine(vm.Config{RAM: cp.RAM(), VCPU: cp.VCPUs(), Shared: pcache.Default(c.store, vm.CacheUnit()), XlateCache: xlateCache(c.store)})
 	vm.DropToken() // before any guest code runs
 	if err != nil {
 		return nil, err

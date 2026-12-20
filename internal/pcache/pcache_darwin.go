@@ -65,11 +65,12 @@ var fds sync.Map // base -> the object's descriptor, for fill
 // uses it.
 func (c *Cache) fill(i uint32, write func([]byte)) {
 	if fd, ok := fds.Load(c.base); ok {
-		off := uintptr(c.data) - uintptr(c.base) + uintptr(i)*PageSize
+		off := uintptr(c.data) - uintptr(c.base) + uintptr(i)*uintptr(c.unit)
 		ps := uintptr(os.Getpagesize())
 		at := off &^ (ps - 1)
+		ps = max(ps, uintptr(c.unit))
 		if b, err := syscall.Mmap(fd.(int), int64(at), int(ps), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED); err == nil {
-			write(b[off-at:][:PageSize])
+			write(b[off-at:][:c.unit])
 			syscall.Munmap(b)
 			return
 		}

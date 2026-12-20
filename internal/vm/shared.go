@@ -19,6 +19,11 @@ type sharedPages struct {
 	mapFn      func(host uintptr, gpa, size uint64, flags uint32) error
 	mu         sync.Mutex
 	mapped     map[uint64]bool // chunk index
+
+	// For memory mapped in blocks, each page of the cache is a block: the
+	// references to its 4 KB pages, by address. (The cache counts those to
+	// the block.)
+	pages map[uint64]uint32
 }
 
 // attachShared places c's pages right above RAM, if there is room below top
@@ -30,12 +35,19 @@ type sharedPages struct {
 // hypervisor below KVM (WSL, cloud machines) can hide that. Page table
 // entries with such addresses fault as having reserved bits set.
 func (m *PhysMem) attachShared(c *pcache.Cache, top uint64, mapFn func(uintptr, uint64, uint64, uint32) error) {
+	unit := pcache.PageSize
+	if m.blocks {
+		unit = pcache.BlockSize
+	}
+	if c.Unit() != unit {
+		return // made for another backend
+	}
 	host, size := c.DataHost()
 	base := m.aboveRAM()
 	if base+size+1<<30 > top {
 		return // no room in the guest physical address space
 	}
-	m.shared = &sharedPages{c: c, base: base, size: size, host: host, mapFn: mapFn, mapped: map[uint64]bool{}}
+	m.shared = &sharedPages{c: c, base: base, size: size, host: host, mapFn: mapFn, mapped: map[uint64]bool{}, pages: map[uint64]uint32{}}
 }
 
 // aboveRAM returns the first GB boundary after RAM and the shared pages.
@@ -53,7 +65,7 @@ func (m *PhysMem) sharedIndex(pa uint64) (uint32, bool) {
 	if s == nil || pa < s.base || pa >= s.base+s.size {
 		return 0, false
 	}
-	return uint32((pa - s.base) / pcache.PageSize), true
+	return uint32((pa - s.base) / uint64(s.c.Unit())), true
 }
 
 // SharedGet returns the guest physical address of a read-only page of the
@@ -61,6 +73,39 @@ func (m *PhysMem) sharedIndex(pa uint64) (uint32, bool) {
 // for the caller's mapping. Its reference count is never below 2, so a
 // store copies it (copy on write).
 func (m *PhysMem) SharedGet(k pcache.Key, load func([]byte)) (uint64, bool) {
+	if m.blocks {
+		return 0, false // SharedGetBlock
+	}
+	return m.sharedGet(k, load)
+}
+
+// SharedGetBlock is SharedGet for memory mapped in blocks (PhysMem.blocks): k
+// names the content of a whole block, and the page returned is the one at off
+// in it.
+func (m *PhysMem) SharedGetBlock(k pcache.Key, off uint64, load func([]byte)) (uint64, bool) {
+	if !m.blocks {
+		return 0, false
+	}
+	pa, ok := m.sharedGet(k, load)
+	if ok {
+		pa += off
+		m.shared.addPage(pa, 1)
+	}
+	return pa, ok
+}
+
+// addPage counts n more references to the page at pa.
+func (s *sharedPages) addPage(pa uint64, n uint32) {
+	s.mu.Lock()
+	if n += s.pages[pa]; n == 0 {
+		delete(s.pages, pa)
+	} else {
+		s.pages[pa] = n
+	}
+	s.mu.Unlock()
+}
+
+func (m *PhysMem) sharedGet(k pcache.Key, load func([]byte)) (uint64, bool) {
 	s := m.shared
 	if s == nil {
 		return 0, false
@@ -69,7 +114,7 @@ func (m *PhysMem) SharedGet(k pcache.Key, load func([]byte)) (uint64, bool) {
 	if !ok {
 		return 0, false
 	}
-	off := uint64(i) * pcache.PageSize
+	off := uint64(i) * uint64(s.c.Unit())
 	chunk := off / sharedChunk
 	s.mu.Lock()
 	if !s.mapped[chunk] {

@@ -70,6 +70,12 @@ type imageGetAter interface {
 	ImageGetAt(id, off uint64, load func(off uint64, b []byte)) (uint64, error)
 }
 
+// sharedBlockGetter is implemented by a Phys whose shared page cache has
+// blocks, for memory mapped in blocks (vm.PhysMem.SharedGetBlock).
+type sharedBlockGetter interface {
+	SharedGetBlock(k pcache.Key, off uint64, load func([]byte)) (uint64, bool)
+}
+
 // blockSpacer is implemented by a Phys that wants each address space to
 // say where a page goes when it takes one (vm.PhysMem.NewBlockSpace).
 type blockSpacer interface {
@@ -167,8 +173,9 @@ func (p *spacePhys) KernelEntry() uint64 {
 // PageKeyed is implemented by a mapping source whose page at off is
 // immutable image content that all containers can share. load fills the
 // key's bytes from that content (not from whatever the file holds later).
+// size is that of a page or, for memory mapped in blocks, a block.
 type PageKeyed interface {
-	PageKey(off int64) (k pcache.Key, load func([]byte), ok bool)
+	PageKey(off, size int64) (k pcache.Key, load func([]byte), ok bool)
 }
 
 // Identified is implemented by a file-backed mapping source whose read-only
@@ -1226,13 +1233,13 @@ func (as *AddressSpace) readPage(f Backing, b []byte, off int64) {
 	start := time.Now()
 	f.ReadAt(b, off)
 	if !inMemory(f) {
-		as.fileRead(start)
+		as.fileRead(PageSize, start)
 	}
 }
 
-func (as *AddressSpace) fileRead(start time.Time) {
+func (as *AddressSpace) fileRead(n int, start time.Time) {
 	if as.onRead != nil {
-		as.onRead(PageSize, time.Since(start))
+		as.onRead(n, time.Since(start))
 	}
 }
 
@@ -1282,7 +1289,7 @@ func (as *AddressSpace) faultPage(va uint64, write bool) FaultResult {
 				return FaultOOM
 			}
 			if read {
-				as.fileRead(start)
+				as.fileRead(PageSize, start)
 			}
 			sw = pt.SwShared | v.Shared.mem
 		} else if spa, ok := as.sharedFilePage(v, page, write); ok {
@@ -1929,15 +1936,24 @@ func (as *AddressSpace) sharedFilePage(v *VMA, page uint64, write bool) (uint64,
 	if !ok {
 		return 0, false
 	}
-	k, load, ok := pk.PageKey(int64(v.Off + page - v.Start))
+	off, size := v.Off+page-v.Start, uint64(PageSize)
+	g, blocks := as.basePhys().(sharedBlockGetter)
+	if blocks = blocks && as.inBlocks(); blocks {
+		size = pcache.BlockSize
+	}
+	k, load, ok := pk.PageKey(int64(off&^(size-1)), int64(size))
 	if !ok {
 		return 0, false
 	}
-	return as.phys.SharedGet(k, func(b []byte) {
+	read := func(b []byte) {
 		start := time.Now()
 		load(b)
-		as.fileRead(start)
-	})
+		as.fileRead(len(b), start)
+	}
+	if blocks {
+		return g.SharedGetBlock(k, off&(size-1), read)
+	}
+	return as.phys.SharedGet(k, read)
 }
 
 // shareableID returns the cache id for a private file mapping whose pages

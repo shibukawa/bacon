@@ -8,7 +8,6 @@ import (
 	"unsafe"
 
 	"github.com/shibukawa/bacon/internal/arm64"
-	"github.com/shibukawa/bacon/internal/pcache"
 )
 
 var ErrNoMem = errors.New("vm: out of guest memory")
@@ -140,7 +139,7 @@ func (m *PhysMem) Close() {
 // Bytes returns a host slice for guest physical [pa, pa+n).
 func (m *PhysMem) Bytes(pa uint64, n int) []byte {
 	if i, ok := m.sharedIndex(pa); ok {
-		return m.shared.c.Page(i)[pa%pcache.PageSize:][:n]
+		return m.shared.c.Page(i)[pa%uint64(m.shared.c.Unit()):][:n]
 	}
 	if w := m.window(pa); w != nil {
 		return w.bytes(pa, n)
@@ -195,6 +194,9 @@ func (m *PhysMem) allocPage(owner func() *pageOwner) (uint64, error) {
 // Ref increments the page reference count (for COW sharing).
 func (m *PhysMem) Ref(pa uint64) {
 	if i, ok := m.sharedIndex(pa); ok {
+		if m.blocks {
+			m.shared.addPage(pa&^arm64.PageMask, 1)
+		}
 		m.shared.c.Ref(i)
 		return
 	}
@@ -223,6 +225,9 @@ func (m *PhysMem) RefCount(pa uint64) uint32 {
 // FreePage drops one reference and frees the page when it reaches zero.
 func (m *PhysMem) FreePage(pa uint64) {
 	if i, ok := m.sharedIndex(pa); ok {
+		if m.blocks {
+			m.shared.addPage(pa&^arm64.PageMask, ^uint32(0))
+		}
 		m.shared.c.Unref(i)
 		return
 	}
@@ -594,6 +599,9 @@ func (m *PhysMem) ImageStats() (unique, saved int) {
 // that the guest does not map, read-only, with the others: what they show
 // is more of the same file.
 func (m *PhysMem) FileBlock(pa uint64) bool {
+	if _, ok := m.sharedIndex(pa); ok {
+		return true
+	}
 	if m.imgBlk == nil || pa < m.Base || pa >= m.Base+m.Size {
 		return false
 	}

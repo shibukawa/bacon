@@ -42,7 +42,7 @@ func Confine(store *image.Store, id string, binds []Bind, write []string, uses U
 	// Now, while the process can: the shared page cache is reached
 	// through the other processes that hold it, and the mark that lets
 	// the guest's connections through the host is a file (guestguard).
-	pcache.Default(store.Root)
+	pcache.Default(store.Root, vm.CacheUnit())
 	// The helper that drives the GPU confines itself, to other things than
 	// this process, which could not start it afterwards.
 	if uses.GPU {

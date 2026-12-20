@@ -130,11 +130,15 @@ func rewriteCode(b []byte, svc func(off int) (uint32, bool), branch func(off int
 
 // stubMachine is the stub backend's part of a Machine.
 type stubMachine struct {
+	mem      *PhysMem
 	sections []atomic.Uintptr // by chunk: the section of guest RAM
 	shadow   shadowCache
 	fast     fastWin // system calls without debug events (stub_fast_windows_arm64.go)
 	tramp    sharedMem
 	trampMem []byte
+
+	cache    windows.Handle // the section of the shared page cache, if attached
+	cacheOff uint64         // of its data pages
 
 	mu     sync.Mutex
 	procs  []*stubSet // by VP index
@@ -198,6 +202,13 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	mem.hintMin = highLo
 	mem.blocks = true
 	mem.initBlocks()
+	if c := cfg.Shared; c != nil {
+		if h, off, ok := c.Section(); ok {
+			mem.attachShared(c, 1<<40, func(uintptr, uint64, uint64, uint32) error { return nil })
+			sm.cache, sm.cacheOff = h, off
+		}
+	}
+	sm.mem = mem
 	if err := sm.shadow.init(); err != nil {
 		mem.Close()
 		return nil, err
@@ -526,11 +537,20 @@ func (s *stubProc) mapOneView(sec windows.Handle, lo, hi, off uint64, prot int32
 }
 
 func (s *stubProc) regionOf(mem *PhysMem, pa uint64) (base, end uint64, ok bool) {
+	if _, ok := mem.sharedIndex(pa); ok {
+		return mem.shared.base, mem.shared.base + mem.shared.size, true
+	}
 	end = mem.Base + mem.Size
 	return mem.Base, end, pa >= mem.Base && pa < end
 }
 
 func (s *stubProc) mapRAM(lo, hi, pa uint64, prot int32) error {
+	if _, ok := s.sm.mem.sharedIndex(pa); ok {
+		if prot&protWrite != 0 {
+			return errors.New("vm: the pages of the shared cache are read-only")
+		}
+		return s.mapView(s.sm.cache, lo, hi, s.sm.cacheOff+pa-s.sm.mem.shared.base, prot)
+	}
 	off := pa - RAMBase
 	// A view for each chunk: each is a section.
 	for lo < hi {

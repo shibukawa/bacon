@@ -70,7 +70,7 @@ bacon がゲストのコードをプロセスの中で動かすときに変わ�
 | プログラムの起動、ページフォルト | 速い | 遅い: フォルトのたびにデバッグイベントか例外になる |
 | RAM の外のゲストメモリ | ✅ | Linux では GPU の窓だけ (Radeon で動く) |
 | GPU: Vulkan | 上の表のとおり | Linux だけ。macOS と Windows のスタブは GPU のメモリを写せない |
-| 共有ページキャッシュ | ✅ | Linux だけ。macOS と Windows のスタブは、ファイルをコンテナごとの RAM に読む |
+| 共有ページキャッシュ | ✅ | Linux と Windows。macOS のスタブは、ファイルをコンテナごとの RAM に読む |
 | サウンド、ビデオコーデック | 上の表のとおり | 同じ (macOS の `bacon-stub` で試した) |
 | Windows x64 | WHP | — (なし。WHP が要る) |
 | Linux arm64 | — (KVM の版はない) | `ptrace` か `interp`。カーネルは 4 KB ページが要る |

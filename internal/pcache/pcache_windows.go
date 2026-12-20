@@ -3,6 +3,7 @@ package pcache
 import (
 	"fmt"
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -110,7 +111,22 @@ func mapShared(name, root string, total uint64) (unsafe.Pointer, error) {
 		syscall.CloseHandle(syscall.Handle(sh))
 		return nil, fmt.Errorf("pcache: MapViewOfFile: %w", err)
 	}
+	sections.Store(v, windows.Handle(sh))
 	return *(*unsafe.Pointer)(unsafe.Pointer(&v)), nil
+}
+
+// sections has the handle of each mapped section, by its address.
+var sections sync.Map
+
+// Section returns the section of the cache, and where the data pages
+// (DataHost) are in it, for the processes that run guest code without WHP
+// (package vm's stubs).
+func (c *Cache) Section() (h windows.Handle, off uint64, ok bool) {
+	v, ok := sections.Load(uintptr(c.base))
+	if !ok {
+		return 0, 0, false
+	}
+	return v.(windows.Handle), c.u64(hDataOff), true
 }
 
 // lock takes the cross-process mutex. A Windows mutex belongs to the thread
