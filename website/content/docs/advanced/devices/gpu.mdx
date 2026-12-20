@@ -12,7 +12,7 @@ bacon run --gpus all IMAGE ...
 | Windows | CUDA (and the other user-mode libraries of the Windows driver), as in WSL2 | Prototype, tested on NVIDIA |
 | Windows | Vulkan through Mesa's Venus driver and virglrenderer | Experimental, tested on an Adreno (ARM64) |
 | macOS (Apple Silicon) | Vulkan through Mesa's Venus driver, virglrenderer and MoltenVK | Experimental |
-| Linux | Vulkan through Mesa's Venus driver and the host's virglrenderer | Experimental, only tried with a software renderer |
+| Linux | Vulkan through Mesa's Venus driver and the host's virglrenderer | Experimental: works on a Radeon without KVM; with KVM, work on a real GPU does not finish |
 
 <Callout type="warn">
 `--gpus` gives the container access to the host's GPU driver. Use it for trusted images only. A container
@@ -183,8 +183,22 @@ It is looked for beside bacon and in `../lib/bacon` (`BACON_GPU_HELPER` names an
 with the musl C library, such as Alpine, cannot run it. `BACON_VIRGL_LIB` names another
 `libvirglrenderer.so.1`. `bacon serve` runs the containers, so it is the one that needs these variables.
 
-No Linux machine with a GPU was available. With Mesa's software renderer on the host (WSL2 on ARM64, without
-KVM), every result of `vk_compute.c` was right. KVM, x86-64 and real GPUs were not tried.
+Tried on AMD Ryzen AI 9 365 with Radeon 880M (RADV), Ubuntu 26.10, Linux 7.3, virglrenderer 1.3.0 of Ubuntu, `debian:trixie-slim` with Mesa 25.0.7 in the container. The container lists `Virtio-GPU Venus (AMD Radeon 880M Graphics (RADV STRIX1))` with KVM and
+without. `vk_compute.c`:
+
+| | Radeon 880M | llvmpipe (software) |
+|---|---|---|
+| Without KVM (`BACON_BACKEND=systrap`) | ✅ every result right, 270 Gsteps/s, 121 µs per empty submit and wait | ✅ 7.4 Gsteps/s |
+| With KVM | ❌ waits for its fence for ever (`MESA-VIRTIO: debug: stuck in fence wait`) | ✅ 6.6 Gsteps/s |
+
+<Callout type="warn" title="Real GPUs with KVM">
+  With KVM, what the GPU writes does not reach the guest as it should: with `VN_PERF=no_fence_feedback` the
+  work ends, but a third to two fifths of the results are wrong. Memory of the software renderer is not affected. Until this
+  is fixed, run containers that use a real GPU without KVM (`BACON_BACKEND=systrap` for `bacon serve`).
+  `BACON_LOCKDOWN=off` makes no difference.
+</Callout>
+
+Earlier, Mesa's software renderer on WSL2 on ARM64 (without KVM) also gave every result right.
 
 ## Tests
 

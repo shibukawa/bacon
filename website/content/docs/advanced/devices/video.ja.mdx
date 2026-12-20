@@ -22,8 +22,10 @@ ffmpeg, GStreamer -> ioctl(/dev/video10, 11) -> bacon -> hwmediacodec -> NVDEC/N
 
 ## GPU
 
-テストしたのは Windows と macOS である。Linux のホストでは、hwmediacodec が VA-API、Intel の VPL、NVIDIA のライブラリを使う。
-コンテナのプロセスはそれらを読み込み、そのデバイス (`/dev/dri`、`/dev/nvidia*`) を開けるが、Linux ではまだどのコーデックも試していない。
+テストしたのは Windows、macOS、そして AMD の GPU の Linux である。Linux のホストでは、hwmediacodec が VA-API、Intel の VPL、NVIDIA のライブラリを使う。コンテナのプロセスはそれらを読み込み、
+そのデバイス (`/dev/dri`、`/dev/nvidia*`) を開ける。AMD Radeon 880M (VA-API、`radeonsi`。Ubuntu 26.10、KVM) では、`debian:trixie-slim`
+の `ffmpeg` の `h264_v4l2m2m` と `hevc_v4l2m2m` で 720p の 300 フレームを符号化し、復号できた。H.264 は 1.23 秒と 0.81 秒、
+HEVC は 1.06 秒と 0.85 秒で、元の映像との PSNR は約 45 dB だった。Linux の Intel と NVIDIA は試していない。
 
 | GPU | ホストで使うもの | 状態 |
 |---|---|---|

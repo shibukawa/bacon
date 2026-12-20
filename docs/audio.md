@@ -68,6 +68,12 @@ On Linux, ARM64 with the PulseAudio of WSLg: `paplay`, `aplay` and `parec` in a 
 `BACON_LOCKDOWN=require`; a tone comes back from the monitor source at the same level. With PipeWire 1.4
 (`pipewire-pulse`) only the part in `internal/audio` was tried (`TestHostLoopback`), with a virtual sink.
 
+On Linux x64 with PipeWire 1.4 (`pipewire-pulse`, Ubuntu 26.10, KVM), `debian:trixie-slim` with
+`--device /dev/snd`: `pactl info` shows `unix:/run/bacon/pulse.sock` and the sink `bacon_output`,
+`ffmpeg -f pulse` plays and `parecord -d bacon_output.monitor` records. `paplay` and `pacat` play, then
+wait 30 s for the drain of the stream and fail ("Failed to drain stream: Timeout"); why is not known
+yet. Without the device, the connection is refused.
+
 macOS 27.2 on an M1: `TestHostPlay` and `TestHostRecord` (`BACON_TEST_AUDIO=1`), and `pactl`,
 `parec` from the microphone and from the monitor source in `alpine` (also confined,
 `BACON_LOCKDOWN=require`). The process tap was created and macOS asked for the permission; while

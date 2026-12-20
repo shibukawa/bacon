@@ -34,10 +34,10 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 | ホストの変更に追従する bind mount | ✅ | ✅ | ✅ | ✅ inotify | ✅ inotify |
 | `IMAGE@container` として見えるプロセス | ✅ タスクマネージャー | ✅ タスクマネージャー | ✅ `ps`、アクティビティモニタ | ✅ `ps`、`top` | ✅ `ps`、`top` |
 | コンテナのプロセスの閉じ込め | ⚠️ 一部 | ⚠️ 一部 | ✅ Seatbelt | ✅ Landlock、seccomp | ✅ Landlock、seccomp |
-| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ WASAPI | ✅ Core Audio | ✅ PulseAudio、PipeWire | ✅ PulseAudio、PipeWire |
+| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ WASAPI | ✅ Core Audio | ⚠️ PulseAudio、PipeWire。`paplay` は最後に時間切れ | ✅ PulseAudio、PipeWire |
 | [GPU: CUDA](../advanced/devices/gpu.mdx) | ⚠️ 試作 | ⚠️ Adreno に CUDA はない | ❌ | ❌ | ❌ |
-| [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ `bacon-gpu`。実際の GPU では未試験 | ⚠️ `bacon-gpu`。実際の GPU では未試験 |
-| [ビデオコーデック](../advanced/devices/video.mdx) | ✅ NVIDIA、Media Foundation | ✅ Media Foundation | ✅ VideoToolbox | ⚠️ VA-API、VPL、NVIDIA: まだ試していない | ⚠️ まだ試していない |
+| [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ `bacon-gpu`。KVM なしなら Radeon で動く。KVM では処理が終わらない | ⚠️ `bacon-gpu`。実際の GPU では未試験 |
+| [ビデオコーデック](../advanced/devices/video.mdx) | ✅ NVIDIA、Media Foundation | ✅ Media Foundation | ✅ VideoToolbox | ✅ VA-API (AMD で試した)。VPL、NVIDIA は未試験 | ⚠️ まだ試していない |
 | [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ | ✅ | ✅ | ⚠️ systemd 258 以降 | ⚠️ systemd 258 以降 |
 | イベントログ (`bacon install events`) | ✅ | ✅ | ❌ | ❌ | ❌ |
 | `bacon service install` | Run キー | Run キー | launch agent | `systemd --user` | `systemd --user` |
@@ -65,7 +65,7 @@ bacon がゲストのコードをプロセスの中で動かすときに変わ�
 | 分離 | コンテナごとの VM の境界 | ゲストのコードはホストのプロセス。seccomp、ptrace、Seatbelt、Windows のサンドボックスで囲う |
 | システムコール | 呼び出しごとに exit (2〜8 µs) | 安い (0.6〜2.5 µs) |
 | プログラムの起動、ページフォルト | 速い | 遅い: フォルトのたびにデバッグイベントか例外になる |
-| RAM の外のゲストメモリ (デバイスの窓) | ✅ | Linux では ❌ |
+| RAM の外のゲストメモリ | ✅ | Linux では GPU の窓だけ (Radeon で動く) |
 | Windows x64 | WHP | — (なし。WHP が要る) |
 | Linux arm64 | — (KVM の版はない) | `ptrace` か `interp`。カーネルは 4 KB ページが要る |
 | macOS の低いアドレスの静的なプログラム | ✅ | 翻訳する (`BACON_HOME` にキャッシュ)、またはインタープリターで動かす |

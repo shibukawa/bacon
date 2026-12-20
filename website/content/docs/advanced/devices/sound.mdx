@@ -57,8 +57,12 @@ asks once whether the terminal or app that runs bacon may use it, and programs r
 Windows 11 x64, `debian:bookworm`: `paplay`, `parec`, `pactl`, `aplay` and `arecord` (read/write and mmap,
 `hw`, `plughw` and `default`), sox, `ffmpeg -f alsa`. Windows 11 on ARM64: playing with `aplay`.
 
-Linux on ARM64 with the PulseAudio of WSLg: `paplay`, `aplay` and `parec`. With PipeWire, only bacon's own part
-was tried, not a container.
+Linux on ARM64 with the PulseAudio of WSLg: `paplay`, `aplay` and `parec`.
+
+Linux x64 with PipeWire 1.4 (`pipewire-pulse`, Ubuntu 26.10, KVM), `debian:trixie-slim`: `pactl` sees bacon's
+server and `bacon_output`, `ffmpeg -f pulse` plays and `parecord -d bacon_output.monitor` records. `paplay` and
+`pacat` play, but wait 30 seconds at the end for the stream to drain and then fail ("Failed to drain stream:
+Timeout"). Without `--device /dev/snd` the connection is refused, as it should be.
 
 macOS 27.2 on an M1: `pactl`, and `parec` from the microphone and from the monitor source, in `alpine`. That the
 monitor source hears what the host plays once "Screen & System Audio Recording" is allowed was not tried.
