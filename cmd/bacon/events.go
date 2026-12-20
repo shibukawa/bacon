@@ -30,7 +30,7 @@ func cmdEvents(args []string) int {
 		return 1
 	}
 	if args[0] == "install" {
-		fmt.Printf("Containers now appear in Event Viewer under Applications and Services Logs > bacon > Operational.\nIn PowerShell: Get-WinEvent -LogName %s\n", winevent.ChannelName)
+		fmt.Println(winevent.Reading)
 	}
 	return 0
 }

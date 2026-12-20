@@ -14,6 +14,7 @@ import (
 	"github.com/shibukawa/bacon/internal/lockdown"
 	"github.com/shibukawa/bacon/internal/pcache"
 	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/bacon/internal/winevent"
 )
 
 // Confine confines the process to what container id needs (package
@@ -25,6 +26,8 @@ import (
 // BACON_LOCKDOWN=off leaves it unconfined; =require makes it fail rather
 // than run unconfined.
 func Confine(store *image.Store, id string, binds []Bind, write []string, uses Uses) error {
+	// Before Landlock takes away connecting to the journal's socket.
+	winevent.Open(store.Root)
 	if lockdown.Disabled() {
 		return nil
 	}
