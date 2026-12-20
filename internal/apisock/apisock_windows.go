@@ -13,6 +13,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Socket is where a socket of the Engine API for the store root would be
+// (Windows uses a pipe).
+func Socket(root string) string { return filepath.Join(root, "docker.sock") }
+
 // Default returns the address of the Engine API for BACON_HOME root: a named
 // pipe, which is what the docker command knows on Windows. Its name comes
 // from root, so that each BACON_HOME has its own.

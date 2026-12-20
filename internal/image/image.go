@@ -35,20 +35,16 @@ import (
 // Arch is the image architecture this build runs (GOARCH naming: arm64, amd64).
 const Arch = runtime.GOARCH
 
-// Store is the on-disk image store (BACON_HOME, default ~/.bacon).
+// Store is the on-disk image store (see DefaultRoot).
 type Store struct {
 	Root string
-	mu   sync.Mutex
+	// Cache is where layers that were pulled are, which can be pulled
+	// again (see CacheFor). Root itself in most cases. Layers that an image
+	// made here uses are in Root.
+	Cache string
+	mu    sync.Mutex
 
 	importing atomic.Int32 // pulls and loads writing layers right now
-}
-
-func DefaultRoot() string {
-	if v := os.Getenv("BACON_HOME"); v != "" {
-		return v
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".bacon")
 }
 
 func Open(root string) (*Store, error) {
@@ -57,7 +53,14 @@ func Open(root string) (*Store, error) {
 			return nil, err
 		}
 	}
-	return &Store{Root: root}, nil
+	s := &Store{Root: root, Cache: CacheFor(root)}
+	if s.cached() {
+		// A confined process may not make them, nor see that they are
+		// there: it only reads layers.
+		os.MkdirAll(filepath.Join(s.Cache, "layers"), 0o755)
+		os.MkdirAll(filepath.Join(s.Cache, "tmp"), 0o755)
+	}
+	return s, nil
 }
 
 // HealthConfig is a container health check (HEALTHCHECK). Zero values mean
@@ -170,8 +173,84 @@ func (s *Store) ConfigBytes(im *Image) ([]byte, string) {
 
 // LayerPath returns the file of the layer with a diff ID: its uncompressed
 // tar in the blocks of package layerfile, which is what reads it (OpenLayer).
+// It is in Root or in Cache; if in neither, the path is Root's.
 func (s *Store) LayerPath(diffID string) string {
-	return filepath.Join(s.Root, "layers", LayerName(diffID))
+	p := s.layerIn(s.Root, diffID)
+	if s.cached() {
+		if _, err := os.Stat(p); err != nil {
+			if c := s.layerIn(s.Cache, diffID); fileExists(c) {
+				return c
+			}
+		}
+	}
+	return p
+}
+
+// cached reports whether pulled layers go elsewhere than Root.
+func (s *Store) cached() bool { return s.Cache != "" && s.Cache != s.Root }
+
+func (s *Store) layerIn(dir, diffID string) string {
+	return filepath.Join(dir, "layers", LayerName(diffID))
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// pulledLayerPath is where a pulled layer is written: in the cache, unless
+// it is in Root already (an image made here uses it).
+func (s *Store) pulledLayerPath(diffID string) string {
+	if p := s.layerIn(s.Root, diffID); !s.cached() || fileExists(p) {
+		return p
+	}
+	return s.layerIn(s.Cache, diffID)
+}
+
+// keepLayers moves the layers of im that are in the cache to Root: a layer
+// of an image made here cannot be pulled again. Called with s.mu held.
+func (s *Store) keepLayers(im *Image) error {
+	if !s.cached() || im.Source != "" {
+		return nil
+	}
+	for _, d := range im.Config.RootFS.DiffIDs {
+		c, p := s.layerIn(s.Cache, d), s.layerIn(s.Root, d)
+		if !fileExists(c) || fileExists(p) {
+			continue
+		}
+		if err := os.Rename(c, p); err != nil {
+			// On another file system: copy it.
+			if err := copyLayer(c, filepath.Join(s.Root, "tmp"), p); err != nil {
+				return fmt.Errorf("keeping layer %s: %w", d, err)
+			}
+		}
+	}
+	return nil
+}
+
+// copyLayer copies the file src to dst, through a file in tmp.
+func copyLayer(src, tmpDir, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(tmpDir, "layer-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	if _, err := io.Copy(tmp, in); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return replaceLayer(tmp.Name(), dst)
 }
 
 // OpenLayer opens the uncompressed tar of the layer with a diff ID.
@@ -305,6 +384,9 @@ func (s *Store) save(im *Image, merge bool) error {
 				}
 			}
 		}
+	}
+	if err := s.keepLayers(im); err != nil {
+		return err
 	}
 	b, err := json.MarshalIndent(im, "", "  ")
 	if err != nil {
@@ -795,7 +877,8 @@ func (s *Store) fetchLayer(c *client, l descriptor, diffID string, cb func(int64
 		return 0, err
 	}
 	defer rc.Close()
-	tmp, err := os.CreateTemp(filepath.Join(s.Root, "tmp"), "layer-*")
+	dst := s.pulledLayerPath(diffID)
+	tmp, err := os.CreateTemp(filepath.Join(filepath.Dir(filepath.Dir(dst)), "tmp"), "layer-*")
 	if err != nil {
 		return 0, err
 	}
@@ -852,7 +935,7 @@ func (s *Store) fetchLayer(c *client, l descriptor, diffID string, cb func(int64
 	if err := tmp.Close(); err != nil {
 		return 0, err
 	}
-	return n, replaceLayer(tmp.Name(), s.LayerPath(diffID))
+	return n, replaceLayer(tmp.Name(), dst)
 }
 
 // AddLayer stores the tar produced by write and returns its diff ID.
@@ -883,11 +966,10 @@ func (s *Store) AddLayer(write func(w io.Writer) error) (diffID string, size int
 		return "", 0, err
 	}
 	diffID = HashDigest(h)
-	p := s.LayerPath(diffID)
-	if old, err := layerfile.Size(p); err == nil && old == size {
+	if old, err := layerfile.Size(s.LayerPath(diffID)); err == nil && old == size {
 		return diffID, size, nil // possibly open, so it could not be replaced
 	}
-	return diffID, size, replaceLayer(tmp.Name(), s.LayerPath(diffID))
+	return diffID, size, replaceLayer(tmp.Name(), s.layerIn(s.Root, diffID))
 }
 
 // AddLayerIn is AddLayer for a process that may not write to the store
@@ -941,12 +1023,12 @@ func (s *Store) TakeLayer(dir, diffID string) error {
 	if err := os.Chmod(path, 0o644); err != nil {
 		return err
 	}
-	p := s.LayerPath(diffID)
+	p := s.layerIn(s.Root, diffID)
 	size, err := layerfile.Size(path)
 	if err != nil {
 		return err
 	}
-	if old, err := layerfile.Size(p); err == nil && old == size {
+	if old, err := layerfile.Size(s.LayerPath(diffID)); err == nil && old == size {
 		os.Remove(path) // possibly open, so it could not be replaced
 		return nil
 	}

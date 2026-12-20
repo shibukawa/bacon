@@ -110,7 +110,7 @@ Programs that do not use the certificates of the system need the authority as a 
 `names/bacon-ca.crt` in `BACON_HOME`. Node.js takes it in `NODE_EXTRA_CA_CERTS`:
 
 ```
-NODE_EXTRA_CA_CERTS=~/.bacon/names/bacon-ca.crt node app.js
+NODE_EXTRA_CA_CERTS=~/.local/share/bacon/names/bacon-ca.crt node app.js   # macOS: ~/Library/Application Support/bacon/names
 ```
 
 ## What was tried

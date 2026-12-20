@@ -19,7 +19,7 @@ func sysctl(name string) string {
 
 var (
 	physFootprint = regexp.MustCompile(`phys_footprint:\s+(\d+) B`)
-	procs         = flag.String("procs", `(^|/)bacon$|/\.bacon/|/Docker\.app/|com\.docker\.|Virtualization\.VirtualMachine$`,
+	procs         = flag.String("procs", `(^|/)bacon$|/\.bacon/|/bacon/bin/|/Docker\.app/|com\.docker\.|Virtualization\.VirtualMachine$`,
 		"on macOS, the memory test counts the processes of this user whose executable matches this (empty: all of them)")
 )
 

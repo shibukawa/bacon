@@ -10,7 +10,7 @@ description: 環境変数、BACON_HOME のファイル、bacon report を使っ�
 
 | 変数 | すること |
 |---|---|
-| `BACON_HOME` | bacon がイメージ、コンテナ、設定を置く場所。既定はホームディレクトリの `.bacon` (Windows では `%USERPROFILE%\.bacon`、ほかでは `~/.bacon`) |
+| `BACON_HOME` | bacon がイメージ、コンテナ、設定を置く場所 (すべて 1 か所)。既定は macOS では `~/Library/Application Support/bacon`、Linux では `$XDG_DATA_HOME/bacon` (`~/.local/share/bacon`)、Windows では `%LOCALAPPDATA%\bacon` で、pull したレイヤーはキャッシュ (`~/Library/Caches/bacon`、`~/.cache/bacon`) に、macOS ではソケットもそこに置く。古い版が `~/.bacon` を作っていればそこ |
 | `BACON_BACKEND` | ゲストのコードを動かすものを、自動で選ばずに決める。Linux x86-64: `kvm`、`systrap`、`ptrace`。Linux arm64: `ptrace`、`interp`。macOS: `stub`、またはすべてのプログラムを解釈する `interp` (遅い。診断用)。Windows ARM64: `stub`、または `interp`。[ハイパーバイザーなしで](./without-hypervisor.mdx)を参照 |
 | `BACON_PAGECACHE_MB` | 共有ページキャッシュの大きさ (MB、既定 1024)。`0` で使わない。モニターの設定より優先 |
 | `BACON_BUILD_MEMORY` | ビルドの各 `RUN` の段の VM の RAM (MB。256 以上、既定 4 GB) |

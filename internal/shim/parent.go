@@ -15,6 +15,7 @@ import (
 	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/httptap"
+	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/lockdown"
 	"github.com/shibukawa/bacon/internal/otlp"
@@ -342,7 +343,7 @@ func (s *Shim) Start(spec container.Spec, restore bool) (*Process, error) {
 // still closes ck.
 func (s *Shim) StartWith(spec container.Spec, restore bool, ck *CheckpointFile) (*Process, error) {
 	spec.Binds = s.files.share(spec.Binds)
-	r := &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep, Spans: s.onSpans() != nil}
+	r := &startRequest{Root: s.root, Cache: image.CacheFor(s.root), ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep, Spans: s.onSpans() != nil}
 	s.mu.Lock()
 	r.ForwardTo = s.forwardTo
 	s.mu.Unlock()

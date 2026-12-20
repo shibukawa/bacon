@@ -8,12 +8,24 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 )
 
 // SetEnvCommand sets an environment variable in the usual shell (POSIX shells).
 const SetEnvCommand = "export"
+
+// QuoteEnv is name=value as an argument of SetEnvCommand: quoted if the
+// shell would split or change it (the store's path on macOS has a space).
+func QuoteEnv(name, value string) string {
+	if strings.IndexFunc(value, func(c rune) bool { return !strings.ContainsRune(shellSafe, c) }) < 0 {
+		return name + "=" + value
+	}
+	return name + "='" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+const shellSafe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/:.,_+-=@%"
 
 // Detach makes cmd start in a process group of its own, so that Ctrl+C in a
 // terminal reaches only the parent.

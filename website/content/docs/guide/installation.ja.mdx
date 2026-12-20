@@ -126,8 +126,17 @@ bacon install docker-cli      # undo with: bacon uninstall docker-cli
 
 [アプリ](./ui/index.mdx#アプリで開く)も `bacon serve` を起動し、アプリが動いているあいだ保つ。
 
-イメージとコンテナは `~/.bacon` (Windows では `%USERPROFILE%\.bacon`) に置く。別のディレクトリを使うには
-`BACON_HOME` を設定する。
+イメージ、コンテナ、ボリュームは、システムがプログラムのデータのために用意したディレクトリに置く:
+
+| | イメージ、コンテナ、ボリューム、設定 | pull したレイヤー |
+|---|---|---|
+| macOS | `~/Library/Application Support/bacon` | `~/Library/Caches/bacon` (`docker.sock` も) |
+| Linux | `$XDG_DATA_HOME/bacon` (`~/.local/share/bacon`) | `$XDG_CACHE_HOME/bacon` (`~/.cache/bacon`) |
+| Windows | `%LOCALAPPDATA%\bacon` | イメージと同じ |
+
+pull したレイヤーは取り直せるのでキャッシュに置く。ここでビルドしたイメージが使うレイヤーはイメージと同じ側に残す。
+すべてを別のディレクトリにまとめるには `BACON_HOME` を設定する。古い版が作った `~/.bacon` があればそのまま使う。
+新しい場所に移すには、`bacon serve` を止めて中身を左の列のディレクトリに移す。
 
 ## アンインストール
 
@@ -136,7 +145,7 @@ bacon を外すと (Windows の設定の「アプリ」、macOS の `sudo /usr/l
 `docker` という名前と `bacon service` も外す。Linux では `sudo` か `pkexec` を実行した利用者のものを外し、
 アップグレードでは残す。
 
-イメージとコンテナのある `~/.bacon` と、`bacon install events` と `bacon install names` が登録したものは残る。
+イメージとコンテナ (上記) と、`bacon install events` と `bacon install names` が登録したものは残る。
 それらは先に元に戻しておく。
 
 `brew uninstall` はプログラムだけを外す。その前に次を実行する:

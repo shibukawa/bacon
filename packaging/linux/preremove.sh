@@ -33,7 +33,7 @@ done
 # For the user who removes it (through sudo, or pkexec: a graphical package
 # manager), also undo what bacon set up, as the uninstallers of Windows and
 # macOS do: bacon service, and the name docker (~/.local/bin/docker), would
-# point at a program that is gone. Images and containers in ~/.bacon stay.
+# point at a program that is gone. Images and containers (in ~/.local/share/bacon) stay.
 user=
 if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
 	user=$SUDO_USER

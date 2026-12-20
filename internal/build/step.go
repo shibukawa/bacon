@@ -37,6 +37,7 @@ import (
 
 type stepRequest struct {
 	Root    string // image store
+	Cache   string // its cache of layers (image.Store.Cache)
 	ID      string // container ID
 	Op      []byte // pb.ExecOp
 	Inputs  [][]string
@@ -59,7 +60,7 @@ type stepMessage struct {
 
 // exec runs a command in a child process.
 func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
-	req := stepRequest{Root: j.e.Store.Root, ID: "build-" + newID(), Secrets: map[string][]byte{}, Trace: j.e.Trace != nil}
+	req := stepRequest{Root: j.e.Store.Root, Cache: j.e.Store.Cache, ID: "build-" + newID(), Secrets: map[string][]byte{}, Trace: j.e.Trace != nil}
 	var err error
 	if req.Op, err = op.MarshalVT(); err != nil {
 		return nil, err
@@ -266,6 +267,9 @@ func serveStep(ctx context.Context, line []byte, out *messageWriter) ([]*ref, er
 	store, err := image.Open(req.Root)
 	if err != nil {
 		return nil, err
+	}
+	if req.Cache != "" {
+		store.Cache = req.Cache // the step's environment may not say
 	}
 	e := &Engine{Store: store, layerOut: layerOutDir(store.Root, req.ID)}
 	if req.Trace {

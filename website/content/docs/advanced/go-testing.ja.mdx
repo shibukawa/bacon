@@ -177,20 +177,21 @@ fsync も切るので、テストでの書き込みはサーバー自身の処�
 <Tab value="macOS / Linux">
 
 ```
-DOCKER_HOST=unix://$HOME/.bacon/docker.sock go test ./...
+DOCKER_HOST=unix://$HOME/Library/Caches/bacon/docker.sock go test ./...      # macOS
+DOCKER_HOST=unix://$HOME/.local/share/bacon/docker.sock go test ./...    # Linux
 ```
 
 または `~/.testcontainers.properties` に:
 
 ```
-docker.host=unix:///Users/me/.bacon/docker.sock
+docker.host=unix:///Users/me/Library/Caches/bacon/docker.sock
 ```
 
 </Tab>
 <Tab value="Windows">
 
 Engine API は named pipe `\\.\pipe\bacon-…` である。どれかは `BACON_HOME`
-(`%USERPROFILE%\.bacon`) の `serve.json` に書いてある。
+(`%LOCALAPPDATA%\bacon`) の `serve.json` に書いてある。
 
 </Tab>
 </Tabs>
@@ -221,7 +222,7 @@ testcontainers-go のテストが独立したモジュールとしてある:
 
 ```
 bacon serve &                                   # or bacon service install
-DOCKER_HOST=unix://$HOME/.bacon/docker.sock go test -v .
+DOCKER_HOST=unix://$HOME/Library/Caches/bacon/docker.sock go test -v .
 ```
 
 macOS で testcontainers-go 0.45 と testcontainers-node 12.2 で動かした。ログ、ポート、HTTP、コマンドの

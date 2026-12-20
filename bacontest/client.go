@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -93,8 +94,28 @@ func baconHome() string {
 	if v := os.Getenv("BACON_HOME"); v != "" {
 		return v
 	}
+	// As image.DefaultRoot: ~/.bacon of older versions if it is there,
+	// else the system's directory of programs' data.
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".bacon")
+	old := filepath.Join(home, ".bacon")
+	if fi, err := os.Stat(old); err == nil && fi.IsDir() {
+		return old
+	}
+	var d string
+	switch runtime.GOOS {
+	case "windows":
+		d = os.Getenv("LOCALAPPDATA")
+	case "darwin":
+		d = filepath.Join(home, "Library", "Application Support")
+	default:
+		if d = os.Getenv("XDG_DATA_HOME"); !filepath.IsAbs(d) {
+			d = filepath.Join(home, ".local", "share")
+		}
+	}
+	if !filepath.IsAbs(d) {
+		return old
+	}
+	return filepath.Join(d, "bacon")
 }
 
 // servedAt returns the client of the bacon serve that runs for root.
