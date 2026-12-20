@@ -41,7 +41,7 @@ const text: Record<Lang, Text> = {
       },
       {
         title: 'Runs anywhere',
-        body: 'Also where no hypervisor can be used, such as GitHub Actions runners, WSL2 on Arm and cloud VMs: the same containers run, only starting programs is slower.',
+        body: 'Also where no hypervisor can be used, such as GitHub Actions runners, WSL2 on Arm and cloud VMs: the same containers run as they are.',
       },
       {
         title: 'Fork running containers',
@@ -92,7 +92,7 @@ const text: Record<Lang, Text> = {
       },
       {
         title: 'どこでも動く',
-        body: 'GitHub Actions のランナー、Arm の WSL2、クラウドの VM のようにハイパーバイザーが使えない環境でも、同じコンテナが動く。プログラムの起動が遅くなるだけ。',
+        body: 'GitHub Actions のランナー、Arm の WSL2、クラウドの VM のようにハイパーバイザーが使えない環境でも、同じコンテナがそのまま動く。',
       },
       {
         title: '動いているコンテナを fork',
