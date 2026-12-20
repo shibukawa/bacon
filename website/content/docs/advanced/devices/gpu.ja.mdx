@@ -99,6 +99,8 @@ bacon run --rm --gpus all IMAGE vulkaninfo --summary
 
 レンダーサーバーは、ライブラリの隣の `../libexec` か `RENDER_SERVER_EXEC_PATH` から取る。これには bacon を cgo 付きでビルドする
 必要がある。`CGO_ENABLED=0` のビルドには Vulkan がない ([ビルド](../../build/index.mdx)を参照)。
+[Hypervisor.framework なし](../without-hypervisor.mdx#hypervisorframework-なしの-macos)のコンテナにもない。
+`bacon-stub` は GPU のメモリを写せないので、`vkCreateInstance` が失敗する。
 
 ### 結果
 

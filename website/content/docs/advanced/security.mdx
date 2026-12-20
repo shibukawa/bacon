@@ -21,7 +21,7 @@ Whoever can use the Docker Engine API can mount any of your files into a contain
   processes. Containers can still reach other services on the host's loopback address.
 - **Web pages cannot use it.** Requests from web pages are refused, as are those that use another host name
   than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
-- On Windows, with `bacon install events`, refused connections are written to the event log.
+- Refused connections are written to the [event log](#event-log) on Windows and macOS.
 
 <Callout type="error">
 `bacon serve -H tcp://127.0.0.1:2375` listens on TCP, which has no authentication: whoever can connect to it
@@ -126,6 +126,23 @@ and the container gets no access to a driver.
 The certificate authority that [HTTPS for names](./local-names.mdx) makes can sign only names below
 `.bacon.local`, so its key, which any of your programs can read, is of no use against other sites. Turning
 HTTPS off deletes it.
+
+## Event log
+
+On Windows and macOS, containers report each program they start, how it ended, and refused
+connections to the Engine API to the system's log. Arguments are left out because they may contain
+passwords.
+
+- **Windows**: register the log once, in a terminal opened as administrator, with
+  `bacon install events` (undo with `bacon uninstall events`). The events are then in Event Viewer
+  under Applications and Services Logs > bacon > Operational, or with
+  `Get-WinEvent -LogName bacon/Operational`. The log keeps the latest 64 MB. Processes of a container
+  whose Windows process is ended by force get no exit event.
+- **macOS**: the events go to the unified log, subsystem `io.github.shibukawa.bacon`, without setup.
+  Console and `log stream --info --predicate 'subsystem == "io.github.shibukawa.bacon"'` show them as
+  they happen. macOS keeps refused connections; it keeps process events on disk (for `log show --info`)
+  only after `sudo bacon install events` (undo with `sudo bacon uninstall events`). It needs a build with
+  cgo, as the installers are.
 
 ## Inside the container
 

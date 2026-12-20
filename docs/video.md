@@ -83,5 +83,9 @@ its packages. H.264 and HEVC both ways:
   `v4l2h265dec` decode them, and the 1080p stream above, to the same pictures as ffmpeg's software
   decoder.
 
-Not tested on macOS: the stub backend (Macs without Hypervisor.framework), size changes in
-mid-stream.
+macOS with the stub backend (`BACON_BACKEND=stub`, same M1, `alpine:3.22`, ffmpeg): 300 frames of 720p
+`testsrc2`, H.264 and HEVC at 4 Mbit/s. Encoding takes 4.0 s and 3.8 s (Hypervisor.framework 0.9 s and
+1.1 s), decoding 3.7 s and 3.6 s (0.6 s and 0.5 s); 300 frames each. The decoded pictures are byte for byte
+those of ffmpeg's software decoder, PSNR 44.3 dB and 45.9 dB against the source.
+
+Not tested on macOS: size changes in mid-stream.

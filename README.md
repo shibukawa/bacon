@@ -253,6 +253,11 @@ Engine API, in Event Viewer under Applications and Services Logs > bacon > Opera
 passwords. The log keeps the latest 64 MB. Processes of a container whose Windows process is
 ended by force get no exit event.
 
+On macOS the same events go to the unified log without setup (subsystem
+`io.github.shibukawa.bacon`; Console, or `log stream --info --predicate
+'subsystem == "io.github.shibukawa.bacon"'`). `sudo bacon install events` has macOS keep the
+process events on disk as well, for `log show --info`.
+
 Host hardware is available to containers that ask for it:
 
 ```

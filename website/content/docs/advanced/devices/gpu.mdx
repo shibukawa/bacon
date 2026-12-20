@@ -103,7 +103,9 @@ bacon run --rm --gpus all IMAGE vulkaninfo --summary
 ```
 
 The render server comes from `../libexec` beside the library, or from `RENDER_SERVER_EXEC_PATH`. bacon needs
-cgo for this: a build with `CGO_ENABLED=0` has no Vulkan (see [Build](../../build/index.mdx)).
+cgo for this: a build with `CGO_ENABLED=0` has no Vulkan (see [Build](../../build/index.mdx)). Nor do
+containers [without Hypervisor.framework](../without-hypervisor.mdx#macos-without-hypervisorframework):
+`bacon-stub` cannot map the GPU's memory, so `vkCreateInstance` fails.
 
 ### Results
 

@@ -116,9 +116,16 @@ Apple M1、macOS 27.2 で測った:
 | Debian の `gcc -O2 -c` (`cc1`、動的リンクで PIE でない) | 0.095 秒 | 0.145 秒 | 25 秒 |
 | 1 回のシステムコール | 約 2 µs | 1.5〜2.5 µs | |
 | `openssl speed -evp aes-128-gcm` (16 KB ずつ) | 4.8 GB/秒 | 6.1 GB/秒 | 5.9 MB/秒 |
+| `/dev/video10` の ffmpeg: 720p の H.264 で 300 フレームのエンコードとデコード | 0.9 秒、0.6 秒 | 4.0 秒、3.7 秒 | |
 
 計算は Hypervisor.framework と同じか速い。プログラムの起動は遅い。`exec` ごとに数百回のフォルトが
 あるからで、postgres の `exec` 1 回は 14 ms に対して約 30 ms かかる。
+
+サウンド (`--device /dev/snd`) とビデオコーデック (`--device /dev/video10`) は Hypervisor.framework のときと同じに
+動き、コーデックは同じ画像を出す。動かないのは次の 2 つである:
+
+- **Vulkan** (`--gpus all`): スタブは GPU のメモリをゲストに写せないので、Mesa がインスタンスを作れない。
+- **共有ページキャッシュ**: コンテナごとに、イメージのファイルを自分の RAM に読む。
 
 設計のメモ:
 [macos-without-hvf.md](https://github.com/shibukawa/bacon/blob/main/docs/macos-without-hvf.md)。

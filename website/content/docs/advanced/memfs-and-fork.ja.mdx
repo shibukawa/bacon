@@ -113,3 +113,4 @@ GPU (`--gpus`)、サウンド (`/dev/snd`)、ビデオコーデックのデバ�
 - どれかの bacon のプロセスが開いているあいだ残り、`bacon serve` は開いたままにする。Linux では
   memfd で、使っている最後の bacon のプロセスが終わるとカーネルが解放する。
 - Linux で [ハイパーバイザーなし](./without-hypervisor.mdx) で動かすときも、スタブがこれを読み取り専用で写す。
+  macOS と Windows on ARM64 のスタブは使わない。コンテナごとに、ファイルを自分の RAM に読む。

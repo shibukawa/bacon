@@ -64,5 +64,6 @@ server and `bacon_output`, `ffmpeg -f pulse` plays and `parecord -d bacon_output
 `pacat` play, but wait 30 seconds at the end for the stream to drain and then fail ("Failed to drain stream:
 Timeout"). Without `--device /dev/snd` the connection is refused, as it should be.
 
-macOS 27.2 on an M1: `pactl`, and `parec` from the microphone and from the monitor source, in `alpine`. That the
+macOS 27.2 on an M1: `pactl`, and `parec` from the microphone and from the monitor source, in `alpine`.
+With the stub backend too (`BACON_BACKEND=stub`): `pactl`, `pacat` (it drains and ends), `parecord`. That the
 monitor source hears what the host plays once "Screen & System Audio Recording" is allowed was not tried.

@@ -121,10 +121,18 @@ Measured on an Apple M1, macOS 27.2:
 | Debian's `gcc -O2 -c` (`cc1`, dynamically linked, not PIE) | 0.095 s | 0.145 s | 25 s |
 | One system call | about 2 µs | 1.5–2.5 µs | |
 | `openssl speed -evp aes-128-gcm` (16 KB blocks) | 4.8 GB/s | 6.1 GB/s | 5.9 MB/s |
+| ffmpeg with `/dev/video10`: 300 frames of 720p H.264, encode and decode | 0.9 s, 0.6 s | 4.0 s, 3.7 s | |
 
 Computation runs as fast as with Hypervisor.framework or faster. Starting programs is slower,
 because each `exec` takes hundreds of faults: one `exec` of postgres takes about 30 ms against
 14 ms.
+
+Sound (`--device /dev/snd`) and the video codecs (`--device /dev/video10`) work as with
+Hypervisor.framework; the codecs give the same pictures. Two things do not:
+
+- **Vulkan** (`--gpus all`): the stub cannot map the GPU's memory into the guest, so Mesa cannot
+  create an instance.
+- **The shared page cache**: each container reads image files into its own RAM.
 
 Design notes (Japanese):
 [macos-without-hvf.md](https://github.com/shibukawa/bacon/blob/main/docs/macos-without-hvf.md).

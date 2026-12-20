@@ -71,4 +71,9 @@ macOS, Apple M1 with Hypervisor.framework, `alpine:3.22` with ffmpeg 6.1 and GSt
   seeking.
 - GStreamer encodes 300 frames of 720p and decodes them, and the 1080p stream, to the same pictures.
 
-Not tested on macOS: the stub backend (Macs without Hypervisor.framework), and size changes in mid-stream.
+With the stub backend (Macs without Hypervisor.framework, `BACON_BACKEND=stub`), ffmpeg encodes 300 frames of
+720p in H.264 and HEVC in about 4 s (0.9–1.1 s with Hypervisor.framework) and decodes them in about 3.7 s
+(0.5–0.6 s), every frame present. The decoded pictures are identical to those of ffmpeg's software decoder,
+PSNR 44 dB (H.264) and 46 dB (HEVC) at 4 Mbit/s.
+
+Not tested on macOS: size changes in mid-stream.

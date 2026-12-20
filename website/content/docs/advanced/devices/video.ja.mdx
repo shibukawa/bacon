@@ -68,4 +68,8 @@ macOS では、Apple M1 と Hypervisor.framework、ffmpeg 6.1 と GStreamer の�
 - ffmpeg のデコーダーは、B フレームのあるストリームでもシークの後でも、ソフトウェアデコーダーと同じ画像を出す。
 - GStreamer は 720p の 300 フレームをエンコードし、それと 1080p のストリームを同じ画像にデコードする。
 
-macOS で試していないもの: スタブのバックエンド (Hypervisor.framework のない Mac)、ストリームの途中での大きさの変化。
+スタブのバックエンド (Hypervisor.framework のない Mac、`BACON_BACKEND=stub`) では、ffmpeg は 720p の 300 フレームを
+H.264 と HEVC で約 4 秒でエンコードし (Hypervisor.framework では 0.9〜1.1 秒)、約 3.7 秒でデコードする (0.5〜0.6 秒)。
+フレームは欠けない。デコードした画像はソフトウェアデコーダーのものと一致し、4 Mbit/s で PSNR は 44 dB (H.264)、46 dB (HEVC)。
+
+macOS で試していないもの: ストリームの途中での大きさの変化。
