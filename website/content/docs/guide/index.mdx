@@ -90,8 +90,10 @@ container in their default settings, one engine at a time. The million system ca
 million in fact (`dd bs=1` reads and writes each byte), about 1.4 µs each in bacon. pgbench runs
 in the container of the server, over its Unix socket, with the data in the image's volume; the
 transactions per second are more the better. Each transaction of the TPC-B-like test ends with a
-sync of the write-ahead log. In bacon that is a `F_FULLFSYNC` of a file of the host, which writes
-through the disk's cache; the other two sync the virtual disk of their VM, which macOS does not
+sync of the write-ahead log. When the table was made, that was a `F_FULLFSYNC` of a file of the
+host in bacon, which writes through the disk's cache. bacon now syncs with `F_BARRIERFSYNC`, which
+only keeps the order of the writes (3,006 tps instead of 357; `BACON_FULLFSYNC=1` for the former,
+see [Reference](../advanced/reference.mdx)). The other two sync the virtual disk of their VM, which macOS does not
 write through (an estimate). The memory is what ten idle containers add: Docker Desktop's VM has
 taken its memory before them. See [Comparison](./comparison.mdx) for the whole of each engine.
 

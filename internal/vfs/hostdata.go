@@ -332,7 +332,7 @@ func (h *HostData) Sync() error {
 	f, err := h.acquire(true)
 	if err == nil {
 		defer h.mu.RUnlock()
-		if err = f.Sync(); err == nil {
+		if err = syncHostFile(f); err == nil {
 			return nil
 		}
 	}
@@ -449,7 +449,7 @@ func (n *Inode) Sync() error {
 		// Makes created, removed and renamed entries durable. Not every file
 		// system supports it. Only once until bacon changes it again
 		// (PostgreSQL syncs its directories after each file it makes
-		// durable; on macOS each is a F_FULLFSYNC).
+		// durable).
 		syncHostDir(n.Host)
 	}
 	return nil

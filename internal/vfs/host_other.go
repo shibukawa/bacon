@@ -8,7 +8,7 @@ func isSharingViolation(error) bool { return false }
 
 func syncHostDir(path string) {
 	if d, err := os.Open(path); err == nil {
-		d.Sync()
+		syncHostFile(d)
 		d.Close()
 	}
 }
