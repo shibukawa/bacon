@@ -1,4 +1,4 @@
-//go:build !windows && !(darwin && cgo) && !(linux && (amd64 || arm64))
+//go:build !windows && !(darwin && arm64) && !(linux && (amd64 || arm64))
 
 package virgl
 

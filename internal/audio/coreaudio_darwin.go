@@ -1,22 +1,139 @@
-package audio
+//go:build darwin && arm64
 
-/*
-#cgo LDFLAGS: -framework AudioToolbox -framework CoreAudio -framework CoreFoundation -framework AVFoundation -framework Foundation
-// Why bacon wants the microphone and system audio, for macOS to show when
-// bacon is the app it asks about.
-#cgo LDFLAGS: -Wl,-sectcreate,__TEXT,__info_plist,${SRCDIR}/Info.plist
-#include <stdlib.h>
-#include "coreaudio_darwin.h"
-*/
-import "C"
+package audio
 
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
-	"unsafe"
+
+	"github.com/ebitengine/purego"
+
+	"github.com/shibukawa/bacon/internal/progdir"
 )
+
+// What runs on Core Audio's threads is C, in libbacon-audio.dylib, which
+// bacon-contrib builds (macos/audio) and the installers put in lib/ beside
+// bacon's bin/: Go must not run there. bacon loads it with purego. Without it,
+// streams run on a silent clock, as on systems without host audio.
+
+// audioABI is the BACON_AUDIO_ABI of the library this code is written for.
+const audioABI = 1
+
+// The library's functions (macos/audio/coreaudio.h of bacon-contrib).
+var ca struct {
+	abi        func() int32
+	newAudio   func(ch, cap uint32) uintptr
+	free       func(a uintptr)
+	init       func()
+	defaultDev func(input int32) uint32
+	playOpen   func(a uintptr, rate float64, bitmap uint32, latency *float64) int32
+	recordOpen func(a uintptr, rate float64, period uint32, uid uintptr, latency *float64) int32
+	start      func(a uintptr) int32
+	stop       func(a uintptr) int32
+	close      func(a uintptr)
+	playFill   func(a uintptr) uint32
+	playWrite  func(a uintptr, src *float32, n uint32)
+	playFlush  func(a uintptr)
+	recordRead func(a uintptr, dst *float32, max uint32) uint32
+	recFlush   func(a uintptr)
+	calls      func(a uintptr) uint64
+	tapOpen    func(t *tapDevice) int32
+	tapClose   func(t *tapDevice)
+	tapAccess  func() int32
+	tapRequest func()
+	micAccess  func() int32
+	micRequest func()
+}
+
+// tapDevice is bacon_tap.
+type tapDevice struct {
+	tap, agg uint32
+	uid      uintptr // CFStringRef
+}
+
+// Values of bacon_tap_access.
+const (
+	tapUnknown   = -1
+	tapAllowed   = 0
+	tapUndecided = 2
+)
+
+const audioObjectUnknown = 0
+
+// libraryPaths lists where the library is looked for: $BACON_AUDIO_LIB, then
+// lib/ beside bacon's bin/.
+func libraryPaths() []string {
+	var l []string
+	if p := os.Getenv("BACON_AUDIO_LIB"); p != "" {
+		l = append(l, p)
+	}
+	if dir := progdir.Dir(); dir != "" {
+		l = append(l, filepath.Join(dir, "..", "lib", "libbacon-audio.dylib"))
+	}
+	return l
+}
+
+// loadLibrary loads the first library of libraryPaths that has this ABI.
+var loadLibrary = sync.OnceValue(func() error {
+	var errs []error
+	for _, p := range libraryPaths() {
+		err := loadFrom(p)
+		if err == nil {
+			ca.init()
+			return nil
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", p, err))
+	}
+	if len(errs) == 0 {
+		return errors.New("libbacon-audio.dylib not found (lib/ beside bacon's bin/, or BACON_AUDIO_LIB)")
+	}
+	return errors.Join(errs...)
+})
+
+func loadFrom(path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	h, err := purego.Dlopen(path, purego.RTLD_NOW|purego.RTLD_LOCAL)
+	if err != nil {
+		return err
+	}
+	sym := func(fn any, name string) error {
+		p, err := purego.Dlsym(h, "bacon_"+name)
+		if err != nil {
+			return fmt.Errorf("missing bacon_%s", name)
+		}
+		purego.RegisterFunc(fn, p)
+		return nil
+	}
+	if err := sym(&ca.abi, "audio_abi"); err != nil {
+		return err
+	}
+	if v := ca.abi(); v != audioABI {
+		return fmt.Errorf("interface %d, bacon needs %d", v, audioABI)
+	}
+	for _, f := range []struct {
+		fn   any
+		name string
+	}{
+		{&ca.newAudio, "audio_new"}, {&ca.free, "audio_free"}, {&ca.init, "audio_init"},
+		{&ca.defaultDev, "default_device"}, {&ca.playOpen, "play_open"}, {&ca.recordOpen, "record_open"},
+		{&ca.start, "audio_start"}, {&ca.stop, "audio_stop"}, {&ca.close, "audio_close"},
+		{&ca.playFill, "play_fill"}, {&ca.playWrite, "play_write"}, {&ca.playFlush, "play_flush"},
+		{&ca.recordRead, "record_read"}, {&ca.recFlush, "record_flush"}, {&ca.calls, "audio_calls"},
+		{&ca.tapOpen, "tap_open"}, {&ca.tapClose, "tap_close"}, {&ca.tapAccess, "tap_access"},
+		{&ca.tapRequest, "tap_request"}, {&ca.micAccess, "mic_access"}, {&ca.micRequest, "mic_request"},
+	} {
+		if err := sym(f.fn, f.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // Host is the macOS audio system (Core Audio). Every stream has a goroutine of
 // its own, follows the default device and falls back to a silent clock while
@@ -51,9 +168,9 @@ const (
 const reopenCheck = time.Second
 
 var (
-	initOnce     sync.Once
 	loopbackOnce sync.Once
 	silentOnce   sync.Once
+	missingOnce  sync.Once
 	askOnce      sync.Once
 	askTapOnce   sync.Once
 )
@@ -68,7 +185,7 @@ const (
 	micAllowed   = 3
 )
 
-func micAccess() int { return int(C.bacon_mic_access()) }
+func micAccess() int { return int(ca.micAccess()) }
 
 type stream struct {
 	silentStream
@@ -93,7 +210,12 @@ func (h *Host) Record(r Recorder) Stream {
 }
 
 func (h *Host) open(s *stream) Stream {
-	initOnce.Do(func() { C.bacon_audio_init() })
+	if err := loadLibrary(); err != nil {
+		if h.Logf != nil {
+			missingOnce.Do(func() { h.Logf("audio: no Core Audio, sound is discarded: %v", err) })
+		}
+		return openSilent(&s.silentStream)
+	}
 	s.mask, s.perm = s.format.order()
 	if identity(s.perm) {
 		s.perm = nil
@@ -157,7 +279,7 @@ func (e osStatus) Error() string {
 	return fmt.Sprintf("OSStatus '%s'", b)
 }
 
-func status(st C.OSStatus) error {
+func status(st int32) error {
 	if st != 0 {
 		return osStatus(st)
 	}
@@ -166,14 +288,14 @@ func status(st C.OSStatus) error {
 
 type device struct {
 	s         *stream
-	a         *C.bacon_audio
-	tap       *C.bacon_tap // with s.loopback
-	id        C.AudioObjectID
-	frames    int // what is handed over ahead of time
+	a         uintptr    // bacon_audio
+	tap       *tapDevice // with s.loopback
+	id        uint32     // AudioObjectID
+	frames    int        // what is handed over ahead of time
 	buf, perm []float32
 	started   bool
 	startedAt time.Time
-	calls     C.uint64_t
+	calls     uint64
 	heard     bool      // loopback: something but zeros came in
 	quietFrom time.Time // loopback: since when only zeros did
 }
@@ -181,19 +303,19 @@ type device struct {
 func (s *stream) openDevice() (*device, error) {
 	ch := s.format.Channels
 	d := &device{s: s}
-	var uid C.CFStringRef
+	var uid uintptr // CFStringRef
 	if s.loopback {
-		switch C.bacon_tap_access() {
-		case C.BACON_TAP_ALLOWED, C.BACON_TAP_UNKNOWN:
-		case C.BACON_TAP_UNDECIDED:
-			askTapOnce.Do(func() { C.bacon_tap_request() })
+		switch ca.tapAccess() {
+		case tapAllowed, tapUnknown:
+		case tapUndecided:
+			askTapOnce.Do(func() { ca.tapRequest() })
 			return nil, errors.New("waiting for the permission to record what the host plays")
 		default:
 			return nil, errors.New("macOS denies recording what the host plays (System Settings > Privacy & Security > Screen & System Audio Recording, the app that runs bacon)")
 		}
-		d.tap = (*C.bacon_tap)(C.calloc(1, C.sizeof_bacon_tap))
-		if err := status(C.bacon_tap_open(d.tap)); err != nil {
-			C.free(unsafe.Pointer(d.tap))
+		d.tap = &tapDevice{}
+		if err := status(ca.tapOpen(d.tap)); err != nil {
+			d.tap = nil
 			return nil, fmt.Errorf("cannot tap what the host plays (macOS 14.2 or later is needed): %w", err)
 		}
 		d.id, uid = d.tap.agg, d.tap.uid
@@ -202,14 +324,14 @@ func (s *stream) openDevice() (*device, error) {
 				s.host.Logf("audio: recording what the host plays; macOS asks once whether the app that runs bacon may (Screen & System Audio Recording)")
 			})
 		}
-	} else if d.id = C.bacon_default_device(boolInt(s.capture)); d.id == C.kAudioObjectUnknown {
+	} else if d.id = ca.defaultDev(boolInt(s.capture)); d.id == audioObjectUnknown {
 		return nil, errors.New("no default device")
 	}
 	if s.capture && !s.loopback {
 		switch micAccess() {
 		case micAllowed:
 		case micUndecided:
-			askOnce.Do(func() { C.bacon_mic_request() })
+			askOnce.Do(func() { ca.micRequest() })
 			return nil, errors.New("waiting for the permission to use the microphone")
 		default:
 			return nil, errors.New("macOS denies access to the microphone (System Settings > Privacy & Security > Microphone)")
@@ -218,16 +340,16 @@ func (s *stream) openDevice() (*device, error) {
 	d.frames = s.format.Rate * int(bufferTime/time.Millisecond) / 1000
 	// The ring holds more than is handed over, so that the callback may still
 	// read what a flush dropped while new sound comes in.
-	d.a = C.bacon_audio_new(C.uint32_t(ch), C.uint32_t(4*d.frames))
-	var lat C.double
-	var st C.OSStatus
+	d.a = ca.newAudio(uint32(ch), uint32(4*d.frames))
+	var lat float64
+	var st int32
 	if s.capture {
-		st = C.bacon_record_open(d.a, C.double(s.format.Rate), C.uint32_t(s.format.Rate*int(period/time.Millisecond)/1000), uid, &lat)
+		st = ca.recordOpen(d.a, float64(s.format.Rate), uint32(s.format.Rate*int(period/time.Millisecond)/1000), uid, &lat)
 	} else {
-		st = C.bacon_play_open(d.a, C.double(s.format.Rate), C.uint32_t(s.mask), &lat)
+		st = ca.playOpen(d.a, float64(s.format.Rate), s.mask, &lat)
 	}
 	if err := status(st); err != nil {
-		C.bacon_audio_free(d.a)
+		ca.free(d.a)
 		d.closeTap()
 		return nil, fmt.Errorf("cannot open a %d Hz, %d channel stream: %w", s.format.Rate, ch, err)
 	}
@@ -236,13 +358,13 @@ func (s *stream) openDevice() (*device, error) {
 		d.perm = make([]float32, d.frames*ch)
 	}
 	s.lock.Lock()
-	s.latency = int(float64(lat) * float64(s.format.Rate))
+	s.latency = int(lat * float64(s.format.Rate))
 	s.setQueued(0)
 	s.lock.Unlock()
 	return d, nil
 }
 
-func boolInt(b bool) C.int {
+func boolInt(b bool) int32 {
 	if b {
 		return 1
 	}
@@ -250,15 +372,14 @@ func boolInt(b bool) C.int {
 }
 
 func (d *device) close() {
-	C.bacon_audio_close(d.a)
-	C.bacon_audio_free(d.a)
+	ca.close(d.a)
+	ca.free(d.a)
 	d.closeTap()
 }
 
 func (d *device) closeTap() {
 	if d.tap != nil {
-		C.bacon_tap_close(d.tap)
-		C.free(unsafe.Pointer(d.tap))
+		ca.tapClose(d.tap)
 		d.tap = nil
 	}
 }
@@ -287,10 +408,10 @@ func (d *device) run() error {
 		if now := time.Now(); now.After(check) {
 			check = now.Add(reopenCheck)
 			// The tap follows what plays, wherever it plays.
-			if !s.loopback && C.bacon_default_device(boolInt(s.capture)) != d.id {
+			if !s.loopback && ca.defaultDev(boolInt(s.capture)) != d.id {
 				return nil
 			}
-			calls := C.bacon_audio_calls(d.a)
+			calls := ca.calls(d.a)
 			if d.started && now.Sub(d.startedAt) > reopenCheck && calls == d.calls {
 				return errors.New("the device stopped")
 			}
@@ -306,22 +427,22 @@ func (d *device) step() error {
 	if s.flush {
 		s.flush = false
 		if s.capture {
-			C.bacon_record_flush(d.a)
+			ca.recFlush(d.a)
 		} else {
-			C.bacon_play_flush(d.a)
+			ca.playFlush(d.a)
 		}
 		s.setQueued(0)
 	}
 	if !s.running {
 		if d.started {
 			d.started = false
-			return status(C.bacon_audio_stop(d.a))
+			return status(ca.stop(d.a))
 		}
 		return nil
 	}
 	if s.capture {
 		if !d.started {
-			C.bacon_record_flush(d.a) // what came in before the last stop
+			ca.recFlush(d.a) // what came in before the last stop
 			if err := d.start(); err != nil {
 				return err
 			}
@@ -337,13 +458,13 @@ func (d *device) step() error {
 }
 
 func (d *device) start() error {
-	d.started, d.startedAt, d.calls = true, time.Now(), C.bacon_audio_calls(d.a)
-	return status(C.bacon_audio_start(d.a))
+	d.started, d.startedAt, d.calls = true, time.Now(), ca.calls(d.a)
+	return status(ca.start(d.a))
 }
 
 func (d *device) play() {
 	s, ch := d.s, d.s.format.Channels
-	fill := int(C.bacon_play_fill(d.a))
+	fill := int(ca.playFill(d.a))
 	if free := d.frames - fill; free > 0 {
 		if n := s.pull(d.buf[:free*ch]); n > 0 {
 			src := d.buf[:n*ch]
@@ -351,7 +472,7 @@ func (d *device) play() {
 				permute(d.perm[:n*ch], src, s.perm)
 				src = d.perm[:n*ch]
 			}
-			C.bacon_play_write(d.a, (*C.float)(unsafe.Pointer(&src[0])), C.uint32_t(n))
+			ca.playWrite(d.a, &src[0], uint32(n))
 			fill += n
 		}
 	}
@@ -361,7 +482,7 @@ func (d *device) play() {
 func (d *device) record() {
 	s, ch := d.s, d.s.format.Channels
 	for {
-		n := int(C.bacon_record_read(d.a, (*C.float)(unsafe.Pointer(&d.buf[0])), C.uint32_t(d.frames)))
+		n := int(ca.recordRead(d.a, &d.buf[0], uint32(d.frames)))
 		if n == 0 {
 			return
 		}

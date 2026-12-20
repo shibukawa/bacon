@@ -38,6 +38,8 @@ if [ "$(uname)" = Darwin ]; then
 	# Homebrew left the signatures with their entitlements.
 	codesign -d --entitlements - "$opt/libexec/bin/bacon" | grep -q com.apple.security.hypervisor
 	codesign -d --entitlements - "$opt/libexec/bin/bacon-stub" | grep -q allow-unsigned-executable-memory
+	codesign --verify "$opt/libexec/lib/libbacon-audio.dylib"
+	otool -P "$opt/libexec/bin/bacon" | grep -q NSMicrophoneUsageDescription
 	codesign --verify "$opt/bacon.app"
 	test "$("$bacon" run --rm alpine echo ok)" = ok
 fi

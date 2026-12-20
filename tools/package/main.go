@@ -32,6 +32,10 @@ func main() {
 		err = contrib(os.Args[2:])
 	case "virglrenderer":
 		err = virglrenderer(os.Args[2:])
+	case "macos":
+		err = macos(os.Args[2:])
+	case "infoplist":
+		err = infoPlist(os.Args[2:])
 	case "wxs":
 		err = wxs(os.Args[2:])
 	case "rtf":
@@ -51,6 +55,8 @@ func usage() {
                                               bacon-docker of bacon-contrib, checked, into DIR
   package virglrenderer [-goos OS] [-goarch ARCH] -out DIR
                                               virglrenderer of bacon-contrib, checked, as DIR
+  package macos -out DIR                      bacon-stub and libbacon-audio of bacon-contrib, checked, as DIR
+  package infoplist -plist FILE PROGRAM       puts an Info.plist into a macOS program (before codesign)
   package wxs -dir DIR -ref ID -group ID -out FILE
                                               a WiX fragment with every file below DIR
   package rtf [-font NAME] -in FILE -out FILE plain text as RTF, for the license pages`)
@@ -115,6 +121,26 @@ func virglrenderer(args []string) error {
 	}
 	fmt.Printf("%s%s -> %s\n", base, pkg.File, *out)
 	return dockercli.Fetch(context.Background(), base, pkg, *out)
+}
+
+// The release of bacon-contrib with bacon's own C for macOS (macos/ there):
+// bin/bacon-stub and lib/libbacon-audio.dylib, built so that bacon needs no C
+// compiler. The SHA-256 is what its SHA256SUMS says.
+const macosRelease = "macos-1"
+
+var macosPackage = dockercli.Package{File: "bacon-" + macosRelease + "-macos-arm64.tar.gz", SHA256: "4135ab112ef12a651beb6885d3e9a72ee33ad672871cdb2027a4bff1298cd4b9"}
+
+// macos puts the package into a new directory: bin, lib and LICENSE.
+func macos(args []string) error {
+	fl := flag.NewFlagSet("macos", flag.ExitOnError)
+	out := fl.String("out", "", "directory to make")
+	fl.Parse(args)
+	if *out == "" {
+		usage()
+	}
+	base := "https://github.com/shibukawa/bacon-contrib/releases/download/" + macosRelease + "/"
+	fmt.Printf("%s%s -> %s\n", base, macosPackage.File, *out)
+	return dockercli.Fetch(context.Background(), base, macosPackage, *out)
 }
 
 // wxs writes a fragment that installs every file below dir into the

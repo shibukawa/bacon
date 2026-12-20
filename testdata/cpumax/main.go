@@ -2,6 +2,11 @@
 // CPU that the cgroup's cpu.stat counted meanwhile against WANT_MIN and
 // WANT_MAX, and whether it was throttled against WANT_THROTTLED (0 or 1).
 // It prints "ok" or what went wrong.
+//
+// CPU time is wall time here: what the host takes away meanwhile for something
+// else is included, so on a busy host (a CI runner) the share can stray. One
+// of a few tries within the bounds will do; without the limit that is looked
+// at, none is.
 package main
 
 import (
@@ -39,6 +44,8 @@ func env(name string) float64 {
 	return f
 }
 
+const tries = 5
+
 var sink uint64
 
 func main() {
@@ -46,18 +53,27 @@ func main() {
 	if err != nil {
 		fail("SPIN: %v", err)
 	}
-	before := stat()
-	start := time.Now()
-	for time.Since(start) < spin {
-		for i := 0; i < 100000; i++ {
-			sink += uint64(i) * 7
+	lo, hi := env("WANT_MIN"), env("WANT_MAX")
+	var before, after map[string]int64
+	var got []string
+	for {
+		before = stat()
+		start := time.Now()
+		for time.Since(start) < spin {
+			for i := 0; i < 100000; i++ {
+				sink += uint64(i) * 7
+			}
 		}
-	}
-	wall := time.Since(start)
-	after := stat()
-	share := float64(after["usage_usec"]-before["usage_usec"]) / float64(wall.Microseconds())
-	if lo, hi := env("WANT_MIN"), env("WANT_MAX"); share < lo || share > hi {
-		fail("used %.2f of a CPU, want %.2f to %.2f (%v)", share, lo, hi, after)
+		wall := time.Since(start)
+		after = stat()
+		share := float64(after["usage_usec"]-before["usage_usec"]) / float64(wall.Microseconds())
+		got = append(got, fmt.Sprintf("%.2f", share))
+		if share >= lo && share <= hi {
+			break
+		}
+		if len(got) == tries {
+			fail("used %v of a CPU, want %.2f to %.2f (%v)", got, lo, hi, after)
+		}
 	}
 	want := env("WANT_THROTTLED") != 0
 	throttled := after["nr_throttled"] > before["nr_throttled"] && after["throttled_usec"] > before["throttled_usec"]

@@ -241,7 +241,7 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 
 ## macOS (Hypervisor.framework なし)
 
-- Hypervisor.framework が VM を作れない Mac (仮想マシン: GitHub のランナー) では、ゲストのコードを `bacon-stub` (`tools/darwin/bacon-stub.c`) のプロセスの中で直接動かす (`internal/vm/stub_darwin_arm64.go`)。Linux の KVM なしの版と同じ考えで、スタブのメモリ、スレッド、例外は Mach の task port で扱う (`internal/mach`)。`BACON_BACKEND=stub|interp` で選べる。
+- Hypervisor.framework が VM を作れない Mac (仮想マシン: GitHub のランナー) では、ゲストのコードを `bacon-stub` (bacon-contrib の `macos/bacon-stub.c`) のプロセスの中で直接動かす (`internal/vm/stub_darwin_arm64.go`)。Linux の KVM なしの版と同じ考えで、スタブのメモリ、スレッド、例外は Mach の task port で扱う (`internal/mach`)。`BACON_BACKEND=stub|interp` で選べる。
 - Mac のページは 16 KB なので、`mm` はゲストの 4 KB のページを 16 KB のブロックにまとめて置く (`vm.PhysMem.NewBlockSpace`)。システムコールは、`svc` を共有メモリで受け渡す踏み台への分岐に書き換える。448 GB より下は使えないので、そこに固定したプログラム (静的なもの、動的リンクで PIE でないもの) はコードを翻訳し (`internal/xlate`)、翻訳できないものはインタープリター (`internal/a64`) で動かす。
 - 詳しくは [docs/macos-without-hvf.md](docs/macos-without-hvf.md)。イメージを作る人向けには [docs/image-authors.md](docs/image-authors.md)。
 

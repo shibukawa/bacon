@@ -130,12 +130,8 @@ export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib
 bacon run --rm --gpus all IMAGE vulkaninfo --summary
 ```
 
-or build virglrenderer into the same directory with Homebrew's MoltenVK:
-
-```
-brew install molten-vk vulkan-loader vulkan-headers meson ninja
-tools/darwin/build-virglrenderer.sh ~/bacon-virgl
-```
+To build it yourself, see `virglrenderer/build-macos.sh` in bacon-contrib. bacon calls it through
+purego, so bacon itself needs no C compiler.
 
 bacon looks for the library in `$BACON_VIRGL_LIB`, in `lib/` beside the `bin/` directory of bacon
 (through links such as `/usr/local/bin/bacon`), then in Homebrew's `lib`. The render server comes

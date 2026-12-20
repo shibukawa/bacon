@@ -62,11 +62,11 @@ from `Info.plist` here and `bacon.icns` made by `gui/mkicon` and `iconutil`), si
 relocatable, so that the installer does not put it where another copy was found. bacon goes to
 `/usr/local/bacon` (`bin/bacon`, `docker-cli/`, `uninstall`) with the link `/usr/local/bin/bacon`.
 `lib/` and `libexec/` beside `bin/` have virglrenderer and MoltenVK for `--gpus`, from
-bacon-contrib (`tools/package virglrenderer`).
+bacon-contrib (`tools/package virglrenderer`). `bin/bacon-stub` and `lib/libbacon-audio.dylib`
+are bacon's own C, built there too (`tools/package macos`): bacon is built without cgo.
 
-bacon is built for macOS 13 (`-mmacosx-version-min`), the package's minimum; what newer macOS
-has (process taps, 14.2) is looked up when used. Its embedded `Info.plist`
-(`internal/audio/Info.plist`) and the app's say why it asks for the microphone and for system
+What newer macOS than 13 has (process taps, 14.2) is looked up when used. The `Info.plist` that
+`tools/package infoplist` puts into bacon (`bacon.plist` here) and the app's say why it asks for the microphone and for system
 audio. bacon is signed ad hoc with `tools/darwin/hypervisor.entitlements`; the package is not
 signed and not notarized, since there is no Developer ID.
 

@@ -38,33 +38,28 @@ go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/bacon
 ```
 
-サウンドと GPU は cgo を使うので、完全なビルドには Xcode のコマンドラインツールが要る。それ以外は cgo
-なしで macOS を呼ぶ。`CGO_ENABLED=0` なら C コンパイラは要らず、ほかの OS からも macOS 用の bacon を
-ビルドできる (署名は Mac で行う)。そのビルドでは、コンテナには無音が聞こえ、再生したものは捨てられ、
-`--gpus` には Vulkan がない:
+bacon は Go だけでできていて、C コンパイラは要らず、ほかの OS からも macOS 用にビルドできる
+(`GOOS=darwin GOARCH=arm64`。署名は Mac で行う)。C のものは、インストーラーと同じく
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib) でビルドしたものを取ってきて、bacon の `bin/` の隣に置く:
+
+- `bin/bacon-stub` は、Hypervisor.framework が VM を作れない Mac (それ自体が仮想マシンの Mac。GitHub のランナーなど)
+  でゲストのコードを動かす。bacon は自分の隣か `BACON_STUB` で探す。
+- `lib/libbacon-audio.dylib` はサウンド (`--device /dev/snd`) の Core Audio の部分である。`BACON_AUDIO_LIB` でも指せる。
+- virglrenderer、そのレンダーサーバー、MoltenVK の `lib/` と `libexec/` は Vulkan (`--gpus all`) のためのもの。
+  `BACON_VIRGL_LIB` でも指せる。
 
 ```
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/bacon ./cmd/bacon
+go run ./tools/package macos -out /tmp/bacon-macos
+go run ./tools/package virglrenderer -out /tmp/bacon-virgl
+cp /tmp/bacon-macos/bin/bacon-stub bin/
+cp -R /tmp/bacon-macos/lib /tmp/bacon-virgl/lib /tmp/bacon-virgl/libexec .
 ```
 
-**bacon-stub** は、Hypervisor.framework が VM を作れない Mac (GitHub のランナーなど) のための小さな C の
-プログラムである。bacon は自分の隣か `BACON_STUB` で探す:
+これらがないと、コンテナには無音が聞こえて再生したものは捨てられ、`--gpus` には Vulkan がなく、VM を作れない Mac では
+コンテナを動かせない。bacon 自身がマイクを求めるとき (`bacon service`)、macOS はプログラムの中の Info.plist で理由を
+見せる。インストーラーは署名の前にそれを入れる: `go run ./tools/package infoplist -plist packaging/macos/bacon.plist bin/bacon`。
 
-```
-cc -O2 -Wl,-platform_version,macos,11.0,12.0 -o bin/bacon-stub tools/darwin/bacon-stub.c
-codesign -f -s - --entitlements tools/darwin/stub.entitlements bin/bacon-stub
-```
-
-コンテナの Vulkan (`--gpus all`、実験的) のための **virglrenderer**、そのレンダーサーバー、MoltenVK は、
-インストーラーと Homebrew に入っている。ソースからビルドした bacon では、インストーラーと同じ bacon-contrib の
-リリースを取ってくる:
-
-```
-go run ./tools/package virglrenderer -out ~/bacon-virgl
-export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ and libexec/ beside bacon's bin/
-```
-
-代わりに `tools/darwin/build-virglrenderer.sh` でビルドしてもよい。[GPU](../advanced/devices/gpu.mdx) を参照。
+[GPU](../advanced/devices/gpu.mdx) と [ハイパーバイザーなしで動かす](../advanced/without-hypervisor.mdx) を参照。
 
 </Tab>
 <Tab value="Linux">
@@ -102,10 +97,12 @@ go test ./...
 ```
 
 macOS では、テストのバイナリをそれぞれハイパーバイザーの entitlement で署名しなければならない。
-`tools/darwin/hvexec` がそれを行う:
+`tools/darwin/hvexec` がそれを行う。スタブのテストは `BACON_STUB` から、サウンドのテストはライブラリを `BACON_AUDIO_LIB`
+から取る (上を参照):
 
 ```
-go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...
+BACON_STUB=/tmp/bacon-macos/bin/bacon-stub BACON_AUDIO_LIB=/tmp/bacon-macos/lib/libbacon-audio.dylib \
+  go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...
 ```
 
 コンテナを動かすテストには、ハイパーバイザー (または
@@ -212,6 +209,7 @@ Homebrew のフォーミュラ (`shibukawa/tap/bacon-engine`) を更新する。
 | `internal/hostos` | OS に依存する小さな補助 (プロセスグループ、ロック、非公開のファイル) |
 | `internal/procname` | コンテナのプロセスにイメージの名前を付ける |
 | `internal/winevent` | コンテナのプロセスをシステムのログに報告する: Windows のイベントログ、macOS の unified log、systemd の journal |
+| `internal/progdir` | bacon がインストールされた場所。`bin/` の隣にあるものを探すため |
 | `internal/monitor` | `bacon ui` の組み込みの Web ページ |
 | `internal/httptap` | モニターのためにコンテナの HTTP の接続を読む |
 | `internal/otlp` | コンテナのプログラムが OpenTelemetry で送るトレースを受ける |
@@ -222,8 +220,8 @@ Homebrew のフォーミュラ (`shibukawa/tap/bacon-engine`) を更新する。
 | `internal/virgl` | virglrenderer の Venus (Vulkan) レンダラーを動かす (Linux では `bacon-gpu` を通す) |
 | `internal/whptest` | コンテナや仮想プロセッサを動かすテストの補助 |
 | `internal/testbin` | テストのために bacon-contrib のテスト用プログラム (C、C++、Rust、Lua、SQLite、BusyBox) を取ってくる |
-| `tools/darwin` | `hvexec`、entitlement、`bacon-stub.c`、`build-virglrenderer.sh` |
-| `tools/package` | インストーラのために bacon-contrib のファイルを取ってきて確かめる |
+| `tools/darwin` | `hvexec`、ハイパーバイザーの entitlement |
+| `tools/package` | インストーラのために bacon-contrib のファイルを取ってきて確かめる。macOS の bacon に Info.plist を入れる |
 | `packaging` | Windows、macOS、Linux のインストーラのスクリプト |
 
 設計のメモは、主に日本語で、[DESIGN.md](https://github.com/shibukawa/bacon/blob/main/DESIGN.md) と

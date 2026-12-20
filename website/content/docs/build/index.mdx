@@ -38,33 +38,32 @@ go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/bacon
 ```
 
-Sound and the GPU need cgo, so a full build takes the Xcode command line tools. Everything else
-calls macOS without cgo: with `CGO_ENABLED=0` no C compiler is needed, and another OS can build
-bacon for macOS (signing is still done on a Mac). In such a build containers hear silence, what
-they play is discarded, and `--gpus` has no Vulkan:
+bacon is Go only: no C compiler is needed, and another OS can build it for macOS
+(`GOOS=darwin GOARCH=arm64`; signing is still done on a Mac). What is C comes built from
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib), as the installer takes it, and goes
+beside bacon's `bin/`:
+
+- `bin/bacon-stub` runs guest code where Hypervisor.framework cannot create VMs (a Mac that is
+  itself a virtual machine, such as a GitHub runner). bacon looks for it next to itself or at
+  `BACON_STUB`.
+- `lib/libbacon-audio.dylib` is the Core Audio part of sound (`--device /dev/snd`); or
+  `BACON_AUDIO_LIB`.
+- `lib/` and `libexec/` of virglrenderer, its render server and MoltenVK are for Vulkan
+  (`--gpus all`); or `BACON_VIRGL_LIB`.
 
 ```
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/bacon ./cmd/bacon
+go run ./tools/package macos -out /tmp/bacon-macos
+go run ./tools/package virglrenderer -out /tmp/bacon-virgl
+cp /tmp/bacon-macos/bin/bacon-stub bin/
+cp -R /tmp/bacon-macos/lib /tmp/bacon-virgl/lib /tmp/bacon-virgl/libexec .
 ```
 
-**bacon-stub**, for Macs where Hypervisor.framework cannot create VMs (such as GitHub runners),
-is a small C program. bacon looks for it next to itself or at `BACON_STUB`:
+Without them containers hear silence and what they play is discarded, `--gpus` has no Vulkan, and
+a Mac that cannot create VMs cannot run containers. When bacon itself asks for the microphone
+(`bacon service`), macOS shows why from an Info.plist in the program; the installer puts it in
+before signing: `go run ./tools/package infoplist -plist packaging/macos/bacon.plist bin/bacon`.
 
-```
-cc -O2 -Wl,-platform_version,macos,11.0,12.0 -o bin/bacon-stub tools/darwin/bacon-stub.c
-codesign -f -s - --entitlements tools/darwin/stub.entitlements bin/bacon-stub
-```
-
-**virglrenderer**, its render server and MoltenVK, for Vulkan in containers (`--gpus all`,
-experimental), come with the installer and Homebrew. For a bacon built from source, fetch the
-release of bacon-contrib that the installer takes:
-
-```
-go run ./tools/package virglrenderer -out ~/bacon-virgl
-export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ and libexec/ beside bacon's bin/
-```
-
-`tools/darwin/build-virglrenderer.sh` builds it instead. See [GPU](../advanced/devices/gpu.mdx).
+See [GPU](../advanced/devices/gpu.mdx) and [Running without a hypervisor](../advanced/without-hypervisor.mdx).
 
 </Tab>
 <Tab value="Linux">
@@ -103,10 +102,12 @@ go test ./...
 ```
 
 On macOS each test binary must be signed with the hypervisor entitlement; `tools/darwin/hvexec`
-does that:
+does that. Tests of the stub take it from `BACON_STUB`, and those of sound the library from
+`BACON_AUDIO_LIB` (above):
 
 ```
-go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...
+BACON_STUB=/tmp/bacon-macos/bin/bacon-stub BACON_AUDIO_LIB=/tmp/bacon-macos/lib/libbacon-audio.dylib \
+  go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...
 ```
 
 Tests that run containers need the hypervisor (or a
@@ -214,6 +215,7 @@ More, per system:
 | `internal/hostos` | Small OS-dependent helpers (process groups, locks, private files) |
 | `internal/procname` | Names container processes after their image |
 | `internal/winevent` | Reports processes of containers to the system's log: Windows' event log, the unified log of macOS, the systemd journal |
+| `internal/progdir` | Where bacon is installed, for what is beside its `bin/` |
 | `internal/monitor` | The built-in web page of `bacon ui` |
 | `internal/httptap` | Reads the HTTP connections of a container for the monitor |
 | `internal/otlp` | Receives the traces that programs in a container send with OpenTelemetry |
@@ -224,8 +226,8 @@ More, per system:
 | `internal/virgl` | Drives virglrenderer's Venus (Vulkan) renderer (on Linux through `bacon-gpu`) |
 | `internal/whptest` | Helpers for tests that run containers or virtual processors |
 | `internal/testbin` | Fetches the test programs of bacon-contrib (C, C++, Rust, Lua, SQLite, BusyBox) for the tests |
-| `tools/darwin` | `hvexec`, the entitlements, `bacon-stub.c`, `build-virglrenderer.sh` |
-| `tools/package` | Fetches and checks files of bacon-contrib for the installers |
+| `tools/darwin` | `hvexec`, the hypervisor entitlement |
+| `tools/package` | Fetches and checks files of bacon-contrib for the installers; puts the Info.plist into bacon for macOS |
 | `packaging` | Installer scripts for Windows, macOS and Linux |
 
 The design notes, mostly in Japanese, are in

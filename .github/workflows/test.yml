@@ -168,15 +168,17 @@ jobs:
   macos:
     # Apple Silicon. The runners are virtual machines themselves and do not
     # let processes create VMs: then guest code runs in the stub process
-    # (BACON_STUB; internal/vm/stub_darwin_arm64.go), more slowly. Sound
-    # and Vulkan are built (cgo), but the sound card is not used without
-    # BACON_TEST_AUDIO.
+    # (BACON_STUB; internal/vm/stub_darwin_arm64.go), more slowly. bacon is
+    # built without cgo, as the installer builds it; the stub and the Core
+    # Audio library come from bacon-contrib. The sound card is not used
+    # without BACON_TEST_AUDIO.
     runs-on: macos-15
     timeout-minutes: 20
     env:
       BACON_HOME: ${{ github.workspace }}/.bacon-home
       # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
       GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
+      CGO_ENABLED: 0
     steps:
       - uses: actions/checkout@v7
         with:
@@ -191,8 +193,9 @@ jobs:
       - run: |
           go build -o bacon ./cmd/bacon
           codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bacon
-          cc -O2 -Wl,-platform_version,macos,11.0,12.0 -o bacon-stub tools/darwin/bacon-stub.c
-          codesign -f -s - --entitlements tools/darwin/stub.entitlements bacon-stub
+          go run ./tools/package macos -out "$RUNNER_TEMP/bacon-macos"
+          cp "$RUNNER_TEMP/bacon-macos/bin/bacon-stub" .
+          echo "BACON_AUDIO_LIB=$RUNNER_TEMP/bacon-macos/lib/libbacon-audio.dylib" >>"$GITHUB_ENV"
       - run: go vet ./...
 
       # bacon-stub is next to bacon: it runs the containers.
