@@ -36,6 +36,8 @@ jobs:
       BACON_HOME: ${{ github.workspace }}\.bacon-home
       BACON_TEST_REQUIRE: ${{ matrix.containers && '1' || '' }}
       BACON_BACKEND: ${{ matrix.backend }}
+      # A container that cannot be confined fails, rather than run with a warning.
+      BACON_LOCKDOWN: require
       # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
       GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
     steps:
