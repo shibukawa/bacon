@@ -62,7 +62,7 @@ bacon:
   serve       Run bacon serve in the foreground (bacon serve stop ends it)
   service     Start bacon serve at login: install, uninstall, status
   install     Add to this machine: docker (the name docker for bacon), docker-cli,
-              events (Windows Event Viewer), names (<container>.bacon.local)
+              events (Event Viewer, macOS log), names (<container>.bacon.local)
   uninstall   Take back what install added
   version     Show the version
   report      Show the system, its hypervisor and which backend bacon uses
