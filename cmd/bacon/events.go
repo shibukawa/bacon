@@ -34,10 +34,8 @@ func cmdEvents(args []string) int {
 		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 1
 	}
-	if args[0] == "install" && runtime.GOOS == "darwin" {
-		fmt.Printf("The unified log now keeps what containers do. See it in Console, or with:\nlog show --info --predicate '%s'\n", winevent.ChannelName)
-	} else if args[0] == "install" {
-		fmt.Printf("Containers now appear in Event Viewer under Applications and Services Logs > bacon > Operational.\nIn PowerShell: Get-WinEvent -LogName %s\n", winevent.ChannelName)
+	if args[0] == "install" {
+		fmt.Println(winevent.Reading)
 	}
 	return 0
 }

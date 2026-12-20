@@ -34,7 +34,7 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 | ホストの変更に追従する bind mount | ✅ | ✅ | ✅ | ✅ inotify | ✅ inotify |
 | `IMAGE@container` として見えるプロセス | ✅ タスクマネージャー | ✅ タスクマネージャー | ✅ `ps`、アクティビティモニタ | ✅ `ps`、`top` | ✅ `ps`、`top` |
 | コンテナのプロセスの閉じ込め | ✅ 制限付きトークン | ✅ 制限付きトークン | ✅ Seatbelt | ✅ Landlock、seccomp | ✅ Landlock、seccomp |
-| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ WASAPI | ✅ Core Audio | ⚠️ PulseAudio、PipeWire。`paplay` は最後に時間切れ | ✅ PulseAudio、PipeWire |
+| [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ WASAPI | ✅ Core Audio | ✅ PulseAudio、PipeWire | ✅ PulseAudio、PipeWire |
 | [GPU: CUDA](../advanced/devices/gpu.mdx) | ⚠️ 試作 | ⚠️ Adreno に CUDA はない | ❌ | ❌ | ❌ |
 | [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ `bacon-gpu`。AMD Radeon で試した | ⚠️ `bacon-gpu`。実際の GPU では未試験 |
 | [ビデオコーデック](../advanced/devices/video.mdx) | ✅ NVIDIA、Media Foundation | ✅ Media Foundation | ✅ VideoToolbox | ✅ VA-API (AMD で試した)。VPL、NVIDIA は未試験 | ⚠️ まだ試していない |

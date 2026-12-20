@@ -19,6 +19,7 @@ import (
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/pt"
 	"github.com/shibukawa/bacon/internal/vfs"
 	"github.com/shibukawa/bacon/internal/virgl"
 	"github.com/shibukawa/bacon/internal/vm"
@@ -147,6 +148,15 @@ func (b *gpuBO) object(length uint64) (*mm.SharedObject, error) {
 		}
 		watchBlob(b.mem, w, res)
 		b.w, b.obj = w, mm.NewHostObject(b.mem, w.PA, span/mm.PageSize)
+		// Memory that the GPU writes past the CPU's caches is read past
+		// them in the guest too: otherwise, with KVM, the guest reads what
+		// its caches still hold (a fence that never signals).
+		switch virgl.Cache(res) {
+		case virgl.CacheWC:
+			b.obj.SetMemType(pt.MemWC)
+		case virgl.CacheUncached:
+			b.obj.SetMemType(pt.MemUC)
+		}
 		if f != nil {
 			// Without KVM, each piece that a stub maps of a file costs a
 			// lot more than a page does.

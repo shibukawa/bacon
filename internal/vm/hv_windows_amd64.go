@@ -197,7 +197,7 @@ func (m *Machine) Close() {
 func (v *VCPU) initMode() error {
 	p := v.m.Part
 	names := []whp.Reg{whp.Cr0, whp.Cr4, whp.Efer, whp.Pat, whp.Rflags}
-	vals := []uint64{amd64.CR0, amd64.CR4, amd64.EFER, 0x0007040600070406, rflagsDefault}
+	vals := []uint64{amd64.CR0, amd64.CR4, amd64.EFER, amd64.PAT, rflagsDefault}
 	if v.m.avx {
 		vals[1] |= amd64.CR4OSXSAVE
 		names, vals = append(names, whp.XCr0), append(vals, xcr0AVX)

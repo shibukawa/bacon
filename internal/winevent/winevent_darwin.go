@@ -57,6 +57,14 @@ const Subsystem = "io.github.shibukawa.bacon"
 // ChannelName is what to select the events by in "log show --predicate".
 const ChannelName = "subsystem == \"" + Subsystem + "\""
 
+// Reading says where the events are, for bacon install events to print.
+const Reading = "The unified log now keeps what containers do. See it in Console, or with:\n" +
+	"log show --info --predicate '" + ChannelName + "'"
+
+// Open does nothing here: the unified log needs nothing opened before a
+// container's process confines itself.
+func Open(root string) {}
+
 var ErrNotElevated = errors.New("root is required")
 
 // ProcessStarted reports that a Linux process began to run a program. The

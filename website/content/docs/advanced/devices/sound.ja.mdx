@@ -54,10 +54,9 @@ Windows 11 x64、`debian:bookworm`: `paplay`、`parec`、`pactl`、`aplay` と `
 
 ARM64 の Linux と WSLg の PulseAudio: `paplay`、`aplay`、`parec`。
 
-x64 の Linux と PipeWire 1.4 (`pipewire-pulse`、Ubuntu 26.10、KVM)、`debian:trixie-slim`: `pactl` には bacon のサーバーと
-`bacon_output` が見え、`ffmpeg -f pulse` で再生でき、`parecord -d bacon_output.monitor` で録音できる。`paplay` と `pacat` は
-再生するが、最後にストリームが流れきるのを 30 秒待ってから失敗する ("Failed to drain stream: Timeout")。`--device /dev/snd`
-がなければ、つながらないのが正しい動きで、そうなった。
+x64 の Linux と PipeWire 1.4 (`pipewire-pulse`、Ubuntu 26.10)、`debian:trixie-slim`、KVM ありとなし: `pactl` には bacon の
+サーバーと `bacon_output` が見え、`paplay`、標準入力からの `pacat`、`ffmpeg -f pulse` で再生でき、`parecord -d bacon_output.monitor`
+で録音できる。`--device /dev/snd` がなければ、つながらないのが正しい動きで、そうなった。
 
 M1 の macOS 27.2: `alpine` で `pactl`、マイクからとモニターソースからの `parec`。「画面とシステムオーディオの録音」を許可したあとに、
 モニターソースがホストの再生を拾うことは試していない。

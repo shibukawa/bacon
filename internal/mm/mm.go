@@ -200,6 +200,7 @@ type SharedObject struct {
 	wrote func(n int) // told about write-backs; may be nil
 	phys  Phys
 	near  uint64 // pages that a fault fills in (SetFaultAround); 0: one
+	mem   uint64 // memory type of its pages in the page tables (pt.MemWC...)
 }
 
 // FileWriter is a file that shared mappings write back to.
@@ -899,7 +900,7 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 		if v.private() && as.phys.RefCount(pt.OA(d)) > 1 {
 			p &^= pt.ProtWrite // keep COW
 		}
-		sw := d & (pt.SwCOW | pt.SwShared)
+		sw := d & (pt.SwCOW | pt.SwShared | pt.MemMask)
 		nd := pt.PTE(pt.OA(d), p) | sw
 		restricted = restricted || pt.Restricts(d, nd)
 		as.tables.Set(va, nd)
@@ -1283,7 +1284,7 @@ func (as *AddressSpace) faultPage(va uint64, write bool) FaultResult {
 			if read {
 				as.fileRead(start)
 			}
-			sw = pt.SwShared
+			sw = pt.SwShared | v.Shared.mem
 		} else if spa, ok := as.sharedFilePage(v, page, write); ok {
 			// Image file page: one copy for all containers, read-only.
 			pa = spa
@@ -1340,7 +1341,7 @@ func (as *AddressSpace) faultPage(va uint64, write bool) FaultResult {
 		} else {
 			// Ours alone: it only becomes writable, which needs no
 			// flush (a stale entry faults, and the fault finds this).
-			as.tables.Set(page, pt.PTE(old, prot)|d&pt.SwShared)
+			as.tables.Set(page, pt.PTE(old, prot)|d&(pt.SwShared|pt.MemMask))
 			if d&pt.SwShared == 0 {
 				as.unshareAround(v, page, prot)
 			}
@@ -1877,6 +1878,11 @@ func NewHostObject(phys Phys, pa uint64, n uint64) *SharedObject {
 // pages in all, for an object that has all its pages (NewHostObject). It is
 // for before o is mapped.
 func (o *SharedObject) SetFaultAround(pages uint64) { o.near = pages }
+
+// SetMemType makes the entries of o's pages give them memory type t
+// (pt.MemWC, pt.MemUC; pt.MemWB is the default): for memory that a device
+// writes without the CPU's caches. It is for before o is mapped.
+func (o *SharedObject) SetMemType(t uint64) { o.mem = t & pt.MemMask }
 
 // ReplaceWithShared copies [va, va+length) into obj and maps obj there
 // instead, keeping the protection. The range must lie in one VMA.

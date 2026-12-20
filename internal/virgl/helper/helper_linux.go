@@ -134,7 +134,7 @@ func (r *renderer) do(m *wire.Msg) *wire.Msg {
 		if err != nil {
 			return fail(err.Error(), -1)
 		}
-		a.FD, a.A[0] = fd, off
+		a.FD, a.A[0], a.A[1] = fd, off, r.cache(u(0))
 	case wire.OpUnref:
 		r.unref(u(0))
 	default:

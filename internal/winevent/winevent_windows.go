@@ -1,10 +1,8 @@
-// Package winevent reports what happens in containers to Windows' event log,
-// so that Event Viewer, Get-WinEvent and log collectors can see it.
-//
-// Events go through ETW: writing one is a system call that copies it into a
-// kernel buffer, and while nobody listens it costs a memory read. The event
-// log listens once an administrator ran "bacon events install", which registers
-// the definitions in this package (see install_windows.go).
+// On Windows, events go through ETW: writing one is a system call that copies
+// it into a kernel buffer, and while nobody listens it costs a memory read. The
+// event log listens once an administrator ran "bacon install events", which
+// registers the definitions in this package (see install_windows.go).
+
 package winevent
 
 import (
@@ -14,6 +12,13 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+// Open does nothing here: ETW needs no connection.
+func Open(root string) {}
+
+// Reading says where the events are, for "bacon install events".
+const Reading = "Containers now appear in Event Viewer under Applications and Services Logs > bacon > Operational.\n" +
+	"In PowerShell: Get-WinEvent -LogName " + ChannelName
 
 // ProcessStarted reports that a Linux process began to run a program. The
 // arguments are left out because they may contain passwords.

@@ -1,11 +1,11 @@
-//go:build !windows && !(darwin && cgo)
+//go:build !windows && !linux && !(darwin && cgo)
 
 package winevent
 
 import "errors"
 
-// Only Windows and macOS (with cgo) have a log for the events; elsewhere
-// they are dropped.
+// Only Windows, Linux and macOS (with cgo) have a log for the events;
+// elsewhere they are dropped.
 
 var ErrNotElevated = errors.New("administrator rights are required")
 
@@ -19,5 +19,7 @@ func Install() error { return errors.ErrUnsupported }
 
 func Uninstall() error { return errors.ErrUnsupported }
 
-// ChannelName is the event log's name; there is none here.
-const ChannelName = ""
+func Open(root string) {}
+
+// Reading says where the events are; there is no such place here.
+const Reading = ""
