@@ -164,8 +164,13 @@ func guestExit(t *testing.T, g guest, cmd []string, change func(*Spec)) (int, st
 	select {
 	case code := <-done:
 		return code, out.String()
-	case <-time.After(time.Minute):
-		t.Fatalf("still running after a minute, output %q", out.String())
+	case <-time.After(guestLimit):
+		t.Fatalf("still running after %v, output %q", guestLimit, out.String())
 	}
 	return 0, ""
 }
+
+// guestLimit is how long a test program may run before it counts as hung.
+// The heavier ones (fastsys) take most of a minute on the windows-11-arm
+// runner when it is busy.
+const guestLimit = 3 * time.Minute
