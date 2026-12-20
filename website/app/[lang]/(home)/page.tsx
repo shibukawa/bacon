@@ -10,7 +10,7 @@ interface Text {
   download: string;
   mapAlt: string;
   mapCaption: ReactNode;
-  features: { title: string; body: string; wide?: boolean }[];
+  features: { title: string; body: string }[];
 }
 
 const text: Record<Lang, Text> = {
@@ -52,11 +52,14 @@ const text: Record<Lang, Text> = {
         body: 'bacon ui shows containers, logs, traces from OpenTelemetry and HTTP between services, on a map of the project.',
       },
       {
-        title: 'Names, HTTPS and devices',
-        body: 'NAME.bacon.local with certificates, the host GPU (CUDA, Vulkan), hardware video codecs and sound, depending on the system.',
+        title: 'Names and HTTPS',
+        body: 'Containers can be reached by name at NAME.bacon.local, also over HTTPS with certificates of a local CA. Windows, macOS and Linux.',
       },
       {
-        wide: true,
+        title: 'GPU, video and sound',
+        body: 'Containers can use the host GPU (CUDA, Vulkan), its hardware video codecs and the sound devices, depending on the system.',
+      },
+      {
         title: 'Images take less disk',
         body: 'Image layers are stored compressed, in blocks of 64 KB with misa77, in a half to a third of the space. Containers start and read files about as fast. Nothing to set up.',
       },
@@ -100,11 +103,14 @@ const text: Record<Lang, Text> = {
         body: 'bacon ui は、コンテナ、ログ、OpenTelemetry のトレース、サービスの間の HTTP を、プロジェクトの地図の上に見せる。',
       },
       {
-        title: '名前、HTTPS、デバイス',
-        body: '証明書つきの NAME.bacon.local、ホストの GPU (CUDA、Vulkan)、ハードウェアのビデオコーデック、サウンド。使えるものはシステムによる。',
+        title: '名前と HTTPS',
+        body: 'コンテナに NAME.bacon.local の名前で届くようにできる。ローカルの認証局の証明書で HTTPS も使える。Windows、macOS、Linux に対応。',
       },
       {
-        wide: true,
+        title: 'GPU、ビデオ、サウンド',
+        body: 'コンテナからホストの GPU (CUDA、Vulkan)、ハードウェアのビデオコーデック、サウンドが使える。使えるものはシステムによる。',
+      },
+      {
         title: 'イメージのディスクが小さい',
         body: 'イメージの層は misa77 で 64 KB ずつ圧縮して保存し、ディスクの消費は 1/2〜1/3 になる。コンテナの起動やファイルの読み込みの速さはほぼ変わらない。設定は要らない。',
       },
@@ -156,9 +162,9 @@ bacon ui`}</code>
         <Media name="map" alt={t.mapAlt} />
         <p className="mt-3 text-center text-sm text-fd-muted-foreground">{t.mapCaption}</p>
       </section>
-      <section className="mx-auto grid w-full max-w-5xl gap-4 px-6 pb-20 sm:grid-cols-2 lg:grid-cols-3">
+      <section className="mx-auto grid w-full max-w-6xl gap-4 px-6 pb-20 sm:grid-cols-2 lg:grid-cols-4">
         {t.features.map((f) => (
-          <div key={f.title} className={`rounded-xl border bg-fd-card p-5 ${f.wide ? 'sm:col-span-2 lg:col-span-3' : ''}`}>
+          <div key={f.title} className="rounded-xl border bg-fd-card p-5">
             <h2 className="mb-2 font-semibold">{f.title}</h2>
             <p className="text-sm text-fd-muted-foreground">{f.body}</p>
           </div>
