@@ -11,7 +11,6 @@ on:
       - packaging/**
       - internal/brewpath/**
       - tools/package/**
-      - tools/darwin/bacon-stub.c
       - internal/dockercli/**
       - internal/alias/**
       - internal/apisock/**
@@ -204,6 +203,9 @@ jobs:
           test -f /usr/local/bacon/lib/libvirglrenderer.1.dylib
           test -f /usr/local/bacon/lib/libvulkan.dylib
           test -x /usr/local/bacon/libexec/virgl_render_server
+          # Sound, and what macOS says when it asks for the microphone.
+          codesign --verify /usr/local/bacon/lib/libbacon-audio.dylib
+          otool -P /usr/local/bacon/bin/bacon | grep -q NSMicrophoneUsageDescription
           # The tray app, in /Applications.
           test -x /Applications/bacon.app/Contents/MacOS/bacon-desktop
           test -f /Applications/bacon.app/Contents/Resources/bacon.icns

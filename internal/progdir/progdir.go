@@ -1,4 +1,7 @@
-package virgl
+// Package progdir tells where bacon is installed, so that it finds what is
+// installed beside it (lib/ and libexec/ beside bin/, the stub), also in the
+// processes of containers.
+package progdir
 
 import (
 	"os"
@@ -16,8 +19,9 @@ func init() {
 	}
 }
 
-// programDir returns the directory that bacon was installed in.
-func programDir() string {
+// Dir returns the directory that bacon was installed in: that of its
+// executable, through links.
+func Dir() string {
 	if d := os.Getenv(programDirEnv); d != "" {
 		return d
 	}

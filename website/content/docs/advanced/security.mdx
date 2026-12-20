@@ -146,8 +146,7 @@ passwords.
 - **macOS**: the events go to the unified log, subsystem `io.github.shibukawa.bacon`, without setup.
   Console and `log stream --info --predicate 'subsystem == "io.github.shibukawa.bacon"'` show them as
   they happen. macOS keeps refused connections; it keeps process events on disk (for `log show --info`)
-  only after `sudo bacon install events` (undo with `sudo bacon uninstall events`). It needs a build with
-  cgo, as the installers are.
+  only after `sudo bacon install events` (undo with `sudo bacon uninstall events`).
 - **Linux**: the events go to the systemd journal once `bacon install events` has turned them on (no
   administrator; undo with `bacon uninstall events`). `journalctl --user -t bacon` shows them, or
   `journalctl -t bacon` where the journal is not kept on disk. They carry the fields of Docker's journald

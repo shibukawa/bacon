@@ -58,7 +58,7 @@ class BaconEngine < Formula
     # bacon finds what it runs (docker-cli, bacon-stub) from where it is
     # itself; only bacon goes on PATH.
     libexec.install "bin", "docker-cli"
-    libexec.install "lib", "libexec", "licenses" if OS.mac? # for --gpus
+    libexec.install "lib", "libexec", "licenses" if OS.mac? # for --gpus and sound
     bin.install_symlink libexec/"bin/bacon"
     prefix.install "bacon.app" if OS.mac?
   end

@@ -85,29 +85,38 @@ signed with the hypervisor entitlement:
 ```
 go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/bacon
-go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
 ```
 
-Sound and the GPU need cgo, so a full build takes the Xcode command line tools. Everything else
-calls macOS without cgo: with `CGO_ENABLED=0` no C compiler is needed, and another OS can build
-bacon for macOS (signing is still done on a Mac). In such a build containers hear silence, what they
-play is discarded, and `--gpus` has no Vulkan:
+bacon is Go only: no C compiler is needed, and another OS can build it for macOS
+(`GOOS=darwin GOARCH=arm64`; signing is still done on a Mac). What is C comes built from
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib), as the installer takes it, and goes
+beside bacon's `bin/`:
+
+- `bin/bacon-stub` runs guest code where Hypervisor.framework cannot create VMs (a Mac that is
+  itself a virtual machine, such as a GitHub runner). bacon looks for it next to itself or at
+  `BACON_STUB`.
+- `lib/libbacon-audio.dylib` is the Core Audio part of sound (`--device /dev/snd`); or
+  `BACON_AUDIO_LIB`.
+- `lib/` and `libexec/` of virglrenderer, its render server and MoltenVK are for Vulkan
+  (`--gpus all`); or `BACON_VIRGL_LIB`.
 
 ```
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/bacon ./cmd/bacon
+go run ./tools/package macos -out /tmp/bacon-macos
+go run ./tools/package virglrenderer -out /tmp/bacon-virgl
+cp /tmp/bacon-macos/bin/bacon-stub bin/
+cp -R /tmp/bacon-macos/lib /tmp/bacon-virgl/lib /tmp/bacon-virgl/libexec .
+# The tests take the stub and the library from these:
+BACON_STUB=/tmp/bacon-macos/bin/bacon-stub BACON_AUDIO_LIB=/tmp/bacon-macos/lib/libbacon-audio.dylib \
+  go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
 ```
 
-Where Hypervisor.framework cannot create VMs (a Mac that is itself a virtual machine, such as a
-GitHub runner), bacon runs guest code natively in a helper process, `bacon-stub`, which the
-package installs next to bacon. It is slower to start programs (postgres:17-alpine takes 3.7
-seconds rather than 1.4) and about as fast to run them. Build it with:
+Without them containers hear silence and what they play is discarded, `--gpus` has no Vulkan, and
+a Mac that cannot create VMs cannot run containers. When bacon itself asks for the microphone
+(`bacon service`), macOS shows why from an Info.plist in the program; the installer puts it in
+before signing: `go run ./tools/package infoplist -plist packaging/macos/bacon.plist bin/bacon`.
 
-```
-cc -O2 -Wl,-platform_version,macos,11.0,12.0 -o bin/bacon-stub tools/darwin/bacon-stub.c
-codesign -f -s - --entitlements tools/darwin/stub.entitlements bin/bacon-stub
-```
-
-bacon looks for it next to itself or at `BACON_STUB`; `BACON_BACKEND=stub` forces it. See
+In the stub, starting programs is slower (postgres:17-alpine takes 3.7 seconds rather than 1.4) and
+running them about as fast; `BACON_BACKEND=stub` forces it. See
 [docs/macos-without-hvf.md](docs/macos-without-hvf.md), and [docs/image-authors.md](docs/image-authors.md)
 for building images that run at full speed there.
 
@@ -823,7 +832,8 @@ internal/container   container assembly (rootfs, mounts, /etc)
 internal/build       image builds: executes BuildKit LLB on bacon containers
 internal/guestguard  refuses Engine API connections made by containers
 internal/procname    names container processes after their image
-internal/winevent    reports processes of containers to the Windows event log and the systemd journal
+internal/progdir     where bacon is installed, for what is beside its bin/
+internal/winevent    reports processes of containers to the Windows event log, the systemd journal and macOS's unified log
 internal/shim        child processes that run the API server's containers
 internal/api         Docker Engine API server
 ```

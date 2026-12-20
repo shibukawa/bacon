@@ -50,8 +50,9 @@ Notes:
 - **Confinement on Windows** keeps the container's process from your files and lets it write only its own.
   It can still read what every user of the machine may read. See
   [Security](../advanced/security.mdx#confining-the-processes).
-- **macOS** needs a build with cgo for sound and the GPU; the installers have it. A build with
-  `CGO_ENABLED=0` plays silence and has no Vulkan or event log. Recording what the host plays needs macOS 14.2.
+- **macOS** takes sound's Core Audio library, the stub and virglrenderer from bacon-contrib, beside bacon's
+  `bin/`; the installers have them. Without them containers hear silence and have no Vulkan. Recording what
+  the host plays needs macOS 14.2.
 - **The event log on macOS** is the unified log (Console, `log stream`), without setup;
   `sudo bacon install events` has it keep the process events on disk too.
 - **Names on Linux** use systemd-resolved; the router listens on ports 18080 and 18443 unless the system

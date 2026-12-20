@@ -45,7 +45,8 @@ Linux では、デスクトップの利用者として `bacon serve` を動か�
 - `ffmpeg -f pulse` は最後の 1 秒未満を待たずに終わり、その分が切れる。`-f alsa` には影響しない。
 - MIDI、シーケンサー、タイマーのデバイスはない。
 - サウンドを持つコンテナは [fork](../memfs-and-fork.mdx) できない。
-- macOS で `CGO_ENABLED=0` でビルドした bacon では、コンテナには無音が届き、再生したものは捨てる。
+- macOS で `libbacon-audio.dylib` (`bin/` の隣の `lib/`。インストーラーには入っている) がない bacon では、コンテナには
+  無音が届き、再生したものは捨てる。[ビルド](../../build/index.mdx)を参照。
 
 ## テストしたもの
 

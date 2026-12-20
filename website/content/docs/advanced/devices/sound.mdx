@@ -50,7 +50,8 @@ asks once whether the terminal or app that runs bacon may use it, and programs r
   `-f alsa` is not affected.
 - MIDI, sequencer and timer devices do not exist.
 - A container with sound cannot be [forked](../memfs-and-fork.mdx).
-- On macOS, a bacon built with `CGO_ENABLED=0` gives containers silence and discards what they play.
+- On macOS, a bacon without `libbacon-audio.dylib` (in `lib/` beside its `bin/`; the installers have it)
+  gives containers silence and discards what they play. See [Build](../../build/index.mdx).
 
 ## Tested
 

@@ -58,7 +58,7 @@ Linux の `svc #0` は、書き換えずに実行すると、XNU のシステム
      └ 例外ポート ◄────── Mach の例外 ────── └ ゲストのスレッド (1 本)
 ```
 
-- スタブは小さな C のプログラム (`tools/darwin/bacon-stub.c`) で、起動すると自分の task port を bacon に送って待つだけである。bacon はその task port でメモリを写し (`mach_vm_map`)、例外ポートを付け、スレッドを作る (`thread_create_running`)。スタブのコードは、ゲストのコードが動いている間は何もしない。
+- スタブは小さな C のプログラム (bacon-contrib の `macos/bacon-stub.c`。そこでビルドしたものをインストーラーが入れる) で、起動すると自分の task port を bacon に送って待つだけである。bacon はその task port でメモリを写し (`mach_vm_map`)、例外ポートを付け、スレッドを作る (`thread_create_running`)。スタブのコードは、ゲストのコードが動いている間は何もしない。
 - スタブは vCPU (VP) ごとに 1 つで、ゲストのスレッドを 1 本ずつ動かす。アドレス空間が変わると、写したものを外して写し直す。
 - `vm` から見ると、スタブの backend はインタープリターの backend (`internal/vm/interp_arm64.go`) で、命令を解釈する代わりにスタブのスレッドに渡すものである。EL1 のスタブ (Hypervisor.framework の版で動くもの) は動かさず、kernel と mm からは同じに見える。
 - 例外は `EXCEPTION_STATE_IDENTITY` で受ける。レジスタが 1 往復で受け渡せ、どのスレッドの例外かも分かる。

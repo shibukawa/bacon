@@ -88,18 +88,16 @@ bacon は Venus が使う DRM のデバイス `/dev/dri/renderD128` を実装し
 ### 準備
 
 インストーラーと Homebrew には、virglrenderer、そのレンダーサーバー、MoltenVK が入っているので、準備はいらない。
-[ソースからビルド](../../build/index.mdx)した bacon でだけ、次が必要である:
+[ソースからビルド](../../build/index.mdx)した bacon は、同じ bacon-contrib のリリースを取ってくる:
 
 ```
-brew install molten-vk vulkan-loader vulkan-headers meson ninja
-tools/darwin/build-virglrenderer.sh ~/bacon-virgl
-export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ beside bacon's bin/
+go run ./tools/package virglrenderer -out ~/bacon-virgl
+export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ and libexec/ beside bacon's bin/
 bacon run --rm --gpus all IMAGE vulkaninfo --summary
 ```
 
-レンダーサーバーは、ライブラリの隣の `../libexec` か `RENDER_SERVER_EXEC_PATH` から取る。これには bacon を cgo 付きでビルドする
-必要がある。`CGO_ENABLED=0` のビルドには Vulkan がない ([ビルド](../../build/index.mdx)を参照)。
-[Hypervisor.framework なし](../without-hypervisor.mdx#hypervisorframework-なしの-macos)のコンテナにもない。
+レンダーサーバーは、ライブラリの隣の `../libexec` か `RENDER_SERVER_EXEC_PATH` から取る。
+[Hypervisor.framework なし](../without-hypervisor.mdx#hypervisorframework-なしの-macos)のコンテナには Vulkan がない。
 `bacon-stub` は GPU のメモリを写せないので、`vkCreateInstance` が失敗する。
 
 ### 結果

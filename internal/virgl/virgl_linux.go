@@ -25,6 +25,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/shibukawa/bacon/internal/progdir"
 	"github.com/shibukawa/bacon/internal/virgl/wire"
 )
 
@@ -82,7 +83,7 @@ func Locate() (string, error) {
 	var l []string
 	if p := os.Getenv("BACON_GPU_HELPER"); p != "" {
 		l = []string{p}
-	} else if dir := programDir(); dir != "" {
+	} else if dir := progdir.Dir(); dir != "" {
 		l = []string{filepath.Join(dir, helperName), filepath.Join(dir, "..", "lib", "bacon", helperName)}
 	}
 	for _, p := range l {
