@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shibukawa/bacon/internal/vm"
@@ -19,16 +20,22 @@ type guestTSC struct {
 	mu      sync.Mutex
 	lo, hi  int64 // the offset is in here
 	samples int
-	cpus    map[uint32]*tscCPU
+	cpus    sync.Map    // of *tscCPU, by index
+	broken  atomic.Bool // state is tscBroken, for good
 	state   tscState
 	off     int64 // fixed once known: a new one would make the clock jump
 	slack   int64 // how far off may be from the truth
 }
 
+// tscCPU is when a CPU is measured next. Each VM exit asks, so it is read
+// without a lock.
 type tscCPU struct {
-	samples int
-	next    time.Time
+	samples atomic.Int32
+	next    atomic.Int64 // since tscEpoch; before that, it is not due
 }
+
+// tscEpoch is for a clock that takes no call into a DLL, unlike monotonicNow.
+var tscEpoch = time.Now()
 
 type tscState int
 
@@ -55,7 +62,6 @@ const (
 
 // init reports whether the clocks can go by the TSC.
 func (g *guestTSC) init(*vm.Machine) bool {
-	g.cpus = map[uint32]*tscCPU{}
 	return vm.TSCStable()
 }
 
@@ -73,20 +79,7 @@ func (g *guestTSC) calibrated() bool { return false }
 // sample measures the offset on a CPU that has just left the guest, if it is
 // time for that. It reports whether offset has changed.
 func (g *guestTSC) sample(v *vm.VCPU) bool {
-	now := time.Now()
-	g.mu.Lock()
-	c := g.cpus[v.Index]
-	if c == nil {
-		c = &tscCPU{}
-		g.cpus[v.Index] = c
-	}
-	due := g.state == tscMeasuring || g.state == tscKnown && (c.samples < tscCPUSamples || !now.Before(c.next))
-	if due {
-		c.samples++
-		c.next = now.Add(tscRecheck)
-	}
-	g.mu.Unlock()
-	if !due {
+	if g.broken.Load() || !g.due(v.Index, time.Since(tscEpoch)) {
 		return false
 	}
 	before, guest, after, err := v.TSC()
@@ -94,6 +87,25 @@ func (g *guestTSC) sample(v *vm.VCPU) bool {
 		return false
 	}
 	return g.measured(before, guest, after)
+}
+
+// due reports whether a CPU is to be measured now, and if so, counts it: all
+// the time while the offset is not known, then some times one after the
+// other, then each tscRecheck.
+func (g *guestTSC) due(cpu uint32, now time.Duration) bool {
+	a, ok := g.cpus.Load(cpu)
+	if !ok {
+		a, _ = g.cpus.LoadOrStore(cpu, &tscCPU{})
+	}
+	c := a.(*tscCPU)
+	if int64(now) < c.next.Load() {
+		return false
+	}
+	_, known := g.offset()
+	if c.samples.Add(1) >= tscCPUSamples && known {
+		c.next.Store(int64(now + tscRecheck))
+	}
+	return true
 }
 
 // measured takes a reading of the guest's TSC between two of the host's.
@@ -109,6 +121,7 @@ func (g *guestTSC) measured(before, guest, after uint64) bool {
 		g.lo, g.hi = max(g.lo, lo), min(g.hi, hi)
 		if g.lo > g.hi { // no offset fits all
 			g.state = tscBroken
+			g.broken.Store(true)
 			return false
 		}
 		if g.samples++; g.samples >= tscSamples && g.hi-g.lo <= tscMaxSlack {
@@ -117,10 +130,12 @@ func (g *guestTSC) measured(before, guest, after uint64) bool {
 		}
 		if g.samples >= tscGiveUp {
 			g.state = tscBroken
+			g.broken.Store(true)
 		}
 	case tscKnown:
 		if g.off < lo-g.slack || g.off > hi+g.slack {
 			g.state = tscBroken
+			g.broken.Store(true)
 			return true
 		}
 	}

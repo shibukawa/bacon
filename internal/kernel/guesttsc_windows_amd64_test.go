@@ -1,6 +1,9 @@
 package kernel
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestGuestTSC(t *testing.T) {
 	const off = 1<<63 + 12345 // wraps, as with a guest that started at 0
@@ -44,5 +47,45 @@ func TestGuestTSC(t *testing.T) {
 	}
 	if _, ok := g.offset(); ok {
 		t.Error("an offset that does not fit all CPUs")
+	}
+}
+
+// A CPU is measured at each exit until the offset is known, and then once in
+// tscRecheck, whatever the other CPUs do.
+func TestGuestTSCDue(t *testing.T) {
+	g := &guestTSC{}
+	now := time.Hour
+	for range 100 {
+		if !g.due(0, now) {
+			t.Fatal("not measured while the offset is unknown")
+		}
+	}
+	for i := range uint64(tscSamples) {
+		g.measured(1000*i, 1000*i+500, 1000*i+1000)
+	}
+	if _, ok := g.offset(); !ok {
+		t.Fatal("the offset is not known")
+	}
+	count := func(cpu uint32) (n int) {
+		for range 100 {
+			if g.due(cpu, now) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(0); n != 1 {
+		t.Errorf("CPU 0 measured %d times, want 1", n)
+	}
+	if n := count(1); n != tscCPUSamples {
+		t.Errorf("a new CPU measured %d times, want %d", n, tscCPUSamples)
+	}
+	now += tscRecheck - 1
+	if n := count(0) + count(1); n != 0 {
+		t.Errorf("measured %d times before it was time", n)
+	}
+	now++
+	if a, b := count(0), count(1); a != 1 || b != 1 {
+		t.Errorf("measured %d and %d times, want once each", a, b)
 	}
 }
