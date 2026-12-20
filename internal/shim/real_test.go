@@ -346,6 +346,7 @@ func TestRealSharedNetwork(t *testing.T) {
 	addr := netip.MustParseAddr("10.89.0.5")
 	token := func(id string) string { return strings.Repeat(id, 2*kernel.PeerTokenLen) }
 	var mu sync.Mutex
+	stdin := map[string]io.Reader{}
 	start := func(id string, peers []kernel.Peer, args ...string) (*Shim, *Process, func(string) string) {
 		t.Helper()
 		s, err := Launch(store.Root, strings.Repeat(id, 64), false, Label{})
@@ -355,7 +356,7 @@ func TestRealSharedNetwork(t *testing.T) {
 		t.Cleanup(func() { s.Close() })
 		var out bytes.Buffer
 		w := lockedWriter{&mu, &out}
-		p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/peer"}, args...), RAM: 256 << 20, Stdout: w, Stderr: w,
+		p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/peer"}, args...), RAM: 256 << 20, Stdin: stdin[id], Stdout: w, Stderr: w,
 			Network: &kernel.NetworkSpec{IP: peers[0].IP, Token: token(id), Peers: peers}}, false)
 		if err != nil {
 			t.Fatal(err)
@@ -378,9 +379,16 @@ func TestRealSharedNetwork(t *testing.T) {
 	self := kernel.Peer{IP: addr}
 	owner, op, oout := start("a", []kernel.Peer{self}, "serve")
 	oout("ready")
+	// The sharer asks once the owner knows it: before that, the owner's answers
+	// to its datagrams have nowhere to go, and on a slow machine all its tries
+	// of a second each could fall there.
+	ask, asked := io.Pipe()
+	stdin["b"] = ask
 	sharer, sp, sout := start("b", []kernel.Peer{self, {Addr: op.PeerAddr, Token: token("a"), Shared: true}},
 		"share", "127.0.0.1:7000", "10.89.0.5:7000", "127.0.0.1:7009")
 	owner.SetPeers([]kernel.Peer{self, {Addr: sp.PeerAddr, Token: token("b"), Shared: true}})
+	sout("taken:")
+	go asked.Write([]byte("ask\n"))
 	got := sout("ready")
 	for _, want := range []string{
 		"taken: true true\n",
