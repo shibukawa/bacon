@@ -174,10 +174,18 @@ On arm64 hosts (WSL2 on Windows on ARM, for one), guest code always runs in trac
 is no KVM backend. The kernel must have 4 KB pages.
 
 `--gpus all` gives Vulkan programs the GPU (see [docs/gpu.md](docs/gpu.md#linux-vulkan) for what to
-install); it is new and was only tried with a software renderer. Not yet on Linux: KVM on arm64 and an
-event log. Each exit from the guest costs what the host's CPU and mitigations make it cost: a
-system call took 7 µs on a Zen 5 laptop whose kernel puts an IBPB on every VM exit (VMScape,
-SRSO).
+install); it is new and was only tried with a software renderer. Not yet on Linux: KVM on arm64.
+Each exit from the guest costs what the host's CPU and mitigations make it cost: a system call took
+7 µs on a Zen 5 laptop whose kernel puts an IBPB on every VM exit (VMScape, SRSO).
+
+`bacon install events` (undo with `bacon uninstall events`; no root needed) has containers started
+from then on report to the systemd journal what they report to Windows' event log: each program
+they start, how it ended, and refused connections to the Engine API. Arguments are left out because they may contain passwords. `journalctl --user -t bacon` shows
+them (`journalctl -t bacon` where the journal is not kept on disk), `-o verbose` with fields such as
+`CONTAINER_NAME`, `IMAGE_NAME`, `BACON_EXE`, `BACON_EXIT_CODE` and `BACON_SIGNAL`, and
+`journalctl --user CONTAINER_NAME=web` those of one container. The setting is the file `events` in
+`BACON_HOME`. journald drops entries when a service writes too many (`RateLimitIntervalSec` and
+`RateLimitBurst` in journald.conf).
 
 ## Usage
 
@@ -809,7 +817,7 @@ internal/container   container assembly (rootfs, mounts, /etc)
 internal/build       image builds: executes BuildKit LLB on bacon containers
 internal/guestguard  refuses Engine API connections made by containers
 internal/procname    names container processes after their image
-internal/winevent    reports processes of containers to the Windows event log
+internal/winevent    reports processes of containers to the Windows event log and the systemd journal
 internal/shim        child processes that run the API server's containers
 internal/api         Docker Engine API server
 ```
