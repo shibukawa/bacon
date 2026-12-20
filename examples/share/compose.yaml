@@ -5,8 +5,6 @@ name: share
 x-app: &app
   build: .
   image: bacon-example-share
-  labels: &labels
-    bacon.otel: "1" # send traces to the monitor
 
 services:
   web:
