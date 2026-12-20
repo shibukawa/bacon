@@ -449,22 +449,23 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 
 // watch starts delivering readiness changes of a new item.
 func (e *epollFile) watch(it *epollItem) {
-	if q := it.f.Ops.Queue(); q != nil {
-		q.Subscribe(it.ch)
-	}
-	// Forward per-item notifications to the epoll's own queue.
-	go e.forward(it)
-}
-
-// forward relays a watched file's readiness changes to the epoll queue.
-// It exits once the item is removed.
-func (e *epollFile) forward(it *epollItem) {
-	relay := make(chan struct{}, 1)
 	q := it.f.Ops.Queue()
 	if q == nil {
 		return
 	}
+	q.Subscribe(it.ch)
+	// Forward per-item notifications to the epoll's own queue. The relay is
+	// subscribed before epoll_ctl returns: a program that adds a socket and
+	// waits at once (nginx after accept) would otherwise miss what arrives
+	// before the goroutine runs, and sleep until epoll_wait polls again.
+	relay := make(chan struct{}, 1)
 	q.Subscribe(relay)
+	go e.forward(it, q, relay)
+}
+
+// forward relays a watched file's readiness changes to the epoll queue.
+// It exits once the item is removed.
+func (e *epollFile) forward(it *epollItem, q *WaitQueue, relay chan struct{}) {
 	defer q.Unsubscribe(relay)
 	for {
 		select {
