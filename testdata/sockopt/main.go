@@ -1,6 +1,6 @@
 // Command sockopt checks socket options that change what calls do
 // (SO_RCVTIMEO, SO_SNDTIMEO, SO_LINGER, multicast memberships), SOCK_SEQPACKET
-// records and recvmmsg. It prints "ok" or what went wrong.
+// records, recvmmsg and SIOCOUTQ. It prints "ok" or what went wrong.
 package main
 
 import (
@@ -20,6 +20,7 @@ func main() {
 	multicast()
 	seqpacket()
 	recvmmsg()
+	outq()
 	fmt.Println("ok")
 }
 
@@ -331,4 +332,29 @@ func recvmmsg() {
 	if e != 0 || n < 1 || n > 2 || time.Since(start) > 3*time.Second {
 		fail("recvmmsg with a timeout: %d, %v after %v", n, e, time.Since(start))
 	}
+}
+
+// outq checks SIOCOUTQ on a stream: what the other end has not read yet.
+func outq() {
+	sv, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	check("socketpair", err)
+	defer unix.Close(sv[0])
+	defer unix.Close(sv[1])
+	queued := func(want int) {
+		n, err := unix.IoctlGetInt(sv[0], unix.SIOCOUTQ)
+		check("SIOCOUTQ", err)
+		if n != want {
+			fail("SIOCOUTQ: %d, want %d", n, want)
+		}
+	}
+	queued(0)
+	_, err = unix.Write(sv[0], make([]byte, 100))
+	check("write", err)
+	queued(100)
+	_, err = unix.Read(sv[1], make([]byte, 60))
+	check("read", err)
+	queued(40)
+	_, err = unix.Read(sv[1], make([]byte, 60))
+	check("read", err)
+	queued(0)
 }

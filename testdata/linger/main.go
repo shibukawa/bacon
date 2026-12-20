@@ -37,7 +37,10 @@ func dial(secs int32) int {
 	return fd
 }
 
-// fill writes until nothing more fits.
+// fill writes until nothing more fits and data waits to go out (SIOCOUTQ).
+// A write that would block alone does not say so: the host grows its send
+// buffer (Linux up to several MB) while the guest waits, and a connection
+// taken for full may still take all that was written.
 func fill(fd int) {
 	check("nonblock", unix.SetNonblock(fd, true))
 	b := make([]byte, 64<<10)
@@ -46,7 +49,11 @@ func fill(fd int) {
 		if _, err := unix.Write(fd, b); err == unix.EAGAIN {
 			time.Sleep(100 * time.Millisecond) // let the host's buffers fill
 			if _, err := unix.Write(fd, b); err == unix.EAGAIN {
-				return
+				n, err := unix.IoctlGetInt(fd, unix.SIOCOUTQ)
+				check("SIOCOUTQ", err)
+				if n > 0 {
+					return
+				}
 			}
 		} else {
 			check("write", err)

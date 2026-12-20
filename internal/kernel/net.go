@@ -1907,10 +1907,34 @@ func (s *socket) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 		var b [4]byte
 		binary.LittleEndian.PutUint32(b[:], uint32(n))
 		return 0, t.P.MM.CopyOut(arg, b[:])
+	case TIOCOUTQ: // SIOCOUTQ
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], uint32(s.unsent()))
+		return 0, t.P.MM.CopyOut(arg, b[:])
 	case 0x8912, 0x8915, 0x8913, 0x8927, 0x8921, 0x8933, 0x8942, 0x891b, 0x8919: // SIOCGIFCONF/ADDR/FLAGS/HWADDR/MTU/INDEX
 		return t.ifIoctl(cmd, arg)
 	}
 	return 0, ENOTTY
+}
+
+// unsent is SIOCOUTQ: what was written and the other end has not received
+// yet. To the host, the data that bacon has still to hand over and the host
+// socket's own queue (what close with SO_LINGER waits for); in the kernel,
+// what the peer has not read, as for Linux's Unix sockets.
+func (s *socket) unsent() int {
+	s.mu.Lock()
+	n, conn, peer := s.txLen, s.conn, s.peer
+	s.mu.Unlock()
+	if conn != nil {
+		if q, ok := hostUnsent(conn); ok {
+			n += q
+		}
+	} else if peer != nil && s.stream() {
+		peer.rx.mu.Lock()
+		n += len(peer.rx.data)
+		peer.rx.mu.Unlock()
+	}
+	return n
 }
 
 func (t *Thread) sysSendto(fd int, buf, length uint64, flags int, addr, alen uint64) uint64 {
