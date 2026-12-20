@@ -44,8 +44,8 @@ const text: Record<Lang, Text> = {
         body: 'Also where no hypervisor can be used, such as GitHub Actions runners, WSL2 on Arm and cloud VMs: the same containers run as they are.',
       },
       {
-        title: 'Fork running containers',
-        body: 'Copy a running container with its memory in well under a second. Prepare a database once and give every test its own copy.',
+        title: 'Database tests in parallel',
+        body: 'Fork a running container, memory and all, in well under a second. Tests that change the database each get their own copy and run in parallel without getting in each other\'s way.',
       },
       {
         title: 'See every request',
@@ -95,8 +95,8 @@ const text: Record<Lang, Text> = {
         body: 'GitHub Actions のランナー、Arm の WSL2、クラウドの VM のようにハイパーバイザーが使えない環境でも、同じコンテナがそのまま動く。',
       },
       {
-        title: '動いているコンテナを fork',
-        body: '動いているコンテナをメモリごと 1 秒もかけずに写せる。データベースを一度だけ用意し、テストごとに写しを渡せる。',
+        title: 'DB のテストも並列に',
+        body: '動いているコンテナをメモリごと 1 秒もかけずに fork できる。データを書き換えるテストも、それぞれ自分の写しを使うので、互いに邪魔せず並列に動く。',
       },
       {
         title: 'リクエストが見える',
