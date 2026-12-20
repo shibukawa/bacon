@@ -39,7 +39,7 @@ With the hypervisor of each system (Linux arm64 has none: it always runs without
 | [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ experimental | ⚠️ experimental | ⚠️ experimental | ⚠️ `bacon-gpu`: tried on an AMD Radeon | ⚠️ `bacon-gpu`, not tried on a real GPU |
 | [Video codecs](../advanced/devices/video.mdx) | ✅ NVIDIA, Media Foundation | ✅ Media Foundation | ✅ VideoToolbox | ✅ VA-API (tried on AMD); VPL, NVIDIA not tried | ⚠️ not tried yet |
 | [`.bacon.local` names and HTTPS](../advanced/local-names.mdx) | ✅ | ✅ | ✅ | ✅ systemd 258+; ports ≥1024 (18080, 18443) | ✅ systemd 258+; ports ≥1024 (18080, 18443) |
-| [Event log](../advanced/security.mdx#event-log) (`bacon install events`) | ✅ Event Viewer | ✅ Event Viewer | ✅ unified log | ❌ | ❌ |
+| [Event log](../advanced/security.mdx#event-log) (`bacon install events`) | ✅ Event Viewer | ✅ Event Viewer | ✅ unified log | ✅ systemd journal | ✅ systemd journal |
 | `bacon service install` | Run key | Run key | launch agent | `systemd --user` | `systemd --user` |
 | `docker` as a name for bacon | `docker.exe` on the user's Path | same | `~/.local/bin/docker` | same | same |
 | [Tray app](./ui/index.mdx#open-it-in-the-app) | ✅ | ✅ | ✅ | ✅ GTK 4, WebKitGTK 6.0 | ✅ |

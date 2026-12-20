@@ -213,7 +213,7 @@ More, per system:
 | `internal/pt` | Selects the page table implementation for the build |
 | `internal/hostos` | Small OS-dependent helpers (process groups, locks, private files) |
 | `internal/procname` | Names container processes after their image |
-| `internal/winevent` | Reports processes of containers to the Windows event log |
+| `internal/winevent` | Reports processes of containers to the system's log: Windows' event log, the unified log of macOS, the systemd journal |
 | `internal/monitor` | The built-in web page of `bacon ui` |
 | `internal/httptap` | Reads the HTTP connections of a container for the monitor |
 | `internal/otlp` | Receives the traces that programs in a container send with OpenTelemetry |

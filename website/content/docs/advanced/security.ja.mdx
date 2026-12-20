@@ -21,7 +21,7 @@ Docker Engine API を使える者は、利用者のどのファイルでもコ�
   そのまま届く。
 - **Web ページからは使えない。** Web ページからのリクエストは断る。`localhost`、コンピューターの名前、`-H` で指定した名前の
   ほかのホスト名を使うリクエストも断る。IP アドレスはいつでも通る。
-- 断った接続は、Windows と macOS では[イベントログ](#イベントログ)に書く。
+- 断った接続は[イベントログ](#イベントログ)に書く。
 
 <Callout type="error">
 `bacon serve -H tcp://127.0.0.1:2375` は TCP で待ち受け、そこには認証がない: つなげる者は誰でも、利用者のどのファイルでも
@@ -126,7 +126,7 @@ Windows Hypervisor Platform では、ゲストのコードはカーネルのな�
 
 ## イベントログ
 
-Windows と macOS では、コンテナが起動したプログラム、その終わり方、Engine API への断った接続を、システムのログに書く。
+Windows、macOS、Linux では、コンテナが起動したプログラム、その終わり方、Engine API への断った接続を、システムのログに書く。
 引数はパスワードを含みうるので書かない。
 
 - **Windows**: 管理者として開いたターミナルで、一度 `bacon install events` を実行してログを登録する
@@ -137,6 +137,9 @@ Windows と macOS では、コンテナが起動したプログラム、その�
   `log stream --info --predicate 'subsystem == "io.github.shibukawa.bacon"'` で、起きたときに見える。断った接続は macOS が
   残す。プロセスのイベントをディスクに残す (`log show --info` で見る) には、`sudo bacon install events` を実行する
   (`sudo bacon uninstall events` で戻す)。インストーラーのもののように cgo 付きのビルドが要る。
+- **Linux**: `bacon install events` で有効にすると (管理者は要らない。`bacon uninstall events` で戻す)、イベントは systemd の
+  journal に出る。`journalctl --user -t bacon` で見える。journal をディスクに残さないシステムでは `journalctl -t bacon` で見る。
+  Docker の journald ログドライバーと同じ項目も持つので、`journalctl --user CONTAINER_NAME=web` で 1 つのコンテナの分だけ見られる。
 
 ## コンテナの中
 

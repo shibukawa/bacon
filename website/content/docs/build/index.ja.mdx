@@ -211,7 +211,7 @@ Homebrew のフォーミュラ (`shibukawa/tap/bacon-engine`) を更新する。
 | `internal/pt` | ビルドに使うページテーブルの実装を選ぶ |
 | `internal/hostos` | OS に依存する小さな補助 (プロセスグループ、ロック、非公開のファイル) |
 | `internal/procname` | コンテナのプロセスにイメージの名前を付ける |
-| `internal/winevent` | コンテナのプロセスを Windows のイベントログに報告する |
+| `internal/winevent` | コンテナのプロセスをシステムのログに報告する: Windows のイベントログ、macOS の unified log、systemd の journal |
 | `internal/monitor` | `bacon ui` の組み込みの Web ページ |
 | `internal/httptap` | モニターのためにコンテナの HTTP の接続を読む |
 | `internal/otlp` | コンテナのプログラムが OpenTelemetry で送るトレースを受ける |
