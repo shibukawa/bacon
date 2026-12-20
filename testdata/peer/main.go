@@ -2,10 +2,13 @@
 // TCP and UDP port 7000 with the addresses it sees. "peer ask HOST:PORT..."
 // prints its own addresses and the answers. "peer share HOST:PORT..." does the
 // same in a container that shares the network of a "peer serve": port 7000 is
-// taken there, so it then answers on port 7001.
+// taken there, so it then answers on port 7001. It asks once a line comes on
+// its standard input: the answers to its datagrams find their way back only
+// once the other container knows it.
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +26,7 @@ func main() {
 		_, uerr := net.ListenPacket("udp", port)
 		fmt.Println("taken:", terr != nil, uerr != nil)
 		port = ":7001"
+		bufio.NewReader(os.Stdin).ReadString('\n')
 	}
 	for _, a := range os.Args[2:] {
 		for _, proto := range []string{"tcp", "udp"} {
