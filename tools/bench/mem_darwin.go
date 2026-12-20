@@ -19,7 +19,7 @@ func sysctl(name string) string {
 
 var (
 	physFootprint = regexp.MustCompile(`phys_footprint:\s+(\d+) B`)
-	procs         = flag.String("procs", `(^|/)bacon$|/\.bacon/|/bacon/bin/|/Docker\.app/|com\.docker\.|Virtualization\.VirtualMachine$`,
+	procs         = flag.String("procs", `(^|/)bacon$|/\.bacon/|/bacon/bin/|/Docker\.app/|com\.docker\.|^/usr/local/bin/container-|^/usr/local/libexec/container/|Virtualization\.VirtualMachine$`,
 		"on macOS, the memory test counts the processes of this user whose executable matches this (empty: all of them)")
 )
 
@@ -29,7 +29,8 @@ var (
 // room, the more so when memory is short, and gives the file cache back and
 // forth, so ten containers came out as taking nothing. The engines run as this
 // user, and -procs picks their processes out: bacon serve with the processes
-// of its containers, Docker Desktop with its virtual machine. Counting every
+// of its containers, Docker Desktop with its virtual machine, Apple's
+// container with its API server, its plugins and the virtual machines. Counting every
 // process of the user instead (an empty -procs) takes in what the browser and the
 // rest do meanwhile, a hundred MB either way.
 func memoryInUse() uint64 {
