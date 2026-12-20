@@ -286,15 +286,16 @@ and without. `testdata/gpu/vk_compute.c`, one run each:
 
 | | Radeon 880M | llvmpipe |
 |---|---|---|
-| systrap | PASS, 270 Gsteps/s, empty submit + wait 121 us | PASS, 7.4 Gsteps/s, 66 us |
-| KVM | hangs: `MESA-VIRTIO: debug: stuck in fence wait` | PASS, 6.6 Gsteps/s, 58 us |
-| KVM, `VN_PERF=no_fence_feedback` (also without semaphore and event feedback) | ends at 260-290 Gsteps/s, but 34-42 % of the results are wrong | |
+| KVM | PASS, 232-285 Gsteps/s, empty submit + wait 87-100 us | PASS, 6.8-7.1 Gsteps/s |
+| systrap | PASS, 225-270 Gsteps/s, 94-121 us | PASS, 7.4-8.6 Gsteps/s |
 
-So with KVM, what the GPU writes into blob memory does not reach the guest as written: Venus waits
-for fence feedback that it never sees, and without feedback it reads stale results. llvmpipe's memory
-(shared memory, not the GPU's) is not affected, nor is the same memory without KVM, where the stub maps
-the dma-buf itself. The memory type with which KVM maps the window into the guest (the GPU's buffers
-are write-combined or uncached on the host) is the first suspect. `BACON_LOCKDOWN=off` changes nothing.
+The GPU writes much of the memory that it shares without the CPU's caches (write-combined). With KVM
+on AMD the guest's page tables decide how the guest reads it, and bacon first made all of it
+write-back: Venus waited for fence feedback that it never saw, and without feedback a third of the
+results were wrong. bacon-gpu now passes on how virglrenderer says each resource is to be accessed
+(`virgl_renderer_resource_get_map_info`), and the guest's entries for its pages get that type (PWT,
+PCD, with the PAT of Linux, whose entry 1 is write-combining). Without KVM the stub maps the dma-buf
+itself, so the host's type applies there anyway.
 
 Before, on WSL2 on ARM64 without KVM (llvmpipe, Mesa 26.0.8, virglrenderer 1.2.0, six cores), with
 `debian:trixie`:
@@ -308,8 +309,7 @@ Before, on WSL2 on ARM64 without KVM (llvmpipe, Mesa 26.0.8, virglrenderer 1.2.0
 ### Limits
 
 - Those of macOS: compute and offscreen rendering, only Vulkan, trusted images only.
-- With KVM, a real GPU's work does not finish (above); run such containers without KVM
-  (`BACON_BACKEND=systrap`). Not tried: Intel and NVIDIA GPUs, arm64 hosts with a GPU.
+- Not tried: Intel and NVIDIA GPUs, arm64 hosts with a GPU.
 - The GPU's driver must share its memory as dma-bufs that can be mapped (Mesa's drivers do).
   llvmpipe's memory is taken as the file it is when there is no `/dev/udmabuf`.
 - A host with the musl C library (Alpine) cannot run `bacon-gpu`.

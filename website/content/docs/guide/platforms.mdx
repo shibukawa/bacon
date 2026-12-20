@@ -36,7 +36,7 @@ With the hypervisor of each system (Linux arm64 has none: it always runs without
 | Confinement of container processes | ⚠️ partial | ⚠️ partial | ✅ Seatbelt | ✅ Landlock, seccomp | ✅ Landlock, seccomp |
 | [Sound](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ WASAPI | ✅ Core Audio | ⚠️ PulseAudio, PipeWire; `paplay` times out at the end | ✅ PulseAudio, PipeWire |
 | [GPU: CUDA](../advanced/devices/gpu.mdx) | ⚠️ prototype | ⚠️ no CUDA on Adreno | ❌ | ❌ | ❌ |
-| [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ experimental | ⚠️ experimental | ⚠️ experimental | ⚠️ `bacon-gpu`: a Radeon works without KVM; with KVM its work does not finish | ⚠️ `bacon-gpu`, not tried on a real GPU |
+| [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ experimental | ⚠️ experimental | ⚠️ experimental | ⚠️ `bacon-gpu`: tried on an AMD Radeon | ⚠️ `bacon-gpu`, not tried on a real GPU |
 | [Video codecs](../advanced/devices/video.mdx) | ✅ NVIDIA, Media Foundation | ✅ Media Foundation | ✅ VideoToolbox | ✅ VA-API (tried on AMD); VPL, NVIDIA not tried | ⚠️ not tried yet |
 | [`.bacon.local` names and HTTPS](../advanced/local-names.mdx) | ✅ | ✅ | ✅ | ⚠️ systemd 258 or newer | ⚠️ systemd 258 or newer |
 | Event log (`bacon install events`) | ✅ | ✅ | ❌ | ❌ | ❌ |

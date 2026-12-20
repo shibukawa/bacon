@@ -12,7 +12,7 @@ bacon run --gpus all IMAGE ...
 | Windows | WSL2 と同じく、CUDA (と Windows のドライバーのほかのユーザーモードのライブラリ) | 試作。NVIDIA でテスト済み |
 | Windows | Mesa の Venus ドライバーと virglrenderer を通した Vulkan | 実験的。Adreno (ARM64) でテスト済み |
 | macOS (Apple Silicon) | Mesa の Venus ドライバー、virglrenderer、MoltenVK を通した Vulkan | 実験的 |
-| Linux | Mesa の Venus ドライバーと、ホストの virglrenderer を通した Vulkan | 実験的。KVM なしでは Radeon で動く。KVM では本物の GPU の処理が終わらない |
+| Linux | Mesa の Venus ドライバーと、ホストの virglrenderer を通した Vulkan | 実験的。AMD Radeon で、KVM あり、なしとも試した |
 
 <Callout type="warn">
 `--gpus` はコンテナにホストの GPU ドライバーへのアクセスを与える。信頼できるイメージにだけ使うこと。GPU を持つコンテナは
@@ -181,14 +181,11 @@ AMD Ryzen AI 9 365 と Radeon 880M (RADV)、Ubuntu 26.10、Linux 7.3、Ubuntu �
 
 | | Radeon 880M | llvmpipe (ソフトウェア) |
 |---|---|---|
-| KVM なし (`BACON_BACKEND=systrap`) | ✅ 結果はすべて正しい。270 Gsteps/s、空の submit と待ちが 121 µs | ✅ 7.4 Gsteps/s |
-| KVM あり | ❌ フェンスを待ち続ける (`MESA-VIRTIO: debug: stuck in fence wait`) | ✅ 6.6 Gsteps/s |
+| KVM あり | ✅ 結果はすべて正しい。232〜285 Gsteps/s、空の submit と待ちが 87〜100 µs | ✅ 6.8〜7.1 Gsteps/s |
+| KVM なし (`BACON_BACKEND=systrap`) | ✅ 結果はすべて正しい。225〜270 Gsteps/s、94〜121 µs | ✅ 7.4〜8.6 Gsteps/s |
 
-<Callout type="warn" title="KVM と本物の GPU">
-  KVM では、GPU が書いたものがゲストに正しく届かない。`VN_PERF=no_fence_feedback` にすると処理は終わるが、結果の 3 分の 1 から 5 分の 2
-  ほどが誤る。ソフトウェアの描画のメモリでは起きない。直るまでは、本物の GPU を使うコンテナは KVM なしで動かす
-  (`bacon serve` に `BACON_BACKEND=systrap`)。`BACON_LOCKDOWN=off` にしても変わらない。
-</Callout>
+GPU は、メモリの多くを CPU のキャッシュを通さずに書く。bacon はそのメモリに、コンテナの中でも同じ種類
+(virglrenderer が言うとおり write-combined かキャッシュなし) を与え、コンテナが GPU の書いたものを読めるようにしている。
 
 以前、ARM64 の WSL2 (KVM なし) で Mesa のソフトウェアの描画を使ったときも、結果はすべて正しかった。
 

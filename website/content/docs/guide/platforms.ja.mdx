@@ -36,7 +36,7 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 | コンテナのプロセスの閉じ込め | ⚠️ 一部 | ⚠️ 一部 | ✅ Seatbelt | ✅ Landlock、seccomp | ✅ Landlock、seccomp |
 | [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ WASAPI | ✅ Core Audio | ⚠️ PulseAudio、PipeWire。`paplay` は最後に時間切れ | ✅ PulseAudio、PipeWire |
 | [GPU: CUDA](../advanced/devices/gpu.mdx) | ⚠️ 試作 | ⚠️ Adreno に CUDA はない | ❌ | ❌ | ❌ |
-| [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ `bacon-gpu`。KVM なしなら Radeon で動く。KVM では処理が終わらない | ⚠️ `bacon-gpu`。実際の GPU では未試験 |
+| [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ `bacon-gpu`。AMD Radeon で試した | ⚠️ `bacon-gpu`。実際の GPU では未試験 |
 | [ビデオコーデック](../advanced/devices/video.mdx) | ✅ NVIDIA、Media Foundation | ✅ Media Foundation | ✅ VideoToolbox | ✅ VA-API (AMD で試した)。VPL、NVIDIA は未試験 | ⚠️ まだ試していない |
 | [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ | ✅ | ✅ | ⚠️ systemd 258 以降 | ⚠️ systemd 258 以降 |
 | イベントログ (`bacon install events`) | ✅ | ✅ | ❌ | ❌ | ❌ |

@@ -12,7 +12,7 @@ bacon run --gpus all IMAGE ...
 | Windows | CUDA (and the other user-mode libraries of the Windows driver), as in WSL2 | Prototype, tested on NVIDIA |
 | Windows | Vulkan through Mesa's Venus driver and virglrenderer | Experimental, tested on an Adreno (ARM64) |
 | macOS (Apple Silicon) | Vulkan through Mesa's Venus driver, virglrenderer and MoltenVK | Experimental |
-| Linux | Vulkan through Mesa's Venus driver and the host's virglrenderer | Experimental: works on a Radeon without KVM; with KVM, work on a real GPU does not finish |
+| Linux | Vulkan through Mesa's Venus driver and the host's virglrenderer | Experimental: tried on an AMD Radeon, with KVM and without |
 
 <Callout type="warn">
 `--gpus` gives the container access to the host's GPU driver. Use it for trusted images only. A container
@@ -188,15 +188,11 @@ without. `vk_compute.c`:
 
 | | Radeon 880M | llvmpipe (software) |
 |---|---|---|
-| Without KVM (`BACON_BACKEND=systrap`) | ✅ every result right, 270 Gsteps/s, 121 µs per empty submit and wait | ✅ 7.4 Gsteps/s |
-| With KVM | ❌ waits for its fence for ever (`MESA-VIRTIO: debug: stuck in fence wait`) | ✅ 6.6 Gsteps/s |
+| With KVM | ✅ every result right, 232–285 Gsteps/s, 87–100 µs per empty submit and wait | ✅ 6.8–7.1 Gsteps/s |
+| Without KVM (`BACON_BACKEND=systrap`) | ✅ every result right, 225–270 Gsteps/s, 94–121 µs | ✅ 7.4–8.6 Gsteps/s |
 
-<Callout type="warn" title="Real GPUs with KVM">
-  With KVM, what the GPU writes does not reach the guest as it should: with `VN_PERF=no_fence_feedback` the
-  work ends, but a third to two fifths of the results are wrong. Memory of the software renderer is not affected. Until this
-  is fixed, run containers that use a real GPU without KVM (`BACON_BACKEND=systrap` for `bacon serve`).
-  `BACON_LOCKDOWN=off` makes no difference.
-</Callout>
+The GPU writes much of its memory without the CPU's caches. bacon gives such memory the same type in the
+container (write-combined or uncached, as virglrenderer says), so that the container reads what the GPU wrote.
 
 Earlier, Mesa's software renderer on WSL2 on ARM64 (without KVM) also gave every result right.
 
