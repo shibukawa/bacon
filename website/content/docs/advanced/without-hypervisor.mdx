@@ -73,7 +73,9 @@ execs a lot is somewhat slower: systrap starts a stub for each address space (ab
 
 Differences the guest can see:
 
-- `CPUID` runs on the host as it is: AVX-512 and AMX are not hidden, as they are with KVM.
+- Where the CPU lets `CPUID` fault (`cpuid_fault`: Intel since Ivy Bridge, recent AMD), bacon answers it
+  by the same rules as with KVM and hides AVX-512 and AMX. Otherwise, and with ptrace, `CPUID` runs on
+  the host as it is, and the guest may use AVX-512 if the host has it.
 - The guest cannot use the page at `0x7FFF_FFFF_E000`, and calls to the fixed vsyscall address end
   the process.
 
@@ -98,11 +100,12 @@ memory in 16 KB pages. So:
 - Programs still see 4 KB pages; bacon maps 16 KB blocks whose pages fit together, and emulates
   accesses where they do not.
 - Position-independent executables (most dynamically linked programs) run directly.
-- Static Go programs, which load at a fixed low address, are translated once at `exec` and cached
-  in `$BACON_HOME/cache/xlate`.
-- Other executables at a fixed low address are interpreted, at about 90 MIPS on an M1. In the
-  images checked (`alpine`, `redis:alpine`, `python:3-alpine`, `postgres:17`,
-  `postgres:17-alpine`), the only one was `gosu`.
+- Executables at a fixed low address (Go, C, C++, Rust; static, or dynamically linked but not PIE,
+  such as Go programs built with cgo) are translated once at `exec` and cached in
+  `$BACON_HOME/cache/xlate`. The dynamic loader and the shared libraries of such a program run
+  directly. In 26 popular images (17,000 arm64 ELF files), 58 executables are static at a fixed
+  address (mostly Go's) and 93 are dynamically linked and not PIE (Debian's gcc, Debian's `python3.13`,
+  `mysqld`).
 
 Measured on an Apple M1, macOS 27.2:
 
@@ -113,11 +116,23 @@ Measured on an Apple M1, macOS 27.2:
 | `md5` and aggregates over 20,000 rows (`postgres:17-alpine`) | 0.08 s | 0.16 s | 7 s |
 | A loop of 1 million in busybox `sh` | 1.9 s | 2.0–2.5 s | |
 | Hello world of a static Go program (translated) | 0.08 s | 0.11 s | 5.5 s |
+| A static C program (translated): 300,000 rows with SQLite | 0.35 s | 0.60 s | 40 s |
+| A Go program with cgo (dynamically linked; the executable is translated) | 0.07 s | 0.11 s | 70 s |
+| Debian's `gcc -O2 -c` (`cc1`, dynamically linked, not PIE) | 0.095 s | 0.145 s | 25 s |
 | One system call | about 2 µs | 1.5–2.5 µs | |
+| `openssl speed -evp aes-128-gcm` (16 KB blocks) | 4.8 GB/s | 6.1 GB/s | 5.9 MB/s |
+| ffmpeg with `/dev/video10`: 300 frames of 720p H.264, encode and decode | 0.9 s, 0.6 s | 4.0 s, 3.7 s | |
 
 Computation runs as fast as with Hypervisor.framework or faster. Starting programs is slower,
 because each `exec` takes hundreds of faults: one `exec` of postgres takes about 30 ms against
 14 ms.
+
+Sound (`--device /dev/snd`) and the video codecs (`--device /dev/video10`) work as with
+Hypervisor.framework; the codecs give the same pictures. Two things do not:
+
+- **Vulkan** (`--gpus all`): the stub cannot map the GPU's memory into the guest, so Mesa cannot
+  create an instance.
+- **The shared page cache**: each container reads image files into its own RAM.
 
 Design notes (Japanese):
 [macos-without-hvf.md](https://github.com/shibukawa/bacon/blob/main/docs/macos-without-hvf.md).
@@ -165,7 +180,9 @@ Design notes (Japanese):
 ## Images that run at full speed everywhere
 
 bacon runs images as they are. For the stub on macOS, a program's code runs directly only when it
-can be loaded where bacon chooses. If you build images:
+can be loaded where bacon chooses; other executables are translated, which costs a little. A translated
+C program runs within 10–15% of the same program built as static PIE; translated Go programs that
+allocate a lot run a few times slower. If you build images:
 
 - Build executables as **position-independent executables (PIE)**, or link static executables that
   cannot be PIE **above 1 TB** (`0x100_0000_0000`).
@@ -176,7 +193,10 @@ can be loaded where bacon chooses. If you build images:
 |---|---|---|
 | Dynamically linked C/C++ (PIE, the default on Debian, Ubuntu, Alpine, Fedora) | where bacon chooses | yes |
 | Static C with `-static-pie` | where bacon chooses | yes |
-| Static C with `-static` | `0x400000` | no, interpreted |
+| Static C/C++ with `-static` (not PIE) | `0x400000` | no, translated |
+| Rust, `aarch64-unknown-linux-musl` (static, not PIE by default) | `0x400000` | no, translated |
+| Dynamically linked C/C++ with `-no-pie` | `0x400000` | no, translated (its libraries run directly) |
+| Go with cgo (`CGO_ENABLED=1`, the default where gcc is installed) | `0x10000` or `0x400000` | no, translated (its libraries run directly) |
 | Go, default build (`CGO_ENABLED=0`) | `0x10000` | no, translated |
 | Go, `-buildmode=pie` | where bacon chooses | yes, but needs glibc's loader |
 | Go or static C linked above 1 TB | `0x100_0000_0000` and up | yes |
@@ -190,6 +210,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags='-T=0x10000011000' ./cmd
 
 `-buildmode=pie` asks for glibc's dynamic loader (`/lib/ld-linux-aarch64.so.1`) even with
 `CGO_ENABLED=0`, so it fails with "Exec format error" on Alpine, `scratch` and `distroless/static`.
+With cgo, `-buildmode=pie` works with musl and glibc alike.
 
 C, static PIE, or linked high when it cannot be PIE (both checked with musl):
 
@@ -199,7 +220,8 @@ gcc -O2 -static -no-pie -Wl,-Ttext-segment=0x10000000000 -o tool tool.c
 ```
 
 Rust's `aarch64-unknown-linux-gnu` target builds PIE. Its `aarch64-unknown-linux-musl` target
-links statically and not as PIE (as of Rust 1.100), so link it high as for C (not checked yet).
+links statically and not as PIE (as of Rust 1.100), so it is translated; to run it natively, link it
+high as for C (not checked yet).
 
 Check an executable:
 

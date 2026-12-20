@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 // openHost opens a regular host file. Unlike os.OpenFile it shares delete
@@ -13,6 +15,9 @@ import (
 // flag is os.O_RDONLY or os.O_RDWR, optionally with os.O_CREATE|os.O_EXCL
 // (new file) or os.O_CREATE|os.O_TRUNC (new or emptied file).
 func openHost(path string, flag int) (*os.File, error) {
+	if brokered(path) {
+		return askOpenFile(path, flag)
+	}
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -45,6 +50,14 @@ func isSharingViolation(err error) bool {
 
 // syncHostDir flushes a directory's entries.
 func syncHostDir(path string) {
+	if brokered(path) {
+		h, err := askOpen(path, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_OPEN, windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_DIRECTORY_FILE)
+		if err == nil {
+			windows.FlushFileBuffers(h)
+			windows.CloseHandle(h)
+		}
+		return
+	}
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return

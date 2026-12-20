@@ -10,13 +10,14 @@ import (
 
 // Status is what Apply could put in place.
 type Status struct {
+	Files      bool // reaches only files that it was given, and those that all users may read
 	Privileges int  // given up
 	NoChildren bool // cannot start programs
 	Images     bool // no DLLs from the network or of low integrity, none injected
 }
 
 func (s Status) String() string {
-	return fmt.Sprintf("%d privileges less, no programs: %v, no foreign DLLs: %v", s.Privileges, s.NoChildren, s.Images)
+	return fmt.Sprintf("files: %v, %d privileges less, no programs: %v, no foreign DLLs: %v", s.Files, s.Privileges, s.NoChildren, s.Images)
 }
 
 // PROCESS_MITIGATION_POLICY, and the bits of the policies.
@@ -53,10 +54,10 @@ func mitigate(policy uintptr, flags uint32) error {
 }
 
 // Apply takes away what it can, for the rest of the process's life. Of p
-// only Exec matters: Windows has no way to limit the files that a running
-// process reaches without taking the bind mounts away too.
+// only Exec matters: the files that the process reaches are limited since its
+// start, or not at all (Prepare).
 func Apply(p Policy) (Status, error) {
-	var st Status
+	st := Status{Files: Confined()}
 	var errs []error
 	n, err := dropPrivileges()
 	st.Privileges = n

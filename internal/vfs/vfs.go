@@ -274,7 +274,7 @@ func (n *Inode) load() {
 // (/tmp on macOS is one, to private/tmp).
 func NewHostDir(path string) (*Inode, error) {
 	path = Resolve(path)
-	fi, err := os.Stat(path)
+	fi, err := StatHost(path)
 	if err != nil || !fi.IsDir() {
 		return nil, ENOENT
 	}

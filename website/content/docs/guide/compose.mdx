@@ -66,7 +66,8 @@ bacon compose up -d --wait
 | `extra_hosts`, `host-gateway` | |
 | `secrets:` (`file`, `environment`) | A `file` secret is a bind mount, see below |
 | `configs:` (`content`) | |
-| Volumes and bind mounts | As in [Docker commands](./docker.mdx#volumes-and-bind-mounts) |
+| Volumes and bind mounts | As in [Docker commands](./docker.mdx#volumes-and-bind-mounts). A new volume gets the files that the image has there, so `- /app/node_modules` keeps what the image installed, also below a bind mount of `/app` |
+| `mem_limit`, `cpus`, `cpuset`, `pids_limit` | See [Docker commands](./docker.mdx#limits) |
 
 <Callout type="warn" title="Not supported">
   IPv6 subnets, `internal` networks, and Swarm (`docker secret`, `docker service`).
@@ -94,7 +95,8 @@ The map of the monitor places services by who calls whom, also from `depends_on`
 
 Services with a published TCP port can be opened by name:
 `http://SERVICE.PROJECT.bacon.local/`, and `http://SERVICE.bacon.local/` if nothing else is called
-so. See [Local names and HTTPS](../advanced/local-names.mdx).
+so. On Linux the port is 18080 (18443 for HTTPS) unless you allow the usual ports to all programs.
+See [Local names and HTTPS](../advanced/local-names.mdx).
 
 ## Starting a new project
 

@@ -17,15 +17,15 @@ var errUnsupported = errors.New("pcache: not supported on this OS yet")
 
 type osLock struct{}
 
-func newLock(name string) (osLock, error) { return osLock{}, errUnsupported }
+func newLock(name, root string) (osLock, error) { return osLock{}, errUnsupported }
 
 func (l osLock) close() {}
 
-func mapShared(name string, total uint64) (unsafe.Pointer, error) { return nil, errUnsupported }
+func mapShared(name, root string, total uint64) (unsafe.Pointer, error) { return nil, errUnsupported }
 
 const sharedPersists = false
 
-func recreateShared(name string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {
+func recreateShared(name, root string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {
 	return nil, errUnsupported
 }
 

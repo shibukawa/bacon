@@ -12,7 +12,7 @@ bacon run --gpus all IMAGE ...
 | Windows | WSL2 と同じく、CUDA (と Windows のドライバーのほかのユーザーモードのライブラリ) | 試作。NVIDIA でテスト済み |
 | Windows | Mesa の Venus ドライバーと virglrenderer を通した Vulkan | 実験的。Adreno (ARM64) でテスト済み |
 | macOS (Apple Silicon) | Mesa の Venus ドライバー、virglrenderer、MoltenVK を通した Vulkan | 実験的 |
-| Linux | Mesa の Venus ドライバーと、ホストの virglrenderer を通した Vulkan | 実験的。ソフトウェアの描画でだけ試した |
+| Linux | Mesa の Venus ドライバーと、ホストの virglrenderer を通した Vulkan | 実験的。AMD Radeon で、KVM あり、なしとも試した |
 
 <Callout type="warn">
 `--gpus` はコンテナにホストの GPU ドライバーへのアクセスを与える。信頼できるイメージにだけ使うこと。GPU を持つコンテナは
@@ -88,17 +88,17 @@ bacon は Venus が使う DRM のデバイス `/dev/dri/renderD128` を実装し
 ### 準備
 
 インストーラーと Homebrew には、virglrenderer、そのレンダーサーバー、MoltenVK が入っているので、準備はいらない。
-[ソースからビルド](../../build/index.mdx)した bacon でだけ、次が必要である:
+[ソースからビルド](../../build/index.mdx)した bacon は、同じ bacon-contrib のリリースを取ってくる:
 
 ```
-brew install molten-vk vulkan-loader vulkan-headers meson ninja
-tools/darwin/build-virglrenderer.sh ~/bacon-virgl
-export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ beside bacon's bin/
+go run ./tools/package virglrenderer -out ~/bacon-virgl
+export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ and libexec/ beside bacon's bin/
 bacon run --rm --gpus all IMAGE vulkaninfo --summary
 ```
 
-レンダーサーバーは、ライブラリの隣の `../libexec` か `RENDER_SERVER_EXEC_PATH` から取る。これには bacon を cgo 付きでビルドする
-必要がある。`CGO_ENABLED=0` のビルドには Vulkan がない ([ビルド](../../build/index.mdx)を参照)。
+レンダーサーバーは、ライブラリの隣の `../libexec` か `RENDER_SERVER_EXEC_PATH` から取る。
+[Hypervisor.framework なし](../without-hypervisor.mdx#hypervisorframework-なしの-macos)のコンテナには Vulkan がない。
+`bacon-stub` は GPU のメモリを写せないので、`vkCreateInstance` が失敗する。
 
 ### 結果
 
@@ -172,9 +172,22 @@ virglrenderer は、Ubuntu 26.04 のもののように、Venus とレンダー�
 
 これらのライブラリは補助のプログラム `bacon-gpu` が読み込むので、ドライバーが落ちてもコンテナは落ちない。`bacon-gpu` は
 コンテナと同じように閉じ込めてあり、届くのは GPU とそのドライバーで、利用者のファイルやネットワークには届かない。
+`bacon-gpu` は bacon の隣と `../lib/bacon` で探す (`BACON_GPU_HELPER` で別のパスを指定できる)。Alpine のように
+musl の C ライブラリのホストでは動かない。`BACON_VIRGL_LIB` で別の `libvirglrenderer.so.1` を指定できる。コンテナを動かすのは
+`bacon serve` なので、これらの変数が要るのは `bacon serve` である。
 
-GPU のある Linux の機械は手元になかった。ホストの Mesa のソフトウェアの描画 (ARM64 の WSL2、KVM なし) では、
-`vk_compute.c` の結果はすべて正しかった。KVM、x86-64、本物の GPU では試していない。
+AMD Ryzen AI 9 365 と Radeon 880M (RADV)、Ubuntu 26.10、Linux 7.3、Ubuntu の virglrenderer 1.3.0、コンテナは `debian:trixie-slim` と Mesa 25.0.7で試した。コンテナには、KVM があってもなくても `Virtio-GPU Venus (AMD Radeon 880M Graphics (RADV STRIX1))` が見える。
+`vk_compute.c` の結果:
+
+| | Radeon 880M | llvmpipe (ソフトウェア) |
+|---|---|---|
+| KVM あり | ✅ 結果はすべて正しい。232〜285 Gsteps/s、空の submit と待ちが 87〜100 µs | ✅ 6.8〜7.1 Gsteps/s |
+| KVM なし (`BACON_BACKEND=systrap`) | ✅ 結果はすべて正しい。225〜270 Gsteps/s、94〜121 µs | ✅ 7.4〜8.6 Gsteps/s |
+
+GPU は、メモリの多くを CPU のキャッシュを通さずに書く。bacon はそのメモリに、コンテナの中でも同じ種類
+(virglrenderer が言うとおり write-combined かキャッシュなし) を与え、コンテナが GPU の書いたものを読めるようにしている。
+
+以前、ARM64 の WSL2 (KVM なし) で Mesa のソフトウェアの描画を使ったときも、結果はすべて正しかった。
 
 ## テスト
 

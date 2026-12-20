@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/shibukawa/bacon/internal/progdir"
 )
 
 // Supported reports whether this build can drive virglrenderer.
@@ -78,7 +80,7 @@ type mapping struct {
 func Locate() (string, error) {
 	p := os.Getenv("BACON_VIRGL_LIB")
 	if p == "" {
-		p = filepath.Join(programDir(), library)
+		p = filepath.Join(progdir.Dir(), library)
 	}
 	if _, err := os.Stat(p); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrUnavailable, err)

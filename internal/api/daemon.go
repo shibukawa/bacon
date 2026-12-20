@@ -604,10 +604,16 @@ func (c *Ctr) processName() string {
 }
 
 // launchLocked starts the process that holds the container's files and runs it,
-// and reports whether there was none. The caller holds c.mu.
-func (c *Ctr) launchLocked() (fresh bool, err error) {
+// and reports whether there was none. run says that the container is about to
+// run, which may need a new process. The caller holds c.mu.
+func (c *Ctr) launchLocked(run bool) (fresh bool, err error) {
 	if c.shim != nil && !c.shim.Dead() {
-		return false, nil
+		// One that does not outlive the daemon keeps its files in its
+		// process, so that goes on.
+		if !run || !c.kept() || !c.shim.Spent() {
+			return false, nil
+		}
+		c.shim.Leave() // it saves the files
 	}
 	c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
 		Exe:  c.processName(),
@@ -671,7 +677,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	token := container.NewID() // as long as a token has to be
 	spec.Network = c.networkSpec(token)
 	spec.DirectDNS = c.dnsDirect()
-	fresh, err := c.launchLocked()
+	fresh, err := c.launchLocked(true)
 	if err != nil {
 		return err
 	}

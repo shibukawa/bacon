@@ -12,9 +12,10 @@
 // and the programs it may start; it too applies to the processes it starts
 // (the stubs of the backend without Hypervisor.framework).
 //
-// On Windows the process gives up what it does not need: privileges that
-// reach beyond the user's files, starting programs, and DLLs from elsewhere.
-// The files of the user stay within its reach.
+// On Windows the server starts the process with a restricted token (Prepare),
+// which the user's files do not let in; the server opens those of the bind
+// mounts for it (package vfs). The process itself then gives up starting
+// programs and DLLs from elsewhere.
 package lockdown
 
 import "os"

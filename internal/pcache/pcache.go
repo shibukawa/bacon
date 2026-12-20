@@ -153,14 +153,14 @@ func Open(root string, size uint64) (*Cache, error) {
 	dataOff := (bktOff + uint64(nbuckets)*4 + 2<<20 - 1) &^ (2<<20 - 1)
 	total := dataOff + uint64(npages)*PageSize
 
-	mutex, err := newLock(name + "-lock")
+	mutex, err := newLock(name+"-lock", root)
 	if err != nil {
 		return nil, err
 	}
 	c := &Cache{mutex: mutex, slot: -1, refs: map[uint32]int{}, byKey: map[Key]uint32{}}
 	c.lock()
 	defer c.unlock()
-	base, err := mapShared(name, total)
+	base, err := mapShared(name, root, total)
 	if err != nil {
 		c.mutex.close()
 		return nil, err
@@ -169,7 +169,7 @@ func Open(root string, size uint64) (*Cache, error) {
 	if sharedPersists && c.u64(hMagic) == magic && !c.anyAlive() {
 		// Left by processes that have all ended (shared memory outlives
 		// them on this OS): start afresh, which also frees its memory.
-		if base, err = recreateShared(name, total, base); err != nil {
+		if base, err = recreateShared(name, root, total, base); err != nil {
 			c.mutex.close()
 			return nil, err
 		}

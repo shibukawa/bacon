@@ -17,6 +17,7 @@ import (
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/otlp"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // guest is the container in the child process. Tests replace it.
@@ -429,6 +430,8 @@ type realGuest struct {
 }
 
 func (g *realGuest) start(r *startRequest) (process, error) {
+	vm.UseToken(r.Hypervisor)
+	defer vm.DropToken() // if that did not come so far
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.c == nil {
@@ -440,6 +443,9 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 			return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
 		}
 	} else {
+		if err := useHostFiles(r.Spec.Binds); err != nil {
+			return nil, err
+		}
 		g.c.Spec = r.Spec
 	}
 	if err := g.c.Start(); err != nil {
@@ -457,6 +463,9 @@ func (g *realGuest) open(r *startRequest) error {
 		return err
 	}
 	g.store = store
+	if err := useHostFiles(r.Spec.Binds); err != nil {
+		return err
+	}
 	if !g.confined {
 		if err := container.Confine(store, r.ID, r.Spec.Binds, nil, r.Spec.Uses()); err != nil {
 			return err

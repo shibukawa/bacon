@@ -85,29 +85,38 @@ signed with the hypervisor entitlement:
 ```
 go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/bacon
-go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
 ```
 
-Sound and the GPU need cgo, so a full build takes the Xcode command line tools. Everything else
-calls macOS without cgo: with `CGO_ENABLED=0` no C compiler is needed, and another OS can build
-bacon for macOS (signing is still done on a Mac). In such a build containers hear silence, what they
-play is discarded, and `--gpus` has no Vulkan:
+bacon is Go only: no C compiler is needed, and another OS can build it for macOS
+(`GOOS=darwin GOARCH=arm64`; signing is still done on a Mac). What is C comes built from
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib), as the installer takes it, and goes
+beside bacon's `bin/`:
+
+- `bin/bacon-stub` runs guest code where Hypervisor.framework cannot create VMs (a Mac that is
+  itself a virtual machine, such as a GitHub runner). bacon looks for it next to itself or at
+  `BACON_STUB`.
+- `lib/libbacon-audio.dylib` is the Core Audio part of sound (`--device /dev/snd`); or
+  `BACON_AUDIO_LIB`.
+- `lib/` and `libexec/` of virglrenderer, its render server and MoltenVK are for Vulkan
+  (`--gpus all`); or `BACON_VIRGL_LIB`.
 
 ```
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/bacon ./cmd/bacon
+go run ./tools/package macos -out /tmp/bacon-macos
+go run ./tools/package virglrenderer -out /tmp/bacon-virgl
+cp /tmp/bacon-macos/bin/bacon-stub bin/
+cp -R /tmp/bacon-macos/lib /tmp/bacon-virgl/lib /tmp/bacon-virgl/libexec .
+# The tests take the stub and the library from these:
+BACON_STUB=/tmp/bacon-macos/bin/bacon-stub BACON_AUDIO_LIB=/tmp/bacon-macos/lib/libbacon-audio.dylib \
+  go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...   # signs each test binary
 ```
 
-Where Hypervisor.framework cannot create VMs (a Mac that is itself a virtual machine, such as a
-GitHub runner), bacon runs guest code natively in a helper process, `bacon-stub`, which the
-package installs next to bacon. It is slower to start programs (postgres:17-alpine takes 3.7
-seconds rather than 1.4) and about as fast to run them. Build it with:
+Without them containers hear silence and what they play is discarded, `--gpus` has no Vulkan, and
+a Mac that cannot create VMs cannot run containers. When bacon itself asks for the microphone
+(`bacon service`), macOS shows why from an Info.plist in the program; the installer puts it in
+before signing: `go run ./tools/package infoplist -plist packaging/macos/bacon.plist bin/bacon`.
 
-```
-cc -O2 -Wl,-platform_version,macos,11.0,12.0 -o bin/bacon-stub tools/darwin/bacon-stub.c
-codesign -f -s - --entitlements tools/darwin/stub.entitlements bin/bacon-stub
-```
-
-bacon looks for it next to itself or at `BACON_STUB`; `BACON_BACKEND=stub` forces it. See
+In the stub, starting programs is slower (postgres:17-alpine takes 3.7 seconds rather than 1.4) and
+running them about as fast; `BACON_BACKEND=stub` forces it. See
 [docs/macos-without-hvf.md](docs/macos-without-hvf.md), and [docs/image-authors.md](docs/image-authors.md)
 for building images that run at full speed there.
 
@@ -165,9 +174,9 @@ hands its new layers to bacon, which checks them before they go into the store),
 filter takes away system calls that it never makes (namespaces, mounts, tracing other processes,
 BPF, kernel modules). A kernel without Landlock gets a warning;
 `BACON_LOCKDOWN=require` makes such a start fail and `BACON_LOCKDOWN=off` turns the confinement off.
-On Windows the process only gives up privileges of administrators, starting programs (where WHP runs
-the container) and DLLs from the network; the files of the user stay within its reach, so
-`BACON_LOCKDOWN=require` is an error there. On macOS a Seatbelt sandbox confines it (see
+On Windows `bacon serve` starts the process with a restricted token: it can read only the image layers
+and what every user of the machine may read (Windows, Program Files), and write only its own files;
+`bacon serve` opens the files of its binds for it. `BACON_LOCKDOWN` works the same there. On macOS a Seatbelt sandbox confines it (see
 [macOS](#macos-experimental)).
 
 On arm64 hosts (WSL2 on Windows on ARM, for one), guest code always runs in traced processes: there
@@ -260,6 +269,11 @@ Engine API, in Event Viewer under Applications and Services Logs > bacon > Opera
 `Get-WinEvent -LogName bacon/Operational`. Arguments are left out because they may contain
 passwords. The log keeps the latest 64 MB. Processes of a container whose Windows process is
 ended by force get no exit event.
+
+On macOS the same events go to the unified log without setup (subsystem
+`io.github.shibukawa.bacon`; Console, or `log stream --info --predicate
+'subsystem == "io.github.shibukawa.bacon"'`). `sudo bacon install events` has macOS keep the
+process events on disk as well, for `log show --info`.
 
 Host hardware is available to containers that ask for it:
 
@@ -719,7 +733,7 @@ differences. `F_GETLK` reports a lock held outside the container with `l_pid` 0.
 another process is not detected (`EDEADLK`). A wait for such a lock checks again every few
 milliseconds instead of waking at once. On macOS, a host program's `flock` also conflicts with
 `fcntl` locks, as macOS always does. On Windows, locks only hold between containers, not against
-Windows programs (not tried yet). A copy made by `bacon fork` loses the locks that the original
+Windows programs. A copy made by `bacon fork` loses the locks that the original
 still holds.
 
 inotify works, also for changes that Windows programs make in a bind mount: `node --watch`,
@@ -779,10 +793,11 @@ pipes last only as long as the container runs. File names that Windows does not 
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 `git config --global --add safe.directory DIR` once.
 
-On Linux (Landlock and seccomp) and macOS (Seatbelt), the host process of each container is confined
-to the files that the container needs, in case a guest takes it over through a bug of bacon's (see
-[Linux](#linux-experimental) and [macOS](#macos-experimental)). On Windows it only gives up some
-privileges (an AppContainer is the plan): it reaches your files, so run only images that you trust.
+The host process of each container is confined to the files that the container needs, in case a guest
+takes it over through a bug of bacon's: with Landlock and seccomp on Linux, Seatbelt on macOS and a
+restricted token on Windows (see [Linux](#linux-experimental) and [macOS](#macos-experimental)). On
+Windows it can still read what every user of the machine may read. bacon is not made for images that
+you do not trust.
 `BACON_LOCKDOWN=require` makes containers fail to start rather than run unconfined.
 
 ## Layout
@@ -817,7 +832,8 @@ internal/container   container assembly (rootfs, mounts, /etc)
 internal/build       image builds: executes BuildKit LLB on bacon containers
 internal/guestguard  refuses Engine API connections made by containers
 internal/procname    names container processes after their image
-internal/winevent    reports processes of containers to the Windows event log and the systemd journal
+internal/progdir     where bacon is installed, for what is beside its bin/
+internal/winevent    reports processes of containers to the Windows event log, the systemd journal and macOS's unified log
 internal/shim        child processes that run the API server's containers
 internal/api         Docker Engine API server
 ```

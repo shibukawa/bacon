@@ -29,7 +29,11 @@ and the container gets no access to one.
 
 The devices offer only the codecs that the host has in hardware. On Linux hosts
 hwmediacodec uses VA-API, Intel's VPL or NVIDIA's libraries; a container with the device may load them and open
-`/dev/dri` and `/dev/nvidia*`, but no codec has been tried there yet.
+`/dev/dri` and `/dev/nvidia*`. On an AMD Radeon 880M (VA-API, `radeonsi`, Mesa of Ubuntu 26.10; KVM), the
+devices offer H.264 and HEVC, and `ffmpeg` (`debian:trixie-slim`) with `h264_v4l2m2m` and `hevc_v4l2m2m`
+encoded 300 frames of 720p `testsrc2` at 4 Mbit/s and decoded them again: H.264 in 1.23 s and 0.81 s, HEVC
+in 1.06 s and 0.85 s, about 45 dB PSNR against the source (libx264 veryfast took 1.16 s, libx265 veryfast
+5.40 s on the same CPU). Intel and NVIDIA on Linux have not been tried.
 
 With several GPUs NVIDIA comes first. Set `HWMEDIACODEC_BACKENDS=mediafoundation` in the environment
 of bacon (not of the container) to skip it.
@@ -79,5 +83,9 @@ its packages. H.264 and HEVC both ways:
   `v4l2h265dec` decode them, and the 1080p stream above, to the same pictures as ffmpeg's software
   decoder.
 
-Not tested on macOS: the stub backend (Macs without Hypervisor.framework), size changes in
-mid-stream.
+macOS with the stub backend (`BACON_BACKEND=stub`, same M1, `alpine:3.22`, ffmpeg): 300 frames of 720p
+`testsrc2`, H.264 and HEVC at 4 Mbit/s. Encoding takes 4.0 s and 3.8 s (Hypervisor.framework 0.9 s and
+1.1 s), decoding 3.7 s and 3.6 s (0.6 s and 0.5 s); 300 frames each. The decoded pictures are byte for byte
+those of ffmpeg's software decoder, PSNR 44.3 dB and 45.9 dB against the source.
+
+Not tested on macOS: size changes in mid-stream.

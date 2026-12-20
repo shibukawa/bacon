@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds bacon-$VERSION-macos-arm64.pkg, and .tar.gz for Homebrew, into $OUT, on a Mac with the Xcode
-# command line tools (sound and the GPU need cgo).
+# command line tools (codesign, pkgbuild; and cgo for the tray app). bacon itself is Go only: what is
+# C (bacon-stub, the Core Audio library) and virglrenderer come built from bacon-contrib.
 #
 #   VERSION=1.2.3 packaging/macos/build.sh
 #
@@ -19,21 +20,23 @@ prefix=usr/local/bacon
 # The package bacon: the command, its licence and the uninstaller.
 root=$stage/bacon
 mkdir -p "$root/$prefix/bin" "$root/usr/local/bin"
-# For macOS 13, as Distribution.xml and the formula say: cgo's objects would
-# otherwise ask for the macOS of the SDK.
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-O2 -g -mmacosx-version-min=13.0" \
-	CGO_LDFLAGS=-mmacosx-version-min=13.0 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
 	-ldflags "-s -w -X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$root/$prefix/bin/bacon" ./cmd/bacon
+# What macOS says when it asks for the microphone for bacon (bacon service).
+go run ./tools/package infoplist -plist packaging/macos/bacon.plist "$root/$prefix/bin/bacon"
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements "$root/$prefix/bin/bacon"
-# The process guest code runs in on a Mac that cannot create VMs
-# (internal/vm/stub_darwin_arm64.go). Linked for macOS 12: see the source.
-cc -O2 -arch arm64 -Wl,-platform_version,macos,11.0,12.0 -o "$root/$prefix/bin/bacon-stub" tools/darwin/bacon-stub.c
-codesign -f -s - --entitlements tools/darwin/stub.entitlements "$root/$prefix/bin/bacon-stub"
+# bacon's C from bacon-contrib (macos/ there), built and signed there:
+# bin/bacon-stub, the process guest code runs in on a Mac that cannot create
+# VMs (internal/vm/stub_darwin_arm64.go), and lib/libbacon-audio.dylib, for
+# sound (internal/audio).
+go run ./tools/package macos -out "$stage/macos"
+cp "$stage/macos/bin/bacon-stub" "$root/$prefix/bin/"
 # virglrenderer and MoltenVK, for --gpus: bacon looks for them in lib and
 # libexec beside its bin.
 go run ./tools/package virglrenderer -goos darwin -goarch arm64 -out "$stage/virgl"
 cp -R "$stage/virgl/lib" "$stage/virgl/libexec" "$root/$prefix/"
+cp "$stage/macos/lib/libbacon-audio.dylib" "$root/$prefix/lib/"
 mkdir -p "$root/$prefix/licenses"
 cp -R "$stage/virgl/licenses" "$root/$prefix/licenses/virglrenderer"
 cp LICENSE NOTICE "$root/$prefix/"

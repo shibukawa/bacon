@@ -17,8 +17,8 @@ Programs reach it in two ways, and the image needs no configuration for either:
 - **ALSA**: `/dev/snd/controlC0`, `pcmC0D0p` and `pcmC0D0c` (`internal/kernel/snd*.go`), with up to
   32 streams each way.
 
-Both end in `internal/audio`: in WASAPI shared mode on Windows and in Core Audio on macOS (which needs a
-build with cgo, see the [README](../README.md#macos-experimental)), so the system mixes the container with
+Both end in `internal/audio`: in WASAPI shared mode on Windows and in Core Audio on macOS (through
+`libbacon-audio.dylib` of bacon-contrib, beside bacon's `bin/`; see the [README](../README.md#macos-experimental)), so the system mixes the container with
 other programs. On Linux it is a client of the desktop's sound server, PulseAudio or PipeWire (with
 pipewire-pulse), over its socket: the one that `PULSE_SERVER` names, or `pulse/native` in
 `XDG_RUNTIME_DIR`, or that of WSLg. `bacon serve` has to run as the user of the desktop. Without a
@@ -44,8 +44,8 @@ without `--device /dev/snd` cannot reach the socket if the Landlock of the kerne
   bacon notes that after 5 seconds of nothing but silence. Before macOS 14.2 it records silence.
   These notes, and why a device cannot be used, are printed by `bacon run --strace` (as
   `bacon: unsupported: audio ...`).
-- A build without cgo (`CGO_ENABLED=0`) has no Core Audio: what containers play is discarded and
-  they record silence.
+- Without `libbacon-audio.dylib` (in `lib/` beside bacon's `bin/`, or at `BACON_AUDIO_LIB`) there is
+  no Core Audio: what containers play is discarded and they record silence. The installers have it.
 
 ## Limits
 
@@ -73,6 +73,8 @@ PipeWire keeps back the end of a stream that is less than one of its periods unt
 bacon drains its stream on the host whenever the container has nothing more for it; without that,
 `paplay` and `pacat` waited for their drain and failed after 30 s ("Failed to drain stream:
 Timeout"). `TestPulseTail` plays against a fake server that does the same.
+
+Without `--device /dev/snd`, the connection is refused.
 
 macOS 27.2 on an M1: `TestHostPlay` and `TestHostRecord` (`BACON_TEST_AUDIO=1`), and `pactl`,
 `parec` from the microphone and from the monitor source in `alpine` (also confined,

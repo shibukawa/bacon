@@ -34,7 +34,8 @@ Linux では、デスクトップの利用者として `bacon serve` を動か�
 ## 制限
 
 <Callout type="warn">
-録音は、プログラムが録音しているあいだだけ、ホストのマイクを開く。bacon は先に尋ねない。再生だけでよいコンテナには
+録音は、プログラムが録音しているあいだだけ、ホストのマイクを開く。bacon は先に尋ねない (macOS は、bacon を動かしている
+ターミナルかアプリがマイクを使ってよいかを一度だけ尋ね、それまでは無音を録音する)。再生だけでよいコンテナには
 `/dev/snd/pcmC0D0p` を使うこと。
 </Callout>
 
@@ -44,12 +45,20 @@ Linux では、デスクトップの利用者として `bacon serve` を動か�
 - `ffmpeg -f pulse` は最後の 1 秒未満を待たずに終わり、その分が切れる。`-f alsa` には影響しない。
 - MIDI、シーケンサー、タイマーのデバイスはない。
 - サウンドを持つコンテナは [fork](../memfs-and-fork.mdx) できない。
-- macOS で `CGO_ENABLED=0` でビルドした bacon では、コンテナには無音が届き、再生したものは捨てる。
+- macOS で `libbacon-audio.dylib` (`bin/` の隣の `lib/`。インストーラーには入っている) がない bacon では、コンテナには
+  無音が届き、再生したものは捨てる。[ビルド](../../build/index.mdx)を参照。
 
 ## テストしたもの
 
 Windows 11 x64、`debian:bookworm`: `paplay`、`parec`、`pactl`、`aplay` と `arecord` (read/write と mmap、`hw`、`plughw`、
 `default`)、sox、`ffmpeg -f alsa`。ARM64 の Windows 11: `aplay` での再生。
 
-ARM64 の Linux と WSLg の PulseAudio: `paplay`、`aplay`、`parec`。PipeWire で試したのは bacon 自身の部分だけで、
-コンテナでは試していない。
+ARM64 の Linux と WSLg の PulseAudio: `paplay`、`aplay`、`parec`。
+
+x64 の Linux と PipeWire 1.4 (`pipewire-pulse`、Ubuntu 26.10)、`debian:trixie-slim`、KVM ありとなし: `pactl` には bacon の
+サーバーと `bacon_output` が見え、`paplay`、標準入力からの `pacat`、`ffmpeg -f pulse` で再生でき、`parecord -d bacon_output.monitor`
+で録音できる。`--device /dev/snd` がなければ、つながらないのが正しい動きで、そうなった。
+
+M1 の macOS 27.2: `alpine` で `pactl`、マイクからとモニターソースからの `parec`。「画面とシステムオーディオの録音」を許可したあとに、
+モニターソースがホストの再生を拾うことは試していない。
+スタブのバックエンド (`BACON_BACKEND=stub`) でも、`pactl`、`pacat` (最後まで出し切って終わる)、`parecord` が動く。

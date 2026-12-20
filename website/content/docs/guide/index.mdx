@@ -7,7 +7,8 @@ bacon is a container runtime that takes the commands of docker and serves the Do
 so `docker`, `docker compose` and Testcontainers work with it. It runs unmodified linux/arm64 and
 linux/amd64 images on Windows, macOS and Linux. Unlike Docker Desktop, it does not start a Linux
 VM: **there is no Linux kernel anywhere**. bacon implements the Linux system call interface
-itself, in Go.
+itself, in Go. Each host runs the images of its own architecture only: there is no emulation of
+the other one.
 
 ```sh
 bacon run --rm -it alpine sh
@@ -55,8 +56,10 @@ dockless on macOS. Unlike WSL1, which handles Linux system calls in a driver of 
 bacon needs no driver: all of it runs in user mode, with your privileges.
 
 <Callout type="warn">
-  The partitions keep containers apart, but bacon is not meant for images you do not trust: its
-  processes run with your privileges. See [Security](../advanced/security.mdx).
+  The partitions keep containers apart, and the host process of each container is confined to the
+  files that the container needs. On Windows it can also read what every user of the machine may
+  read. bacon is still not made for images that you do not trust. See
+  [Security](../advanced/security.mdx).
 </Callout>
 
 ## Without a hypervisor

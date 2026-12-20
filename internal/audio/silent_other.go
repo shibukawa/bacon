@@ -1,11 +1,10 @@
-//go:build !windows && !linux && !(darwin && cgo)
+//go:build !windows && !linux && !(darwin && arm64)
 
 package audio
 
 import "sync"
 
-// Host is the host's audio system. There is none for this OS, or for a
-// macOS build without cgo, which the Core Audio backend needs: every
+// Host is the host's audio system. There is none for this OS: every
 // stream runs on a silent clock, so playback is discarded and recording
 // returns silence, in real time, as Backend requires.
 type Host struct {
@@ -36,7 +35,7 @@ func (h *Host) Record(r Recorder) Stream {
 func (h *Host) report() {
 	if h.Logf != nil {
 		reportOnce.Do(func() {
-			h.Logf("audio: no host audio support on this OS, or in this build (macOS needs cgo); sound is discarded")
+			h.Logf("audio: no host audio support on this OS; sound is discarded")
 		})
 	}
 }

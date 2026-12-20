@@ -66,7 +66,8 @@ bacon compose up -d --wait
 | `extra_hosts`、`host-gateway` | |
 | `secrets:` (`file`、`environment`) | `file` のシークレットは bind mount。下を参照 |
 | `configs:` (`content`) | |
-| ボリュームと bind mount | [Docker のコマンド](./docker.mdx#ボリュームと-bind-mount)と同じ |
+| ボリュームと bind mount | [Docker のコマンド](./docker.mdx#ボリュームと-bind-mount)と同じ。新しいボリュームにはイメージのその場所のファイルが入るので、`- /app/node_modules` はイメージが入れたものを保つ (`/app` の bind mount の下でも) |
+| `mem_limit`、`cpus`、`cpuset`、`pids_limit` | [Docker のコマンド](./docker.mdx#資源の制限)を参照 |
 
 <Callout type="warn" title="対応していないもの">
   IPv6 のサブネット、`internal` のネットワーク、Swarm (`docker secret`、
@@ -94,6 +95,7 @@ bind mount なので、コンテナの中ではモードが 777 になり、権�
 
 TCP のポートを公開したサービスを名前で開ける:
 `http://SERVICE.PROJECT.bacon.local/`。ほかに同じ名前のものがなければ `http://SERVICE.bacon.local/` でも開ける。
+Linux では、すべてのプログラムに通常のポートを許していなければ、ポートは 18080 (HTTPS は 18443) になる。
 [ローカルの名前と HTTPS](../advanced/local-names.mdx) を参照。
 
 ## 新しいプロジェクトを始める

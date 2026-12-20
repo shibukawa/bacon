@@ -12,7 +12,7 @@ bacon run --gpus all IMAGE ...
 | Windows | CUDA (and the other user-mode libraries of the Windows driver), as in WSL2 | Prototype, tested on NVIDIA |
 | Windows | Vulkan through Mesa's Venus driver and virglrenderer | Experimental, tested on an Adreno (ARM64) |
 | macOS (Apple Silicon) | Vulkan through Mesa's Venus driver, virglrenderer and MoltenVK | Experimental |
-| Linux | Vulkan through Mesa's Venus driver and the host's virglrenderer | Experimental, only tried with a software renderer |
+| Linux | Vulkan through Mesa's Venus driver and the host's virglrenderer | Experimental: tried on an AMD Radeon, with KVM and without |
 
 <Callout type="warn">
 `--gpus` gives the container access to the host's GPU driver. Use it for trusted images only. A container
@@ -93,17 +93,17 @@ to virglrenderer. There is no virtual GPU device in between.
 ### Setup
 
 The installer and Homebrew bring virglrenderer, its render server and MoltenVK, so there is nothing to set
-up. Only a bacon [built from source](../../build/index.mdx) needs these steps:
+up. A bacon [built from source](../../build/index.mdx) takes the same release of bacon-contrib:
 
 ```
-brew install molten-vk vulkan-loader vulkan-headers meson ninja
-tools/darwin/build-virglrenderer.sh ~/bacon-virgl
-export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ beside bacon's bin/
+go run ./tools/package virglrenderer -out ~/bacon-virgl
+export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ and libexec/ beside bacon's bin/
 bacon run --rm --gpus all IMAGE vulkaninfo --summary
 ```
 
-The render server comes from `../libexec` beside the library, or from `RENDER_SERVER_EXEC_PATH`. bacon needs
-cgo for this: a build with `CGO_ENABLED=0` has no Vulkan (see [Build](../../build/index.mdx)).
+The render server comes from `../libexec` beside the library, or from `RENDER_SERVER_EXEC_PATH`.
+Containers [without Hypervisor.framework](../without-hypervisor.mdx#macos-without-hypervisorframework) have no Vulkan:
+`bacon-stub` cannot map the GPU's memory, so `vkCreateInstance` fails.
 
 ### Results
 
@@ -179,9 +179,22 @@ the start of the container what is missing.
 
 A helper, `bacon-gpu`, loads these libraries, so a driver that crashes does not take the container with it. It
 is confined like the containers: it reaches the GPUs and their drivers, not your files or the network.
+It is looked for beside bacon and in `../lib/bacon` (`BACON_GPU_HELPER` names another path), and a host
+with the musl C library, such as Alpine, cannot run it. `BACON_VIRGL_LIB` names another
+`libvirglrenderer.so.1`. `bacon serve` runs the containers, so it is the one that needs these variables.
 
-No Linux machine with a GPU was available. With Mesa's software renderer on the host (WSL2 on ARM64, without
-KVM), every result of `vk_compute.c` was right. KVM, x86-64 and real GPUs were not tried.
+Tried on AMD Ryzen AI 9 365 with Radeon 880M (RADV), Ubuntu 26.10, Linux 7.3, virglrenderer 1.3.0 of Ubuntu, `debian:trixie-slim` with Mesa 25.0.7 in the container. The container lists `Virtio-GPU Venus (AMD Radeon 880M Graphics (RADV STRIX1))` with KVM and
+without. `vk_compute.c`:
+
+| | Radeon 880M | llvmpipe (software) |
+|---|---|---|
+| With KVM | ✅ every result right, 232–285 Gsteps/s, 87–100 µs per empty submit and wait | ✅ 6.8–7.1 Gsteps/s |
+| Without KVM (`BACON_BACKEND=systrap`) | ✅ every result right, 225–270 Gsteps/s, 94–121 µs | ✅ 7.4–8.6 Gsteps/s |
+
+The GPU writes much of its memory without the CPU's caches. bacon gives such memory the same type in the
+container (write-combined or uncached, as virglrenderer says), so that the container reads what the GPU wrote.
+
+Earlier, Mesa's software renderer on WSL2 on ARM64 (without KVM) also gave every result right.
 
 ## Tests
 

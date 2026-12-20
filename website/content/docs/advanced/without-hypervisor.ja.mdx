@@ -71,7 +71,8 @@ gvx は gVisor の Sentry の移植で、比較のために測った。
 
 ゲストから見える違い:
 
-- `CPUID` はホストでそのまま動く。KVM のときのように AVX-512 と AMX を隠さない。
+- CPU が `CPUID` を例外にできるとき (`cpuid_fault`。Intel は Ivy Bridge から、AMD は最近のもの)、bacon が KVM と同じ規則で答え、
+  AVX-512 と AMX を隠す。できないときと ptrace の方式では、`CPUID` はホストでそのまま動き、ホストにあればゲストも AVX-512 を使う。
 - ゲストは `0x7FFF_FFFF_E000` のページを使えず、固定の vsyscall のアドレスを呼ぶとプロセスが終わる。
 
 設計のメモ:
@@ -95,10 +96,11 @@ macOS はどのプロセスでも下位 4 GB を (macOS 27 では 64 GB〜448 GB
 - プログラムには 4 KB のページのまま見せる。bacon はページが揃う 16 KB のまとまりを写し、揃わないところ
   ではアクセスをエミュレートする。
 - 位置独立実行形式 (動的リンクのプログラムのほとんど) はそのまま動く。
-- 固定の低いアドレスに読み込む静的な Go のプログラムは、`exec` のときに 1 度翻訳し、
-  `$BACON_HOME/cache/xlate` にキャッシュする。
-- 固定の低いアドレスのほかの実行ファイルは解釈する。M1 で約 90 MIPS である。確かめたイメージ
-  (`alpine`、`redis:alpine`、`python:3-alpine`、`postgres:17`、`postgres:17-alpine`) では、`gosu` だけだった。
+- 固定の低いアドレスの実行ファイル (Go、C、C++、Rust。静的なものと、cgo の Go のプログラムのように動的リンクで
+  PIE でないもの) は、`exec` のときに 1 度翻訳し、`$BACON_HOME/cache/xlate` にキャッシュする。動的リンクのものは、
+  動的リンカーと共有ライブラリーをそのまま動かす。よく使われる 26 のイメージ (arm64 の ELF 1 万 7000 個) では、
+  固定のアドレスの静的な実行ファイルが 58 個 (ほとんど Go)、動的リンクで PIE でないものが 93 個 (Debian の gcc、
+  Debian の `python3.13`、`mysqld`) あった。
 
 Apple M1、macOS 27.2 で測った:
 
@@ -109,10 +111,21 @@ Apple M1、macOS 27.2 で測った:
 | 2 万行で `md5` と集計 (`postgres:17-alpine`) | 0.08 秒 | 0.16 秒 | 7 秒 |
 | busybox の `sh` で 100 万回のループ | 1.9 秒 | 2.0〜2.5 秒 | |
 | 静的な Go のプログラム (翻訳する) の hello world | 0.08 秒 | 0.11 秒 | 5.5 秒 |
+| 静的な C のプログラム (翻訳する): SQLite で 30 万行 | 0.35 秒 | 0.60 秒 | 40 秒 |
+| cgo の Go のプログラム (動的リンク。実行ファイルを翻訳する) | 0.07 秒 | 0.11 秒 | 70 秒 |
+| Debian の `gcc -O2 -c` (`cc1`、動的リンクで PIE でない) | 0.095 秒 | 0.145 秒 | 25 秒 |
 | 1 回のシステムコール | 約 2 µs | 1.5〜2.5 µs | |
+| `openssl speed -evp aes-128-gcm` (16 KB ずつ) | 4.8 GB/秒 | 6.1 GB/秒 | 5.9 MB/秒 |
+| `/dev/video10` の ffmpeg: 720p の H.264 で 300 フレームのエンコードとデコード | 0.9 秒、0.6 秒 | 4.0 秒、3.7 秒 | |
 
 計算は Hypervisor.framework と同じか速い。プログラムの起動は遅い。`exec` ごとに数百回のフォルトが
 あるからで、postgres の `exec` 1 回は 14 ms に対して約 30 ms かかる。
+
+サウンド (`--device /dev/snd`) とビデオコーデック (`--device /dev/video10`) は Hypervisor.framework のときと同じに
+動き、コーデックは同じ画像を出す。動かないのは次の 2 つである:
+
+- **Vulkan** (`--gpus all`): スタブは GPU のメモリをゲストに写せないので、Mesa がインスタンスを作れない。
+- **共有ページキャッシュ**: コンテナごとに、イメージのファイルを自分の RAM に読む。
 
 設計のメモ:
 [macos-without-hvf.md](https://github.com/shibukawa/bacon/blob/main/docs/macos-without-hvf.md)。
@@ -158,7 +171,8 @@ Snapdragon X、Windows 11 26H1 (build 28000) で、`bacon run --rm` 全体の時
 ## どこでも全速で動くイメージ
 
 bacon はイメージをそのまま動かす。macOS のスタブでは、プログラムのコードは bacon が選ぶ場所に読み込める
-ときだけ直接動く。イメージを作るなら:
+ときだけ直接動く。そうでない実行ファイルは翻訳するので、少し遅くなる。翻訳した C のプログラムは、同じものを静的な PIE に
+したときとの差が 10〜15% に収まる。たくさん割り当てる Go のプログラムは、翻訳すると数倍遅くなる。イメージを作るなら:
 
 - 実行ファイルは **位置独立実行形式 (PIE)** でビルドする。PIE にできない静的な実行ファイルは
   **1 TB より上** (`0x100_0000_0000`) にリンクする。
@@ -169,7 +183,10 @@ bacon はイメージをそのまま動かす。macOS のスタブでは、プ�
 |---|---|---|
 | 動的リンクの C/C++ (PIE。Debian、Ubuntu、Alpine、Fedora の既定) | bacon が選ぶ場所 | 動く |
 | `-static-pie` の静的な C | bacon が選ぶ場所 | 動く |
-| `-static` の静的な C | `0x400000` | 動かない。解釈する |
+| `-static` の静的な C/C++ (PIE でない) | `0x400000` | 動かない。翻訳する |
+| Rust、`aarch64-unknown-linux-musl` (既定で静的、PIE でない) | `0x400000` | 動かない。翻訳する |
+| `-no-pie` の動的リンクの C/C++ | `0x400000` | 動かない。翻訳する (ライブラリーは直接動く) |
+| cgo の Go (`CGO_ENABLED=1`。gcc があるときの既定) | `0x10000` か `0x400000` | 動かない。翻訳する (ライブラリーは直接動く) |
 | Go、既定のビルド (`CGO_ENABLED=0`) | `0x10000` | 動かない。翻訳する |
 | Go、`-buildmode=pie` | bacon が選ぶ場所 | 動くが、glibc のローダーが要る |
 | 1 TB より上にリンクした Go か静的な C | `0x100_0000_0000` 以上 | 動く |
@@ -182,7 +199,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags='-T=0x10000011000' ./cmd
 ```
 
 `-buildmode=pie` は `CGO_ENABLED=0` でも glibc の動的ローダー (`/lib/ld-linux-aarch64.so.1`) を求めるので、
-Alpine、`scratch`、`distroless/static` では "Exec format error" で失敗する。
+Alpine、`scratch`、`distroless/static` では "Exec format error" で失敗する。cgo を使うなら、`-buildmode=pie` は
+musl でも glibc でも動く。
 
 C は静的な PIE にするか、PIE にできなければ高い場所にリンクする (どちらも musl で確かめた):
 
@@ -192,7 +210,8 @@ gcc -O2 -static -no-pie -Wl,-Ttext-segment=0x10000000000 -o tool tool.c
 ```
 
 Rust の `aarch64-unknown-linux-gnu` ターゲットは PIE をビルドする。`aarch64-unknown-linux-musl` ターゲットは
-静的に、PIE でなくリンクする (Rust 1.100 の時点) ので、C と同じく高い場所にリンクする (まだ確かめていない)。
+静的に、PIE でなくリンクする (Rust 1.100 の時点) ので翻訳する。そのまま動かすには、C と同じく高い場所にリンクする
+(まだ確かめていない)。
 
 実行ファイルを確かめる:
 

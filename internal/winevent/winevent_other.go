@@ -1,10 +1,11 @@
-//go:build !windows && !linux
+//go:build !windows && !linux && !darwin
 
 package winevent
 
 import "errors"
 
-// Only Windows and Linux have a log for the events; elsewhere they are dropped.
+// Only Windows, Linux and macOS have a log for the events; elsewhere they
+// are dropped.
 
 var ErrNotElevated = errors.New("administrator rights are required")
 

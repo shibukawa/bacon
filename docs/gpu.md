@@ -130,12 +130,8 @@ export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib
 bacon run --rm --gpus all IMAGE vulkaninfo --summary
 ```
 
-or build virglrenderer into the same directory with Homebrew's MoltenVK:
-
-```
-brew install molten-vk vulkan-loader vulkan-headers meson ninja
-tools/darwin/build-virglrenderer.sh ~/bacon-virgl
-```
+To build it yourself, see `virglrenderer/build-macos.sh` in bacon-contrib. bacon calls it through
+purego, so bacon itself needs no C compiler.
 
 bacon looks for the library in `$BACON_VIRGL_LIB`, in `lib/` beside the `bin/` directory of bacon
 (through links such as `/usr/local/bin/bacon`), then in Homebrew's `lib`. The render server comes
@@ -278,11 +274,27 @@ bacon says at the start of the container what is missing.
 
 ### Results
 
-There was no Linux machine with a GPU to try it on. What was run is Mesa's software renderer on the
-host (llvmpipe, Mesa 26.0.8, virglrenderer 1.2.0; WSL2 on ARM64 without KVM, six cores), with
-`debian:trixie` and Mesa 25.0.7 in the container. `vulkaninfo` lists
-`Virtio-GPU Venus (llvmpipe ...)`, and `testdata/gpu/vk_compute.c` finds every result right, also four
-at a time. One run each:
+AMD Ryzen AI 9 365 with Radeon 880M (RADV), Ubuntu 26.10, Linux 7.3, virglrenderer 1.3.0 and
+`virgl_render_server` of Ubuntu (unpacked, through `BACON_VIRGL_LIB` and `RENDER_SERVER_EXEC_PATH`),
+`debian:trixie-slim` with Mesa 25.0.7 in the container. `vulkaninfo` lists
+`Virtio-GPU Venus (AMD Radeon 880M Graphics (RADV STRIX1))` and `Virtio-GPU Venus (llvmpipe ...)`, with KVM
+and without. `testdata/gpu/vk_compute.c`, one run each:
+
+| | Radeon 880M | llvmpipe |
+|---|---|---|
+| KVM | PASS, 232-285 Gsteps/s, empty submit + wait 87-100 us | PASS, 6.8-7.1 Gsteps/s |
+| systrap | PASS, 225-270 Gsteps/s, 94-121 us | PASS, 7.4-8.6 Gsteps/s |
+
+The GPU writes much of the memory that it shares without the CPU's caches (write-combined). With KVM
+on AMD the guest's page tables decide how the guest reads it, and bacon first made all of it
+write-back: Venus waited for fence feedback that it never saw, and without feedback a third of the
+results were wrong. bacon-gpu now passes on how virglrenderer says each resource is to be accessed
+(`virgl_renderer_resource_get_map_info`), and the guest's entries for its pages get that type (PWT,
+PCD, with the PAT of Linux, whose entry 1 is write-combining). Without KVM the stub maps the dma-buf
+itself, so the host's type applies there anyway.
+
+Before, on WSL2 on ARM64 without KVM (llvmpipe, Mesa 26.0.8, virglrenderer 1.2.0, six cores), with
+`debian:trixie`:
 
 | | llvmpipe on the host | Venus in bacon |
 |---|---|---|
@@ -290,12 +302,10 @@ at a time. One run each:
 | create, fill 16 MB, compile | 6 ms | 47 ms |
 | empty submit + wait | 26 us | 82 us |
 
-The two compute figures differ by no more than runs do.
-
 ### Limits
 
 - Those of macOS: compute and offscreen rendering, only Vulkan, trusted images only.
-- Not tried: KVM, x86-64, and any real GPU.
+- Not tried: Intel and NVIDIA GPUs, arm64 hosts with a GPU.
 - The GPU's driver must share its memory as dma-bufs that can be mapped (Mesa's drivers do).
   llvmpipe's memory is taken as the file it is when there is no `/dev/udmabuf`.
 - A host with the musl C library (Alpine) cannot run `bacon-gpu`.

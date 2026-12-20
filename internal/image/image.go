@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/shibukawa/bacon/internal/lockdown"
 )
 
 // Arch is the image architecture this build runs (GOARCH naming: arm64, amd64).
@@ -922,7 +924,10 @@ func (s *Store) TakeLayer(dir, diffID string) error {
 		os.Remove(path) // possibly open, so it could not be replaced
 		return nil
 	}
-	return replaceLayer(path, p)
+	if err := replaceLayer(path, p); err != nil {
+		return err
+	}
+	return lockdown.Inherit(p)
 }
 
 // verifyFile checks a file's sha256 against "sha256:<hex>".

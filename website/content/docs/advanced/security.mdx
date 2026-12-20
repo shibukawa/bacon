@@ -21,7 +21,7 @@ Whoever can use the Docker Engine API can mount any of your files into a contain
   processes. Containers can still reach other services on the host's loopback address.
 - **Web pages cannot use it.** Requests from web pages are refused, as are those that use another host name
   than `localhost`, the computer's name or the one given with `-H`; IP addresses always work.
-- On Windows, with `bacon install events`, refused connections are written to the event log.
+- Refused connections are written to the [event log](#event-log).
 
 <Callout type="error">
 `bacon serve -H tcp://127.0.0.1:2375` listens on TCP, which has no authentication: whoever can connect to it
@@ -100,11 +100,23 @@ confined container's process it cannot make a sandbox of its own, and that proce
 to nothing instead.
 </Tab>
 <Tab value="Windows">
+`bacon serve` starts the process that runs a container, and that of each build step, with a restricted token:
+
+- It can **read** only the image layers, its own files, and what every user of the machine may read: Windows,
+  Program Files, and also a folder made directly in `C:\`. Your own files, such as your profile, are refused.
+- It can **write** only its own directories and its layers.
+- What it **binds**, `bacon serve` opens for it, and nothing outside the bound folder (`:ro` binds only for
+  reading). Reading and writing open files costs nothing more; opening, listing and removing take a trip to
+  `bacon serve`. Creating 1000 small files took 0.7 seconds instead of 0.35.
+- It also gives up the privileges that a process of an administrator may have, starting programs (where WHP
+  runs the container), extension points, and DLLs from the network or of low integrity.
+
+The network stays open, since the container's traffic may go anywhere. `BACON_LOCKDOWN` works as on Linux.
+
 With the Windows Hypervisor Platform, guest code runs in a VM partition with no kernel in it. Without it
 ([the stub backend](./without-hypervisor.mdx)), the stub process runs in a sandbox like Chrome's: a
 restricted token at Low integrity, a job that allows no child processes, and mitigations that keep out win32k,
-extension points, fonts and images from remote places. It cannot open your files, bacon's process or other stubs. The sandbox does not slow it
-down.
+extension points, fonts and images from remote places. It cannot open your files or bacon's process. The sandbox does not slow it down.
 </Tab>
 </Tabs>
 
@@ -119,6 +131,26 @@ and the container gets no access to a driver.
 The certificate authority that [HTTPS for names](./local-names.mdx) makes can sign only names below
 `.bacon.local`, so its key, which any of your programs can read, is of no use against other sites. Turning
 HTTPS off deletes it.
+
+## Event log
+
+On Windows, macOS and Linux, containers report each program they start, how it ended, and refused
+connections to the Engine API to the system's log. Arguments are left out because they may contain
+passwords.
+
+- **Windows**: register the log once, in a terminal opened as administrator, with
+  `bacon install events` (undo with `bacon uninstall events`). The events are then in Event Viewer
+  under Applications and Services Logs > bacon > Operational, or with
+  `Get-WinEvent -LogName bacon/Operational`. The log keeps the latest 64 MB. Processes of a container
+  whose Windows process is ended by force get no exit event.
+- **macOS**: the events go to the unified log, subsystem `io.github.shibukawa.bacon`, without setup.
+  Console and `log stream --info --predicate 'subsystem == "io.github.shibukawa.bacon"'` show them as
+  they happen. macOS keeps refused connections; it keeps process events on disk (for `log show --info`)
+  only after `sudo bacon install events` (undo with `sudo bacon uninstall events`).
+- **Linux**: the events go to the systemd journal once `bacon install events` has turned them on (no
+  administrator; undo with `bacon uninstall events`). `journalctl --user -t bacon` shows them, or
+  `journalctl -t bacon` where the journal is not kept on disk. They carry the fields of Docker's journald
+  log driver too, so `journalctl --user CONTAINER_NAME=web` shows those of one container.
 
 ## Inside the container
 

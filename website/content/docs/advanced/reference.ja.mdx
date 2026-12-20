@@ -11,13 +11,14 @@ description: 環境変数、BACON_HOME のファイル、bacon report を使っ�
 | 変数 | すること |
 |---|---|
 | `BACON_HOME` | bacon がイメージ、コンテナ、設定を置く場所。既定はホームディレクトリの `.bacon` (Windows では `%USERPROFILE%\.bacon`、ほかでは `~/.bacon`) |
-| `BACON_BACKEND` | ゲストのコードを動かすものを、自動で選ばずに決める。Linux x86-64: `kvm`、`systrap`、`ptrace`。Linux arm64: `ptrace`、`interp`。macOS: `stub`、またはすべてのプログラムを解釈する `interp` (遅い。診断用)。Windows ARM64: `stub`。[ハイパーバイザーなしで](./without-hypervisor.mdx)を参照 |
+| `BACON_BACKEND` | ゲストのコードを動かすものを、自動で選ばずに決める。Linux x86-64: `kvm`、`systrap`、`ptrace`。Linux arm64: `ptrace`、`interp`。macOS: `stub`、またはすべてのプログラムを解釈する `interp` (遅い。診断用)。Windows ARM64: `stub`、または `interp`。[ハイパーバイザーなしで](./without-hypervisor.mdx)を参照 |
 | `BACON_PAGECACHE_MB` | 共有ページキャッシュの大きさ (MB、既定 1024)。`0` で使わない。モニターの設定より優先 |
 | `BACON_BUILD_MEMORY` | ビルドの各 `RUN` の段の VM の RAM (MB。256 以上、既定 4 GB) |
-| `BACON_LOCKDOWN` | Linux と macOS: `require` で閉じ込められないとコンテナの起動に失敗し (Windows ではいつも)、`off` で閉じ込めない。[セキュリティ](./security.mdx)を参照 |
+| `BACON_LOCKDOWN` | `require` で閉じ込められないとコンテナの起動に失敗し、`off` で閉じ込めない。[セキュリティ](./security.mdx)を参照 |
 | `BACON_STUB` | macOS: bacon の隣にないときの `bacon-stub` の場所 |
-| `BACON_VIRGL_LIB` | macOS: [Vulkan](./devices/gpu.mdx#macos-vulkan) のための virglrenderer のライブラリ |
-| `RENDER_SERVER_EXEC_PATH` | macOS: ライブラリの隣の `../libexec` にないときの、virglrenderer のレンダーサーバー |
+| `BACON_VIRGL_LIB` | bacon が探す場所にないときの、[Vulkan](./devices/gpu.mdx) のための virglrenderer のライブラリ (Windows は `virglrenderer.dll`、macOS は `libvirglrenderer.1.dylib`、Linux は `libvirglrenderer.so.1`) |
+| `BACON_GPU_HELPER` | Linux: virglrenderer を読み込む補助プログラム `bacon-gpu` が、bacon の隣にも `../lib/bacon` にもないときの場所 |
+| `RENDER_SERVER_EXEC_PATH` | macOS と Linux: ライブラリの隣の `../libexec` にないときの、virglrenderer のレンダーサーバー |
 | `HWMEDIACODEC_BACKENDS` | `mediafoundation` で、[ビデオのデバイス](./devices/video.mdx)に NVIDIA のコーデックを使わない |
 
 コンテナについては、`DOCKER_HOST` など docker CLI の普通の変数と、Testcontainers の変数 (`TESTCONTAINERS_RYUK_DISABLED`) が効く。
@@ -31,12 +32,13 @@ description: 環境変数、BACON_HOME のファイル、bacon report を使っ�
 | `BACON_DEBUG` | コンテナがどう終わったかと、共有ページキャッシュが節約したものを表示する |
 | `BACON_TRACE_FAULTS` | `--strace` で、ページフォルトもトレースする |
 | `BACON_TRACE_DXG` | `/dev/dxg` の GPU の呼び出しを表示する (Windows) |
-| `BACON_TRACE_VIRTGPU` | `/dev/dri/renderD128` の GPU の呼び出しを表示する (macOS) |
+| `BACON_TRACE_VIRTGPU` | `/dev/dri/renderD128` の GPU の呼び出しを表示する (Vulkan) |
 | `BACON_VCPUS` | コンテナの仮想プロセッサーの数 |
 | `BACON_STUB_TRACE`、`BACON_STUB_SLOWCALLS` | スタブのバックエンド: スタブの例外をログに出す。システムコールの速い経路を使わない |
 | `BACON_STUB_SANDBOX_OFF` | Windows のスタブのバックエンド: サンドボックスの一部を外す (`token`、`job`、`mitigations`、`all`) |
 | `BACON_STUB_EAGER_REGS` | Windows のスタブのバックエンド: 止まるたびにレジスタを読む |
 | `BACON_STUB_NOXLATE`、`BACON_STUB_NOEXEC`、`BACON_STUB_NODATA` | macOS のスタブのバックエンド: プログラムを翻訳したり、そのコードやデータを写したりせずに解釈する |
+| `BACON_STUB_NOTHUNKS`、`BACON_STUB_NOACCESS`、`BACON_STUB_VDSO_NEAR` | macOS のスタブのバックエンド: 翻訳したプログラムの間接分岐をそのままにする。アクセススロットを使わない。翻訳したプログラムの vDSO を mmap の領域の近くに置く |
 | `BACON_REMAP_RAM` | macOS: `0` でゲストの RAM の写し直しをしない |
 
 `bacon run --strace` はコンテナのシステムコールを標準エラーにトレースし、`bacon build --strace` は `RUN` の段のものをトレースする。
@@ -52,7 +54,8 @@ description: 環境変数、BACON_HOME のファイル、bacon report を使っ�
 | `serve.json` | 動いている `bacon serve` の待ち受け先、バージョン、プロセス ID |
 | `serve.log` | バックグラウンドで起動した `bacon serve` の出力 |
 | `docker.sock` | 本人だけが使える Engine API (Windows では代わりに名前付きパイプ) |
-| `settings.json` | [モニター](../guide/ui/settings.mdx)の設定 |
+| `settings.json` | [モニター](../guide/ui/settings.mdx)の設定と、レジストリの設定 (insecure なレジストリ、ミラー)。Docker の `daemon.json` にあたる |
+| `certs.d` | レジストリの証明書: `certs.d/HOST:PORT/ca.crt`、`client.cert`、`client.key` (Windows では `HOST_PORT`) |
 | `names` | [名前の HTTPS](./local-names.mdx) の認証局と `bacon-ca.crt` |
 | `docker-cli` | `bacon install docker-cli` で入れた docker CLI |
 | `bin` | コンテナのプロセスが動くときの名前 (`IMAGE@container`) |

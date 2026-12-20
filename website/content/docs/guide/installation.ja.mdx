@@ -121,7 +121,7 @@ bacon install docker-cli      # undo with: bacon uninstall docker-cli
 - `bacon serve` はフォアグラウンドで動かす。`bacon serve stop` はコンテナごと終わらせる。
 - `bacon service install` はログイン時に起動して動かし続ける (macOS は launch agent、Linux は
   `systemd --user` の unit、Windows は Run キー)。`bacon service uninstall` で元に戻す。再起動ポリシーの
-  あるコンテナを、ログイン後に戻したいときに使う。
+  あるコンテナを、ログイン後に戻したいときに使う。落ちたときは起動し直すが、`bacon serve stop` の後は起動しない。
 - 別の版の `bacon serve` は、動いているコンテナがなければ入れ替わる。
 
 [アプリ](./ui/index.mdx#アプリで開く)も `bacon serve` を起動し、アプリが動いているあいだ保つ。
@@ -132,8 +132,9 @@ bacon install docker-cli      # undo with: bacon uninstall docker-cli
 ## アンインストール
 
 bacon を外すと (Windows の設定の「アプリ」、macOS の `sudo /usr/local/bacon/uninstall`、Linux の
-`apt remove`)、`bacon serve` をコンテナごと止め、アプリも止める。Windows と macOS では、外した利用者の
-`docker` という名前と `bacon service` も外す。
+`sudo apt remove` か `sudo dnf remove`)、`bacon serve` をコンテナごと止め、アプリも止める。外した利用者の
+`docker` という名前と `bacon service` も外す。Linux では `sudo` か `pkexec` を実行した利用者のものを外し、
+アップグレードでは残す。
 
 イメージとコンテナのある `~/.bacon` と、`bacon install events` と `bacon install names` が登録したものは残る。
 それらは先に元に戻しておく。

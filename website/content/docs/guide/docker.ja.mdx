@@ -58,7 +58,11 @@ bacon 自身が実行する。ほかのコマンド (`compose`、`build`、`netw
 | `docker logs`、`docker events` | ✅ | `--since`、`--until`。logs の `-t`、events の `--filter`。メモリにだけ保つ |
 | `docker cp` | ✅ | 動いている、止まっている、一度も起動していないコンテナで |
 | `docker login`、`pull`、`push` | ✅ | ログイン情報は docker CLI が保つ。`bacon serve` は保たない |
-| `docker system df`、`system prune`、`network prune`、`volume prune` | ✅ | |
+| `docker system df`、`system prune`、`network prune`、`volume prune` | ✅ | Docker のフィルタが使える。[ログとイベント](#ログとイベント)を参照 |
+| `ps`、`images`、`volume ls`、`network ls` のフィルタ | ✅ | Docker と同じ。bacon の知らないフィルタはエラー |
+| 安全でないレジストリ、ミラー、自前の認証局 | ✅ | `settings.json` で設定する。[レジストリ](#レジストリ)を参照 |
+| コンテナの中の `strace`、`gdb`、`dlv` | ✅ | [プロセス](#プロセス)を参照 |
+| 新しい名前空間 (`unshare`)、`io_uring`、BPF、カーネルモジュール、`perf_event_open` | ❌ | ない。`mount` は `--privileged` で tmpfs と仮想ファイルシステムだけ。[プロセス](#プロセス)を参照 |
 | `docker top`、`docker stats` | ✅ | |
 | 疑似端末、`tmux`、`openpty` | ✅ | |
 | bind mount での inotify | ✅ | ホストのプログラムによる変更も |
@@ -222,6 +226,29 @@ docker run --privileged -v C:\src\app:/work docker:dind
 `docker logs` と `docker events` は `--since` と `--until` を受け付け、logs は `-t`、events は `--filter` も
 受け付ける。コンテナの出力の最新 32 MB と、最新の 1000 件のイベントをメモリに保つ。
 
+`docker ps --filter` は `id`、`name`、`label`、`status`、`exited`、`health`、`ancestor` (名前、ID、ダイジェストで
+指定したイメージと、それから作ったイメージ)、`before`、`since`、`volume`、`network`、`publish`、`expose`、
+`is-task`、`isolation` を受け付ける。`images`、`volume ls`、`network ls` と `prune` の各コマンドのフィルタ
+(`until`、`label`、`label!`。`docker builder prune` ではさらに `id`、`type`、`description`、`inuse`、`shared`、
+`private`) も Docker と同じく使える。bacon の知らないフィルタは、Docker と同じくエラーになる。
+
+## レジストリ
+
+`docker login` は `bacon serve` を通してレジストリでログインを確かめ、ログイン情報は docker CLI が保つ。
+レジストリのそのほかの設定は、Docker の `daemon.json` と同じように `BACON_HOME` の `settings.json` に書く:
+
+```json
+{"InsecureRegistries": ["registry.lan:5000", "192.168.0.0/16"], "RegistryMirrors": ["https://mirror.example.com"]}
+```
+
+安全でないレジストリは証明書を確かめず、HTTP でもよい。Docker Hub のイメージは、まずミラーに問い合わせる。
+自前の認証局の証明書を持つレジストリには、その証明書を `ca.crt` として `BACON_HOME`、`~/.docker`、または
+(Windows 以外では) `/etc/docker` の `certs.d/HOST:PORT` (Windows では `HOST_PORT`) に置く。そこにある
+`client.cert` と `client.key` はレジストリに示す。
+
+`bacon serve` はこれらを起動時に読み、dockerd と同じく `SIGHUP` (`kill -HUP`) でも読み直す。そのとき正しくなければ
+設定は元のままで、ログに理由が出る。Windows には `SIGHUP` がないので、`bacon serve` を起動し直す。
+
 ## コンテナと bacon serve
 
 コンテナは `docker rm` まで残る。`bacon serve` が終わっても残り、次の `bacon serve` は止まったコンテナとして
@@ -245,6 +272,13 @@ Windows では `Get-Process *@container` で一覧できる。このプロセス
 ネットワークの使用量を示す。コンテナの中では `ps`、`top`、`free`、`netstat`、`ss` が動く。
 
 `bacon run --strace ...` は、ゲストのシステムコールをコンテナの標準エラーにトレースする。
+
+デバッガーも動く。`strace`、`gdb`、`dlv` はオプションなしでコンテナの中で動き、そのコンテナのプロセスが見える
+(`ptrace`)。あるのは、コンテナ自身のアーキテクチャの 64 ビットのシステムコールだけである。
+
+ファイルのロック、`fallocate`、メッセージキュー (System V と POSIX)、`splice`、`pidfd_open`、ロバスト futex、
+CPU タイマー、seccomp のフィルタ、`/sys/fs/cgroup` は動く。ないもの: 新しい名前空間 (`unshare`)、`io_uring`、BPF、
+カーネルモジュール、`perf_event_open`。`mount` は `--privileged` のコンテナでだけ、tmpfs と仮想ファイルシステムに使える。
 
 ## 端末とファイルの監視
 

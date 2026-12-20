@@ -23,7 +23,7 @@ type osLock struct {
 	f  *os.File
 }
 
-func newLock(name string) (osLock, error) {
+func newLock(name, root string) (osLock, error) {
 	f, err := os.OpenFile(filepath.Join(os.TempDir(), name), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return osLock{}, fmt.Errorf("pcache: lock: %w", err)

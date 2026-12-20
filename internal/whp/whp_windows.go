@@ -5,6 +5,7 @@ package whp
 
 import (
 	"fmt"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -76,17 +77,28 @@ func GetCapability(code uint32, out []byte) error {
 		return fmt.Errorf("WHvGetCapability: %w", err)
 	}
 	var written uint32
-	r, _, _ := pGetCap.Call(uintptr(code), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)), uintptr(unsafe.Pointer(&written)))
+	var r uintptr
+	privileged(func() {
+		r, _, _ = pGetCap.Call(uintptr(code), uintptr(unsafe.Pointer(&out[0])), uintptr(len(out)), uintptr(unsafe.Pointer(&written)))
+	})
 	return check("WHvGetCapability", r)
 }
 
+// Present reports whether the hypervisor can be used. Once it could, that is
+// remembered: a confined process cannot ask again after DropToken.
 func Present() bool {
+	if present.Load() {
+		return true
+	}
 	var b [8]byte
-	if err := GetCapability(CapHypervisorPresent, b[:]); err != nil {
+	if err := GetCapability(CapHypervisorPresent, b[:]); err != nil || b[0] == 0 {
 		return false
 	}
-	return b[0] != 0
+	present.Store(true)
+	return true
 }
+
+var present atomic.Bool
 
 func (p *Partition) setProp(code uint32, b []byte) error {
 	r, _, _ := pSetProp.Call(p.h, uintptr(code), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))

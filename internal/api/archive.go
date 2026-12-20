@@ -24,7 +24,7 @@ func (c *Ctr) files(f container.FilesRequest, in io.Reader, out io.Writer) error
 	}
 	spec, err := c.spec()
 	if err == nil {
-		_, err = c.launchLocked()
+		_, err = c.launchLocked(false)
 	}
 	sh := c.shim
 	c.mu.Unlock()

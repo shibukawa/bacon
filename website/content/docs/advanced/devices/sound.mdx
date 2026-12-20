@@ -36,7 +36,8 @@ Programs reach the devices in two ways, and the image needs no configuration for
 ## Limits
 
 <Callout type="warn">
-Recording opens the host's microphone while a program records, and only then. bacon does not ask first: use
+Recording opens the host's microphone while a program records, and only then. bacon does not ask first (macOS
+asks once whether the terminal or app that runs bacon may use it, and programs record silence until then): use
 `/dev/snd/pcmC0D0p` for containers that only need to play.
 </Callout>
 
@@ -49,12 +50,21 @@ Recording opens the host's microphone while a program records, and only then. ba
   `-f alsa` is not affected.
 - MIDI, sequencer and timer devices do not exist.
 - A container with sound cannot be [forked](../memfs-and-fork.mdx).
-- On macOS, a bacon built with `CGO_ENABLED=0` gives containers silence and discards what they play.
+- On macOS, a bacon without `libbacon-audio.dylib` (in `lib/` beside its `bin/`; the installers have it)
+  gives containers silence and discards what they play. See [Build](../../build/index.mdx).
 
 ## Tested
 
 Windows 11 x64, `debian:bookworm`: `paplay`, `parec`, `pactl`, `aplay` and `arecord` (read/write and mmap,
 `hw`, `plughw` and `default`), sox, `ffmpeg -f alsa`. Windows 11 on ARM64: playing with `aplay`.
 
-Linux on ARM64 with the PulseAudio of WSLg: `paplay`, `aplay` and `parec`. With PipeWire, only bacon's own part
-was tried, not a container.
+Linux on ARM64 with the PulseAudio of WSLg: `paplay`, `aplay` and `parec`.
+
+Linux x64 with PipeWire 1.4 (`pipewire-pulse`, Ubuntu 26.10), `debian:trixie-slim`, with KVM and without:
+`pactl` sees bacon's server and `bacon_output`; `paplay`, `pacat` from standard input and `ffmpeg -f pulse`
+play, and `parecord -d bacon_output.monitor` records. Without `--device /dev/snd` the connection is refused,
+as it should be.
+
+macOS 27.2 on an M1: `pactl`, and `parec` from the microphone and from the monitor source, in `alpine`.
+With the stub backend too (`BACON_BACKEND=stub`): `pactl`, `pacat` (it drains and ends), `parecord`. That the
+monitor source hears what the host plays once "Screen & System Audio Recording" is allowed was not tried.

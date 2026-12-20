@@ -23,11 +23,51 @@ func openHostRoot(string) *hostRoot { return nil }
 func (*hostRoot) path() string { return "" }
 
 func (*hostRoot) open(path string, flag int) (*os.File, error) { return openHost(path, flag) }
-func (*hostRoot) lstat(path string) (os.FileInfo, error)       { return os.Lstat(path) }
-func (*hostRoot) mkdir(path string) error                      { return os.Mkdir(path, 0o755) }
-func (*hostRoot) remove(path string) error                     { return os.Remove(path) }
-func (*hostRoot) rename(from, to string) error                 { return os.Rename(from, to) }
-func (*hostRoot) link(from, to string) error                   { return os.Link(from, to) }
+
+func (*hostRoot) lstat(path string) (os.FileInfo, error) {
+	if brokered(path) {
+		return askStat(path)
+	}
+	return os.Lstat(path)
+}
+
+func (*hostRoot) mkdir(path string) error {
+	if brokered(path) {
+		return askMkdir(path)
+	}
+	return os.Mkdir(path, 0o755)
+}
+
+func (*hostRoot) remove(path string) error {
+	if brokered(path) {
+		return askRemove(path)
+	}
+	return os.Remove(path)
+}
+
+func (*hostRoot) rename(from, to string) error {
+	if brokered(from) {
+		_, err := ask(HostRequest{Op: "rename", Path: from, To: to})
+		return err
+	}
+	return os.Rename(from, to)
+}
+
+func (*hostRoot) link(from, to string) error {
+	if brokered(from) {
+		_, err := ask(HostRequest{Op: "link", Path: from, To: to})
+		return err
+	}
+	return os.Link(from, to)
+}
+
+func (*hostRoot) readlink(path string) (string, error) {
+	if brokered(path) {
+		a, err := ask(HostRequest{Op: "readlink", Path: path})
+		return a.Text, err
+	}
+	return os.Readlink(path)
+}
 
 // Reparse points of WSL.
 const (
@@ -43,12 +83,7 @@ func (*hostRoot) symlink(target, path string) error {
 func (*hostRoot) mkfifo(path string) error { return makeReparse(path, tagLxFIFO, nil) }
 
 func makeReparse(path string, tag uint32, data []byte) error {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return err
-	}
-	h, err := windows.CreateFile(p, windows.GENERIC_WRITE|windows.DELETE, shareAll, nil, windows.CREATE_NEW,
-		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	h, err := createReparse(path)
 	if err != nil {
 		return err
 	}
@@ -60,10 +95,23 @@ func makeReparse(path string, tag uint32, data []byte) error {
 	err = windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &b[0], uint32(len(b)), nil, 0, &n, nil)
 	windows.CloseHandle(h)
 	if err != nil {
-		os.Remove(path)
+		(*hostRoot)(nil).remove(path)
 		return errors.Join(errors.ErrUnsupported, err)
 	}
 	return nil
+}
+
+func createReparse(path string) (windows.Handle, error) {
+	if brokered(path) {
+		return askOpen(path, windows.GENERIC_WRITE|windows.DELETE, windows.FILE_CREATE,
+			windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT)
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	return windows.CreateFile(p, windows.GENERIC_WRITE|windows.DELETE, shareAll, nil, windows.CREATE_NEW,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 }
 
 // readReparse returns the kind of a file made by makeReparse or WSL.
@@ -97,6 +145,9 @@ const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FI
 
 // openMeta opens a file or directory, not what it links to.
 func openMeta(path string, access uint32) (windows.Handle, error) {
+	if brokered(path) {
+		return askOpen(path, access, windows.FILE_OPEN, windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT)
+	}
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
@@ -106,14 +157,14 @@ func openMeta(path string, access uint32) (windows.Handle, error) {
 }
 
 func (r *hostRoot) stat(path string) (*hostEntry, error) {
-	fi, err := os.Lstat(path)
+	fi, err := r.lstat(path)
 	if err != nil {
 		return nil, err
 	}
 	e := &hostEntry{path: path, name: guestName(filepath.Base(path)), kind: S_IFREG, state: stateOf(fi), fi: fi}
 	switch {
 	case fi.Mode()&os.ModeSymlink != 0:
-		t, err := os.Readlink(path)
+		t, err := r.readlink(path)
 		if err != nil {
 			return nil, err
 		}
@@ -137,29 +188,37 @@ func (r *hostRoot) stat(path string) (*hostEntry, error) {
 // to know; only files with extended attributes or reparse points have to be
 // opened.
 func (r *hostRoot) readDir(path string) ([]hostEntry, error) {
+	var out []hostEntry
+	err := listDir(path, func(name string, d *fullDirInfo) {
+		if e := r.listed(path, name, d); e != nil {
+			out = append(out, *e)
+		}
+	})
+	return out, err
+}
+
+// listDir calls f for each entry of a directory.
+func listDir(path string, f func(name string, d *fullDirInfo)) error {
 	h, err := openMeta(path, windows.FILE_LIST_DIRECTORY)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	defer windows.CloseHandle(h)
-	var out []hostEntry
 	buf := make([]uint64, 64<<10/8)
 	base := unsafe.Pointer(&buf[0])
 	for {
 		err := windows.GetFileInformationByHandleEx(h, windows.FileFullDirectoryInfo, (*byte)(base), uint32(len(buf)*8))
 		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-			return out, nil
+			return nil
 		}
 		if err != nil {
-			return out, &os.PathError{Op: "readdir", Path: path, Err: err}
+			return &os.PathError{Op: "readdir", Path: path, Err: err}
 		}
 		for p := base; ; {
 			d := (*fullDirInfo)(p)
 			name := windows.UTF16ToString(unsafe.Slice(&d.fileName[0], d.nameLength/2))
 			if name != "." && name != ".." {
-				if e := r.listed(path, name, d); e != nil {
-					out = append(out, *e)
-				}
+				f(name, d)
 			}
 			if d.next == 0 {
 				break
@@ -199,11 +258,8 @@ func (r *hostRoot) listed(dir, name string, d *fullDirInfo) *hostEntry {
 }
 
 func (r *hostRoot) names(path string) ([]string, error) {
-	ents, err := os.ReadDir(path)
-	names := make([]string, len(ents))
-	for i, e := range ents {
-		names[i] = guestName(e.Name())
-	}
+	var names []string
+	err := listDir(path, func(name string, _ *fullDirInfo) { names = append(names, guestName(name)) })
 	return names, err
 }
 

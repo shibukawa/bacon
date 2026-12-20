@@ -24,6 +24,10 @@ Platform** to run containers (on ARM64 without it, bacon uses
 go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon.exe ./cmd/bacon
 ```
 
+For Vulkan in containers (`--gpus all`), put `virglrenderer.dll` from the release of
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib) beside `bacon.exe`, or name it with
+`BACON_VIRGL_LIB`; the installer includes it. See [GPU](../advanced/devices/gpu.mdx).
+
 </Tab>
 <Tab value="macOS">
 
@@ -34,32 +38,32 @@ go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
 codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bin/bacon
 ```
 
-Sound and the GPU need cgo, so a full build takes the Xcode command line tools. Everything else
-calls macOS without cgo: with `CGO_ENABLED=0` no C compiler is needed, and another OS can build
-bacon for macOS (signing is still done on a Mac). In such a build containers hear silence, what
-they play is discarded, and `--gpus` has no Vulkan:
+bacon is Go only: no C compiler is needed, and another OS can build it for macOS
+(`GOOS=darwin GOARCH=arm64`; signing is still done on a Mac). What is C comes built from
+[bacon-contrib](https://github.com/shibukawa/bacon-contrib), as the installer takes it, and goes
+beside bacon's `bin/`:
+
+- `bin/bacon-stub` runs guest code where Hypervisor.framework cannot create VMs (a Mac that is
+  itself a virtual machine, such as a GitHub runner). bacon looks for it next to itself or at
+  `BACON_STUB`.
+- `lib/libbacon-audio.dylib` is the Core Audio part of sound (`--device /dev/snd`); or
+  `BACON_AUDIO_LIB`.
+- `lib/` and `libexec/` of virglrenderer, its render server and MoltenVK are for Vulkan
+  (`--gpus all`); or `BACON_VIRGL_LIB`.
 
 ```
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -o bin/bacon ./cmd/bacon
+go run ./tools/package macos -out /tmp/bacon-macos
+go run ./tools/package virglrenderer -out /tmp/bacon-virgl
+cp /tmp/bacon-macos/bin/bacon-stub bin/
+cp -R /tmp/bacon-macos/lib /tmp/bacon-virgl/lib /tmp/bacon-virgl/libexec .
 ```
 
-**bacon-stub**, for Macs where Hypervisor.framework cannot create VMs (such as GitHub runners),
-is a small C program. bacon looks for it next to itself or at `BACON_STUB`:
+Without them containers hear silence and what they play is discarded, `--gpus` has no Vulkan, and
+a Mac that cannot create VMs cannot run containers. When bacon itself asks for the microphone
+(`bacon service`), macOS shows why from an Info.plist in the program; the installer puts it in
+before signing: `go run ./tools/package infoplist -plist packaging/macos/bacon.plist bin/bacon`.
 
-```
-cc -O2 -Wl,-platform_version,macos,11.0,12.0 -o bin/bacon-stub tools/darwin/bacon-stub.c
-codesign -f -s - --entitlements tools/darwin/stub.entitlements bin/bacon-stub
-```
-
-**virglrenderer**, for Vulkan in containers (`--gpus all`, experimental), is built separately:
-
-```
-brew install molten-vk vulkan-loader vulkan-headers meson ninja
-tools/darwin/build-virglrenderer.sh ~/bacon-virgl
-export BACON_VIRGL_LIB=~/bacon-virgl/lib/libvirglrenderer.1.dylib   # or put lib/ beside bacon's bin/
-```
-
-See [GPU](../advanced/devices/gpu.mdx).
+See [GPU](../advanced/devices/gpu.mdx) and [Running without a hypervisor](../advanced/without-hypervisor.mdx).
 
 </Tab>
 <Tab value="Linux">
@@ -70,6 +74,13 @@ again). Without it, bacon runs [without a hypervisor](../advanced/without-hyperv
 
 ```
 go build -tags bdf_nowebpenc,bdf_nowoff2enc -o bin/bacon ./cmd/bacon
+```
+
+For Vulkan in containers (`--gpus all`), build the helper `bacon-gpu` beside bacon; it loads the
+distribution's virglrenderer (see [GPU](../advanced/devices/gpu.mdx)):
+
+```
+CGO_ENABLED=0 go build -o bin/bacon-gpu ./cmd/bacon-gpu
 ```
 
 </Tab>
@@ -91,10 +102,12 @@ go test ./...
 ```
 
 On macOS each test binary must be signed with the hypervisor entitlement; `tools/darwin/hvexec`
-does that:
+does that. Tests of the stub take it from `BACON_STUB`, and those of sound the library from
+`BACON_AUDIO_LIB` (above):
 
 ```
-go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...
+BACON_STUB=/tmp/bacon-macos/bin/bacon-stub BACON_AUDIO_LIB=/tmp/bacon-macos/lib/libbacon-audio.dylib \
+  go test -tags bdf_nowebpenc,bdf_nowoff2enc -exec "$PWD/tools/darwin/hvexec" ./...
 ```
 
 Tests that run containers need the hypervisor (or a
@@ -142,7 +155,7 @@ for [Wails](https://wails.io)); on Linux it is the package `bacon-desktop`, from
 |---|---|---|---|
 | Windows | `packaging/windows/build.ps1 -Arch x64\|arm64 -Version X.Y.Z` | Go, [WiX 5](https://wixtoolset.org) | `dist/bacon-X.Y.Z-windows-ARCH.msi` |
 | macOS | `VERSION=X.Y.Z packaging/macos/build.sh` | Go, Xcode command line tools | `dist/bacon-X.Y.Z-macos-arm64.pkg`, `.tar.gz` for Homebrew |
-| Linux | `VERSION=X.Y.Z packaging/linux/build.sh` | Go ([nfpm](https://nfpm.goreleaser.com) is run with `go run`) | `dist/bacon_X.Y.Z_amd64.deb`, `dist/bacon-X.Y.Z-1.x86_64.rpm`, `dist/bacon-X.Y.Z-linux-x64.tar.gz` for Homebrew |
+| Linux | `VERSION=X.Y.Z [ARCH=arm64] packaging/linux/build.sh` | Go ([nfpm](https://nfpm.goreleaser.com) is run with `go run`) | `dist/bacon_X.Y.Z_amd64.deb`, `dist/bacon-X.Y.Z-1.x86_64.rpm` and the same of `bacon-desktop`, `dist/bacon-X.Y.Z-linux-x64.tar.gz` for Homebrew (`arm64`, `aarch64` with `ARCH=arm64`) |
 
 Each script builds bacon with the version (`-X github.com/shibukawa/bacon/internal/api.Version=…`),
 which `bacon version` and the Engine API report. The scripts download bacon-docker for the system
@@ -163,11 +176,14 @@ More, per system:
 | `cmd/bacon` | The CLI (run, build, pull, images, init, serve, fork, rootfs) |
 | `cmd/baconw` | Runs `bacon.exe` beside it without a console window (Windows) |
 | `cmd/bacon-alias` | The `docker.exe` that `bacon install docker` makes (Windows) |
+| `cmd/bacon-gpu` | The helper that loads virglrenderer for `--gpus all` (Linux) |
 | `gui` | The tray app, bacon-desktop (Wails, a module of its own) |
 | `bacontest` | Containers for Go tests, forked from templates (a module of its own) |
 | `internal/api` | Docker Engine API server |
 | `internal/apisock` | Where `bacon serve` takes requests of the Engine API |
 | `internal/guestguard` | Refuses Engine API connections made by containers |
+| `internal/nest` | Answers in place of the `dockerd` of a container that runs its own Docker daemon |
+| `internal/duplex` | Connections within the process, with buffers and half-close, for the Engine API |
 | `internal/shim` | Child processes that run the API server's containers |
 | `internal/container` | Container assembly (rootfs, mounts, `/etc`) |
 | `internal/lockdown` | Confines the process that runs a container (Linux: Landlock, seccomp; macOS: Seatbelt) |
@@ -192,24 +208,26 @@ More, per system:
 | `internal/mach` | Mach calls without cgo: the stub process, its memory and exceptions (macOS) |
 | `internal/winstub` | NT calls for the stub process: placeholders, views, debug objects (ARM64 Windows) |
 | `internal/a64` | AArch64 interpreter (without Hypervisor.framework or WHP) |
-| `internal/xlate` | Translation of Go programs at low addresses (macOS stub) |
+| `internal/xlate` | Translation of programs at low addresses: Go, C, C++, Rust (macOS stub) |
 | `internal/arm64` | ARM64 stage-1 page tables, instruction encoders |
 | `internal/amd64` | x86-64 4-level page tables, the ring-0 stub for KVM |
 | `internal/pt` | Selects the page table implementation for the build |
 | `internal/hostos` | Small OS-dependent helpers (process groups, locks, private files) |
 | `internal/procname` | Names container processes after their image |
-| `internal/winevent` | Reports processes of containers to the Windows event log |
+| `internal/winevent` | Reports processes of containers to the system's log: Windows' event log, the unified log of macOS, the systemd journal |
+| `internal/progdir` | Where bacon is installed, for what is beside its `bin/` |
 | `internal/monitor` | The built-in web page of `bacon ui` |
 | `internal/httptap` | Reads the HTTP connections of a container for the monitor |
 | `internal/otlp` | Receives the traces that programs in a container send with OpenTelemetry |
 | `internal/localnames` | Names for the containers of `bacon serve` on this machine (`.bacon.local`) |
-| `internal/audio` | Sound devices of Windows (WASAPI) |
+| `internal/audio` | Sound devices of Windows (WASAPI), macOS (Core Audio) and Linux (PulseAudio) |
 | `internal/pulse` | PulseAudio server for containers |
 | `internal/video` | Helpers for the V4L2 codec devices |
-| `internal/virgl` | Drives virglrenderer's Venus (Vulkan) renderer |
+| `internal/virgl` | Drives virglrenderer's Venus (Vulkan) renderer (on Linux through `bacon-gpu`) |
 | `internal/whptest` | Helpers for tests that run containers or virtual processors |
-| `tools/darwin` | `hvexec`, the entitlements, `bacon-stub.c`, `build-virglrenderer.sh` |
-| `tools/package` | Fetches and checks files of bacon-contrib for the installers |
+| `internal/testbin` | Fetches the test programs of bacon-contrib (C, C++, Rust, Lua, SQLite, BusyBox) for the tests |
+| `tools/darwin` | `hvexec`, the hypervisor entitlement |
+| `tools/package` | Fetches and checks files of bacon-contrib for the installers; puts the Info.plist into bacon for macOS |
 | `packaging` | Installer scripts for Windows, macOS and Linux |
 
 The design notes, mostly in Japanese, are in

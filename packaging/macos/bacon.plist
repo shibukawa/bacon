@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Linked into bacon (coreaudio_darwin.go), so that macOS can ask for the
-     microphone and for recording system audio when bacon itself is the
-     responsible process (bacon serve started by launchd, bacon service). -->
+<!-- Put into bacon's __TEXT,__info_plist by build.sh (go run ./tools/package
+     infoplist), so that macOS can ask for the microphone and for recording
+     system audio when bacon itself is the responsible process (bacon serve
+     started by launchd, bacon service). -->
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key><string>io.github.shibukawa.bacon</string>

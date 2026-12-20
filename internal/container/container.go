@@ -274,6 +274,7 @@ func (c *Container) boot() error {
 	}
 	c.setReadOnly(false) // after a run with ReadOnlyRoot
 	m, err := vm.NewMachine(vm.Config{RAM: spec.RAM, VCPU: vcpus, Shared: pcache.Default(c.store), XlateCache: xlateCache(c.store)})
+	vm.DropToken() // before any guest code runs
 	if err != nil {
 		return err
 	}
@@ -505,6 +506,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 		layers[lf.Name()] = lf
 	}
 	m, err := vm.NewMachine(vm.Config{RAM: cp.RAM(), VCPU: cp.VCPUs(), Shared: pcache.Default(c.store), XlateCache: xlateCache(c.store)})
+	vm.DropToken() // before any guest code runs
 	if err != nil {
 		return nil, err
 	}
@@ -637,7 +639,7 @@ func (c *Container) bind(b Bind) error {
 	src, err := vfs.NewHostDir(b.Host)
 	if err != nil {
 		// Single-file binds: mount the parent directory's file node.
-		fi, serr := os.Stat(b.Host)
+		fi, serr := vfs.StatHost(b.Host)
 		if serr != nil {
 			return fmt.Errorf("bind %s: %w", b.Host, serr)
 		}

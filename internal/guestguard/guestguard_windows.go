@@ -10,6 +10,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/shibukawa/bacon/internal/lockdown"
 )
 
 // Supported reports whether Listener can tell containers from other
@@ -23,6 +25,9 @@ func markerName(pid uint32) (*uint16, error) {
 // MarkProcess records that this process runs containers. It must succeed
 // before a guest opens a host connection. The mark lasts until the process exits.
 var MarkProcess = sync.OnceValue(func() error {
+	if lockdown.Confined() {
+		return nil // it may not, and the server did it (MarkChild)
+	}
 	name, err := markerName(uint32(os.Getpid()))
 	if err != nil {
 		return err
@@ -34,6 +39,27 @@ var MarkProcess = sync.OnceValue(func() error {
 	}
 	return nil
 })
+
+// MarkChild does MarkProcess for a process that was started confined (package
+// lockdown), right after its start. The mark lasts until release is called and
+// the process has ended, so one that a guest took over cannot drop it.
+func MarkChild(pid int) (release func(), err error) {
+	name, err := markerName(uint32(pid))
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateEvent(nil, 1, 0, name)
+	if h == 0 {
+		return nil, fmt.Errorf("mark container process: %w", err)
+	}
+	// One for the process too: it may outlive the server by a little.
+	if p, err := windows.OpenProcess(windows.PROCESS_DUP_HANDLE, false, uint32(pid)); err == nil {
+		var theirs windows.Handle
+		windows.DuplicateHandle(windows.CurrentProcess(), h, p, &theirs, 0, false, windows.DUPLICATE_SAME_ACCESS)
+		windows.CloseHandle(p)
+	}
+	return sync.OnceFunc(func() { windows.CloseHandle(h) }), nil
+}
 
 // process pins a process: while it is open, its ID is not reused.
 type process struct {

@@ -1,4 +1,4 @@
-package virgl
+package progdir
 
 import (
 	"os"
@@ -13,8 +13,8 @@ import (
 // A container's process runs a link to bacon in another directory, and must
 // find what is beside bacon.
 func TestProgramDirOfLink(t *testing.T) {
-	if os.Getenv("VIRGL_TEST_PRINT_DIR") != "" {
-		os.Stdout.WriteString(programDir() + "\n")
+	if os.Getenv("PROGDIR_TEST_PRINT_DIR") != "" {
+		os.Stdout.WriteString(Dir() + "\n")
 		os.Exit(0)
 	}
 	exe, err := procname.Exe(t.TempDir(), "image")
@@ -26,7 +26,7 @@ func TestProgramDirOfLink(t *testing.T) {
 		t.Skip("no link")
 	}
 	cmd := exec.Command(exe, "-test.run=TestProgramDirOfLink")
-	cmd.Env = append(os.Environ(), "VIRGL_TEST_PRINT_DIR=1")
+	cmd.Env = append(os.Environ(), "PROGDIR_TEST_PRINT_DIR=1")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)

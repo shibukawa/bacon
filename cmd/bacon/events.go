@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 
 	"github.com/shibukawa/bacon/internal/winevent"
 )
@@ -22,7 +23,11 @@ func cmdEvents(args []string) int {
 		usage()
 	}
 	if errors.Is(err, winevent.ErrNotElevated) {
-		fmt.Fprintln(os.Stderr, "bacon: run this in a terminal opened as administrator")
+		if runtime.GOOS == "darwin" {
+			fmt.Fprintf(os.Stderr, "bacon: run this as root: sudo bacon %s events\n", args[0])
+		} else {
+			fmt.Fprintln(os.Stderr, "bacon: run this in a terminal opened as administrator")
+		}
 		return 1
 	}
 	if err != nil {
