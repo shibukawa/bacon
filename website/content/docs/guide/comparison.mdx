@@ -1,0 +1,130 @@
+---
+title: Comparison
+description: "bacon, Docker Desktop and Apple's container on one Mac: start, memory, disk, servers, system calls, and when to choose another one."
+---
+
+bacon aims at the smallest use of resources: no Linux kernel and no VM that stays up, one host
+process for each container, the engine itself asleep when nothing runs. What that costs is a
+relay: every system call of a container leaves the guest and is answered by bacon on the host,
+where a real Linux kernel would answer it inside the VM. And bacon's Linux is its own, so not
+all of what Linux does has been tried.
+
+This page measures the three on one machine, so you can see where each one is ahead.
+
+## The engines
+
+| | bacon | Docker Desktop | Apple's container |
+|---|---|---|---|
+| Linux kernel | None: bacon answers the system calls | A real one, in one VM for all containers | A real one, in one VM per container |
+| What runs without containers | `bacon serve`, which ends after a minute of nothing | The VM and its helpers | A small API server |
+| CLI | `docker`'s commands | `docker` | `container`, with commands of its own |
+
+## Results
+
+On a MacBook Air (Apple M3, 16 GB, macOS 27.3) in December 2026: bacon (a development build),
+Docker Desktop 29.10.2 with its default VM (8 CPUs, 7.7 GB) and Apple's container 1.8.0 with its
+default of 4 CPUs and 1 GB for each container. One engine ran at a time. Times are medians of
+five runs with [`tools/bench`](https://github.com/shibukawa/bacon/tree/main/tools/bench); memory
+is the `phys_footprint` of the engine's processes, VMs included, as macOS's `footprint` counts it.
+
+### Start
+
+| | bacon | Docker Desktop | Apple's container |
+|---|---|---|---|
+| Engine stopped, until the first `run` has ended | **0.12 s** | 2.7–3.0 s | 1.0 s |
+| Start and remove a container (`alpine true`) | **33 ms** | 139 ms | 657 ms |
+| Start PostgreSQL until it accepts connections | 1.80 s | **0.75 s** | 1.25 s |
+
+### Memory
+
+| | bacon | Docker Desktop | Apple's container |
+|---|---|---|---|
+| The engine with no containers | **15 MB** | 1,435 MB; 2,408 MB after the tests | 19 MB |
+| Added by 10 idle containers (`alpine sleep`) | 173 MB | **40 MB** | 2,961 MB |
+| Added by one idle PostgreSQL | 96 MB | **16 MB** | 450 MB |
+
+Docker Desktop's VM takes most of what it needs at once, and it keeps what its containers used
+after they are gone: so each new container adds little. Apple's container starts a VM for each
+container, which costs hundreds of MB each. bacon is in between for each container and takes
+nothing when nothing runs; it takes as much as Docker Desktop's idle VM only past a hundred idle
+containers.
+
+### Disk
+
+| | bacon | Docker Desktop | Apple's container |
+|---|---|---|---|
+| The programs | **52 MB** | 2.1 GB | 469 MB and a 29 MB kernel |
+| `alpine`, `nginx:alpine` and `postgres:17-alpine` | **137 MB** | 547 MB | 879 MB |
+
+<Callout type="warn" title="Apple's container pulls every platform">
+  Without `--platform`, `container image pull` fetched and unpacked all eight platforms of these
+  images (amd64, s390x, riscv64 and the rest): 5.37 GB rather than 879 MB. Pull with
+  `--platform linux/arm64`.
+</Callout>
+
+### A web server
+
+`nginx:alpine` with its port published, from the host:
+
+| | bacon | Docker Desktop | Apple's container |
+|---|---|---|---|
+| A request on an open connection, median / 99th percentile | **0.07** / 0.24 ms | 0.12 / 0.61 ms | 0.10 / **0.19** ms |
+| A new connection for each request, median / 99th percentile | **0.13 / 0.27 ms** | 0.33 / 0.70 ms | 0.25 / 0.30 ms |
+| Requests per second, 32 at a time | **44,855** | 28,462 | 44,238 |
+
+### Work inside the container
+
+The start of the container is included; for Apple's container that is most of its time.
+
+| | bacon | Docker Desktop | Apple's container |
+|---|---|---|---|
+| 1,000,000 system calls (`dd bs=1`) | 3.20 s | **0.44 s** | 0.86 s |
+| `/bin/true` 200 times (fork and exec) | **170 ms** | 175 ms | 696 ms |
+| Copy `/usr` and `/lib` with tar, then remove the copy | **59 ms** | 157 ms | 697 ms |
+
+The million system calls show the relay: about 3 µs each in bacon, against well under 1 µs
+where a Linux kernel answers them in the VM. That is also why PostgreSQL starts slower, as
+`initdb` makes many system calls. Where a program mostly computes, or waits for the network, the
+relay hardly shows.
+
+## Which one to choose
+
+**bacon** fits when resources are short and containers are many: services for development and
+tests (databases, caches, web servers) on a laptop, many containers at once, CI machines, and
+machines where a VM of gigabytes is too much. It starts in a tenth of a second, uses no memory
+when idle and little disk.
+
+**Docker Desktop, Apple's container or Docker on Linux**, which run a real Linux kernel, fit
+better when:
+
+- **Compatibility must be complete.** bacon implements Linux itself, and parts of it have not
+  been tried with every program. Some things are not there at all: new namespaces (`unshare`),
+  `io_uring`, BPF, kernel modules, `perf_event_open`, devices with `--privileged`; see
+  [Docker compatibility](./docker.mdx). When a container must behave as on a production Linux
+  server, or a program fails in bacon only, use a real kernel.
+- **The service makes very many system calls.** Databases loading or writing a lot in small
+  pieces, programs that read and write a byte at a time, heavy logging, servers under load of
+  many small requests: each system call costs bacon several times what it costs a Linux kernel.
+  Measure your own service before you choose bacon for it.
+- **You need what only a VM gives.** A kernel of your choice, kernel parameters, or the
+  isolation of a VM between containers (Apple's container) or between containers and the host.
+  bacon confines its processes, but is not made for images that you do not trust; see
+  [Security](../advanced/security.mdx).
+
+Between the two with a kernel: Docker Desktop has the fastest system calls and adds the least
+for each container, but its VM takes a gigabyte or more from the start. Apple's container takes
+almost nothing until a container runs, and each container then has a VM of its own.
+
+## Measuring it yourself
+
+`tools/bench` runs the same commands through any CLI with `docker`'s commands:
+
+```
+go run ./tools/bench -cli bacon  -out bacon.json
+go run ./tools/bench -cli docker -out docker.json
+```
+
+Run each with the other engines stopped. Apple's container has commands of its own, so it needs
+a small script in front of it that turns `pull`, `ps -a -q` and `rm -f -v` into `image pull`,
+`ls -a -q` and `rm -f`. On macOS, `-procs` tells which processes belong to the engine; its
+default knows bacon and Docker Desktop.

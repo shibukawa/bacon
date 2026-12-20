@@ -92,16 +92,15 @@ exit 1 回が約 7 µs かかる。100 万回のシステムコールにそれ�
 | `alpine true` (bacon 自身の起動を含む) | Snapdragon X、WHP | 0.16 秒 |
 | 10 万行の PostgreSQL の `bacon fork` | Apple M2 / Ryzen AI 9 365 / Snapdragon X2 Plus | 45〜47 ms / 66〜74 ms / 約 265 ms |
 
-<Callout title="Docker Desktop との比較">
-  Docker Desktop で同じものを測った値はまだない。追加するには、1 台の機械で
-  `go run ./tools/bench -cli docker -out docker.json` と `go run ./tools/bench -cli bacon -out
-  bacon.json` を実行し、2 つのファイルを送ってほしい。
+<Callout title="Docker Desktop と Apple の container との比較">
+  1 台の Mac で 3 つを測った結果と、代わりに本物の Linux カーネルを選ぶべきときは、[比較](./comparison.mdx)にある。
 </Callout>
 
 ## 次に読むもの
 
 - [インストール](./installation.mdx): インストーラー、`docker` コマンド、クイックスタート。
 - [Docker との互換性](./docker.mdx): 動くもの、一部だけのもの、ないもの。
+- [比較](./comparison.mdx): 1 台の Mac での bacon、Docker Desktop、Apple の container。
 - [Compose](./compose.mdx): 複数のコンテナ、ヘルスチェック、シークレット。
 - [bacon UI](./ui/index.mdx): コンテナのモニター、サービスの地図、トレース、HTTP、そして設定。
 - [プラットフォーム](./platforms.mdx): システムとバックエンドごとの対応。

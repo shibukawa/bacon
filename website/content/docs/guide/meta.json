@@ -7,6 +7,7 @@
     "building-images",
     "compose",
     "ui",
-    "platforms"
+    "platforms",
+    "comparison"
   ]
 }
