@@ -84,6 +84,10 @@ func checkCheckpoint() {
 
 	sigs := make(chan os.Signal, 100)
 	signal.Notify(sigs, syscall.SIGVTALRM, syscall.SIGUSR1)
+	// Two timers that go off after cpuTimerAfter: one by the user time of the
+	// process, one by its CPU clock. Where those stood before is kept, to tell
+	// in the copy whether a timer was due.
+	user0, all0 := cpuClocks()
 	unix.Setitimer(unix.ITIMER_VIRTUAL, unix.Itimerval{Value: unix.Timeval{Sec: 2, Usec: 500000}})
 	ev := struct {
 		value       uint64
@@ -181,7 +185,9 @@ func checkCheckpoint() {
 	check(string(b[:k]) == "one", "the first packet: %q", b[:k])
 	k, _ = unix.Read(sv[1], b)
 	check(string(b[:k]) == "second", "the second packet: %q", b[:k])
-	_, err = unix.Read(sv[1], b)
+	for err = unix.EINTR; err == unix.EINTR; { // a signal of Go's scheduler: not restarted with a timeout
+		_, err = unix.Read(sv[1], b)
+	}
 	check(err == unix.EAGAIN, "SO_RCVTIMEO: %v", err)
 	k, err = unix.Pread(cpus, b, 0)
 	check(strings.HasPrefix(string(b[:max(k, 0)]), "cpuset cpu"), "the open cgroup file: %q %v", b[:max(k, 0)], err)
@@ -189,11 +195,48 @@ func checkCheckpoint() {
 	_, err = self.ReadAt(b[:6], int64(uintptr(unsafe.Pointer(&text[0]))))
 	check(string(b[:6]) == "queued", "/proc/self/mem: %q %v", b[:6], err)
 
-	check(len(sigs) == 0, "%d CPU timers went off early", len(sigs))
-	burn(2600 * time.Millisecond)
-	check(within(time.Second, func() bool { return len(sigs) == 2 }), "%d signals of the CPU timers", len(sigs))
+	// On a busy host all of the above takes CPU time too (which is wall time
+	// here, see internal/kernel/cputime.go), and the timers may be due
+	// already. Early is only before their own clocks got there. The signals
+	// are taken first and the clocks read after, so a timer that goes off in
+	// between is not held against a clock read before it.
+	fired := map[os.Signal]int{}
+	take := func() {
+		for {
+			select {
+			case s := <-sigs:
+				fired[s]++
+			default:
+				return
+			}
+		}
+	}
+	take()
+	user, all := cpuClocks()
+	const due = cpuTimerAfter - time.Millisecond // the clocks are read in microseconds
+	check(fired[syscall.SIGVTALRM] == 0 || user-user0 >= due, "ITIMER_VIRTUAL went off early, after %v of user time", user-user0)
+	check(fired[syscall.SIGUSR1] == 0 || all-all0 >= due, "the timer of the CPU clock went off early, after %v of CPU time", all-all0)
+	burn(cpuTimerAfter + 100*time.Millisecond)
+	check(within(time.Second, func() bool {
+		take()
+		return fired[syscall.SIGVTALRM] == 1 && fired[syscall.SIGUSR1] == 1
+	}), "signals of the CPU timers: %v", fired)
 	flocker.end()
 	ranger.end()
 }
 
 func unix0(n int, err error) (uintptr, error) { return uintptr(n), err }
+
+// cpuTimerAfter is the CPU time after which the timers of checkCheckpoint
+// go off.
+const cpuTimerAfter = 2500 * time.Millisecond
+
+// cpuClocks returns the user time of the process, by which ITIMER_VIRTUAL
+// goes, and its CPU clock, by which a timer on CLOCK_PROCESS_CPUTIME_ID goes.
+func cpuClocks() (user, all time.Duration) {
+	var ru syscall.Rusage
+	syscall.Getrusage(0, &ru)
+	var ts unix.Timespec
+	unix.ClockGettime(unix.CLOCK_PROCESS_CPUTIME_ID, &ts)
+	return time.Duration(ru.Utime.Nano()), time.Duration(ts.Nano())
+}

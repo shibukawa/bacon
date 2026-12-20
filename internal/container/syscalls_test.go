@@ -54,27 +54,11 @@ func TestSyscalls(t *testing.T) {
 // and timers; the copy checks that they are all there.
 //
 // Its timers go by CPU time, which on a busy host includes what the host
-// takes away from the thread (as in TestCPUTimers): they can go off before
-// the copy looks. Only then does it run again.
+// takes away from the thread (as in TestCPUTimers): they can be due before
+// the copy looks. The program tells that apart from a timer that went off
+// too early by its own CPU clocks, so nothing is tried again here.
 func TestCheckpointSyscalls(t *testing.T) {
 	g := guestImage(t, "syscalls")
-	const tries = 3
-	for i := 1; ; i++ {
-		code, out, before := checkpointSyscalls(t, g)
-		if code == 0 && strings.TrimSpace(out) == "ok" {
-			return
-		}
-		if !strings.Contains(out, "CPU timers went off early") || i == tries {
-			t.Fatalf("try %d: exit code %d, output %q, before the checkpoint %q", i, code, out, before)
-		}
-		t.Logf("try %d: %q", i, out)
-	}
-}
-
-// checkpointSyscalls runs the program, checkpoints it and has the copy
-// check; it returns the copy's exit code and output, and the output before.
-func checkpointSyscalls(t *testing.T, g guest) (int, string, string) {
-	t.Helper()
 	var out, out2 syncBuf
 	caps, _ := kernel.ContainerCaps(true, nil, nil)
 	spec := Spec{Image: g.im, Cmd: []string{"/syscalls", "checkpoint"}, RAM: 256 << 20, MemFS: true, Caps: &caps, Stdout: &out, Stderr: &out}
@@ -115,11 +99,12 @@ func checkpointSyscalls(t *testing.T, g guest) (int, string, string) {
 	go func() { done <- r.Wait() }()
 	select {
 	case code := <-done:
-		return code, out2.String(), out.String()
-	case <-time.After(time.Minute):
-		t.Fatalf("still running after a minute, output %q", out2.String())
+		if code != 0 || strings.TrimSpace(out2.String()) != "ok" {
+			t.Fatalf("exit code %d, output %q, before the checkpoint %q", code, out2.String(), out.String())
+		}
+	case <-time.After(guestLimit):
+		t.Fatalf("still running after %v, output %q", guestLimit, out2.String())
 	}
-	return 0, "", ""
 }
 
 // TestBindMeta checks that a second container finds the modes, owners, times

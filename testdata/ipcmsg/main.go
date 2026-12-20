@@ -53,6 +53,9 @@ func msgsnd(id int, typ int64, text string, flags int) error {
 	*(*int64)(unsafe.Pointer(&b[0])) = typ
 	copy(b[8:], text)
 	_, _, e := unix.Syscall6(unix.SYS_MSGSND, uintptr(id), uintptr(unsafe.Pointer(&b[0])), uintptr(len(text)), uintptr(flags), 0, 0)
+	for e == unix.EINTR { // by a signal of Go's scheduler: msgsnd never restarts
+		_, _, e = unix.Syscall6(unix.SYS_MSGSND, uintptr(id), uintptr(unsafe.Pointer(&b[0])), uintptr(len(text)), uintptr(flags), 0, 0)
+	}
 	if e != 0 {
 		return e
 	}
@@ -62,6 +65,9 @@ func msgsnd(id int, typ int64, text string, flags int) error {
 func msgrcv(id int, size int, typ int64, flags int) (int64, string, error) {
 	b := make([]byte, 8+size)
 	n, _, e := unix.Syscall6(unix.SYS_MSGRCV, uintptr(id), uintptr(unsafe.Pointer(&b[0])), uintptr(size), uintptr(typ), uintptr(flags), 0)
+	for e == unix.EINTR { // likewise: msgrcv never restarts
+		n, _, e = unix.Syscall6(unix.SYS_MSGRCV, uintptr(id), uintptr(unsafe.Pointer(&b[0])), uintptr(size), uintptr(typ), uintptr(flags), 0)
+	}
 	if e != 0 {
 		return 0, "", e
 	}
