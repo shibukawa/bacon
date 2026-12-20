@@ -69,6 +69,7 @@ var (
 	only    = flag.String("only", "", "run only these tests (comma-separated IDs)")
 	verbose = flag.Bool("v", false, "print each command")
 	pgTmpfs = flag.Bool("pgtmpfs", false, "keep the data of the pgbench tests in memory (--tmpfs on the data directory) rather than in the image's volume")
+	pgMemFS = flag.Bool("pgmemfs", false, "run the pgbench server with the label bacon.memfs=true: bacon keeps its writable layer, with the data, in memory (docker and Apple's container ignore the label)")
 )
 
 func main() {
@@ -250,6 +251,9 @@ func startPgbench() error {
 			// (1 GB) between checkpoints, do not fit in less than 4 GB.
 			opts = append(opts, "-m", "4G")
 		}
+	}
+	if *pgMemFS {
+		opts = append(opts, "-l", "bacon.memfs=true")
 	}
 	if err := runPostgres(name, opts...); err != nil {
 		return err
