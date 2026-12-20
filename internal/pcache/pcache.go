@@ -158,7 +158,8 @@ func OpenUnit(root string, size uint64, unit int) (*Cache, error) {
 	h.Write([]byte(root))
 	name := fmt.Sprintf("bacon-pcache-%016x", h.Sum64())
 	if unit != PageSize {
-		name += "-" + strconv.Itoa(unit)
+		// As long as the other: macOS allows no more.
+		name = fmt.Sprintf("bacon-pblock-%016x", h.Sum64())
 	}
 	npages := uint32(size / uint64(unit))
 	if size < 512*PageSize {
