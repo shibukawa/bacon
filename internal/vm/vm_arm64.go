@@ -12,7 +12,7 @@ import (
 
 // This file is the hypervisor-independent part of an arm64 machine. Each
 // hypervisor provides the rest in hv_<GOOS>_arm64.go (WHP: windows,
-// Hypervisor.framework: darwin):
+// Hypervisor.framework: darwin, KVM: linux):
 //
 //	type machState struct   // embedded in Machine
 //	type vpState struct     // embedded in VCPU
@@ -29,6 +29,7 @@ import (
 //	func (*VCPU) GuestCounter() (uint64, error)
 //	func (*VCPU) hvPastHvc()                          // resume after the stub's hvc (resumeStub)
 //	func (*VCPU) hvRun(*vpExit) error
+//	func (*Machine) afterLoad() error                 // after Load put a checkpoint's RAM in
 //	const hasFastCalls                                // see fast_arm64.go
 //
 // The guest physical memory of PhysMem is the host memory of hostmem_*.go.
@@ -554,11 +555,15 @@ func (r *Regs) RewindSyscall(t *Trap) {
 
 // Load fills a new machine's RAM from a checkpoint (see PhysMem.Load). m
 // must have the configuration of the saved machine: building the kernel stub
-// allocates the same pages in the same order, so the saved RAM holds an
-// identical stub.
+// allocates the same pages in the same order, so the saved RAM holds the
+// stub at the same places (afterLoad rewrites what differs between backends).
 func (m *Machine) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
 	if uint32(len(m.scratchPA)) != m.n {
 		return nil, errors.New("vm: machine layout does not match the checkpoint")
 	}
-	return m.Mem.Load(r, img)
+	remap, err := m.Mem.Load(r, img)
+	if err == nil {
+		err = m.afterLoad()
+	}
+	return remap, err
 }

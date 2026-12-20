@@ -13,7 +13,7 @@ Linux には、プロセスが出したシステムコールと例外を、別�
 ## 目的
 
 - `/dev/kvm` のない Linux で動かす。入れ子の仮想化のないクラウドの VM、CI のコンテナ、ARM64 の Windows の WSL2 (`/dev/kvm` がない) など。
-- arm64 の Linux に対応する道にする。KVM の arm64 版には別の問題がある ([DESIGN.md](../DESIGN.md) の「未対応」)。
+- arm64 の Linux に対応する道にする。KVM の arm64 版には別の問題があり、後で別に作った ([DESIGN.md](../DESIGN.md) の「arm64」)。
 - root も、`kvm` グループも要らないままにする。
 
 しないこと:
@@ -255,7 +255,7 @@ AMD Ryzen AI 9 365 (Zen 5)、Linux 7.3。この機械は VM から出るたび�
 
 ## arm64
 
-`internal/vm/stub_linux_arm64.go`。x86-64 の版 (`sysemu_linux.go`) を移したのではなく、macOS と Windows のスタブと同じ形にした。レジスタはインタープリター (`interp_arm64.go`) の CPU に置き、スタブがそれを動かす。メモリの写し方とフォルトの扱いは `stub_arm64.go` を使う。スタブの実行ファイル、memfd の RAM、ptrace の呼び出しは x86-64 と共通 (`sestub_linux.go`)。KVM 版はないので、いつもこれを使う。`BACON_BACKEND=interp` で全部を解釈実行する。
+`internal/vm/stub_linux_arm64.go`。x86-64 の版 (`sysemu_linux.go`) を移したのではなく、macOS と Windows のスタブと同じ形にした。レジスタはインタープリター (`interp_arm64.go`) の CPU に置き、スタブがそれを動かす。メモリの写し方とフォルトの扱いは `stub_arm64.go` を使う。スタブの実行ファイル、memfd の RAM、ptrace の呼び出しは x86-64 と共通 (`sestub_linux.go`)。`/dev/kvm` が使えないときにこれを使う (KVM 版は `hv_linux_arm64.go`)。`BACON_BACKEND=interp` で全部を解釈実行する。
 
 x86-64 と違うところ:
 

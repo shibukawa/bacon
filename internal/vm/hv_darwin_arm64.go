@@ -199,6 +199,9 @@ func (m *Machine) cancelVP(i uint32) error {
 	return nil
 }
 
+// afterLoad has nothing to do: the stub in a checkpoint's RAM is this one.
+func (m *Machine) afterLoad() error { return nil }
+
 func (v *VCPU) hvInit() error { return nil }
 
 func hvfNames(names []reg, buf *[48]hvf.Reg) []hvf.Reg {
