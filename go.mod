@@ -13,6 +13,7 @@ require (
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/shibukawa/bdf v0.2.4
 	github.com/shibukawa/hwmediacodec v0.6.0
+	github.com/shibukawa/misa77-go v0.1.0
 	github.com/spf13/pflag v1.1.0
 	github.com/tonistiigi/dchapes-mode v0.0.0-20250318174251-73d941a28323
 	github.com/tonistiigi/fsutil v0.0.0-20261209151937-4358837182c7

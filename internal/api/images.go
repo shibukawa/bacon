@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -286,8 +285,8 @@ func (s *Server) imageHistory(w http.ResponseWriter, name string) {
 			e.Created = t.Unix()
 		}
 		if !h.EmptyLayer && layer < len(diffs) {
-			if fi, err := os.Stat(s.D.Store.LayerPath(diffs[layer])); err == nil {
-				e.Size = fi.Size()
+			if n, err := s.D.Store.LayerSize(diffs[layer]); err == nil {
+				e.Size = n
 			}
 			layer++
 		}

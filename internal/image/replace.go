@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/shibukawa/bacon/internal/layerfile"
 )
 
 // WriteFile replaces a file atomically: a crash leaves either the old or the
@@ -52,12 +54,12 @@ func replace(tmp, path string) error {
 // already has the same contents and may be open for long.
 func replaceLayer(tmp, path string) error {
 	same := func() bool {
-		a, err := os.Stat(tmp)
+		a, err := layerfile.Size(tmp)
 		if err != nil {
 			return false
 		}
-		b, err := os.Stat(path)
-		return err == nil && a.Size() == b.Size()
+		b, err := layerfile.Size(path)
+		return err == nil && a == b
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		if !same() {

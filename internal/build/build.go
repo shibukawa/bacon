@@ -158,7 +158,7 @@ func (e *Engine) contextTree(r io.Reader) (*tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &tree{root: vfs.NewDir(vfs.NewFS(""), 0o755), files: []*os.File{f}, tmp: []string{f.Name()}}
+	t := &tree{root: vfs.NewDir(vfs.NewFS(""), 0o755), files: []io.Closer{f}, tmp: []string{f.Name()}}
 	fail := func(err error) (*tree, error) {
 		t.close()
 		return nil, err

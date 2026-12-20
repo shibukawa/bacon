@@ -28,6 +28,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/shibukawa/bacon/internal/layerfile"
 	"github.com/shibukawa/bacon/internal/lockdown"
 )
 
@@ -167,9 +168,21 @@ func (s *Store) ConfigBytes(im *Image) ([]byte, string) {
 	return buf.Bytes(), Digest(buf.Bytes())
 }
 
-// LayerPath returns the uncompressed tar for a diff ID.
+// LayerPath returns the file of the layer with a diff ID: its uncompressed
+// tar in the blocks of package layerfile, which is what reads it (OpenLayer).
 func (s *Store) LayerPath(diffID string) string {
 	return filepath.Join(s.Root, "layers", LayerName(diffID))
+}
+
+// OpenLayer opens the uncompressed tar of the layer with a diff ID.
+func (s *Store) OpenLayer(diffID string) (*layerfile.File, error) {
+	return layerfile.Open(s.LayerPath(diffID))
+}
+
+// LayerSize returns the size of the uncompressed tar of a layer, which the
+// sizes of images count. Its file is smaller.
+func (s *Store) LayerSize(diffID string) (int64, error) {
+	return layerfile.Size(s.LayerPath(diffID))
 }
 
 func (s *Store) imagePath(id string) string {
@@ -710,9 +723,9 @@ func (s *Store) PullWith(ctx context.Context, refStr string, opt PullOptions) (*
 	for i, l := range m.Layers {
 		diffID := cfg.RootFS.DiffIDs[i]
 		short := ShortID(l.Digest)
-		if fi, err := os.Stat(s.LayerPath(diffID)); err == nil {
+		if size, err := s.LayerSize(diffID); err == nil {
 			if verifyFile(s.LayerPath(diffID), diffID) {
-				total += fi.Size()
+				total += size
 				progress(short, "Already exists", 0, 0)
 				continue
 			}
@@ -818,8 +831,12 @@ func (s *Store) fetchLayer(c *client, l descriptor, diffID string, cb func(int64
 		dec = gr
 	}
 	diffHash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, diffHash), dec)
+	lw := layerfile.NewWriter(tmp)
+	n, err := io.Copy(io.MultiWriter(lw, diffHash), dec)
 	if err != nil {
+		return 0, err
+	}
+	if err := lw.Close(); err != nil {
 		return 0, err
 	}
 	io.Copy(io.Discard, src) // drain trailing bytes for the digest
@@ -847,17 +864,18 @@ func (s *Store) AddLayer(write func(w io.Writer) error) (diffID string, size int
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	h := sha256.New()
-	bw := bufio.NewWriterSize(io.MultiWriter(tmp, h), 1<<20)
+	lw := layerfile.NewWriter(tmp)
+	bw := bufio.NewWriterSize(io.MultiWriter(lw, h), 1<<20)
 	if err := write(bw); err != nil {
 		return "", 0, err
 	}
 	if err := bw.Flush(); err != nil {
 		return "", 0, err
 	}
-	fi, err := tmp.Stat()
-	if err != nil {
+	if err := lw.Close(); err != nil {
 		return "", 0, err
 	}
+	size = lw.Size()
 	if err := tmp.Sync(); err != nil {
 		return "", 0, err
 	}
@@ -866,10 +884,10 @@ func (s *Store) AddLayer(write func(w io.Writer) error) (diffID string, size int
 	}
 	diffID = HashDigest(h)
 	p := s.LayerPath(diffID)
-	if old, err := os.Stat(p); err == nil && old.Size() == fi.Size() {
-		return diffID, fi.Size(), nil // possibly open, so it could not be replaced
+	if old, err := layerfile.Size(p); err == nil && old == size {
+		return diffID, size, nil // possibly open, so it could not be replaced
 	}
-	return diffID, fi.Size(), replaceLayer(tmp.Name(), p)
+	return diffID, size, replaceLayer(tmp.Name(), s.LayerPath(diffID))
 }
 
 // AddLayerIn is AddLayer for a process that may not write to the store
@@ -883,11 +901,15 @@ func AddLayerIn(dir string, write func(w io.Writer) error) (diffID string, err e
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	h := sha256.New()
-	bw := bufio.NewWriterSize(io.MultiWriter(tmp, h), 1<<20)
+	lw := layerfile.NewWriter(tmp)
+	bw := bufio.NewWriterSize(io.MultiWriter(lw, h), 1<<20)
 	if err := write(bw); err != nil {
 		return "", err
 	}
 	if err := bw.Flush(); err != nil {
+		return "", err
+	}
+	if err := lw.Close(); err != nil {
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
@@ -897,9 +919,13 @@ func AddLayerIn(dir string, write func(w io.Writer) error) (diffID string, err e
 	return diffID, os.Rename(tmp.Name(), filepath.Join(dir, LayerName(diffID)))
 }
 
+// layerExt is the end of the names of layers' files. They are not tars,
+// and are not named as if tools for tars could open them.
+const layerExt = ".baconfs"
+
 // LayerName is the name of layer diffID's file (in the store and for
 // AddLayerIn).
-func LayerName(diffID string) string { return strings.ReplaceAll(diffID, ":", "_") + ".tar" }
+func LayerName(diffID string) string { return strings.ReplaceAll(diffID, ":", "_") + layerExt }
 
 // TakeLayer moves layer diffID that AddLayerIn wrote into dir into the
 // store. Its contents must have that digest: whoever wrote it is not
@@ -916,11 +942,11 @@ func (s *Store) TakeLayer(dir, diffID string) error {
 		return err
 	}
 	p := s.LayerPath(diffID)
-	fi, err := os.Stat(path)
+	size, err := layerfile.Size(path)
 	if err != nil {
 		return err
 	}
-	if old, err := os.Stat(p); err == nil && old.Size() == fi.Size() {
+	if old, err := layerfile.Size(p); err == nil && old == size {
 		os.Remove(path) // possibly open, so it could not be replaced
 		return nil
 	}
@@ -930,15 +956,15 @@ func (s *Store) TakeLayer(dir, diffID string) error {
 	return lockdown.Inherit(p)
 }
 
-// verifyFile checks a file's sha256 against "sha256:<hex>".
+// verifyFile checks the sha256 of a layer file's tar against "sha256:<hex>".
 func verifyFile(path, digest string) bool {
-	f, err := os.Open(path)
+	f, err := layerfile.Open(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if err := f.Check(h); err != nil {
 		return false
 	}
 	return HashDigest(h) == digest

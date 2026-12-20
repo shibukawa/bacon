@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -121,11 +120,11 @@ func (j *job) exportImage(out *exported, names []string) (im *image.Image, err e
 		return nil, err
 	}
 	for _, d := range out.ref.layers {
-		fi, err := os.Stat(j.e.Store.LayerPath(d))
+		n, err := j.e.Store.LayerSize(d)
 		if err != nil {
 			return nil, err
 		}
-		im.Size += fi.Size()
+		im.Size += n
 	}
 	for _, n := range names {
 		im.Names = append(im.Names, image.NormalizeName(n))

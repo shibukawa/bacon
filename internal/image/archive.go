@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/shibukawa/bacon/internal/layerfile"
 )
 
 // saveManifest is one entry of manifest.json in a docker save archive.
@@ -58,14 +59,11 @@ func (s *Store) SaveTar(w io.Writer, ims []*Image, tags [][]string) error {
 		for _, d := range im.Config.RootFS.DiffIDs {
 			name := strings.TrimPrefix(d, "sha256:") + "/layer.tar"
 			if !written[name] {
-				f, err := os.Open(s.LayerPath(d))
+				f, err := s.OpenLayer(d)
 				if err != nil {
 					return fmt.Errorf("layer %s: %w", ShortID(d), err)
 				}
-				fi, err := f.Stat()
-				if err == nil {
-					err = add(name, fi.Size(), f)
-				}
+				err = add(name, f.Size(), f)
 				f.Close()
 				if err != nil {
 					return err
@@ -226,8 +224,8 @@ func (s *Store) LoadTar(r io.Reader) ([]Loaded, error) {
 // importLayer stores the layer in file p (uncompressing it if needed) as
 // diffID and returns its uncompressed size.
 func (s *Store) importLayer(p, diffID string) (int64, error) {
-	if fi, err := os.Stat(s.LayerPath(diffID)); err == nil && verifyFile(s.LayerPath(diffID), diffID) {
-		return fi.Size(), nil
+	if size, err := s.LayerSize(diffID); err == nil && verifyFile(s.LayerPath(diffID), diffID) {
+		return size, nil
 	}
 	f, err := os.Open(p)
 	if err != nil {
@@ -260,8 +258,12 @@ func (s *Store) importLayer(p, diffID string) (int64, error) {
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), src)
+	lw := layerfile.NewWriter(tmp)
+	n, err := io.Copy(io.MultiWriter(lw, h), src)
 	if err != nil {
+		return 0, err
+	}
+	if err := lw.Close(); err != nil {
 		return 0, err
 	}
 	if HashDigest(h) != diffID {
@@ -323,7 +325,7 @@ func (s *Store) RemoveUnusedLayers(extra []*Image) int64 {
 		return freed
 	}
 	for _, e := range ents {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tar") || used[e.Name()] {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), layerExt) || used[e.Name()] {
 			continue
 		}
 		p := filepath.Join(s.Root, "layers", e.Name())
@@ -335,7 +337,7 @@ func (s *Store) RemoveUnusedLayers(extra []*Image) int64 {
 		}
 		if os.Remove(p) == nil {
 			freed += fi.Size()
-			os.Remove(filepath.Join(s.Root, "blobs", strings.TrimSuffix(e.Name(), ".tar")+".gz.json"))
+			os.Remove(filepath.Join(s.Root, "blobs", strings.TrimSuffix(e.Name(), layerExt)+".gz.json"))
 		}
 	}
 	return freed

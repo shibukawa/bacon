@@ -47,7 +47,7 @@ func (c *Container) imageTree() (*vfs.Inode, error) {
 	for i, f := range c.layers {
 		// Not f itself, whose position another call may be using.
 		diff := c.Spec.Image.Config.RootFS.DiffIDs[i]
-		if err := vfs.ApplyLayerID(root, io.NewSectionReader(f, 0, 1<<62), layerID(diff)); err != nil {
+		if err := vfs.ApplyLayerID(root, f.NewReader(), layerID(diff)); err != nil {
 			return nil, fmt.Errorf("layer %s: %w", diff, err)
 		}
 	}
