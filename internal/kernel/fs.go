@@ -1801,8 +1801,9 @@ const (
 
 // sysSyncFileRange implements sync_file_range. Starting the writeback
 // (SYNC_FILE_RANGE_WRITE alone, which PostgreSQL sends as a hint after its
-// writes) does nothing: the host writes back on its own. Only waiting for
-// it to finish (SYNC_FILE_RANGE_WAIT_AFTER) syncs the file.
+// writes) is passed to the host file where the host has such a call (Linux),
+// and does nothing elsewhere: the host writes back on its own. Only waiting
+// for it to finish (SYNC_FILE_RANGE_WAIT_AFTER) syncs the file.
 func (t *Thread) sysSyncFileRange(fd int, off, n int64, flags uint32) error {
 	f, err := t.getFile(fd)
 	if err != nil {
@@ -1819,6 +1820,9 @@ func (t *Thread) sysSyncFileRange(fd int, off, n int64, flags uint32) error {
 		return ESPIPE
 	}
 	if flags&syncFileRangeWaitAfter == 0 {
+		if flags&syncFileRangeWrite != 0 {
+			f.Inode.StartWriteback(off, n)
+		}
 		return nil
 	}
 	return t.sysFsync(fd)

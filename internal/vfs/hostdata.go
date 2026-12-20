@@ -340,6 +340,21 @@ func (h *HostData) Sync() error {
 	return EIO
 }
 
+// StartWriteback starts writing a range of the file to disk without waiting
+// for it, as a hint (sync_file_range with SYNC_FILE_RANGE_WRITE). The file
+// stays dirty: only Sync makes it durable. Like Sync, it skips the writable
+// layer, and files that were not written since the last Sync.
+func (h *HostData) StartWriteback(off, n int64) {
+	if h.private || !h.dirty.Load() {
+		return
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.f != nil {
+		writebackHost(h.f, off, n)
+	}
+}
+
 // detach prepares h for the removal of its name.
 func (h *HostData) detach() {
 	h.mu.Lock()
@@ -438,6 +453,13 @@ func (n *Inode) Sync() error {
 		syncHostDir(n.Host)
 	}
 	return nil
+}
+
+// StartWriteback starts writing a range of a host file to disk, as a hint.
+func (n *Inode) StartWriteback(off, length int64) {
+	if h, ok := n.Contents().(*HostData); ok {
+		h.StartWriteback(off, length)
+	}
 }
 
 // SyncAll writes all changed host files below n to disk, including mounts.
