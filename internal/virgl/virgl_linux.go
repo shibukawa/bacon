@@ -69,10 +69,11 @@ type context struct {
 }
 
 type blob struct {
-	size uint64
-	mem  []byte   // once mapped
-	f    *os.File // what mem maps, from off on
-	off  int64
+	size  uint64
+	mem   []byte   // once mapped
+	f     *os.File // what mem maps, from off on
+	off   int64
+	cache uint32 // CacheCached...
 }
 
 // Locate returns the helper program: $BACON_GPU_HELPER, or bacon-gpu beside
@@ -424,10 +425,27 @@ func (h *host) mapBlob(res uint32) (uintptr, uint64, error) {
 		f.Close()
 		return 0, 0, fmt.Errorf("virgl: map: %w", err)
 	}
+	cache := uint32(r.A[1])
+	if cache == 0 {
+		cache = CacheCached // a helper that does not say
+	}
 	h.mu.Lock()
-	b.mem, b.f, b.off = mem, f, off
+	b.mem, b.f, b.off, b.cache = mem, f, off, cache
 	h.mu.Unlock()
 	return addr(mem), b.size, nil
+}
+
+// Cache says how the CPU has to access a mapped resource: CacheCached, or
+// CacheUncached or CacheWC for memory that the GPU writes without the CPU's
+// caches, which the guest must then not read through them either.
+func Cache(res uint32) uint32 {
+	h := theHost
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if b := h.blobs[res]; b != nil && b.cache != 0 {
+		return b.cache
+	}
+	return CacheCached
 }
 
 // holds checks that f has size bytes from off on: touching memory past the

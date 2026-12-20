@@ -22,6 +22,13 @@ const (
 	SwCOW     = a.SwCOW
 	SwShared  = a.SwShared
 
+	// Memory types of pages: all pages are normal memory on arm64 for now
+	// (Hypervisor.framework makes the GPU's memory coherent).
+	MemWB   = 0
+	MemWC   = 0
+	MemUC   = 0
+	MemMask = 0
+
 	// User address space layout.
 	UserTop  = 0x0001_0000_0000_0000 // 48-bit
 	StackTop = 0x0000_FFFF_FFFF_0000

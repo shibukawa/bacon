@@ -59,6 +59,7 @@ const (
 	msrFSBase       = 0xC000_0100
 	msrGSBase       = 0xC000_0101
 	msrKernelGSBase = 0xC000_0102
+	msrPAT          = 0x277
 )
 
 func fastVA(i uint32) uint64 { return vpVA(i) + fastOff }

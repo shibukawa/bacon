@@ -19,6 +19,15 @@ const (
 	BlobFlagMappable = 1
 )
 
+// How the CPU has to access the memory of a mapped resource
+// (virgl_renderer_resource_get_map_info): through its caches, or not
+// because the GPU writes it without them.
+const (
+	CacheCached   = 1
+	CacheUncached = 2
+	CacheWC       = 3 // write-combined
+)
+
 // ErrUnavailable is returned when virglrenderer cannot be loaded or has no
 // Venus support.
 var ErrUnavailable = errors.New("virgl: virglrenderer with Venus is not available")

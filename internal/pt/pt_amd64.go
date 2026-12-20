@@ -21,6 +21,10 @@ const (
 	ProtExec  = a.ProtExec
 	SwCOW     = a.SwCOW
 	SwShared  = a.SwShared
+	MemWB     = a.MemWB
+	MemWC     = a.MemWC
+	MemUC     = a.MemUC
+	MemMask   = a.MemMask
 
 	// User address space layout (canonical lower half, 47-bit).
 	UserTop  = 0x0000_7FFF_FFFF_F000
