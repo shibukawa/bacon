@@ -1,7 +1,8 @@
 // Command fastsys checks the system calls that a fast path may answer in the
 // guest (getpid and its kin, set_tid_address, rt_sigprocmask) against what
 // the kernel says by other ways: /proc, fork, threads, pending signals, bad
-// and lazily mapped pointers. It prints "ok" or what went wrong. With the
+// and lazily mapped pointers. It prints the name of each part as it starts it,
+// and then "ok" or what went wrong. With the
 // argument "bench" it prints the cost of each call instead.
 package main
 
@@ -53,13 +54,18 @@ func main() {
 		return
 	}
 	runtime.LockOSThread()
-	ids()
-	creds()
-	threads()
-	forked()
-	masks()
-	pending()
-	pointers()
+	// The name of each part before it runs: a test that gives up on a slow
+	// host shows how far the program came, and one that hangs shows where.
+	for _, part := range []struct {
+		name string
+		run  func()
+	}{
+		{"ids", ids}, {"creds", creds}, {"threads", threads}, {"forked", forked},
+		{"masks", masks}, {"pending", pending}, {"pointers", pointers},
+	} {
+		fmt.Println(part.name)
+		part.run()
+	}
 	fmt.Println("ok")
 }
 
