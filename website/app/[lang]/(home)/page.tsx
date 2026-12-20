@@ -10,7 +10,7 @@ interface Text {
   download: string;
   mapAlt: string;
   mapCaption: ReactNode;
-  features: { title: string; body: string }[];
+  features: { title: string; body: string; wide?: boolean }[];
 }
 
 const text: Record<Lang, Text> = {
@@ -55,6 +55,11 @@ const text: Record<Lang, Text> = {
         title: 'Names, HTTPS and devices',
         body: 'NAME.bacon.local with certificates, the host GPU (CUDA, Vulkan), hardware video codecs and sound, depending on the system.',
       },
+      {
+        wide: true,
+        title: 'Images take less disk',
+        body: 'Image layers are stored compressed, in blocks of 64 KB with misa77, in a half to a third of the space. Containers start and read files about as fast. Nothing to set up.',
+      },
     ],
   },
   ja: {
@@ -97,6 +102,11 @@ const text: Record<Lang, Text> = {
       {
         title: '名前、HTTPS、デバイス',
         body: '証明書つきの NAME.bacon.local、ホストの GPU (CUDA、Vulkan)、ハードウェアのビデオコーデック、サウンド。使えるものはシステムによる。',
+      },
+      {
+        wide: true,
+        title: 'イメージのディスクが小さい',
+        body: 'イメージの層は misa77 で 64 KB ずつ圧縮して保存し、ディスクの消費は 1/2〜1/3 になる。コンテナの起動やファイルの読み込みの速さはほぼ変わらない。設定は要らない。',
       },
     ],
   },
@@ -148,7 +158,7 @@ bacon ui`}</code>
       </section>
       <section className="mx-auto grid w-full max-w-5xl gap-4 px-6 pb-20 sm:grid-cols-2 lg:grid-cols-3">
         {t.features.map((f) => (
-          <div key={f.title} className="rounded-xl border bg-fd-card p-5">
+          <div key={f.title} className={`rounded-xl border bg-fd-card p-5 ${f.wide ? 'sm:col-span-2 lg:col-span-3' : ''}`}>
             <h2 className="mb-2 font-semibold">{f.title}</h2>
             <p className="text-sm text-fd-muted-foreground">{f.body}</p>
           </div>
