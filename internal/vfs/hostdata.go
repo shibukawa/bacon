@@ -37,6 +37,40 @@ type HostData struct {
 	fixed  atomic.Bool // writing through f does not change the time, see setTimes
 
 	touched atomic.Int64 // file time after the last change by a guest (Unix ns)
+
+	// The size of a private file, which only this process changes, is
+	// kept once known: programs ask for it often (PostgreSQL seeks to the
+	// end of a table to count its blocks). Writes, which run together
+	// under h.mu read-locked, only make it larger; what else changes it
+	// holds h.mu.
+	sizeKnown atomic.Bool
+	sizeMax   atomic.Int64 // at least the end of each write since !sizeKnown
+}
+
+// grown notes that the file is at least end bytes long.
+func (h *HostData) grown(end int64) {
+	for {
+		old := h.sizeMax.Load()
+		if end <= old || h.sizeMax.CompareAndSwap(old, end) {
+			return
+		}
+	}
+}
+
+// exclusive runs fn on the file opened for writing, with h.mu held. What
+// it does to the size is found again afterwards.
+func (h *HostData) exclusive(fn func(f *os.File) error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.open(true); err != nil {
+		return err
+	}
+	f := h.f
+	h.writing(f)
+	defer h.touch(f)
+	h.sizeKnown.Store(false)
+	h.sizeMax.Store(0)
+	return fn(f)
 }
 
 // newHostData wraps a file that was just created.
@@ -216,10 +250,24 @@ func (h *HostData) WriteAt(p []byte, off int64) (int, error) {
 	defer h.mu.RUnlock()
 	h.writing(f)
 	defer h.touch(f)
-	return f.WriteAt(p, off)
+	n, err := f.WriteAt(p, off)
+	if n > 0 && h.private {
+		h.grown(off + int64(n))
+	}
+	return n, err
 }
 
 func (h *HostData) Truncate(size int64) error {
+	if h.private {
+		return h.exclusive(func(f *os.File) error {
+			if err := f.Truncate(size); err != nil {
+				return EIO
+			}
+			h.sizeMax.Store(size)
+			h.sizeKnown.Store(true)
+			return nil
+		})
+	}
 	f, err := h.acquire(true)
 	if err != nil {
 		return err
@@ -236,6 +284,9 @@ func (h *HostData) Truncate(size int64) error {
 // Zero makes a range within the file zeros and gives its space back. If the
 // host cannot do that, it fails and the file is as it was.
 func (h *HostData) Zero(off, n int64) error {
+	if h.private {
+		return h.exclusive(func(f *os.File) error { return punchHost(f, off, n) })
+	}
 	f, err := h.acquire(true)
 	if err != nil {
 		return err
@@ -247,6 +298,9 @@ func (h *HostData) Zero(off, n int64) error {
 }
 
 func (h *HostData) Size() int64 {
+	if h.private && h.sizeKnown.Load() {
+		return h.sizeMax.Load()
+	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	var fi os.FileInfo
@@ -258,6 +312,12 @@ func (h *HostData) Size() int64 {
 	}
 	if fi == nil || err != nil {
 		return h.size
+	}
+	if h.private && h.f != nil {
+		// Writes that ended after the stat are in sizeMax.
+		h.grown(fi.Size())
+		h.sizeKnown.Store(true)
+		return h.sizeMax.Load()
 	}
 	return fi.Size()
 }
@@ -278,6 +338,21 @@ func (h *HostData) Sync() error {
 	}
 	h.dirty.Store(true)
 	return EIO
+}
+
+// StartWriteback starts writing a range of the file to disk without waiting
+// for it, as a hint (sync_file_range with SYNC_FILE_RANGE_WRITE). The file
+// stays dirty: only Sync makes it durable. Like Sync, it skips the writable
+// layer, and files that were not written since the last Sync.
+func (h *HostData) StartWriteback(off, n int64) {
+	if h.private || !h.dirty.Load() {
+		return
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.f != nil {
+		writebackHost(h.f, off, n)
+	}
 }
 
 // detach prepares h for the removal of its name.
@@ -370,12 +445,21 @@ func (n *Inode) Sync() error {
 	if h, ok := n.Contents().(*HostData); ok {
 		return h.Sync()
 	}
-	if n.IsDir() && n.Host != "" {
+	if n.IsDir() && n.Host != "" && !n.dirSynced.Swap(true) {
 		// Makes created, removed and renamed entries durable. Not every file
-		// system supports it.
+		// system supports it. Only once until bacon changes it again
+		// (PostgreSQL syncs its directories after each file it makes
+		// durable; on macOS each is a F_FULLFSYNC).
 		syncHostDir(n.Host)
 	}
 	return nil
+}
+
+// StartWriteback starts writing a range of a host file to disk, as a hint.
+func (n *Inode) StartWriteback(off, length int64) {
+	if h, ok := n.Contents().(*HostData); ok {
+		h.StartWriteback(off, length)
+	}
 }
 
 // SyncAll writes all changed host files below n to disk, including mounts.

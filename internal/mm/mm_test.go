@@ -394,3 +394,95 @@ func TestFaultNear(t *testing.T) {
 		t.Fatalf("a read: rss %d, want 18", u.RSS)
 	}
 }
+
+// A fault in a shared mapping maps the pages around it that the object has
+// already, and allocates none.
+func TestFaultNearShared(t *testing.T) {
+	const size = 64 * 4096
+	const rw = mm.PROT_READ | mm.PROT_WRITE
+	pm, as := newAS(t)
+	o := mm.NewSharedObject(pm, nil)
+	defer o.Release()
+	a, err := as.Mmap(0, size, rw, mm.MAP_SHARED, nil, 0, o, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := uint64(0); i < 8; i++ { // pages 0-7 of the object
+		if err := as.CopyOut(a+i*4096, []byte{byte(i + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other2, err := mm.New(pm, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other2.Release()
+	// Mapped from page 4 of the object on, at an address aligned to the
+	// window: the window holds pages 4-19, of which 4-7 are there.
+	b, err := other2.Mmap(0x100_0000, size-4*4096, rw, mm.MAP_SHARED|mm.MAP_FIXED, nil, 4*4096, o, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := pm.Used()
+	if r := other2.HandleFault(b+2*4096, false, false); r != mm.FaultHandled {
+		t.Fatalf("fault: %v", r)
+	}
+	if u := other2.Usage(); u.RSS != 4 {
+		t.Errorf("rss %d, want the 4 pages that are there", u.RSS)
+	}
+	if n := pm.Used() - used; n > 3 { // the page tables to it
+		t.Errorf("%d pages allocated", n)
+	}
+	for i := uint64(0); i < 4; i++ {
+		got := make([]byte, 1)
+		other2.CopyIn(b+i*4096, got)
+		if got[0] != byte(i+5) {
+			t.Errorf("page %d: %d", i, got[0])
+		}
+	}
+}
+
+// Fork copies page tables a leaf table at a time: across tables, with
+// private pages made copy on write and shared ones not, and every page
+// given back after both ends.
+func TestForkAcrossTables(t *testing.T) {
+	const size = 1200 * 4096 // three leaf tables
+	const rw = mm.PROT_READ | mm.PROT_WRITE
+	pm, as := newAS(t)
+	before := pm.Used()
+	priv, err := as.Mmap(0x20_0000-100*4096, size, rw, mm.MAP_PRIVATE|mm.MAP_ANONYMOUS|mm.MAP_FIXED|mm.MAP_POPULATE, nil, 0, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := mm.NewSharedObject(pm, nil)
+	shr, err := as.Mmap(0, size, rw, mm.MAP_SHARED|mm.MAP_POPULATE, nil, 0, o, "")
+	o.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, va := range []uint64{priv, priv + 600*4096, priv + size - 4096} {
+		as.CopyOut(va, []byte("parent"))
+	}
+	child, err := as.Fork(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := child.Usage().RSS, as.Usage().RSS; got != want {
+		t.Errorf("child rss %d, parent %d", got, want)
+	}
+	for _, va := range []uint64{priv, priv + 600*4096, priv + size - 4096} {
+		check(t, child, va, "parent")
+		child.CopyOut(va, []byte("child!"))
+		check(t, as, va, "parent")
+	}
+	child.CopyOut(shr+700*4096, []byte("shared"))
+	check(t, as, shr+700*4096, "shared")
+	child.Release()
+	as.Munmap(priv, size)
+	as.Munmap(shr, size)
+	as.ReleasePending()
+	// Page tables stay.
+	if n := pm.Used() - before; n > 16 {
+		t.Errorf("%d pages left", n)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"net"
 	"net/netip"
 	"os"
@@ -201,6 +202,10 @@ type FSContext struct {
 	Root  *vfs.Inode
 	Cwd   *vfs.Inode
 	Umask uint32
+	// The path of Cwd under Root, as last found (cwdPath).
+	path              string
+	pathCwd, pathRoot *vfs.Inode
+	pathGen           uint64
 }
 
 func (c *FSContext) clone() *FSContext {
@@ -289,6 +294,8 @@ type Thread struct {
 
 	at dirEntry // where lookupAt or fileInode last found its result
 
+	scratch []byte // see ioBuf
+
 	// as, if set, replaces the credentials in checks of files (access(2)).
 	as *Creds
 
@@ -329,40 +336,45 @@ type Thread struct {
 }
 
 // Pending signal queue.
+// sigQueue holds pending signals. mask changes only under mu, but is read
+// without it: every return to the guest asks whether anything is pending,
+// and almost always nothing is. A signal pushed just after such a read
+// interrupts the thread, which then looks again.
 type sigQueue struct {
 	mu   sync.Mutex
-	mask uint64
+	mask atomic.Uint64
 	info []SigInfo
 }
 
 func (q *sigQueue) push(si SigInfo) {
 	q.mu.Lock()
 	bit := uint64(1) << (si.Signo - 1)
-	if si.Signo < 32 && q.mask&bit != 0 {
+	m := q.mask.Load()
+	if si.Signo < 32 && m&bit != 0 {
 		q.mu.Unlock()
 		return // standard signals don't queue
 	}
-	q.mask |= bit
 	q.info = append(q.info, si)
+	q.mask.Store(m | bit)
 	q.mu.Unlock()
 }
 
 // pop removes the lowest pending signal not in blocked.
 func (q *sigQueue) pop(blocked uint64) (SigInfo, bool) {
+	if q.mask.Load()&^blocked == 0 {
+		return SigInfo{}, false
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	avail := q.mask &^ blocked
+	m := q.mask.Load()
+	avail := m &^ blocked
 	if avail == 0 {
 		return SigInfo{}, false
 	}
 	if sync := avail & syncSignals; sync != 0 {
 		avail = sync // first what is about the current instruction
 	}
-	sig := 1
-	for avail&1 == 0 {
-		avail >>= 1
-		sig++
-	}
+	sig := bits.TrailingZeros64(avail) + 1
 	for i, si := range q.info {
 		if si.Signo == sig {
 			q.info = append(q.info[:i], q.info[i+1:]...)
@@ -373,20 +385,24 @@ func (q *sigQueue) pop(blocked uint64) (SigInfo, bool) {
 				}
 			}
 			if !still {
-				q.mask &^= 1 << (sig - 1)
+				q.mask.Store(m &^ sigBit(sig))
 			}
 			return si, true
 		}
 	}
-	q.mask &^= 1 << (sig - 1)
+	q.mask.Store(m &^ sigBit(sig))
 	return SigInfo{Signo: sig}, true
 }
 
 // discard drops pending signals in mask.
 func (q *sigQueue) discard(mask uint64) {
+	if q.mask.Load()&mask == 0 {
+		return
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.mask&mask == 0 {
+	m := q.mask.Load()
+	if m&mask == 0 {
 		return
 	}
 	out := q.info[:0]
@@ -396,14 +412,10 @@ func (q *sigQueue) discard(mask uint64) {
 		}
 	}
 	q.info = out
-	q.mask &^= mask
+	q.mask.Store(m &^ mask)
 }
 
-func (q *sigQueue) pending() uint64 {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.mask
-}
+func (q *sigQueue) pending() uint64 { return q.mask.Load() }
 
 // SpawnOptions describes the container's first process.
 type SpawnOptions struct {
@@ -727,7 +739,7 @@ func (t *Thread) handleException() bool {
 			r = t.P.MM.HandleFault(e.Addr, e.Write, e.Exec)
 		}
 		if k := t.P.k; k.Trace != nil && k.TraceFaults {
-			fmt.Fprintf(k.Trace, "[%d] fault pc=%#x addr=%#x write=%v exec=%v -> %d (%s)\n", t.TID, e.PC, e.Addr, e.Write, e.Exec, r, e.Info)
+			fmt.Fprintf(k.Trace, "[%d] fault pc=%#x addr=%#x write=%v exec=%v -> %d (%s)\n", t.TID, e.PC, e.Addr, e.Write, e.Exec, r, e.Info())
 		}
 		switch r {
 		case mm.FaultHandled:
@@ -749,7 +761,7 @@ func (t *Thread) handleException() bool {
 		t.forceSignal(SigInfo{Signo: SIGFPE, Code: trapCode(e, 0), Addr: e.Addr, Sync: true})
 	default:
 		if t.P.k.Trace != nil {
-			fmt.Fprintf(t.P.k.Trace, "[%d] exception kind=%d pc=%#x %s\n", t.TID, e.Kind, e.PC, e.Info)
+			fmt.Fprintf(t.P.k.Trace, "[%d] exception kind=%d pc=%#x %s\n", t.TID, e.Kind, e.PC, e.Info())
 		}
 		t.forceSignal(SigInfo{Signo: SIGILL, Code: 1, Addr: e.Addr, Sync: true})
 	}

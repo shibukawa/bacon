@@ -71,7 +71,7 @@ func TestSystrapStubSyscall(t *testing.T) {
 			}
 			return
 		default:
-			t.Fatalf("trap %d (%s): the system call ran", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s): the system call ran", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("too many exits")
@@ -139,7 +139,7 @@ func TestSystrapForgedStop(t *testing.T) {
 	select {
 	case tr := <-done:
 		if tr.Kind != vm.TrapPageFault || tr.Addr != p {
-			t.Fatalf("trap %d at %#x (%s), want a page fault at %#x", tr.Kind, tr.Addr, tr.Info, uint64(p))
+			t.Fatalf("trap %d at %#x (%s), want a page fault at %#x", tr.Kind, tr.Addr, tr.Info(), uint64(p))
 		}
 	case err := <-errs:
 		t.Fatal(err)

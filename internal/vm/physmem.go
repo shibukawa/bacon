@@ -222,6 +222,60 @@ func (m *PhysMem) RefCount(pa uint64) uint32 {
 	return m.ref[(pa-m.Base)>>arm64.PageShift]
 }
 
+// inRAM reports whether pa is a page of guest RAM (not of the shared page
+// cache or a window), whose references are in m.ref.
+func (m *PhysMem) inRAM(pa uint64) bool {
+	if _, ok := m.sharedIndex(pa); ok {
+		return false
+	}
+	return pa >= m.Base && pa < m.Base+m.Size
+}
+
+// RefMany is Ref for each page of pas, with m.mu taken once (a fork).
+func (m *PhysMem) RefMany(pas []uint64) {
+	var other []uint64
+	m.mu.Lock()
+	for _, pa := range pas {
+		if m.inRAM(pa) {
+			m.ref[(pa-m.Base)>>arm64.PageShift]++
+		} else {
+			other = append(other, pa)
+		}
+	}
+	m.mu.Unlock()
+	for _, pa := range other {
+		m.Ref(pa)
+	}
+}
+
+// FreeMany is FreePage for each page of pas, with m.mu taken once for
+// those that keep other references, and for all of them unless the memory
+// is in blocks (the end of a process, a munmap).
+func (m *PhysMem) FreeMany(pas []uint64) {
+	var other []uint64
+	m.mu.Lock()
+	for _, pa := range pas {
+		if !m.inRAM(pa) {
+			other = append(other, pa)
+			continue
+		}
+		pfn := uint32((pa - m.Base) >> arm64.PageShift)
+		switch r := m.ref[pfn]; {
+		case r > 1:
+			m.ref[pfn]--
+		case r == 1 && !m.blocks:
+			m.ref[pfn] = 0
+			m.putPage(pfn)
+		default: // the last of a block, or a double free: FreePage knows
+			other = append(other, pa)
+		}
+	}
+	m.mu.Unlock()
+	for _, pa := range other {
+		m.FreePage(pa)
+	}
+}
+
 // FreePage drops one reference and frees the page when it reaches zero.
 func (m *PhysMem) FreePage(pa uint64) {
 	if i, ok := m.sharedIndex(pa); ok {

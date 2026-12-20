@@ -69,6 +69,8 @@ func (fs *FS) node(e *hostEntry) *Inode {
 
 // setHostMeta takes over what is stored at the host file.
 func (n *Inode) setHostMeta(m hostMeta) {
+	// WSL stores only what was set: after a chmod there is no owner.
+	n.hostMeta = m.hasMode && m.hasUID && m.hasGID
 	if m.hasMode {
 		n.Mode = n.Mode&S_IFMT | m.mode&0o7777
 		n.hostMode = true
@@ -90,12 +92,21 @@ func (n *Inode) ChangeMeta(change func()) error {
 		return nil
 	}
 	defer lockHost(n)()
+	was := n.meta()
 	change()
-	if n.gone {
-		return nil
+	if n.gone || n.hostMeta && n.meta() == was {
+		return nil // what the host has already (chown -R of a tree)
 	}
 	n.hostMode = true
-	return n.FS.host.setMeta(n.Host, nil, n.meta())
+	return n.storeMeta(nil)
+}
+
+// storeMeta stores the mode and owner of n at its host file, which may be
+// open for writing as f.
+func (n *Inode) storeMeta(f *os.File) error {
+	err := n.FS.host.setMeta(n.Host, f, n.meta())
+	n.hostMeta = err == nil
+	return err
 }
 
 func (n *Inode) meta() hostMeta { return hostMeta{n.Mode, n.UID, n.GID, true, true, true} }
@@ -169,11 +180,11 @@ func (n *Inode) makeHost(c *Inode, name string) error {
 			}
 			return hostErr(err)
 		}
-		r.setMeta(p, f, c.meta())
+		c.Host, c.hostMode = p, true
+		c.storeMeta(f)
 		d := newHostData(f, p)
 		d.root = r
 		c.Data = d
-		c.Host, c.hostMode = p, true
 		return nil
 	case S_IFDIR:
 		err = r.mkdir(p)
@@ -191,7 +202,7 @@ func (n *Inode) makeHost(c *Inode, name string) error {
 		return hostErr(err)
 	}
 	c.Host, c.hostMode = p, true
-	r.setMeta(p, nil, c.meta())
+	c.storeMeta(nil)
 	return nil
 }
 

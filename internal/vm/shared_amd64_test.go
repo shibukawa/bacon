@@ -56,6 +56,6 @@ func TestSharedExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	if trap.Kind != vm.TrapSyscall || trap.Nr != 39 {
-		t.Fatalf("page at guest physical %#x: trap kind %d nr %d (%s)", pa, trap.Kind, trap.Nr, trap.Info)
+		t.Fatalf("page at guest physical %#x: trap kind %d nr %d (%s)", pa, trap.Kind, trap.Nr, trap.Info())
 	}
 }

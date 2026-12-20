@@ -29,8 +29,7 @@ type Trap struct {
 	Addr  uint64    // fault address
 	Write bool
 	Exec  bool
-	Code  int32  // si_code when the kind alone does not determine it, else 0
-	Info  string // architecture-specific description for tracing
+	Code  int32 // si_code when the kind alone does not determine it, else 0
 
 	arch archTrap
 }
@@ -58,3 +57,7 @@ type Config struct {
 }
 
 const RAMBase = 0x4000_0000
+
+// Info describes the trap in the architecture's terms, for tracing. It is
+// formatted when asked: decode runs for every system call.
+func (t *Trap) Info() string { return t.arch.info() }

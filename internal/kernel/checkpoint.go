@@ -771,7 +771,7 @@ func (s *saver) kernel(mem *vm.MemImage) {
 func (q *sigQueue) save() ckSigQ {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return ckSigQ{Mask: q.mask, Info: append([]SigInfo(nil), q.info...)}
+	return ckSigQ{Mask: q.mask.Load(), Info: append([]SigInfo(nil), q.info...)}
 }
 
 func (s *saver) thread(t *Thread) int {

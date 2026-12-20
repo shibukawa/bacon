@@ -124,7 +124,7 @@ func fastSyscalls(t *testing.T, base, top uint64) {
 				t.Fatalf("fault at %#x: %v", tr.Addr, r)
 			}
 		default:
-			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("no exit")
@@ -213,7 +213,7 @@ func TestStubFaultCost(t *testing.T) {
 				t.Fatalf("fault at %#x: %v", tr.Addr, r)
 			}
 		default:
-			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("no exit")
@@ -312,7 +312,7 @@ func TestStubFastSyscallsCanceled(t *testing.T) {
 				t.Fatalf("fault at %#x: %v", tr.Addr, r)
 			}
 		default:
-			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatalf("stuck after %d calls, %d cancels", calls, cancels)
@@ -384,7 +384,7 @@ func TestStubNoHostSyscalls(t *testing.T) {
 				t.Fatalf("fault at %#x: %v", tr.Addr, r)
 			}
 		default:
-			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("no system call")
@@ -473,7 +473,7 @@ func TestStubDataLikeCode(t *testing.T) {
 				t.Fatalf("fault at %#x: %v", tr.Addr, r)
 			}
 		default:
-			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("no exit")

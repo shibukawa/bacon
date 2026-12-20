@@ -90,7 +90,7 @@ func TestX64FastSyscalls(t *testing.T) {
 			continue
 		case vm.TrapSyscall:
 		default:
-			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info())
 		}
 		calls = append(calls, tr.Nr)
 		var g vm.Regs
@@ -201,7 +201,7 @@ func TestX64FastCancel(t *testing.T) {
 			}
 			v.Resume(&tr)
 		default:
-			t.Fatalf("trap %d nr %d (%s): getpid left the guest", tr.Kind, tr.Nr, tr.Info)
+			t.Fatalf("trap %d nr %d (%s): getpid left the guest", tr.Kind, tr.Nr, tr.Info())
 		}
 	}
 	if last == 0 {

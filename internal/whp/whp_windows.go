@@ -5,6 +5,7 @@ package whp
 
 import (
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -146,25 +147,43 @@ func (p *Partition) DeleteVP(index uint32) error {
 	return check("WHvDeleteVirtualProcessor", r)
 }
 
+// regBuf is what GetRegs and SetRegs pass to the DLL. They run at each system
+// call, and what is passed must be on the heap (Call is uintptrescapes), so
+// the buffers are used again. The names are copied too, for the callers'
+// slices to stay on their stacks.
+type regBuf struct {
+	names [maxRegs]Reg
+	vals  [maxRegs][2]uint64 // WHV_REGISTER_VALUE
+}
+
+// maxRegs is the most registers that GetRegs and SetRegs take at once.
+const maxRegs = 64
+
+var regBufs = sync.Pool{New: func() any { return new(regBuf) }}
+
 // SetRegs sets 64-bit registers.
 func (p *Partition) SetRegs(vp uint32, names []Reg, vals []uint64) error {
-	buf := make([]uint64, 2*len(vals))
-	for i, v := range vals {
-		buf[2*i] = v
+	b := regBufs.Get().(*regBuf)
+	defer regBufs.Put(b)
+	n := copy(b.names[:len(names)], names)
+	for i, v := range vals[:n] {
+		b.vals[i] = [2]uint64{v}
 	}
-	r, _, _ := pSetRegs.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&names[0])), uintptr(len(names)), uintptr(unsafe.Pointer(&buf[0])))
+	r, _, _ := pSetRegs.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&b.names)), uintptr(n), uintptr(unsafe.Pointer(&b.vals)))
 	return check("WHvSetVirtualProcessorRegisters", r)
 }
 
 // GetRegs reads 64-bit registers into vals.
 func (p *Partition) GetRegs(vp uint32, names []Reg, vals []uint64) error {
-	buf := make([]uint64, 2*len(names))
-	r, _, _ := pGetRegs.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&names[0])), uintptr(len(names)), uintptr(unsafe.Pointer(&buf[0])))
+	b := regBufs.Get().(*regBuf)
+	defer regBufs.Put(b)
+	n := copy(b.names[:len(names)], names)
+	r, _, _ := pGetRegs.Call(p.h, uintptr(vp), uintptr(unsafe.Pointer(&b.names)), uintptr(n), uintptr(unsafe.Pointer(&b.vals)))
 	if err := check("WHvGetVirtualProcessorRegisters", r); err != nil {
 		return err
 	}
-	for i := range names {
-		vals[i] = buf[2*i]
+	for i := range n {
+		vals[i] = b.vals[i][0]
 	}
 	return nil
 }

@@ -77,7 +77,7 @@ func TestRemapRAM(t *testing.T) {
 				break
 			}
 			if tr.Kind != vm.TrapPageFault {
-				t.Fatalf("trap %d %s", tr.Kind, tr.Info)
+				t.Fatalf("trap %d %s", tr.Kind, tr.Info())
 			}
 			if r := as.HandleFault(tr.Addr, tr.Write, tr.Exec); r != mm.FaultHandled {
 				t.Fatalf("fault at %#x: %v", tr.Addr, r)
@@ -294,7 +294,7 @@ func TestRemapWhileGuestRuns(t *testing.T) {
 					return
 				}
 			default:
-				done <- fmt.Errorf("trap %d %s", tr.Kind, tr.Info)
+				done <- fmt.Errorf("trap %d %s", tr.Kind, tr.Info())
 				return
 			}
 		}

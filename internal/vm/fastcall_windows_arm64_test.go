@@ -107,7 +107,7 @@ func TestStubTLSSlot(t *testing.T) {
 				t.Fatalf("fault at %#x: %v", tr.Addr, r)
 			}
 		default:
-			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("no exit")
@@ -213,7 +213,7 @@ func TestStubLazyRegs(t *testing.T) {
 				t.Fatalf("fault at %#x: %v", tr.Addr, res)
 			}
 		default:
-			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("no exit")

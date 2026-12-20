@@ -262,7 +262,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			return n
 		}
 		m["exe"] = exe
-		cwd := symNode(func() string { return p.walker().Path(p.cwd()) })
+		cwd := symNode(func() string { return p.cwdPath(p.walker()) })
 		cwd.Magic = func() *vfs.Inode { return p.cwd() }
 		m["cwd"] = cwd
 		root := symNode(func() string { return "/" })
@@ -702,6 +702,7 @@ func (k *Kernel) sharedObjectFor(f *File) *mm.SharedObject {
 	if !ok {
 		o = mm.NewSharedObject(k.M.Mem, fileReader{f.Inode})
 		k.sharedObjs[f.Inode] = o
+		f.Inode.Shared.Store(true)
 	}
 	if f.Writable() && !o.HasWriter() {
 		if w, err := f.Inode.Writable(); err == nil {
@@ -767,6 +768,9 @@ func (k *Kernel) fileTruncated(n *vfs.Inode, size int64) {
 
 // sharedObject returns the page cache object of an inode if it is mmapped.
 func (k *Kernel) sharedObject(n *vfs.Inode) *mm.SharedObject {
+	if !n.Shared.Load() {
+		return nil
+	}
 	k.sharedMu.Lock()
 	defer k.sharedMu.Unlock()
 	return k.sharedObjs[n]

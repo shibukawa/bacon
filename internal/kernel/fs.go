@@ -94,7 +94,7 @@ func (t *Thread) absPath(dirfd int, p string) string {
 	}
 	base := ""
 	if dirfd == AT_FDCWD {
-		base = t.walker().Path(t.P.cwd())
+		base = t.P.cwdPath(t.walker())
 	} else if f, err := t.P.FDs.Get(dirfd); err == nil {
 		base = f.Path
 		f.DecRef()
@@ -144,7 +144,12 @@ func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
 		var w vfs.WritableData
 		if write {
 			var err error
-			if w, err = n.Writable(); err != nil {
+			if flags&O_TRUNC != 0 {
+				w, err = n.WritableEmpty()
+			} else {
+				w, err = n.Writable()
+			}
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -516,6 +521,24 @@ func (t *Thread) getFile(fd int) (*File, error) { return t.P.FDs.Get(fd) }
 
 const maxIO = 1 << 30
 
+// scratchSize is the largest transfer that ioBuf serves from Thread.scratch.
+const scratchSize = 64 << 10
+
+// ioBuf returns a buffer of n bytes for a read or write of f. For a regular
+// file it is the thread's own, used again by the next call: what reads and
+// writes it is done when the call returns. Other files (sockets, pipes,
+// devices) may still use the buffer after an interrupted call, and get
+// their own.
+func (t *Thread) ioBuf(f *File, n uint64) []byte {
+	if n > scratchSize || !isRegular(f) {
+		return make([]byte, n)
+	}
+	if t.scratch == nil {
+		t.scratch = make([]byte, scratchSize)
+	}
+	return t.scratch[:n]
+}
+
 func (t *Thread) sysRead(fd int, buf, count uint64) uint64 {
 	f, err := t.getFile(fd)
 	if err != nil {
@@ -528,7 +551,7 @@ func (t *Thread) sysRead(fd int, buf, count uint64) uint64 {
 	if count > maxIO {
 		count = maxIO
 	}
-	b := make([]byte, min(count, 1<<20))
+	b := t.ioBuf(f, min(count, 1<<20))
 	total := uint64(0)
 	for {
 		n, err := f.Ops.Read(t, f, b[:min(uint64(len(b)), count-total)])
@@ -571,7 +594,7 @@ func (t *Thread) sysWrite(fd int, buf, count uint64) uint64 {
 	total := uint64(0)
 	for total < count {
 		chunk := min(count-total, 1<<20)
-		b := make([]byte, chunk)
+		b := t.ioBuf(f, chunk)
 		if err := t.P.MM.CopyIn(buf+total, b); err != nil {
 			if total > 0 {
 				return total
@@ -726,7 +749,7 @@ func (t *Thread) sysPread(fd int, buf, count uint64, off int64) uint64 {
 	if !f.Readable() {
 		return errno(EBADF)
 	}
-	b := make([]byte, min(count, maxIO))
+	b := t.ioBuf(f, min(count, maxIO))
 	n, err := f.Ops.Pread(t, f, b, off)
 	if err != nil {
 		return errno(err)
@@ -746,7 +769,7 @@ func (t *Thread) sysPwrite(fd int, buf, count uint64, off int64) uint64 {
 	if !f.Writable() {
 		return errno(EBADF)
 	}
-	b := make([]byte, min(count, maxIO))
+	b := t.ioBuf(f, min(count, maxIO))
 	if err := t.P.MM.CopyIn(buf, b); err != nil {
 		return errno(EFAULT)
 	}
@@ -945,7 +968,7 @@ func (t *Thread) getdents(fd int, buf uint64, count uint64, legacy bool) uint64 
 }
 
 func (t *Thread) sysGetcwd(buf, size uint64) uint64 {
-	p := t.walker().Path(t.P.cwd())
+	p := t.P.cwdPath(t.walker())
 	if uint64(len(p)+1) > size {
 		return errno(ERANGE)
 	}
@@ -1767,6 +1790,42 @@ func (t *Thread) sysFsync(fd int) error {
 		o.WriteBack()
 	}
 	return f.Inode.Sync()
+}
+
+// sync_file_range flags.
+const (
+	syncFileRangeWaitBefore = 1
+	syncFileRangeWrite      = 2
+	syncFileRangeWaitAfter  = 4
+)
+
+// sysSyncFileRange implements sync_file_range. Starting the writeback
+// (SYNC_FILE_RANGE_WRITE alone, which PostgreSQL sends as a hint after its
+// writes) is passed to the host file where the host has such a call (Linux),
+// and does nothing elsewhere: the host writes back on its own. Only waiting
+// for it to finish (SYNC_FILE_RANGE_WAIT_AFTER) syncs the file.
+func (t *Thread) sysSyncFileRange(fd int, off, n int64, flags uint32) error {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return err
+	}
+	defer f.DecRef()
+	if f.Flags()&O_PATH != 0 {
+		return EBADF
+	}
+	if flags&^(syncFileRangeWaitBefore|syncFileRangeWrite|syncFileRangeWaitAfter) != 0 || off < 0 || off+n < 0 || off+n < off {
+		return EINVAL
+	}
+	if f.Inode == nil || !f.Inode.IsReg() && !f.Inode.IsDir() && !f.Inode.IsSymlink() {
+		return ESPIPE
+	}
+	if flags&syncFileRangeWaitAfter == 0 {
+		if flags&syncFileRangeWrite != 0 {
+			f.Inode.StartWriteback(off, n)
+		}
+		return nil
+	}
+	return t.sysFsync(fd)
 }
 
 // syncAll writes all host files to disk (sync, syncfs).

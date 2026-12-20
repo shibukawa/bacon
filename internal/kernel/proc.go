@@ -83,6 +83,28 @@ func (p *Process) cwd() *vfs.Inode {
 	return p.FS.Cwd
 }
 
+// cwdPath returns the path of the working directory, as w.Path would. It
+// is kept: a program that works in a directory (PostgreSQL in its data
+// directory) opens many files by relative paths, and each open file
+// needs the whole path.
+func (p *Process) cwdPath(w vfs.Walker) string {
+	gen := vfs.TreeGen()
+	c := p.FS
+	c.mu.Lock()
+	cwd := c.Cwd
+	if c.pathCwd == cwd && c.pathRoot == w.Root && c.pathGen == gen {
+		s := c.path
+		c.mu.Unlock()
+		return s
+	}
+	c.mu.Unlock()
+	s := w.Path(cwd)
+	c.mu.Lock()
+	c.path, c.pathCwd, c.pathRoot, c.pathGen = s, cwd, w.Root, gen
+	c.mu.Unlock()
+	return s
+}
+
 // openExec resolves an executable.
 func (t *Thread) openExec(name string) (*vfs.Inode, error) {
 	n, err := t.walker().Lookup(t.P.cwd(), name, true)
@@ -351,7 +373,7 @@ func (t *Thread) exePath(name string, ino *vfs.Inode) string {
 	if strings.HasPrefix(name, "/") {
 		return path.Clean(name)
 	}
-	return path.Join(w.Path(p.cwd()), name)
+	return path.Join(p.cwdPath(w), name)
 }
 
 func (t *Thread) readStrings(addr uint64) ([]string, error) {

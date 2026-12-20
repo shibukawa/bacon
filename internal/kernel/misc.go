@@ -481,7 +481,7 @@ func (t *Thread) miscSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_KCMP:
 		return t.sysKcmp(i(a0), i(a1), i(a2), a3, a4), true
 	case SYS_SYNC_FILE_RANGE:
-		return errno(t.sysFsync(i(a0))), true
+		return errno(t.sysSyncFileRange(i(a0), int64(a1), int64(a2), uint32(a3))), true
 	case SYS_READAHEAD:
 		f, err := t.getFile(i(a0))
 		if err != nil {

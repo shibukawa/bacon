@@ -418,12 +418,15 @@ func (v *VCPU) Run(flush bool, t *Trap) error {
 	}
 }
 
+func (a *archTrap) info() string {
+	return fmt.Sprintf("ec=%#x esr=%#x elr=%#x far=%#x", arm64.ESRClass(a.esr), a.esr, a.elr, a.far)
+}
+
 // decode classifies the exception.
 func (v *VCPU) decode(t *Trap) {
 	a := &t.arch
 	ec := arm64.ESRClass(a.esr)
 	t.PC = a.elr
-	t.Info = fmt.Sprintf("ec=%#x esr=%#x elr=%#x far=%#x", ec, a.esr, a.elr, a.far)
 	switch ec {
 	case arm64.ECSVC64:
 		t.Kind = TrapSyscall

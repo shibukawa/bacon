@@ -81,7 +81,7 @@ func TestStubShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	if tr.Kind != TrapSyscall || r.X[0] != 2 {
-		t.Fatalf("trap %v (%s), x0 %d, want 2", tr.Kind, tr.Info, r.X[0])
+		t.Fatalf("trap %v (%s), x0 %d, want 2", tr.Kind, tr.Info(), r.X[0])
 	}
 	// Not interpreted, which would give the same.
 	if pa := m.st.procs[0].ramOf[data]; pa != pas[1] {
@@ -103,7 +103,7 @@ func TestStubShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	if tr.Kind != TrapPageFault || !tr.Write {
-		t.Errorf("store to the cache: trap %v (%s)", tr.Kind, tr.Info)
+		t.Errorf("store to the cache: trap %v (%s)", tr.Kind, tr.Info())
 	}
 	if b := c.Page(1)[pcache.PageSize+16]; b != 2 {
 		t.Errorf("the guest changed the shared cache: %d", b)

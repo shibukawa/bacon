@@ -133,24 +133,34 @@ func index(va uint64, level int) uint64 {
 
 // walk returns the L3 entry slot for va, creating tables if alloc is set.
 func (t *Tables) walk(va uint64, alloc bool) ([]byte, error) {
+	table, err := t.leaf(va, alloc)
+	if table == 0 {
+		return nil, err
+	}
+	return t.entry(table, index(va, 3)), nil
+}
+
+// leaf returns the L3 table for va (0 if there is none), creating tables
+// if alloc is set.
+func (t *Tables) leaf(va uint64, alloc bool) (uint64, error) {
 	table := t.Root
 	for level := 0; level < 3; level++ {
 		e := t.entry(table, index(va, level))
 		d := get(e)
 		if d&descValid == 0 {
 			if !alloc {
-				return nil, nil
+				return 0, nil
 			}
 			pa, err := t.mem.AllocPage()
 			if err != nil {
-				return nil, err
+				return 0, err
 			}
 			d = pa | descValid | descTable
 			put(e, d)
 		}
 		table = d & oaMask
 	}
-	return t.entry(table, index(va, 3)), nil
+	return table, nil
 }
 
 // PTE builds an L3 page descriptor.
@@ -276,6 +286,92 @@ func (t *Tables) rangeLevel(table uint64, level int, base, start, end uint64, fn
 		}
 		t.rangeLevel(d&oaMask, level+1, va, start, end, fn)
 	}
+}
+
+// Update calls fn for every present L3 entry in [start, end) and stores
+// what it returns in its place (0 removes the page). It is Range and Set
+// with each table looked up once.
+func (t *Tables) Update(start, end uint64, fn func(va, d uint64) uint64) {
+	t.updateLevel(t.Root, 0, 0, start, end, fn)
+}
+
+func (t *Tables) updateLevel(table uint64, level int, base, start, end uint64, fn func(uint64, uint64) uint64) {
+	span := uint64(1) << (39 - 9*uint(level))
+	if level == 3 {
+		tab := t.mem.Bytes(table, PageSize)
+		for i := uint64(0); i < 512; i++ {
+			va := base + i*span
+			if va+span <= start || va >= end {
+				continue
+			}
+			if d := get(tab[i*8:]); Present(d) {
+				if nd := fn(va, d); nd != d {
+					put(tab[i*8:], nd)
+				}
+			}
+		}
+		return
+	}
+	for i := uint64(0); i < 512; i++ {
+		va := base + i*span
+		if va+span <= start || va >= end {
+			continue
+		}
+		if d := get(t.entry(table, i)); d&descValid != 0 {
+			t.updateLevel(d&oaMask, level+1, va, start, end, fn)
+		}
+	}
+}
+
+// Copy calls fn for every present L3 entry of t in [start, end), stores
+// the first entry that it returns in t and the second in to at the same
+// address (a fork). It stops at the first table that to cannot allocate;
+// fn has seen only the entries that are in to.
+func (t *Tables) Copy(to *Tables, start, end uint64, fn func(va, d uint64) (uint64, uint64)) error {
+	return t.copyLevel(to, t.Root, 0, 0, start, end, fn)
+}
+
+func (t *Tables) copyLevel(to *Tables, table uint64, level int, base, start, end uint64, fn func(uint64, uint64) (uint64, uint64)) error {
+	span := uint64(1) << (39 - 9*uint(level))
+	if level == 3 {
+		tab := t.mem.Bytes(table, PageSize)
+		var dst []byte
+		for i := uint64(0); i < 512; i++ {
+			va := base + i*span
+			if va+span <= start || va >= end {
+				continue
+			}
+			d := get(tab[i*8:])
+			if !Present(d) {
+				continue
+			}
+			if dst == nil {
+				leaf, err := to.leaf(va, true)
+				if err != nil {
+					return err
+				}
+				dst = to.mem.Bytes(leaf, PageSize)
+			}
+			nd, nc := fn(va, d)
+			if nd != d {
+				put(tab[i*8:], nd)
+			}
+			put(dst[i*8:], nc)
+		}
+		return nil
+	}
+	for i := uint64(0); i < 512; i++ {
+		va := base + i*span
+		if va+span <= start || va >= end {
+			continue
+		}
+		if d := get(t.entry(table, i)); d&descValid != 0 {
+			if err := t.copyLevel(to, d&oaMask, level+1, va, start, end, fn); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Free releases all table pages (not the mapped data pages).

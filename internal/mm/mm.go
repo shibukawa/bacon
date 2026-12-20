@@ -350,6 +350,20 @@ func (o *SharedObject) page(idx uint64) (pa uint64, read bool, err error) {
 	return pa, o.file != nil && !inMemory(o.file), nil
 }
 
+// resident calls take for each page of [idx, idx+n) that the object has.
+// If take wants the page (to map it), it gets a reference for it. Nothing
+// is read or allocated.
+func (o *SharedObject) resident(idx, n uint64, take func(idx uint64) bool, got func(idx, pa uint64)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for i := idx; i < idx+n; i++ {
+		if pa, ok := o.pages[i]; ok && take(i) {
+			o.phys.Ref(pa)
+			got(i, pa)
+		}
+	}
+}
+
 func (o *SharedObject) load(idx, pa uint64) {
 	if o.file != nil {
 		o.file.ReadAt(o.phys.Page(pa), int64(idx*PageSize))
@@ -769,11 +783,11 @@ func (as *AddressSpace) unmapLocked(start, end uint64) {
 // holds as.mu.
 func (as *AddressSpace) dropPages(start, end uint64) {
 	removed := false
-	as.tables.Range(start, end, func(va, d uint64) {
-		as.tables.Unmap(va)
+	as.tables.Update(start, end, func(va, d uint64) uint64 {
 		as.rss--
 		as.deferFree(pt.OA(d))
 		removed = true
+		return 0
 	})
 	if removed {
 		as.invalidate(start, end)
@@ -901,8 +915,11 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 	as.vmas = out
 	ap := toArmProt(prot)
 	restricted := false
-	as.tables.Range(addr, end, func(va, d uint64) {
-		v := as.find(va)
+	var v *VMA
+	as.tables.Update(addr, end, func(va, d uint64) uint64 {
+		if v == nil || va < v.Start || va >= v.End {
+			v = as.find(va)
+		}
 		p := ap
 		if v.private() && as.phys.RefCount(pt.OA(d)) > 1 {
 			p &^= pt.ProtWrite // keep COW
@@ -910,7 +927,7 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 		sw := d & (pt.SwCOW | pt.SwShared | pt.MemMask)
 		nd := pt.PTE(pt.OA(d), p) | sw
 		restricted = restricted || pt.Restricts(d, nd)
-		as.tables.Set(va, nd)
+		return nd
 	})
 	if opened && as.align > PageSize {
 		// Memory mapped in blocks: a backend may have mapped a block with
@@ -1081,6 +1098,10 @@ const (
 	// the memory is filled from one end (a heap, .bss, a stack growing
 	// down from the other end).
 	anonAhead = 7
+	// sharedAround is the aligned window of a shared mapping (MAP_SHARED,
+	// System V and POSIX shared memory) whose pages, those the object has
+	// already, a fault maps.
+	sharedAround = 16 * PageSize
 )
 
 // faultNear fills in pages around va after the guest's fault, for memory
@@ -1104,7 +1125,25 @@ func (as *AddressSpace) faultNear(va uint64, write bool) {
 					return
 				}
 			}
+			return
 		}
+		// The pages around that the object has already, as Linux maps
+		// those of the page cache (filemap_map_pages): processes that
+		// share memory (PostgreSQL's shared buffers, which its backends
+		// touch after another one did) would otherwise fault on each.
+		// Nothing is allocated or read for it.
+		lo := max(page&^(sharedAround-1), v.Start)
+		hi := min(page&^(sharedAround-1)+sharedAround, v.End)
+		prot, sw := toArmProt(v.Prot), pt.SwShared|o.mem
+		first := (v.Off + lo - v.Start) / PageSize
+		at := func(idx uint64) uint64 { return lo + (idx-first)*PageSize }
+		o.resident(first, (hi-lo)/PageSize, func(idx uint64) bool {
+			q := at(idx)
+			return q != page && !pt.Present(as.tables.Lookup(q))
+		}, func(idx, pa uint64) {
+			as.tables.Map(at(idx), pa, prot, sw)
+			as.addRSS(1)
+		})
 		return
 	}
 	d := as.tables.Lookup(page)
@@ -1451,6 +1490,11 @@ func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
 func (as *AddressSpace) copy(va uint64, b []byte, write, check bool) error {
 	as.mu.Lock()
 	defer as.mu.Unlock()
+	if as.released.Load() {
+		// Its tables are gone (another process's memory, process_vm_readv,
+		// whose owner just ended).
+		return ErrFault
+	}
 	for len(b) > 0 {
 		if va >= UserTop {
 			return ErrFault
@@ -1547,22 +1591,60 @@ func (as *AddressSpace) Fork(asid uint16) (*AddressSpace, error) {
 			c.Shared.hold(1)
 		}
 	}
-	var ferr error
-	as.tables.Range(0, UserTop, func(va, d uint64) {
-		if ferr != nil {
-			return
+	// The child's references, taken a batch at a time: the parent holds
+	// the pages meanwhile.
+	refs := make([]uint64, 0, 512)
+	ferr := as.tables.Copy(child.tables, 0, UserTop, func(va, d uint64) (uint64, uint64) {
+		if refs = append(refs, pt.OA(d)); len(refs) == cap(refs) {
+			refAll(as.phys, refs)
+			refs = refs[:0]
 		}
-		pa := pt.OA(d)
-		as.phys.Ref(pa)
 		if d&pt.SwShared == 0 && pt.Writable(d) {
 			d = pt.MakeReadOnly(d) | pt.SwCOW
-			as.tables.Set(va, d)
 		}
-		ferr = child.tables.Set(va, d)
 		child.addRSS(1)
+		return d, d
 	})
+	refAll(as.phys, refs)
 	as.invalidate(0, UserTop)
 	return child, ferr
+}
+
+// manyRefs is implemented by a Phys that takes or drops several references
+// at once for less than one at a time (vm.PhysMem).
+type manyRefs interface {
+	RefMany(pas []uint64)
+	FreeMany(pas []uint64)
+}
+
+func batchPhys(p Phys) (manyRefs, bool) {
+	if sp, ok := p.(*spacePhys); ok {
+		p = sp.Phys
+	}
+	m, ok := p.(manyRefs)
+	return m, ok
+}
+
+// refAll takes a reference for each page of pas.
+func refAll(p Phys, pas []uint64) {
+	if m, ok := batchPhys(p); ok {
+		m.RefMany(pas)
+		return
+	}
+	for _, pa := range pas {
+		p.Ref(pa)
+	}
+}
+
+// freeAll drops a reference for each page of pas.
+func freeAll(p Phys, pas []uint64) {
+	if m, ok := batchPhys(p); ok {
+		m.FreeMany(pas)
+		return
+	}
+	for _, pa := range pas {
+		p.FreePage(pa)
+	}
 }
 
 // Release frees all pages and tables.
@@ -1621,9 +1703,7 @@ func (as *AddressSpace) releasePending(gen *uint64) {
 	p := as.pending
 	as.pending = nil
 	as.mu.Unlock()
-	for _, pa := range p {
-		as.phys.FreePage(pa)
-	}
+	freeAll(as.phys, p)
 }
 
 // MapFixedPage maps one existing physical page (shared, e.g. the signal

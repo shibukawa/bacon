@@ -58,7 +58,7 @@ func TestPtraceX7(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tr.Kind != vm.TrapSyscall {
-			t.Fatalf("trap %v (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %v (%s)", tr.Kind, tr.Info())
 		}
 		if err := v.GetRegs(&r); err != nil {
 			t.Fatal(err)
@@ -93,7 +93,7 @@ func TestPtraceTrampoline(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tr.Kind != vm.TrapPageFault || !tr.Exec || tr.Addr != tramp+off {
-			t.Fatalf("at +%d: trap %v exec %v addr %#x (%s)", off, tr.Kind, tr.Exec, tr.Addr, tr.Info)
+			t.Fatalf("at +%d: trap %v exec %v addr %#x (%s)", off, tr.Kind, tr.Exec, tr.Addr, tr.Info())
 		}
 		r = vm.NewUserRegs(ptraceTestBase+4, 0)
 		r.X[10] = target
@@ -104,7 +104,7 @@ func TestPtraceTrampoline(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tr.Kind != vm.TrapPageFault || tr.Addr != target {
-			t.Fatalf("the mmap ran: trap %v addr %#x (%s)", tr.Kind, tr.Addr, tr.Info)
+			t.Fatalf("the mmap ran: trap %v addr %#x (%s)", tr.Kind, tr.Addr, tr.Info())
 		}
 	}
 }
@@ -163,7 +163,7 @@ func TestPtraceShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	if tr.Kind != vm.TrapSyscall || r.X[0] != 2 {
-		t.Fatalf("trap %v (%s), x0 %d, want 2", tr.Kind, tr.Info, r.X[0])
+		t.Fatalf("trap %v (%s), x0 %d, want 2", tr.Kind, tr.Info(), r.X[0])
 	}
 	r.X[0] = 99
 	if err := v.SetRegs(&r); err != nil {
@@ -173,7 +173,7 @@ func TestPtraceShared(t *testing.T) {
 		t.Fatal(err)
 	}
 	if tr.Kind != vm.TrapPageFault || !tr.Write {
-		t.Errorf("store to the cache: trap %v (%s)", tr.Kind, tr.Info)
+		t.Errorf("store to the cache: trap %v (%s)", tr.Kind, tr.Info())
 	}
 	if b := m.Mem.Page(pas[2])[16]; b != 3 {
 		t.Errorf("the guest changed the shared cache: %d", b)

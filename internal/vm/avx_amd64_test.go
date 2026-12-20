@@ -78,7 +78,7 @@ func (s *snippets) run(r *vm.Regs, code ...byte) bool {
 			}
 			return tr.Kind == vm.TrapSyscall
 		default:
-			s.t.Fatalf("unexpected trap %d (%s)", tr.Kind, tr.Info)
+			s.t.Fatalf("unexpected trap %d (%s)", tr.Kind, tr.Info())
 		}
 	}
 }

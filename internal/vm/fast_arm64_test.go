@@ -136,7 +136,7 @@ func TestFastSyscalls(t *testing.T) {
 			continue
 		}
 		if tr.Kind != vm.TrapSyscall {
-			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %d (%s)", tr.Kind, tr.Info())
 		}
 		var g vm.Regs
 		if err := v.GetRegs(&g); err != nil {
@@ -308,7 +308,7 @@ func TestFastSyscallsCanceled(t *testing.T) {
 			}
 			v.ReturnSyscall(&tr, 0)
 		default:
-			t.Fatalf("trap %d nr %d (%s): left the guest", tr.Kind, tr.Nr, tr.Info)
+			t.Fatalf("trap %d nr %d (%s): left the guest", tr.Kind, tr.Nr, tr.Info())
 		}
 	}
 	if last == 0 {
