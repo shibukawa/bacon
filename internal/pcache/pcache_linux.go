@@ -75,7 +75,7 @@ func openHeld(h holder, name string) int {
 // mapShared maps the named cache, creating it with total bytes if no live
 // process has it; a new one is zeroed. An existing one keeps its size. The
 // descriptor stays open for other processes to find.
-func mapShared(name string, total uint64) (unsafe.Pointer, error) {
+func mapShared(name, root string, total uint64) (unsafe.Pointer, error) {
 	fd := -1
 	var live []holder
 	for _, h := range readHolders(name) {
@@ -137,6 +137,6 @@ func (c *Cache) MapFile() (f *os.File, off uint64, ok bool) {
 }
 
 // recreateShared is not needed: a cache that no process uses is gone.
-func recreateShared(name string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {
+func recreateShared(name, root string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {
 	return old, nil
 }

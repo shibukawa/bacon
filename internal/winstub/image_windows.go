@@ -41,25 +41,37 @@ func stubImage() (string, error) {
 	return imagePath, imageErr
 }
 
+// PrepareImage writes the image for stubs of the program exe, for a process
+// that may not write it itself (package lockdown).
+func PrepareImage(exe string) error {
+	h, _, err := openImageFor(exe)
+	if err == nil {
+		windows.CloseHandle(h)
+	}
+	return err
+}
+
 func openImage() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		exe = "bacon.exe"
+	}
+	_, path, err := openImageFor(exe) // stays open
+	return path, err
+}
+
+func openImageFor(exe string) (windows.Handle, string, error) {
 	img := peImage()
 	cache, err := os.UserCacheDir()
 	if err != nil {
-		return "", fmt.Errorf("winstub: %w", err)
+		return 0, "", fmt.Errorf("winstub: %w", err)
 	}
 	sum := sha256.Sum256(img)
 	dir := filepath.Join(cache, "bacon", "stub-"+hex.EncodeToString(sum[:8]))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("winstub: %w", err)
-	}
-	name := "bacon.exe"
-	if exe, err := os.Executable(); err == nil {
-		name = filepath.Base(exe)
-	}
-	path := filepath.Join(dir, name)
+	path := filepath.Join(dir, filepath.Base(exe))
 	p16, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
 	var last error
 	for try := 0; try < 100; try++ {
@@ -69,7 +81,7 @@ func openImage() (string, error) {
 			got := make([]byte, len(img)+1)
 			var n uint32
 			if err := windows.ReadFile(h, got, &n, nil); err == nil && bytes.Equal(got[:n], img) {
-				return path, nil
+				return h, path, nil
 			}
 			windows.CloseHandle(h)
 			// Not ours (or not all written yet: another bacon writes it).
@@ -77,7 +89,10 @@ func openImage() (string, error) {
 			if try > 10 {
 				windows.DeleteFile(p16)
 			}
-		} else if err == windows.ERROR_FILE_NOT_FOUND {
+		} else if err == windows.ERROR_FILE_NOT_FOUND || err == windows.ERROR_PATH_NOT_FOUND {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return 0, "", fmt.Errorf("winstub: %w", err)
+			}
 			last = writeImage(p16, img)
 			continue
 		} else {
@@ -85,7 +100,7 @@ func openImage() (string, error) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return "", last
+	return 0, "", last
 }
 
 func writeImage(p16 *uint16, img []byte) error {

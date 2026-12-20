@@ -9,6 +9,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/shibukawa/bacon/internal/lockdown"
 )
 
 // The sandbox of a stub. Guest code runs in the stub as the stub's own
@@ -88,9 +90,13 @@ func stubToken() (windows.Token, error) {
 			deny = append(deny, windows.SIDAndAttributes{Sid: g.Sid})
 		}
 	}
-	own, err := randomSID()
-	if err != nil {
-		return 0, err
+	// The restricting SIDs of a confined process's children are some of its
+	// own, so its stubs share the one that it has for them.
+	own := lockdown.StubSID()
+	if own == nil {
+		if own, err = randomSID(); err != nil {
+			return 0, err
+		}
 	}
 	t, err := restrictedToken(self, deny, []windows.SIDAndAttributes{{Sid: own}, {Sid: restricted}})
 	if err != nil {

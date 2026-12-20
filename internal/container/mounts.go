@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"fmt"
 	"io"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -142,19 +141,8 @@ func (c *Container) copyUp(mp, src *vfs.Inode) error {
 	return err
 }
 
-// emptyDir reports whether dir has no files.
-func emptyDir(dir string) bool {
-	f, err := os.Open(dir)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	_, err = f.Readdirnames(1)
-	return err == io.EOF
-}
-
 // NeedsCopyUp reports whether mounting b copies files into it.
-func (b Bind) NeedsCopyUp() bool { return b.Populate && emptyDir(b.Host) }
+func (b Bind) NeedsCopyUp() bool { return b.Populate && vfs.EmptyHostDir(b.Host) }
 
 // mountInfos is what /proc/mounts says about the mounts of the spec.
 func (s *Spec) mountInfos() []kernel.MountInfo {

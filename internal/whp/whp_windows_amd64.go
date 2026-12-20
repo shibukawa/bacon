@@ -184,7 +184,12 @@ func XsaveFeatures() uint64 {
 // NewPartition creates and sets up an x64 partition with nvp processors in
 // which every guest exception exits to the host (there is no guest kernel).
 // CPUID offers of the vector extensions only those in xsave.
-func NewPartition(nvp uint32, xsave uint64) (*Partition, error) {
+func NewPartition(nvp uint32, xsave uint64) (p *Partition, err error) {
+	privileged(func() { p, err = newPartition(nvp, xsave) })
+	return p, err
+}
+
+func newPartition(nvp uint32, xsave uint64) (*Partition, error) {
 	p := &Partition{nvp: nvp}
 	r, _, _ := pCreate.Call(uintptr(unsafe.Pointer(&p.h)))
 	if err := check("WHvCreatePartition", r); err != nil {

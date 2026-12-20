@@ -16,6 +16,7 @@ import (
 	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/httptap"
 	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/lockdown"
 	"github.com/shibukawa/bacon/internal/otlp"
 	"github.com/shibukawa/bacon/internal/procname"
 )
@@ -38,10 +39,13 @@ type Shim struct {
 	cmd      *exec.Cmd
 	stdin    io.Closer
 	stderr   *hostos.TailWriter
+	files    hostFiles
+	unmark   func()        // see container.Started
 	dead     chan struct{} // closed when the process is gone
 
 	mu     sync.Mutex
 	lastID uint64
+	ran    bool // guest code ran in the process
 	calls  map[uint64]chan message
 	procs  map[uint64]*Process
 	err    error // why no more requests are possible
@@ -145,9 +149,25 @@ func Launch(root, id string, keep bool, l Label) (*Shim, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	prepared, err := container.Prepare(cmd, root, id, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer prepared()
+	if err := s.files.prepare(cmd); err != nil {
 		return nil, fmt.Errorf("start container process: %w", err)
 	}
+	if err := cmd.Start(); err != nil {
+		s.files.abandon()
+		return nil, fmt.Errorf("start container process: %w", err)
+	}
+	if s.unmark, err = container.Started(cmd.Process.Pid); err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		s.files.abandon()
+		return nil, err
+	}
+	s.files.serve(cmd.Process.Pid)
 	s.stdin, s.conn = stdin, &conn{w: stdin}
 	s.dials.c = s.conn
 	go s.read(stdout)
@@ -181,6 +201,7 @@ func (s *Shim) read(stdout io.Reader) {
 		s.cmd.Process.Kill() // it would block writing to us
 	}
 	werr := s.cmd.Wait()
+	s.unmark()
 	s.stdin.Close()
 	if !s.keep {
 		// Normally the child has deleted it. Nothing can use it any more.
@@ -320,6 +341,7 @@ func (s *Shim) Start(spec container.Spec, restore bool) (*Process, error) {
 // through ck instead of opening it (see container.Checkpoint). The caller
 // still closes ck.
 func (s *Shim) StartWith(spec container.Spec, restore bool, ck *CheckpointFile) (*Process, error) {
+	spec.Binds = s.files.share(spec.Binds)
 	r := &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Restore: restore, Keep: s.keep, Spans: s.onSpans() != nil}
 	s.mu.Lock()
 	r.ForwardTo = s.forwardTo
@@ -327,7 +349,26 @@ func (s *Shim) StartWith(spec container.Spec, restore bool, ck *CheckpointFile) 
 	if restore && ck != nil && ck.h != 0 {
 		r.Checkpoint, _ = giveHandle(s.PID(), ck.h) // else it opens the file
 	}
+	if s.files.on() {
+		var err error
+		if r.Hypervisor, err = container.HypervisorToken(s.PID(), s.root, s.id, nil); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	s.ran = true
+	s.mu.Unlock()
 	return s.start(message{Op: opStart, Start: r}, spec.Stdin, spec.Stdout, spec.Stderr)
+}
+
+// Spent reports whether a new run should have a process of its own: this one
+// is confined and has run the container. To make another VM it needs a token
+// that reaches more than its own (lockdown.HypervisorToken), which must not
+// get into the hands of a guest that took it over.
+func (s *Shim) Spent() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.files.on() && s.ran
 }
 
 // Exec starts an additional process in the running container.
@@ -427,6 +468,12 @@ func (s *Shim) Processes() ([]kernel.ProcInfo, error) {
 // newID. The container pauses meanwhile. The result, which may be nil, goes
 // to StartWith of the copy's Shim; it must be closed.
 func (s *Shim) Checkpoint(newID string) (*CheckpointFile, error) {
+	if s.files.on() {
+		// The process writes the copy where the copy will be.
+		if err := lockdown.GrantCopy(containerDir(s.root, s.id), containerDir(s.root, newID)); err != nil {
+			return nil, err
+		}
+	}
 	r, err := s.call(message{Op: opCheckpoint, NewID: newID}, nil)
 	if err != nil || r.Handle == 0 {
 		return nil, err

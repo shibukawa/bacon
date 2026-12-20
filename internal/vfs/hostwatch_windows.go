@@ -16,13 +16,7 @@ const HostWatchSupported = true
 // by Windows programs and reports them to notify. If only is not empty, just
 // this file in root is watched. Nothing is reported after stop returned.
 func WatchHost(root *Inode, only string, notify HostNotify) (stop func(), err error) {
-	p, err := windows.UTF16PtrFromString(root.Host)
-	if err != nil {
-		return nil, err
-	}
-	dir, err := windows.CreateFile(p, windows.FILE_LIST_DIRECTORY,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
-		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OVERLAPPED, 0)
+	dir, err := openWatched(root.Host)
 	if err != nil {
 		return nil, &os.PathError{Op: "watch", Path: root.Host, Err: err}
 	}
@@ -57,6 +51,20 @@ func WatchHost(root *Inode, only string, notify HostNotify) (stop func(), err er
 		return nil, &os.PathError{Op: "watch", Path: root.Host, Err: err}
 	}
 	return stop, nil
+}
+
+// openWatched opens a directory for overlapped requests.
+func openWatched(path string) (windows.Handle, error) {
+	if brokered(path) {
+		return askOpen(path, windows.FILE_LIST_DIRECTORY, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE)
+	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	return windows.CreateFile(p, windows.FILE_LIST_DIRECTORY,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OVERLAPPED, 0)
 }
 
 // changedEA notifies of extended attributes, where the modes and owners are
@@ -138,6 +146,16 @@ func changedNames(p *byte, n uint32) []string {
 // isHostName reports whether the existing file path is called name, not just
 // the same in another case.
 func isHostName(path, name string) bool {
+	if brokered(path) {
+		h, err := openMeta(path, windows.FILE_READ_ATTRIBUTES)
+		if err != nil {
+			return !os.IsNotExist(err)
+		}
+		defer windows.CloseHandle(h)
+		b := make([]uint16, windows.MAX_LONG_PATH)
+		n, err := windows.GetFinalPathNameByHandle(h, &b[0], uint32(len(b)), 0)
+		return err != nil || int(n) > len(b) || filepath.Base(windows.UTF16ToString(b[:n])) == name
+	}
 	p, err := windows.UTF16PtrFromString(filepath.Clean(path))
 	if err != nil {
 		return false

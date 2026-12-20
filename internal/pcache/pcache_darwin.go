@@ -21,7 +21,7 @@ const sharedPersists = true
 
 // mapShared maps the named shared memory object, creating it with total
 // bytes if needed; a new one is zeroed. An existing one keeps its size.
-func mapShared(name string, total uint64) (unsafe.Pointer, error) {
+func mapShared(name, root string, total uint64) (unsafe.Pointer, error) {
 	cname, err := syscall.BytePtrFromString("/" + name) // macOS allows 31 bytes
 	if err != nil {
 		return nil, fmt.Errorf("pcache: shm_open: %w", err)
@@ -79,7 +79,7 @@ func (c *Cache) fill(i uint32, write func([]byte)) {
 
 // recreateShared replaces the object mapped at old by a new, zeroed one.
 // Called with the lock held, when no other process uses it.
-func recreateShared(name string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {
+func recreateShared(name, root string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {
 	if b, ok := mapped.LoadAndDelete(old); ok {
 		syscall.Munmap(b.([]byte))
 	}
@@ -91,5 +91,5 @@ func recreateShared(name string, total uint64, old unsafe.Pointer) (unsafe.Point
 		return nil, fmt.Errorf("pcache: shm_unlink: %w", err)
 	}
 	shmUnlink.Call(uintptr(unsafe.Pointer(cname)))
-	return mapShared(name, total)
+	return mapShared(name, root, total)
 }

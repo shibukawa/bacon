@@ -9,7 +9,7 @@ import (
 // Windows host locks (see hostlock.go): LockFileEx on a handle of their own,
 // in the bytes beyond 2^63 where no data can be, since Windows locks keep
 // other handles (bacon's data handle too) from reading and writing what they
-// cover. Untested: written for Windows, checked by compiling only.
+// cover.
 //
 // Windows does not split or merge locks: an unlock must name a range exactly
 // as it was locked, and an exclusive lock may not overlap any other lock,
@@ -47,20 +47,27 @@ func (s *hostLockSys) get(l *HostLock) bool {
 	if p == "" {
 		return false
 	}
-	u, err := windows.UTF16PtrFromString(p)
-	if err != nil {
-		return false
-	}
 	// Read access is enough for both kinds of lock, and does not keep
 	// programs that share no write access out.
-	h, err := windows.CreateFile(u, windows.GENERIC_READ,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := openLock(p)
 	if err != nil {
 		return false
 	}
 	s.h, s.open = h, true
 	return true
+}
+
+func openLock(path string) (windows.Handle, error) {
+	if brokered(path) {
+		return askOpen(path, windows.GENERIC_READ, windows.FILE_OPEN, windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_NON_DIRECTORY_FILE)
+	}
+	u, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	return windows.CreateFile(u, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 }
 
 // lockAt locks n bytes at host offset off without waiting.

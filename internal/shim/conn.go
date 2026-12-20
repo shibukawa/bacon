@@ -124,6 +124,9 @@ type startRequest struct {
 	// Checkpoint is a handle of the open checkpoint file in the child, or
 	// 0: then it opens the file.
 	Checkpoint uint64 `json:",omitempty"`
+	// Hypervisor is a handle in the child of the token for making the VM
+	// (container.HypervisorToken), or 0.
+	Hypervisor uint64 `json:",omitempty"`
 	Keep       bool   // the files outlive this process, unless opRemove comes
 	Spans      bool   // receive traces from the programs
 	ForwardTo  string `json:",omitempty"` // URL that gets these traces too, or only this URL without Spans

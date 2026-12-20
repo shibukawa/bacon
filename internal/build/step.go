@@ -23,6 +23,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/procname"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // Each RUN step has a process of its own. Windows lets a process map guest
@@ -41,6 +42,9 @@ type stepRequest struct {
 	Inputs  [][]string
 	Secrets map[string][]byte
 	Trace   bool
+	// Hypervisor is a handle in the child of the token for making the VM
+	// (container.HypervisorToken), or 0.
+	Hypervisor uint64 `json:",omitempty"`
 }
 
 type stepMessage struct {
@@ -84,11 +88,6 @@ func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
 			}
 		}
 	}
-	input, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-
 	select {
 	case j.e.execSem <- struct{}{}:
 	case <-j.ctx.Done():
@@ -117,9 +116,25 @@ func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
 	if err != nil {
 		return nil, err
 	}
+	write, err := j.e.stepDirs(req.ID, op)
+	if err != nil {
+		return nil, err
+	}
+	prepared, err := container.Prepare(cmd, req.Root, req.ID, write)
+	if err != nil {
+		return nil, err
+	}
+	defer prepared()
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start build step: %w", err)
 	}
+	unmark, err := container.Started(cmd.Process.Pid)
+	if err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return nil, fmt.Errorf("start build step: %w", err)
+	}
+	defer unmark()
 	// The child may not remove its directories (package lockdown).
 	defer container.RemoveDirs(j.e.Store.Root, req.ID)
 	defer os.RemoveAll(layerOutDir(j.e.Store.Root, req.ID))
@@ -133,7 +148,13 @@ func (j *job) exec(op *pb.ExecOp, ins []*ref, t *task) ([]*ref, error) {
 		}
 	})
 	defer stop()
-	stdin.Write(append(input, '\n')) // on errors the child fails, too
+	if req.Hypervisor, err = container.HypervisorToken(cmd.Process.Pid, req.Root, req.ID, write); err != nil {
+		fmt.Fprintf(tail, "bacon: build step: %v\n", err) // the child says what it cannot do
+	}
+	input, err := json.Marshal(req)
+	if err == nil {
+		stdin.Write(append(input, '\n')) // on errors the child fails, too
+	}
 
 	var res stepMessage
 	var readErr error
@@ -256,19 +277,12 @@ func serveStep(ctx context.Context, line []byte, out *messageWriter) ([]*ref, er
 	if err := s.op.UnmarshalVT(req.Op); err != nil {
 		return nil, err
 	}
-	// The step may write only its own directories, its cache mounts and
-	// where its layers go (package lockdown).
-	write := []string{e.layerOut}
-	for _, m := range s.op.Mounts {
-		if m.MountType == pb.MountType_CACHE {
-			write = append(write, e.mountDir(cacheID(m)))
-		}
+	write, err := e.stepDirs(req.ID, s.op)
+	if err != nil {
+		return nil, err
 	}
-	for _, d := range write {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return nil, err
-		}
-	}
+	vm.UseToken(req.Hypervisor)
+	defer vm.DropToken() // if that did not come so far
 	if err := container.Confine(store, req.ID, nil, write, container.Uses{}); err != nil {
 		return nil, err
 	}
@@ -276,6 +290,24 @@ func serveStep(ctx context.Context, line []byte, out *messageWriter) ([]*ref, er
 		s.ins = append(s.ins, &ref{layers: ls})
 	}
 	return s.run()
+}
+
+// stepDirs returns what the step of container id may write besides its own
+// directory (package lockdown): where its layers go and its cache mounts. It
+// creates them.
+func (e *Engine) stepDirs(id string, op *pb.ExecOp) ([]string, error) {
+	dirs := []string{layerOutDir(e.Store.Root, id)}
+	for _, m := range op.Mounts {
+		if m.MountType == pb.MountType_CACHE {
+			dirs = append(dirs, e.mountDir(cacheID(m)))
+		}
+	}
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	return dirs, nil
 }
 
 type messageWriter struct {

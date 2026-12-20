@@ -115,7 +115,12 @@ func IPABits() int {
 
 // NewPartition creates and sets up a partition with nvp processors and
 // hypercall exits enabled.
-func NewPartition(nvp uint32) (*Partition, error) {
+func NewPartition(nvp uint32) (p *Partition, err error) {
+	privileged(func() { p, err = newPartition(nvp) })
+	return p, err
+}
+
+func newPartition(nvp uint32) (*Partition, error) {
 	p := &Partition{nvp: nvp}
 	r, _, _ := pCreate.Call(uintptr(unsafe.Pointer(&p.h)))
 	if err := check("WHvCreatePartition", r); err != nil {

@@ -12,6 +12,7 @@ import (
 // run. It works like a process in the container: errors are on stderr, with
 // exit code 1.
 func (s *Shim) Files(spec container.Spec, f container.FilesRequest, stdin io.Reader, stdout, stderr io.Writer) (*Process, error) {
+	spec.Binds = s.files.share(spec.Binds)
 	return s.start(message{
 		Op: opFiles, Files: &f,
 		Start: &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Keep: s.keep},
