@@ -128,7 +128,7 @@ func TestLoadFileGuestWrite(t *testing.T) {
 			}
 			v.Resume(&tr)
 		default:
-			t.Fatalf("unexpected trap %d %s", tr.Kind, tr.Info)
+			t.Fatalf("unexpected trap %d %s", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("too many exits")

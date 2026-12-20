@@ -130,7 +130,7 @@ func TestFileWindow(t *testing.T) {
 		break
 	}
 	if tr.Kind != vm.TrapPageFault || tr.Addr != va {
-		t.Errorf("after the window: trap %v at %#x (%s)", tr.Kind, tr.Addr, tr.Info)
+		t.Errorf("after the window: trap %v at %#x (%s)", tr.Kind, tr.Addr, tr.Info())
 	}
 }
 
@@ -153,7 +153,7 @@ func copyInGuest(t *testing.T, v *vm.VCPU, as *mm.AddressSpace, code, from, to u
 		case vm.TrapSyscall:
 			return tr.Args[0]
 		default:
-			t.Fatalf("trap %v (%s)", tr.Kind, tr.Info)
+			t.Fatalf("trap %v (%s)", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("too many exits")

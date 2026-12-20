@@ -566,9 +566,12 @@ func (e *eventFD) Read(t *Thread, f *File, p []byte) (int, error) {
 	if len(p) < 8 {
 		return 0, EINVAL
 	}
-	ch := make(chan struct{}, 1)
-	e.q.Subscribe(ch)
-	defer e.q.Unsubscribe(ch)
+	var ch chan struct{} // subscribed before the first wait
+	defer func() {
+		if ch != nil {
+			e.q.Unsubscribe(ch)
+		}
+	}()
 	for {
 		e.mu.Lock()
 		if e.count > 0 {
@@ -585,6 +588,11 @@ func (e *eventFD) Read(t *Thread, f *File, p []byte) (int, error) {
 		e.mu.Unlock()
 		if f.NonBlock() {
 			return 0, EAGAIN
+		}
+		if ch == nil {
+			ch = make(chan struct{}, 1)
+			e.q.Subscribe(ch)
+			continue
 		}
 		if err := t.Block(ch, -1); err == EINTR {
 			return 0, ERESTARTSYS

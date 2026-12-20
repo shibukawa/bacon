@@ -168,10 +168,13 @@ type exception struct {
 	sysArgs func() ([7]uint64, error)
 }
 
+func (a *archTrap) info() string {
+	return fmt.Sprintf("vector=%d err=%#x rip=%#x", a.vector, a.errcode, a.rip)
+}
+
 // decode classifies the exception in t.arch. index names the vCPU in errors.
 func (v *VCPU) decode(t *Trap, e exception) error {
 	a := &t.arch
-	t.Info = fmt.Sprintf("vector=%d err=%#x rip=%#x", a.vector, a.errcode, a.rip)
 	switch a.vector {
 	case excInvalidOpcode:
 		b := e.insn
@@ -199,7 +202,7 @@ func (v *VCPU) decode(t *Trap, e exception) error {
 		t.Exec = a.errcode&0x10 != 0
 		if a.errcode&8 != 0 {
 			// A reserved bit is set in a paging entry: not the program's fault.
-			return fmt.Errorf("vcpu %d: page table entry with reserved bits: %s addr=%#x (physical address too large for this CPU?)", v.Index, t.Info, t.Addr)
+			return fmt.Errorf("vcpu %d: page table entry with reserved bits: %s addr=%#x (physical address too large for this CPU?)", v.Index, t.Info(), t.Addr)
 		}
 		t.Kind = TrapPageFault
 	case excGeneralProtect, excStackFault, excSegmentNotPres, excBoundRange, excOverflow, excInvalidTSS:

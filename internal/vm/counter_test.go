@@ -58,7 +58,7 @@ func TestGuestCounter(t *testing.T) {
 			continue
 		case vm.TrapSyscall:
 		default:
-			t.Fatalf("trap %d %s", tr.Kind, tr.Info)
+			t.Fatalf("trap %d %s", tr.Kind, tr.Info())
 		}
 		g, err := v.GuestCounter()
 		if err != nil {

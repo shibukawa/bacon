@@ -78,6 +78,13 @@ func lockHost(dirs ...*Inode) func() {
 		f.hostMu.Lock()
 	}
 	return func() {
+		// After the change: a sync that starts before it ends finds the
+		// directory changed.
+		for _, d := range dirs {
+			if d.Host != "" && d.IsDir() {
+				d.dirSynced.Store(false)
+			}
+		}
 		for _, f := range fs {
 			f.hostMu.Unlock()
 		}

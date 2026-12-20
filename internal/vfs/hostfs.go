@@ -90,9 +90,10 @@ func (n *Inode) ChangeMeta(change func()) error {
 		return nil
 	}
 	defer lockHost(n)()
+	was := n.meta()
 	change()
-	if n.gone {
-		return nil
+	if n.gone || n.hostMode && n.meta() == was {
+		return nil // what the host has already (chown -R of a tree)
 	}
 	n.hostMode = true
 	return n.FS.host.setMeta(n.Host, nil, n.meta())

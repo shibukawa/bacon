@@ -41,6 +41,15 @@ type Device interface {
 
 var inoCounter atomic.Uint64
 
+// treeGen changes whenever a directory gets another name: it is added,
+// removed or replaced in its parent, or a file system is mounted on it or
+// taken off. A path found for a directory (Walker.Path) stays right while
+// it is the same.
+var treeGen atomic.Uint64
+
+// TreeGen returns the generation of the directory tree.
+func TreeGen() uint64 { return treeGen.Load() }
+
 func nextIno() uint64 { return inoCounter.Add(1) }
 
 type Inode struct {
@@ -71,7 +80,10 @@ type Inode struct {
 	// Of a file in a bind mount:
 	host     hostState // of a regular file, as last seen
 	hostMode bool      // the mode is stored on the host
-	gone     bool      // Host does not name it any more
+	// dirSynced is set when a directory of the host is synced, and
+	// cleared when its entries change (lockHost).
+	dirSynced atomic.Bool
+	gone      bool // Host does not name it any more
 
 	// Proc nodes generate their content and children dynamically.
 	Gen     func() []byte
@@ -91,6 +103,10 @@ type Inode struct {
 	Guard func(Caller) error
 	// FileRef is an open file this inode stands for (magic fd links).
 	FileRef any
+	// Shared is set once the kernel has a page cache object for the file
+	// (a MAP_SHARED mapping), so that reads and writes of other files need
+	// not look for one.
+	Shared atomic.Bool
 }
 
 func (n *Inode) IsDir() bool     { return n.Mode&S_IFMT == S_IFDIR }
@@ -349,9 +365,11 @@ func (n *Inode) SetChild(name string, c *Inode) {
 	n.load()
 	if old := n.children[name]; old != nil && old.IsDir() {
 		n.Nlink--
+		treeGen.Add(1)
 	}
 	n.children[name] = c
 	if c.IsDir() {
+		treeGen.Add(1)
 		c.Parent = n
 		n.Nlink++
 	}
@@ -371,6 +389,7 @@ func (n *Inode) RemoveChild(name string) *Inode {
 	delete(n.children, name)
 	if c.IsDir() {
 		n.Nlink--
+		treeGen.Add(1)
 	}
 	n.Mtime = time.Now()
 	n.Ctime = n.Mtime
@@ -408,7 +427,13 @@ func (n *Inode) Contents() Data {
 }
 
 // Writable makes the file's data writable, copying it up if needed.
-func (n *Inode) Writable() (WritableData, error) {
+func (n *Inode) Writable() (WritableData, error) { return n.writable(true) }
+
+// WritableEmpty is Writable for a file that is about to be truncated to
+// nothing (O_TRUNC): what an image layer has of it is not copied.
+func (n *Inode) WritableEmpty() (WritableData, error) { return n.writable(false) }
+
+func (n *Inode) writable(keep bool) (WritableData, error) {
 	if n.ReadOnly() {
 		return nil, EROFS
 	}
@@ -424,6 +449,10 @@ func (n *Inode) Writable() (WritableData, error) {
 	w, err := fs.newData()
 	if err != nil {
 		return nil, err
+	}
+	if !keep {
+		n.Data = w
+		return w, nil
 	}
 	buf := make([]byte, 1<<20)
 	var off int64

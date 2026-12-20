@@ -62,7 +62,7 @@ func TestEL0Syscalls(t *testing.T) {
 			t.Fatal(err)
 		}
 		flush = false
-		t.Logf("kind=%d nr=%d %s", tr.Kind, tr.Nr, tr.Info)
+		t.Logf("kind=%d nr=%d %s", tr.Kind, tr.Nr, tr.Info())
 		switch tr.Kind {
 		case vm.TrapSyscall:
 			switch tr.Nr {

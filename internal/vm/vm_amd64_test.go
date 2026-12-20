@@ -90,7 +90,7 @@ func TestX64Syscalls(t *testing.T) {
 		if err := v.Run(i == 0, &tr); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("kind=%d nr=%d addr=%#x %s", tr.Kind, tr.Nr, tr.Addr, tr.Info)
+		t.Logf("kind=%d nr=%d addr=%#x %s", tr.Kind, tr.Nr, tr.Addr, tr.Info())
 		switch tr.Kind {
 		case vm.TrapSyscall:
 			switch tr.Nr {
@@ -133,7 +133,7 @@ func TestX64Syscalls(t *testing.T) {
 				t.Fatal(err)
 			}
 		default:
-			t.Fatalf("unexpected trap %d (%s)", tr.Kind, tr.Info)
+			t.Fatalf("unexpected trap %d (%s)", tr.Kind, tr.Info())
 		}
 	}
 	t.Fatal("too many exits")
@@ -224,7 +224,7 @@ func BenchmarkX64Syscall(b *testing.B) {
 			}
 			v.Resume(&tr)
 		default:
-			b.Fatalf("trap %d %s", tr.Kind, tr.Info)
+			b.Fatalf("trap %d %s", tr.Kind, tr.Info())
 		}
 	}
 }

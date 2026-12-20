@@ -255,7 +255,9 @@ func (l *restorer) kernel() {
 	if len(img.SharedObjs) > 0 {
 		k.sharedObjs = map[*vfs.Inode]*mm.SharedObject{}
 		for n, o := range img.SharedObjs {
-			k.sharedObjs[l.ino(n)] = l.shared(o)
+			ino := l.ino(n)
+			k.sharedObjs[ino] = l.shared(o)
+			ino.Shared.Store(true)
 		}
 	}
 	for _, u := range img.Unsupp {
@@ -283,7 +285,10 @@ func (l *restorer) kernel() {
 }
 
 func (q *sigQueue) load(r ckSigQ) {
-	q.mask, q.info = r.Mask, r.Info
+	q.mu.Lock()
+	q.info = r.Info
+	q.mask.Store(r.Mask)
+	q.mu.Unlock()
 }
 
 func (l *restorer) thread(id int) *Thread {

@@ -444,9 +444,13 @@ func (e *pipeEnd) Read(t *Thread, f *File, b []byte) (int, error) {
 		return 0, EBADF
 	}
 	p := e.p
-	ch := make(chan struct{}, 1)
-	p.q.Subscribe(ch)
-	defer p.q.Unsubscribe(ch)
+	// Subscribed only before the first wait: most reads find data.
+	var ch chan struct{}
+	defer func() {
+		if ch != nil {
+			p.q.Unsubscribe(ch)
+		}
+	}()
 	coalesced := false
 	for {
 		p.mu.Lock()
@@ -454,9 +458,13 @@ func (e *pipeEnd) Read(t *Thread, f *File, b []byte) (int, error) {
 			coalesced = true
 			room := p.size()
 			p.mu.Unlock()
-			p.q.Unsubscribe(ch)
+			if ch != nil {
+				p.q.Unsubscribe(ch)
+			}
 			p.coalesce(t, min(len(b), room))
-			p.q.Subscribe(ch)
+			if ch != nil {
+				p.q.Subscribe(ch)
+			}
 			continue
 		}
 		if len(p.buf) > 0 {
@@ -477,6 +485,11 @@ func (e *pipeEnd) Read(t *Thread, f *File, b []byte) (int, error) {
 		if f.NonBlock() {
 			return 0, EAGAIN
 		}
+		if ch == nil {
+			ch = make(chan struct{}, 1)
+			p.q.Subscribe(ch)
+			continue // look again: the data may have come meanwhile
+		}
 		if err := t.Block(ch, -1); err == EINTR {
 			return 0, ERESTARTSYS
 		}
@@ -488,9 +501,12 @@ func (e *pipeEnd) Write(t *Thread, f *File, b []byte) (int, error) {
 		return 0, EBADF
 	}
 	p := e.p
-	ch := make(chan struct{}, 1)
-	p.q.Subscribe(ch)
-	defer p.q.Unsubscribe(ch)
+	var ch chan struct{} // subscribed before the first wait, as in Read
+	defer func() {
+		if ch != nil {
+			p.q.Unsubscribe(ch)
+		}
+	}()
 	written := 0
 	for written < len(b) {
 		p.mu.Lock()
@@ -520,6 +536,11 @@ func (e *pipeEnd) Write(t *Thread, f *File, b []byte) (int, error) {
 				return written, nil
 			}
 			return 0, EAGAIN
+		}
+		if ch == nil {
+			ch = make(chan struct{}, 1)
+			p.q.Subscribe(ch)
+			continue
 		}
 		if err := t.Block(ch, -1); err == EINTR {
 			if written > 0 {
