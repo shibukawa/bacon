@@ -48,6 +48,7 @@ internal/mm        アドレス空間: VMA、デマンドページング、COW�
 internal/kernel    Linux syscall 実装 (プロセス、スレッド、シグナル、fd テーブル、ソケット → ホストのソケット、epoll、procfs)
 internal/vfs       オーバーレイ (レイヤ + upper)、/proc, /dev, tmpfs
 internal/image     OCI レジストリ pull、レイヤ展開・索引
+internal/layerfile レイヤのファイル (ブロックごとに圧縮した tar)
 internal/container コンテナの組み立て (ルートファイルシステム、マウント、マシン、カーネル)、fork、閉じ込め
 internal/lockdown  コンテナのプロセスの閉じ込め (Landlock + seccomp、Seatbelt、Windows の制限付きトークン)
 internal/build     イメージビルド (BuildKit の LLB を bacon コンテナで実行)
@@ -66,6 +67,17 @@ internal/dockercli bacon が使う docker CLI (bacon-docker) のインストー�
 internal/scaffold  プロジェクトをコンテナに入れるファイル (bacon init)
 internal/alias     bacon に docker という名前を付ける (bacon install docker)
 ```
+
+## レイヤのファイル
+
+レイヤは展開しない。`layers/sha256_<diff ID>.baconfs` に非圧縮の tar の中身を置き (tar そのものではないので、tar のツールが開かない名前にしてある)、コンテナはそれを順に読んでメモリ上の inode の木を作る (`vfs.ApplyLayer`)。ファイルの内容は「tar の何バイト目から何バイト」(`vfs.BlobData`) で、読むたびにそこから取る。ホストの mmap は使わない (ページフォルトでも共有ページキャッシュのページに読み込む) ので、ファイルは圧縮してある (`internal/layerfile`)。
+
+- **ブロック**: tar を 64 KB ごとに分け、1 つずつ misa77 のレベル 11 (`shibukawa/misa77-go`) で圧縮する。末尾に各ブロックの長さの索引があり、どこでも前を読まずに読める。縮まないブロックはそのまま置く。debian:trixie-slim、python:3-alpine、alpine 2 つのレイヤの合計 172 MB が 55 MB になる。圧縮は遅い (1 コアで 54 MB/s) ので、ブロックをコアの数だけ並べて圧縮する (この 172 MB で 1.6 秒)。
+- **位置は tar のもの**: `BlobData`、共有ページキャッシュのキー、保存した木、チェックポイントが持つ位置は、非圧縮の tar での位置のままである。diff ID も tar のダイジェストのままで、push や save はブロックを伸ばして元の tar を出す。
+- **方式の選び方**: 待たされるのはページフォルトのときなので、伸長の速さを先に見る。Apple M1 で 64 KB のブロック 1 つを伸ばすのに、S2 (`klauspost/compress/s2`) が 27 µs、zstd の最速が 61 µs、misa77 はエントロピー符号なしのレベル 1〜6 が 6〜8 µs、ありの 11〜13 が 17 µs かかる。大きさは元の 42%、34%、46〜35%、30〜27% である。レベル 11 は S2 より小さく、速い。レベル 3 はさらに速いが、コンテナからは差が見えず (debian の全ファイルを読むのに、tar そのものとレベル 3 が 243 ms、レベル 11 が 260 ms、S2 が 280 ms。Python の import はどれも同じ)、S2 より小さくならない。レベル 6 と 12 以上は圧縮が遅すぎる (1 コアで 4 MB/s と 8 MB/s 以下)。256 KB のブロックならさらに 8% 小さくなるが、フォルト 1 回が 59 µs になる。方式は misa77 だけだが、ファイルのヘッダーに番号があり、ほかの方式を足せる。レベルとブロックの大きさは、どれで書いたファイルも読める。開いたファイルごとに伸ばしたブロックを 4 つ持ち、続きの読み出しで同じブロックを伸ばし直さない。
+- **ヘッダーの写し**: tar の一覧は、ファイルごとに 512 バイトのヘッダーを読んで中身を飛ばすので、そのままではコンテナの起動のたびにほぼ全部のブロックを伸ばすことになる (debian で起動が 46 ms から 65 ms)。そこで、ヘッダー (と、`archive/tar` が飛ばすときに読む各ファイルの最後の 1 バイトとパディング) をもう一度まとめて置き、順に読むとき (`Read`) はそこから返す。起動は 43 ms になる。ファイルの内容を読む `ReadAt` は写しを使わない。
+- **信じないファイル**: ビルドの段が書いたレイヤ (`AddLayerIn`) は、ブロックから得た tar のダイジェストが diff ID に合い、写しがブロックと同じであること (`layerfile.File.Check`) を確かめてからストアに入れる。索引や長さは、ファイルの実際の長さに合うものしか受け取らない。
+- **大きさ**: イメージの大きさ (`docker images`、history) は tar の大きさ、`docker system df` とキャッシュの掃除が数えるのはファイルの大きさである。
 
 ## コマンドとサーバー
 

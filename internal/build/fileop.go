@@ -25,6 +25,7 @@ import (
 	mode "github.com/tonistiigi/dchapes-mode"
 	"github.com/ulikunitz/xz"
 
+	"github.com/shibukawa/bacon/internal/layerfile"
 	"github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/vfs"
 )
@@ -768,7 +769,7 @@ func (e *Engine) fileHash(d vfs.Data) (string, error) {
 	}
 	var key blobKey
 	if b, ok := d.(*vfs.BlobData); ok {
-		if f, ok := b.R.(*os.File); ok {
+		if f, ok := b.R.(*layerfile.File); ok {
 			key = blobKey{f.Name(), b.Off, b.N}
 			e.mu.Lock()
 			h := e.hashes[key]

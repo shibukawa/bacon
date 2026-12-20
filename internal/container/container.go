@@ -23,6 +23,7 @@ import (
 	"github.com/shibukawa/bacon/internal/hostos"
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/layerfile"
 	"github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/pcache"
 	"github.com/shibukawa/bacon/internal/vfs"
@@ -132,7 +133,7 @@ type Container struct {
 	M      *vm.Machine
 	TTY    *kernel.TTY
 	Init   *kernel.Process
-	layers []*os.File
+	layers []*layerfile.File
 	store  string // image store root (selects the shared page cache)
 
 	unwatch []func() // stop following changes of bind mounts by Windows programs
@@ -177,7 +178,7 @@ func Create(store *image.Store, id string, spec Spec) (*Container, error) {
 	c := &Container{ID: id, Spec: spec, Dir: dir, store: store.Root}
 	root := vfs.NewDir(vfs.NewFS(upper), 0o755)
 	for _, diff := range spec.Image.Config.RootFS.DiffIDs {
-		f, err := os.Open(store.LayerPath(diff))
+		f, err := store.OpenLayer(diff)
 		if err != nil {
 			c.closeLayers()
 			return nil, fmt.Errorf("layer %s: %w", diff, err)
@@ -234,7 +235,7 @@ func Open(store *image.Store, id string, spec Spec) (_ *Container, err error) {
 	}()
 	var layers []io.ReaderAt
 	for _, diff := range spec.Image.Config.RootFS.DiffIDs {
-		lf, err := os.Open(store.LayerPath(diff))
+		lf, err := store.OpenLayer(diff)
 		if err != nil {
 			return nil, fmt.Errorf("layer %s: %w", diff, err)
 		}
@@ -498,7 +499,7 @@ func Restore(store *image.Store, id string, spec Spec, ck *os.File) (_ *Containe
 	}()
 	layers := map[string]io.ReaderAt{}
 	for _, diff := range spec.Image.Config.RootFS.DiffIDs {
-		lf, err := os.Open(store.LayerPath(diff))
+		lf, err := store.OpenLayer(diff)
 		if err != nil {
 			return nil, fmt.Errorf("layer %s: %w", diff, err)
 		}

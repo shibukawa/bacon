@@ -137,8 +137,8 @@ func hash(kind string, parts ...string) string {
 type tree struct {
 	root  *vfs.Inode
 	base  *ref
-	files []*os.File // layer tars and other data the tree refers to
-	tmp   []string   // files to delete on close
+	files []io.Closer // layers and other data the tree refers to
+	tmp   []string    // files to delete on close
 }
 
 // openTree builds the file tree of r. New data goes to upper ("" = memory).
@@ -153,7 +153,7 @@ func (e *Engine) openTree(r *ref, upper string) (*tree, error) {
 
 func (e *Engine) applyLayers(t *tree, layers []string) error {
 	for _, d := range layers {
-		f, err := os.Open(e.Store.LayerPath(d))
+		f, err := e.Store.OpenLayer(d)
 		if err != nil {
 			return err
 		}

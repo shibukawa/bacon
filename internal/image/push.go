@@ -355,7 +355,7 @@ func (s *Store) pushLayer(c *client, diffID string, oci bool, cb func(cur, total
 			return descriptor{MediaType: mt, Digest: info.Digest, Size: info.Size}, false, nil
 		}
 	}
-	src, err := os.Open(s.LayerPath(diffID))
+	src, err := s.OpenLayer(diffID)
 	if err != nil {
 		return descriptor{}, false, fmt.Errorf("layer data missing: %w", err)
 	}

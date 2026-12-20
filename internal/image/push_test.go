@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -110,9 +109,9 @@ func testImage(t *testing.T, s *Store) *Image {
 	tw.WriteHeader(&tar.Header{Name: "hello", Mode: 0o644, Size: 5, Typeflag: tar.TypeReg})
 	tw.Write([]byte("hello"))
 	tw.Close()
-	diff := Digest(layer.Bytes())
-	if err := os.WriteFile(s.LayerPath(diff), layer.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
+	diff, _, err := s.AddLayer(func(w io.Writer) error { _, err := w.Write(layer.Bytes()); return err })
+	if err != nil || diff != Digest(layer.Bytes()) {
+		t.Fatalf("AddLayer: %s, %v", diff, err)
 	}
 	raw := []byte(`{"architecture":"` + Arch + `","os":"linux","config":{},"rootfs":{"type":"layers","diff_ids":["` + diff + `"]}}`)
 	var cfg Config
@@ -122,7 +121,7 @@ func testImage(t *testing.T, s *Store) *Image {
 		t.Fatal(err)
 	}
 	// What Save wrote is reformatted, as with real records.
-	im, err := s.Lookup("t:1")
+	im, err = s.Lookup("t:1")
 	if err != nil {
 		t.Fatal(err)
 	}
