@@ -54,6 +54,7 @@ const (
 	pulseCreateRecord    = 5
 	pulseAuth            = 8
 	pulseSetClientName   = 9
+	pulseDrainPlayback   = 12
 	pulsePlaybackLatency = 14
 	pulseCorkPlayback    = 41
 	pulseFlushPlayback   = 42
@@ -175,6 +176,8 @@ type pulseConn struct {
 	sent      int    // frames sent so far
 	asked     uint32 // tag of the request for the latency that has no answer yet
 	sentAsked int    // sent at that time
+	drain     uint32 // tag of the drain that has no answer yet
+	sentDrain int    // sent at that time
 }
 
 func (s *pulseStream) connect() (_ *pulseConn, err error) {
@@ -320,15 +323,24 @@ func (c *pulseConn) run() error {
 		s.lock.Lock()
 		flushed, running := s.flush, s.running
 		if flushed {
-			s.flush, c.asked = false, 0 // the answer would be of before
+			s.flush, c.asked, c.drain = false, 0, 0 // the answers would be of before
 			s.setQueued(0)
 		}
+		drain := uint32(0)
 		if running && s.pull != nil {
 			if want := min(c.credit/4, len(buf)) / ch * ch; want > 0 {
 				n = s.pull(buf[:want])
 				c.credit -= n * ch * 4
 				c.sent += n
 				s.setQueued(s.Queued() + n)
+				// The owner has nothing more for now. The server may keep
+				// back what it has, less than one of its periods or than
+				// the prebuffer, until more comes (PipeWire does): ask it
+				// to play that out, or Queued would never reach 0.
+				if n == 0 && c.drain == 0 && s.Queued() > 0 {
+					c.tag++
+					drain, c.drain, c.sentDrain = c.tag, c.tag, c.sent
+				}
 			}
 		}
 		ask := uint32(0)
@@ -355,6 +367,12 @@ func (c *pulseConn) run() error {
 				b = binary.LittleEndian.AppendUint32(b, math.Float32bits(v))
 			}
 			if err := c.packet(c.channel, b); err != nil {
+				return err
+			}
+		}
+		if drain != 0 {
+			w := new(pulseWriter).u32(pulseDrainPlayback).u32(drain).u32(c.channel)
+			if err := c.packet(pulseInvalid, w.b); err != nil {
 				return err
 			}
 		}
@@ -432,7 +450,17 @@ func (c *pulseConn) receive() error {
 					c.measured(r)
 				}
 			}
+			drained := tag == c.drain
+			if drained {
+				c.drain = 0
+				if cmd == pulseReply && c.sent == c.sentDrain {
+					s.setQueued(0) // everything has been played
+				}
+			}
 			s.lock.Unlock()
+			if drained {
+				s.wake()
+			}
 		case pulsePlaybackKilled, pulseRecordKilled:
 			return errors.New("the sound server ended the stream")
 		}

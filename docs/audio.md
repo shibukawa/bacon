@@ -65,8 +65,14 @@ Windows 11 x64, `debian:bookworm`: `paplay`, `parec`, `pactl`, `aplay` and `arec
 mmap, `hw`, `plughw` and `default`), sox, `ffmpeg -f alsa`. On Windows on ARM64 (Snapdragon X2), playing was tried with `aplay`; recording was not.
 
 On Linux, ARM64 with the PulseAudio of WSLg: `paplay`, `aplay` and `parec` in a container with
-`BACON_LOCKDOWN=require`; a tone comes back from the monitor source at the same level. With PipeWire 1.4
-(`pipewire-pulse`) only the part in `internal/audio` was tried (`TestHostLoopback`), with a virtual sink.
+`BACON_LOCKDOWN=require`; a tone comes back from the monitor source at the same level. x64 with PipeWire
+1.4 (`pipewire-pulse`, Ubuntu 26.10), `debian:trixie-slim`: `paplay`, `pacat` from standard input,
+`ffmpeg -f pulse`, `parecord -d bacon_output.monitor` and `pactl`, with KVM and with systrap.
+
+PipeWire keeps back the end of a stream that is less than one of its periods until more comes, so
+bacon drains its stream on the host whenever the container has nothing more for it; without that,
+`paplay` and `pacat` waited for their drain and failed after 30 s ("Failed to drain stream:
+Timeout"). `TestPulseTail` plays against a fake server that does the same.
 
 macOS 27.2 on an M1: `TestHostPlay` and `TestHostRecord` (`BACON_TEST_AUDIO=1`), and `pactl`,
 `parec` from the microphone and from the monitor source in `alpine` (also confined,
