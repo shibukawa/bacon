@@ -263,3 +263,37 @@ func caseInsensitive(t *testing.T, dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "CASE"))
 	return err == nil
 }
+
+func TestOTelEnv(t *testing.T) {
+	s := testServer(t, t.TempDir())
+	c := addCtr(t, s, "o", HostConfig{}, NetworkingConfig{})
+	sets := func() bool {
+		t.Helper()
+		spec, err := c.spec()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(spec.DefaultEnv, "OTEL_SERVICE_NAME=o")
+	}
+	if sets() {
+		t.Error("set without a receiver")
+	}
+	s.D.SetForwardTo("http://127.0.0.1:4318/v1/traces")
+	if !sets() {
+		t.Error("not set by default")
+	}
+	c.Config.Labels = map[string]string{"bacon.otel": "0"}
+	if sets() {
+		t.Error("set although the label is 0")
+	}
+	c.Config.Labels = nil
+	c.Config.Env = []string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://collector:4318/v1/traces"}
+	if sets() {
+		t.Error("set although the user names a receiver")
+	}
+	c.Config.Env = nil
+	c.Image.Config.Config.Env = []string{"OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4317"}
+	if sets() {
+		t.Error("set although the image names a receiver")
+	}
+}

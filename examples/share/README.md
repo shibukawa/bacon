@@ -49,8 +49,7 @@ visitors use the service all the time; leave it out to see only what you do your
 ## How it is made visible
 
 The programs are Python. `opentelemetry-instrument` in the [Dockerfile](Dockerfile) adds spans for Flask,
-requests, gRPC and Redis, and the label `bacon.otel: "1"` in [compose.yaml](compose.yaml) tells it to send
-them to the monitor. For Redis, these spans have only the command (`SETEX ? ? ?`), so [web.py](web.py) puts
+requests, gRPC and Redis, and bacon sets the variables of OpenTelemetry that send them to the monitor. For Redis, these spans have only the command (`SETEX ? ? ?`), so [web.py](web.py) puts
 its own around them, with the key, hit or miss and the time that is left. These few lines are all that the
 sample has for the monitor.
 

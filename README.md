@@ -588,11 +588,13 @@ request with the services it went through and the time spent in each. No collect
 receives what they send to the default address of the SDKs, `localhost:4318` (HTTP) or
 `localhost:4317` (gRPC) inside the container, unless a program of the container listens there. The
 connection is plain text, as with a local collector: the exporters of Go use TLS unless the program
-asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set. If
-`OTEL_EXPORTER_OTLP_ENDPOINT` is set to another address, the traces go there and not to the page. If
-that is a collector in a container, let it also export to `http://otel.bacon.internal:4318` (or `:4317`
-for gRPC). For a program whose SDK is installed but sends nothing, the label `bacon.otel=1` sets the
-usual `OTEL_*` variables, except those that the image or you set.
+asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set.
+Each container also gets the usual `OTEL_*` variables, `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`
+and its service name among them, so that programs which send only when they are set send too. Those
+that the image or you set are kept. To send elsewhere, set `OTEL_EXPORTER_OTLP_ENDPOINT` (or
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`): then bacon adds none of them, and the traces go there and not to
+the page. If that is a collector in a container, let it also export to `http://otel.bacon.internal:4318`
+(or `:4317` for gRPC). The label `bacon.otel=0` also leaves the variables out.
 
 Spans of at least 10 ms that run while the page is open also show the CPU time and the file I/O of
 the **whole container** during the span, which tells computing from reading files and from waiting.

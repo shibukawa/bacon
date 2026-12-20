@@ -412,7 +412,10 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.MemFS = true
 		}
 	}
-	if v, ok := cfg.Labels["bacon.otel"]; ok && v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo() != "") {
+	// The SDKs of OpenTelemetry send to the monitor unless the image or the
+	// user names another receiver, or the label "bacon.otel" is 0 or false.
+	if v := cfg.Labels["bacon.otel"]; v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo() != "") &&
+		!setsOTLPEndpoint(cfg.Env) && !setsOTLPEndpoint(c.Image.Config.Config.Env) {
 		spec.DefaultEnv = otelEnv(c.Service())
 	}
 	if cfg.Entrypoint != nil {
@@ -492,6 +495,20 @@ func otelEnv(service string) []string {
 		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
 		"OTEL_BSP_SCHEDULE_DELAY=1000", // ms; 5 s by default
 	}
+}
+
+// setsOTLPEndpoint tells whether env names a receiver of OTLP, such as
+// OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT. Then the
+// rest of the settings of OpenTelemetry are left alone too: the exporters of
+// metrics and logs stay on for that receiver.
+func setsOTLPEndpoint(env []string) bool {
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "OTEL_EXPORTER_OTLP_") && strings.HasSuffix(k, "ENDPOINT") {
+			return true
+		}
+	}
+	return false
 }
 
 func parseBind(s string) (container.Bind, error) {

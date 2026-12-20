@@ -48,7 +48,7 @@ export const help = () => h("div", { className: "empty" }, h("h1", {}, "No trace
   h("p", {}, "Programs with OpenTelemetry appear here if they send to its default address in their container: ",
     h("code", {}, "localhost:4318"), " (HTTP) or ", h("code", {}, "localhost:4317"), " (gRPC)."),
   h("p", {}, "The connection is plain text. Go programs need ", h("code", {}, "WithInsecure()"), " or ", h("code", {}, "OTEL_EXPORTER_OTLP_INSECURE=true"), "."),
-  h("p", {}, "If ", h("code", {}, "OTEL_EXPORTER_OTLP_ENDPOINT"), " names another address, the traces go there. SDKs send them some seconds after the end of a request."));
+  h("p", {}, "bacon sets ", h("code", {}, "OTEL_EXPORTER_OTLP_ENDPOINT"), " to that address unless the image or you set it; if it names another address, the traces go there. SDKs send them a second or more after the end of a request."));
 
 export class Traces {
   constructor() {

@@ -46,13 +46,10 @@ A program of the container that listens on one of these ports itself keeps it; b
 The connection is plain text, as with a local collector. The exporters of Go use TLS unless the program
 asks for `WithInsecure()` or `OTEL_EXPORTER_OTLP_INSECURE=true` is set.
 
-If `OTEL_EXPORTER_OTLP_ENDPOINT` is set to another address, the traces go there and not to the monitor. If
-that is a collector in a container, let it also export to bacon at `http://otel.bacon.internal:4318` (or
-`:4317` for gRPC).
+## The variables that bacon sets
 
-## The label `bacon.otel`
-
-For a program whose SDK is installed but sends nothing, the label `bacon.otel=1` sets the usual variables,
+Many programs send traces only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and an SDK names its service
+`unknown_service` without `OTEL_SERVICE_NAME`. So bacon sets the usual variables in every container,
 except those that the image or you set. It does so only when the traces go somewhere: with the monitor on
 or a forward address set.
 
@@ -66,16 +63,25 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 OTEL_BSP_SCHEDULE_DELAY=1000
 ```
 
+`OTEL_BSP_SCHEDULE_DELAY` makes the SDK send its spans each second rather than every 5 seconds, so they
+appear sooner.
+
+### Sending elsewhere
+
+If the image or you set `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (or the
+endpoint of metrics or logs), bacon sets none of these variables, so that what the program sends there
+is left as it is. The traces go there and not to the monitor. If that is a collector in a container, let
+it also export to bacon at `http://otel.bacon.internal:4318` (or `:4317` for gRPC).
+
+To leave the variables out without naming a receiver, give the container the label `bacon.otel=0`:
+
 ```yaml title="compose.yaml"
 services:
   web:
     build: .
     labels:
-      bacon.otel: "1"
+      bacon.otel: "0"
 ```
-
-`OTEL_BSP_SCHEDULE_DELAY` makes the SDK send its spans each second rather than every 5 seconds, so they
-appear sooner.
 
 ## What the spans show
 

@@ -43,13 +43,11 @@ bacon は、SDK がコンテナの中の既定のアドレスに送るものを�
 接続は、ローカルのコレクターと同じく平文である。Go のエクスポーターは、プログラムが `WithInsecure()` を求めるか
 `OTEL_EXPORTER_OTLP_INSECURE=true` を設定しない限り TLS を使う。
 
-`OTEL_EXPORTER_OTLP_ENDPOINT` がほかのアドレスになっていれば、トレースはそちらへ行き、モニターには届かない。
-それがコンテナの中のコレクターなら、bacon の `http://otel.bacon.internal:4318` (gRPC なら `:4317`) にも出力させる。
+## bacon が設定する環境変数
 
-## ラベル `bacon.otel`
-
-SDK は入っているが何も送らないプログラムのために、ラベル `bacon.otel=1` は普通の環境変数を設定する。イメージや利用者が
-設定したものは除く。設定するのは、トレースの行き先があるとき、つまりモニターが有効か転送先があるときだけである。
+`OTEL_EXPORTER_OTLP_ENDPOINT` が設定されているときだけトレースを送るプログラムは多い。`OTEL_SERVICE_NAME` がなければ、
+SDK はサービスを `unknown_service` と名付ける。そこで bacon は、すべてのコンテナに普通の環境変数を設定する。イメージや
+利用者が設定したものは除く。設定するのは、トレースの行き先があるとき、つまりモニターが有効か転送先があるときだけである。
 
 ```
 OTEL_SERVICE_NAME=<the container's service or name>
@@ -61,15 +59,24 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 OTEL_BSP_SCHEDULE_DELAY=1000
 ```
 
+`OTEL_BSP_SCHEDULE_DELAY` で、SDK は span を 5 秒ごとではなく 1 秒ごとに送る。そのぶん早く表示される。
+
+### ほかへ送るには
+
+イメージか利用者が `OTEL_EXPORTER_OTLP_ENDPOINT` か `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (またはメトリクスやログの
+宛先) を設定していれば、bacon はこれらの環境変数を 1 つも設定しない。プログラムがそちらへ送るものはそのままになる。
+トレースはそちらへ行き、モニターには届かない。それがコンテナの中のコレクターなら、bacon の
+`http://otel.bacon.internal:4318` (gRPC なら `:4317`) にも出力させる。
+
+宛先を指定せずに環境変数を設定させないときは、コンテナにラベル `bacon.otel=0` を付ける:
+
 ```yaml title="compose.yaml"
 services:
   web:
     build: .
     labels:
-      bacon.otel: "1"
+      bacon.otel: "0"
 ```
-
-`OTEL_BSP_SCHEDULE_DELAY` で、SDK は span を 5 秒ごとではなく 1 秒ごとに送る。そのぶん早く表示される。
 
 ## span が見せるもの
 
