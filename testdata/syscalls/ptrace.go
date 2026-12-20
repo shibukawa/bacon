@@ -316,7 +316,13 @@ func traceSeize() {
 		if _, ws = stop(pid); !ws.Stopped() {
 			break
 		}
-		must(ptrace(syscall.PTRACE_CONT, pid, 0, uintptr(ws.StopSignal())))
+		// os.Exit may run on another thread, which is not traced: its
+		// exit_group kills this one even in a stop (one for the runtime's
+		// SIGURG, say), and then there is nothing to continue. Its end
+		// comes next.
+		if err := ptrace(syscall.PTRACE_CONT, pid, 0, uintptr(ws.StopSignal())); err != syscall.ESRCH {
+			must(err)
+		}
 	}
 	check(ws.Exited() && ws.ExitStatus() == 5, "end: %#x", ws)
 }
