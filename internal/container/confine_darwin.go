@@ -11,6 +11,7 @@ import (
 	"github.com/shibukawa/bacon/internal/lockdown"
 	"github.com/shibukawa/bacon/internal/pcache"
 	"github.com/shibukawa/bacon/internal/virgl"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // Confine confines the process to what container id needs (package
@@ -29,7 +30,7 @@ func Confine(store *image.Store, id string, binds []Bind, write []string, _ Uses
 	// Now, while the process can: the shared page cache is reached
 	// through the other processes that hold it, and the mark that lets
 	// the guest's connections through the host is a file (guestguard).
-	pcache.Default(store.Root)
+	pcache.Default(store.Root, vm.CacheUnit())
 	if err := guestguard.MarkProcess(); err != nil {
 		return err
 	}

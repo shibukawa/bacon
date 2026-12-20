@@ -17,6 +17,7 @@ import (
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/otlp"
 	"github.com/shibukawa/bacon/internal/pcache"
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // bacon serve runs the Docker Engine API and the monitor. Other commands
@@ -74,7 +75,7 @@ func cmdServe(args []string) int {
 	applySettings(d, d.Store.Root, *forward)
 	// Keep the shared page cache alive between container runs: its section
 	// lasts while some process has it open.
-	pcache.Default(d.Store.Root)
+	pcache.Default(d.Store.Root, vm.CacheUnit())
 	if *trace {
 		d.Trace = os.Stderr
 	}

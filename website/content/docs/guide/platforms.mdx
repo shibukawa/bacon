@@ -71,7 +71,7 @@ What changes when bacon runs guest code in processes instead
 | Starting programs, page faults | fast | slower: each fault is a debug event or an exception |
 | Guest memory outside RAM | ✅ | on Linux only the GPU's windows (a Radeon works) |
 | GPU: Vulkan | as above | on Linux only: the stubs of macOS and Windows cannot map the GPU's memory |
-| Shared page cache | ✅ | on Linux only; the stubs of macOS and Windows read files into each container's RAM |
+| Shared page cache | ✅ | on Linux and Windows; the stub of macOS reads files into each container's RAM |
 | Sound, video codecs | as above | the same (tried with `bacon-stub` on macOS) |
 | Windows x64 | WHP | — (none: WHP is needed) |
 | Linux arm64 | — (no KVM backend) | `ptrace`, or `interp`; the kernel needs 4 KB pages |

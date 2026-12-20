@@ -3,6 +3,10 @@
 // kept once in a named shared memory section that every container's VM
 // maps read-only into its guest physical address space.
 //
+// Backends that map guest memory in blocks of several pages cannot use
+// single pages that lie anywhere. They have a cache of their own, whose pages
+// are BlockSize each (OpenUnit).
+//
 // A page is identified by its content's place in the store: the layer and
 // the byte range of the layer tar (Key). The section holds a header, one
 // entry per data page, hash buckets and the data pages; a named mutex
@@ -30,10 +34,14 @@ import (
 	"unsafe"
 )
 
-// PageSize is the cache's page size.
-const PageSize = 4096
+// PageSize is the size of the cache's pages, the guest's, and BlockSize that
+// in a cache for memory that is mapped in blocks.
+const (
+	PageSize  = 4096
+	BlockSize = 4 * PageSize
+)
 
-// Key names the content of one page: N bytes (1..PageSize) at Off in layer
+// Key names the content of one page: N bytes (1..Unit) at Off in layer
 // Layer (the first 8 bytes of its diff ID); the rest of the page is zero.
 type Key struct {
 	Layer uint64
@@ -78,6 +86,7 @@ type Cache struct {
 	base   unsafe.Pointer // the view
 	size   uint64
 	npages uint32
+	unit   uint64         // bytes in a page
 	data   unsafe.Pointer // first data page
 	mutex  osLock
 	slot   int
@@ -108,8 +117,9 @@ const DefaultMB = 1024
 func SetDefaultSize(mb int) { defaultMB = mb }
 
 // Default returns the process's cache for the store at root, or nil if it
-// is disabled (BACON_PAGECACHE_MB=0) or unavailable. The first call decides.
-func Default(root string) *Cache {
+// is disabled (BACON_PAGECACHE_MB=0) or unavailable. Its pages have unit bytes
+// (vm.CacheUnit). The first call decides.
+func Default(root string, unit int) *Cache {
 	defaultOnce.Do(func() {
 		mb := defaultMB
 		if v := os.Getenv("BACON_PAGECACHE_MB"); v != "" {
@@ -120,7 +130,7 @@ func Default(root string) *Cache {
 		if mb <= 0 {
 			return
 		}
-		c, err := Open(root, uint64(mb)<<20)
+		c, err := OpenUnit(root, uint64(mb)<<20, unit)
 		if err != nil {
 			if os.Getenv("BACON_DEBUG") != "" {
 				fmt.Fprintln(os.Stderr, "bacon: shared page cache disabled:", err)
@@ -139,25 +149,32 @@ func Default(root string) *Cache {
 // Open attaches to (creating if needed) the cache of the store at root
 // with room for size bytes of pages. A cache created by another process
 // keeps its size.
-func Open(root string, size uint64) (*Cache, error) {
+func Open(root string, size uint64) (*Cache, error) { return OpenUnit(root, size, PageSize) }
+
+// OpenUnit is Open for the cache whose pages have unit bytes, PageSize or
+// BlockSize. A store has one of each, apart from each other.
+func OpenUnit(root string, size uint64, unit int) (*Cache, error) {
 	h := fnv.New64a()
 	h.Write([]byte(root))
 	name := fmt.Sprintf("bacon-pcache-%016x", h.Sum64())
-	npages := uint32(size / PageSize)
-	if npages < 512 {
+	if unit != PageSize {
+		name += "-" + strconv.Itoa(unit)
+	}
+	npages := uint32(size / uint64(unit))
+	if size < 512*PageSize {
 		return nil, errors.New("pcache: too small")
 	}
 	nbuckets := uint32(1) << bits.Len32(npages-1)
 	entOff := uint64(PageSize)
 	bktOff := entOff + uint64(npages)*entSz
 	dataOff := (bktOff + uint64(nbuckets)*4 + 2<<20 - 1) &^ (2<<20 - 1)
-	total := dataOff + uint64(npages)*PageSize
+	total := dataOff + uint64(npages)*uint64(unit)
 
 	mutex, err := newLock(name+"-lock", root)
 	if err != nil {
 		return nil, err
 	}
-	c := &Cache{mutex: mutex, slot: -1, refs: map[uint32]int{}, byKey: map[Key]uint32{}}
+	c := &Cache{mutex: mutex, unit: uint64(unit), slot: -1, refs: map[uint32]int{}, byKey: map[Key]uint32{}}
 	c.lock()
 	defer c.unlock()
 	base, err := mapShared(name, root, total)
@@ -188,7 +205,7 @@ func Open(root string, size uint64) (*Cache, error) {
 	}
 	c.npages = c.u32(hPages)
 	c.data = unsafe.Add(c.base, c.u64(hDataOff))
-	c.size = uint64(c.npages) * PageSize
+	c.size = uint64(c.npages) * c.unit
 	if err := c.takeSlot(); err != nil {
 		return nil, err
 	}
@@ -268,8 +285,11 @@ func (c *Cache) reapSlots() {
 
 // Page returns the host address of data page i.
 func (c *Cache) Page(i uint32) []byte {
-	return unsafe.Slice((*byte)(unsafe.Add(c.data, uintptr(i)*PageSize)), PageSize)
+	return unsafe.Slice((*byte)(unsafe.Add(c.data, uintptr(i)*uintptr(c.unit))), c.unit)
 }
+
+// Unit returns the size of the cache's pages.
+func (c *Cache) Unit() int { return int(c.unit) }
 
 // DataHost returns the host address and size of the data pages.
 func (c *Cache) DataHost() (uintptr, uint64) { return uintptr(c.data), c.size }
@@ -282,7 +302,7 @@ func (c *Cache) DataHost() (uintptr, uint64) { return uintptr(c.data), c.size }
 // The process's pin of a page changes only with c.mu held, so that a last
 // Unref cannot drop the pin a concurrent Get relies on.
 func (c *Cache) Get(k Key, load func([]byte)) (uint32, bool) {
-	if k.N == 0 || k.N > PageSize {
+	if k.N == 0 || uint64(k.N) > c.unit {
 		return 0, false
 	}
 	return c.get(k, load, 0)

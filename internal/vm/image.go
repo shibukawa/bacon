@@ -46,6 +46,9 @@ type SharedPageImage struct {
 	Key  pcache.Key
 	Refs int
 	Off  int64
+	// Pages has the references to each 4 KB page of a block, for memory
+	// mapped in blocks (nil: it is a single page); Refs is their sum.
+	Pages []uint32
 }
 
 // Save writes the contents of guest RAM to w and returns its description.
@@ -109,10 +112,17 @@ func (m *PhysMem) saveImage() (img *MemImage, parts [][]byte, unlock func(), err
 	}
 	if s := m.shared; s != nil {
 		for i, n := range s.c.Held() {
-			img.Shared = append(img.Shared, SharedPageImage{
-				PA: s.base + uint64(i)*pcache.PageSize, Key: s.c.KeyOf(i), Refs: n, Off: off,
-			})
 			b := s.c.Page(i)
+			sp := SharedPageImage{PA: s.base + uint64(i)*uint64(len(b)), Key: s.c.KeyOf(i), Refs: n, Off: off}
+			if m.blocks {
+				sp.Pages = make([]uint32, len(b)/pcache.PageSize)
+				s.mu.Lock()
+				for k := range sp.Pages {
+					sp.Pages[k] = s.pages[sp.PA+uint64(k)*pcache.PageSize]
+				}
+				s.mu.Unlock()
+			}
+			img.Shared = append(img.Shared, sp)
 			parts = append(parts, b)
 			off += int64(len(b))
 		}
@@ -167,9 +177,18 @@ func (m *PhysMem) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
 	for _, sp := range img.Shared {
 		var rerr error
 		read := func(b []byte) {
-			if _, rerr = ra.ReadAt(b[:pcache.PageSize], sp.Off); rerr != nil {
+			if _, rerr = ra.ReadAt(b, sp.Off); rerr != nil {
 				clear(b)
 			}
+		}
+		if sp.Pages != nil {
+			if err := m.loadSharedBlock(sp, read, moved); err != nil {
+				return nil, err
+			}
+			if rerr != nil {
+				return nil, fmt.Errorf("vm: saved page of the shared cache: %w", rerr)
+			}
+			continue
 		}
 		pa, ok := m.SharedGet(sp.Key, read)
 		if rerr != nil {
@@ -201,6 +220,67 @@ func (m *PhysMem) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
 		moved[sp.PA] = pa
 	}
 	return moved, nil
+}
+
+// loadSharedBlock is Load for a block of the shared page cache.
+func (m *PhysMem) loadSharedBlock(sp SharedPageImage, read func([]byte), moved map[uint64]uint64) error {
+	if m.blocks {
+		if pa, ok := m.sharedGet(sp.Key, read); ok {
+			i, _ := m.sharedIndex(pa)
+			for n := 1; n < sp.Refs; n++ {
+				m.shared.c.Ref(i)
+			}
+			for k, n := range sp.Pages {
+				if n == 0 {
+					continue
+				}
+				off := uint64(k) * pcache.PageSize
+				m.shared.addPage(pa+off, n)
+				if pa != sp.PA {
+					moved[sp.PA+off] = pa + off
+				}
+			}
+			return nil
+		}
+	}
+	// Private copies of the pages in use, in a block of RAM if it is mapped
+	// in blocks.
+	b := make([]byte, len(sp.Pages)*pcache.PageSize)
+	read(b)
+	var blk uint64
+	if m.blocks {
+		pa, err := m.AllocBlock()
+		if err != nil {
+			return err
+		}
+		blk = pa
+	}
+	for k, n := range sp.Pages {
+		off := uint64(k) * pcache.PageSize
+		pa := blk + off
+		if n == 0 {
+			continue
+		}
+		if blk == 0 {
+			var err error
+			if pa, err = m.AllocPage(); err != nil {
+				return err
+			}
+		}
+		copy(m.Page(pa), b[off:])
+		m.mu.Lock()
+		m.ref[(pa-m.Base)>>arm64.PageShift] = n
+		m.mu.Unlock()
+		moved[sp.PA+off] = pa
+	}
+	if blk != 0 {
+		for k, n := range sp.Pages {
+			if n == 0 {
+				m.FreePage(blk + uint64(k)*pcache.PageSize)
+			}
+		}
+	}
+	return nil
 }
 
 // loadChunks replaces all pages by the saved ones. Called with m.mu held.

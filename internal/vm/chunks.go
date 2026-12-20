@@ -242,6 +242,9 @@ func (b *blockSpace) alloc1(va, near uint64) (uint64, string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.res[vb]
+	if _, ok := m.sharedIndex(near); ok {
+		near = 0 // a block of the shared page cache: nothing joins it
+	}
 	if near != 0 && (r == nil || r.pa != near) {
 		// The block's other pages are in the RAM block near (as copies
 		// on write, after a mremap...): join them if the page there is

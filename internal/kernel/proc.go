@@ -36,7 +36,7 @@ func (r inodeReader) CacheID() uint64 {
 
 // PageKey offers pages of unmodified image files to the cross-container
 // page cache. Their data is a range of the immutable layer tar.
-func (r inodeReader) PageKey(off int64) (pcache.Key, func([]byte), bool) {
+func (r inodeReader) PageKey(off, size int64) (pcache.Key, func([]byte), bool) {
 	if r.ino.Host != "" {
 		return pcache.Key{}, nil, false
 	}
@@ -44,7 +44,7 @@ func (r inodeReader) PageKey(off int64) (pcache.Key, func([]byte), bool) {
 	if !ok || b.Layer == 0 || off < 0 || off >= b.N {
 		return pcache.Key{}, nil, false
 	}
-	n := min(b.N-off, pcache.PageSize)
+	n := min(b.N-off, size)
 	k := pcache.Key{Layer: b.Layer, Off: uint64(b.Off + off), N: uint32(n)}
 	return k, func(p []byte) { b.R.ReadAt(p[:n], b.Off+off) }, true
 }
