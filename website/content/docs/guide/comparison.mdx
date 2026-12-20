@@ -21,7 +21,8 @@ This page measures the three on one machine, so you can see where each one is ah
 
 ## Results
 
-On a MacBook Air (Apple M3, 16 GB, macOS 27.3) in December 2026: bacon (a development build),
+On a MacBook Air (Apple M3, 16 GB, macOS 27.3) in December 2026: bacon (a development build of
+December 21),
 Docker Desktop 29.10.2 with its default VM (8 CPUs, 7.7 GB) and Apple's container 1.8.0 with its
 default of 4 CPUs and 1 GB for each container. One engine ran at a time. Times are medians of
 five runs with [`tools/bench`](https://github.com/shibukawa/bacon/tree/main/tools/bench); memory
@@ -31,9 +32,9 @@ is the `phys_footprint` of the engine's processes, VMs included, as macOS's `foo
 
 | | bacon | Docker Desktop | Apple's container |
 |---|---|---|---|
-| Engine stopped, until the first `run` has ended | **0.12 s** | 2.7–3.0 s | 1.0 s |
-| Start and remove a container (`alpine true`) | **33 ms** | 139 ms | 657 ms |
-| Start PostgreSQL until it accepts connections | 1.80 s | **0.75 s** | 1.25 s |
+| Engine stopped, until the first `run` has ended | **0.10 s** | 2.7–3.0 s | 1.0 s |
+| Start and remove a container (`alpine true`) | **29 ms** | 139 ms | 657 ms |
+| Start PostgreSQL until it accepts connections | 1.57 s | **0.75 s** | 1.25 s |
 
 ### Memory
 
@@ -43,15 +44,15 @@ alone. Two runs each, from a fresh start of the engine.
 | | bacon | Docker Desktop | Apple's container |
 |---|---|---|---|
 | The engine with no containers | **13–17 MB** | 1,703–1,797 MB | 19–20 MB |
-| 10 idle containers (`alpine sleep`) | **213 MB** (+200) | 1,700–1,871 MB (+0–75) | 2,983 MB (+2,963) |
-| The containers removed again | **17–18 MB** | 1,809–1,870 MB | 20 MB |
-| One idle PostgreSQL | **112 MB** (+95) | 1,933–1,980 MB (+110–125) | 468 MB (+448) |
+| 10 idle containers (`alpine sleep`) | **189–190 MB** (+173–176) | 1,700–1,871 MB (+0–75) | 2,983 MB (+2,963) |
+| The containers removed again | **16–18 MB** | 1,809–1,870 MB | 20 MB |
+| One idle PostgreSQL | **114–116 MB** (+98–99) | 1,933–1,980 MB (+110–125) | 468 MB (+448) |
 
 Docker Desktop's VM takes most of what it needs at once, so a container adds little to it; but
 the VM is there, a gigabyte and a half or more, whether containers run or not, and it keeps what
 its containers used after they are gone (2,408 MB after the tests of this page). Apple's
 container takes almost nothing until a container runs, then starts a VM of hundreds of MB for
-each. bacon reaches what Docker Desktop takes with no containers only past 80 idle containers,
+each. bacon reaches what Docker Desktop takes with no containers only past 90 idle containers,
 and when they end, their memory goes back to macOS.
 
 What keeps bacon small:
@@ -98,9 +99,9 @@ bacon keeps less than even the download:
 
 | | bacon | Docker Desktop | Apple's container |
 |---|---|---|---|
-| A request on an open connection, median / 99th percentile | **0.07** / 0.24 ms | 0.12 / 0.61 ms | 0.10 / **0.19** ms |
-| A new connection for each request, median / 99th percentile | **0.13 / 0.27 ms** | 0.33 / 0.70 ms | 0.25 / 0.30 ms |
-| Requests per second, 32 at a time | **44,855** | 28,462 | 44,238 |
+| A request on an open connection, median / 99th percentile | **0.06 / 0.17 ms** | 0.12 / 0.61 ms | 0.10 / 0.19 ms |
+| A new connection for each request, median / 99th percentile | **0.13 / 0.26 ms** | 0.33 / 0.70 ms | 0.25 / 0.30 ms |
+| Requests per second, 32 at a time | **52,895** | 28,462 | 44,238 |
 
 ### Work inside the container
 
@@ -108,11 +109,11 @@ The start of the container is included; for Apple's container that is most of it
 
 | | bacon | Docker Desktop | Apple's container |
 |---|---|---|---|
-| 1,000,000 system calls (`dd bs=1`) | 3.20 s | **0.44 s** | 0.86 s |
-| `/bin/true` 200 times (fork and exec) | **170 ms** | 175 ms | 696 ms |
-| Copy `/usr` and `/lib` with tar, then remove the copy | **59 ms** | 157 ms | 697 ms |
+| 1,000,000 system calls (`dd bs=1`) | 2.75 s | **0.44 s** | 0.86 s |
+| `/bin/true` 200 times (fork and exec) | **139 ms** | 175 ms | 696 ms |
+| Copy `/usr` and `/lib` with tar, then remove the copy | **55 ms** | 157 ms | 697 ms |
 
-The million system calls show the relay: about 3 µs each in bacon, against well under 1 µs
+The million system calls show the relay: about 2.7 µs each in bacon, against well under 1 µs
 where a Linux kernel answers them in the VM. That is also why PostgreSQL starts slower, as
 `initdb` makes many system calls. Where a program mostly computes, or waits for the network, the
 relay hardly shows.
