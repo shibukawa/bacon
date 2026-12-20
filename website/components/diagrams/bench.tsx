@@ -48,13 +48,23 @@ const ja: Record<string, string> = {
   syscalls: 'システムコール 100 万回 (dd bs=1)、起動を含む',
   exec: '/bin/true を 200 回 (fork と exec)、起動を含む',
   files: '/usr と /lib を tar で写して消す、起動を含む',
+  'pgbench-init': 'pgbench: 100 万行の読み込み (-i -s 10)',
+  'pgbench-select': 'pgbench: 読み取りだけのクエリ、4 クライアント (-S)、1 秒あたりのトランザクション',
+  'pgbench-tpcb': 'pgbench: TPC-B 風の更新、4 クライアント、1 秒あたりのトランザクション',
   memory: 'アイドルのコンテナ 10 個が使うホストのメモリ',
 };
 
 const words = {
-  en: { test: 'Test', median: (n: number) => `median of ${n} runs` },
-  ja: { test: 'テスト', median: (n: number) => `${n} 回の中央値` },
+  en: { test: 'Test', median: (n: number) => `median of ${n} runs`, container: "Apple's container" },
+  ja: { test: 'テスト', median: (n: number) => `${n} 回の中央値`, container: 'Apple の container' },
 };
+
+// The name of the engine of a result file, by its CLI.
+function engine(cli: string, lang: 'en' | 'ja') {
+  if (cli === 'bacon') return 'bacon';
+  if (cli === 'container') return words[lang].container;
+  return 'Docker';
+}
 
 /** A table with a column for each result file. */
 export function BenchTable({ lang = 'en' }: { lang?: 'en' | 'ja' }) {
@@ -70,7 +80,7 @@ export function BenchTable({ lang = 'en' }: { lang?: 'en' | 'ja' }) {
             <th className="p-3 text-left font-medium">{w.test}</th>
             {results.map((r, i) => (
               <th key={i} className="p-3 text-right font-medium">
-                {r.cli === 'bacon' ? 'bacon' : 'Docker'}
+                {engine(r.cli, lang)}
                 <div className="font-normal text-fd-muted-foreground">
                   {osName[r.os] ?? r.os} {r.arch}
                 </div>
@@ -94,7 +104,8 @@ export function BenchTable({ lang = 'en' }: { lang?: 'en' | 'ja' }) {
       <div className="border-t p-3 text-xs text-fd-muted-foreground">
         {results.map((r, i) => (
           <div key={i}>
-            {r.cli} {r.version.split(' ').slice(0, 2).join(' ')}: {r.cpu}, {Math.round(r.memoryMB / 1024)} GB,{' '}
+            {engine(r.cli, lang)} {r.version.match(/\d+\.\d+\.\d+(-\w+)?/)?.[0] ?? r.version}: {r.cpu},{' '}
+            {Math.round(r.memoryMB / 1024)} GB,{' '}
             {w.median(r.runs)}, {r.date.slice(0, 10)}
           </div>
         ))}

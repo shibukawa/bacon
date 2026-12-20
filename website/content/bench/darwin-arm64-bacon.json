@@ -1,0 +1,122 @@
+{
+  "cli": "bacon",
+  "version": "bacon 0.0.0-dev (8b3b3cfa0bab, darwin/arm64)",
+  "os": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M3",
+  "memoryMB": 16384,
+  "date": "2026-12-20T21:29:41Z",
+  "runs": 5,
+  "tests": [
+    {
+      "id": "start",
+      "name": "Start and remove a container (alpine true)",
+      "value": 29.197,
+      "unit": "ms",
+      "all": [
+        28.807,
+        29.31,
+        28.997,
+        29.197,
+        29.448
+      ]
+    },
+    {
+      "id": "postgres",
+      "name": "Start PostgreSQL until it accepts connections",
+      "value": 1593.697,
+      "unit": "ms",
+      "all": [
+        1607.052,
+        1612.364,
+        1560.874,
+        1593.697,
+        1557.642
+      ]
+    },
+    {
+      "id": "syscalls",
+      "name": "1,000,000 system calls (dd bs=1), start included",
+      "value": 2773.173,
+      "unit": "ms",
+      "all": [
+        2800.848,
+        2773.173,
+        2758.771,
+        2738.685,
+        2789.983
+      ]
+    },
+    {
+      "id": "exec",
+      "name": "Run /bin/true 200 times (fork and exec), start included",
+      "value": 139.653,
+      "unit": "ms",
+      "all": [
+        141.579,
+        140.935,
+        137.632,
+        139.653,
+        137.889
+      ]
+    },
+    {
+      "id": "files",
+      "name": "Copy /usr and /lib with tar and remove the copy, start included",
+      "value": 55.933,
+      "unit": "ms",
+      "all": [
+        54.767,
+        55.933,
+        56.504,
+        56.411,
+        55.617
+      ]
+    },
+    {
+      "id": "pgbench-init",
+      "name": "pgbench: load 1,000,000 rows (-i -s 10)",
+      "value": 925.61,
+      "unit": "ms",
+      "all": [
+        893.62,
+        928.473,
+        925.61,
+        913.923,
+        932.055
+      ]
+    },
+    {
+      "id": "pgbench-select",
+      "name": "pgbench: read-only queries, 4 clients (-S), transactions per second",
+      "value": 31675.997182,
+      "unit": "tps",
+      "all": [
+        32120.820547,
+        32580.999837,
+        31675.997182,
+        31497.439993,
+        31244.979341
+      ]
+    },
+    {
+      "id": "pgbench-tpcb",
+      "name": "pgbench: TPC-B-like updates, 4 clients, transactions per second",
+      "value": 494.293974,
+      "unit": "tps",
+      "all": [
+        481.668618,
+        497.073721,
+        489.964773,
+        494.293974,
+        515.71006
+      ]
+    },
+    {
+      "id": "memory",
+      "name": "Host memory taken by 10 idle containers",
+      "value": 200.1177520751953,
+      "unit": "MB"
+    }
+  ]
+}

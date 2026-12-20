@@ -1,10 +1,11 @@
 // Command bench measures what the introduction of the documentation compares:
 // how long containers take to start, how fast programs run in them, and how
-// much memory they take. It runs the same commands through bacon or docker, so
-// the two can be compared on one machine:
+// much memory they take. It runs the same commands through bacon, docker or
+// Apple's container, so they can be compared on one machine:
 //
-//	go run ./tools/bench -cli bacon  -out bacon.json
-//	go run ./tools/bench -cli docker -out docker.json
+//	go run ./tools/bench -cli bacon     -out bacon.json
+//	go run ./tools/bench -cli docker    -out docker.json
+//	go run ./tools/bench -cli container -out container.json
 //
 // Run each with nothing else running in the engine. The images are pulled
 // first and are not timed. Times are the median of -n runs (wall clock, so
@@ -23,8 +24,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -58,12 +62,13 @@ type Test struct {
 }
 
 var (
-	cli     = flag.String("cli", "bacon", "the command to run containers with: bacon or docker (or a path to one)")
+	cli     = flag.String("cli", "bacon", "the command to run containers with: bacon, docker or container (Apple's), or a path to one")
 	runs    = flag.Int("n", 5, "runs of each timed test")
 	out     = flag.String("out", "", "write the results as JSON to this file")
 	idle    = flag.Int("idle", 10, "idle containers for the memory test")
 	only    = flag.String("only", "", "run only these tests (comma-separated IDs)")
 	verbose = flag.Bool("v", false, "print each command")
+	pgTmpfs = flag.Bool("pgtmpfs", false, "keep the data of the pgbench tests in memory (--tmpfs on the data directory) rather than in the image's volume")
 )
 
 func main() {
@@ -110,6 +115,13 @@ func run() error {
 		}},
 		{"files", "Copy /usr and /lib with tar and remove the copy, start included", func() (Test, error) {
 			return timed("run", "--rm", alpine, "sh", "-c", `mkdir /tmp/x && tar -cf - /usr /lib 2>/dev/null | tar -xf - -C /tmp/x && rm -rf /tmp/x`)
+		}},
+		{"pgbench-init", "pgbench: load 1,000,000 rows (-i -s 10)", pgbenchInit},
+		{"pgbench-select", "pgbench: read-only queries, 4 clients (-S), transactions per second", func() (Test, error) {
+			return pgbenchTPS("-S")
+		}},
+		{"pgbench-tpcb", "pgbench: TPC-B-like updates, 4 clients, transactions per second", func() (Test, error) {
+			return pgbenchTPS()
 		}},
 		{"memory", fmt.Sprintf("Host memory taken by %d idle containers", *idle), idleMemory},
 	}
@@ -159,6 +171,9 @@ func c(args ...string) (string, error) {
 	if *verbose {
 		fmt.Fprintln(os.Stderr, "+", *cli, strings.Join(args, " "))
 	}
+	if apple() {
+		args = appleArgs(args)
+	}
 	cmd := exec.CommandContext(ctx, *cli, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -186,23 +201,106 @@ func startPostgres() (Test, error) {
 	for i := range *runs {
 		name := fmt.Sprintf("%spg%d", prefix, i)
 		start := time.Now()
-		if _, err := c("run", "-d", "--name", name, "-e", "POSTGRES_PASSWORD=bench", postgres); err != nil {
+		if err := runPostgres(name); err != nil {
 			return Test{}, err
-		}
-		// Over TCP: the server that initdb starts first listens only on its socket.
-		for {
-			if _, err := c("exec", name, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"); err == nil {
-				break
-			}
-			if time.Since(start) > 3*time.Minute {
-				return Test{}, errors.New("postgres did not become ready in 3 minutes")
-			}
-			time.Sleep(20 * time.Millisecond)
 		}
 		all = append(all, ms(time.Since(start)))
 		c("rm", "-f", "-v", name) // and the volume that the image declares for its data
 	}
 	return Test{Value: median(all), Unit: "ms", All: all}, nil
+}
+
+// runPostgres starts a PostgreSQL container and waits until it accepts
+// connections.
+func runPostgres(name string, opts ...string) error {
+	start := time.Now()
+	args := append([]string{"run", "-d", "--name", name, "-e", "POSTGRES_PASSWORD=bench"}, opts...)
+	if _, err := c(append(args, postgres)...); err != nil {
+		return err
+	}
+	// Over TCP: the server that initdb starts first listens only on its socket.
+	for {
+		if _, err := c("exec", name, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"); err == nil {
+			return nil
+		}
+		if time.Since(start) > 3*time.Minute {
+			return errors.New("postgres did not become ready in 3 minutes")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// pgbenchServer is the container that the pgbench tests share, started by
+// the first of them. The client runs in it too, over the Unix socket: the
+// test is the database, not how each CLI forwards ports.
+var pgbenchServer string
+
+// startPgbench starts the server and loads the tables once, untimed.
+func startPgbench() error {
+	if pgbenchServer != "" {
+		return nil
+	}
+	name := prefix + "pgbench"
+	var opts []string
+	if *pgTmpfs {
+		opts = []string{"--tmpfs", "/var/lib/postgresql/data"}
+		if apple() {
+			// Its VM has 1 GB by default, and the tmpfs is part of it: the
+			// tables and the write-ahead log, which grows to max_wal_size
+			// (1 GB) between checkpoints, do not fit in less than 4 GB.
+			opts = append(opts, "-m", "4G")
+		}
+	}
+	if err := runPostgres(name, opts...); err != nil {
+		return err
+	}
+	pgbenchServer = name
+	_, err := pgbench("-i", "-q", "-s", "10")
+	return err
+}
+
+func pgbench(args ...string) (string, error) {
+	return c(append([]string{"exec", pgbenchServer, "pgbench", "-U", "postgres"}, append(args, "postgres")...)...)
+}
+
+// pgbenchInit times loading the tables again (they are dropped first).
+func pgbenchInit() (Test, error) {
+	if err := startPgbench(); err != nil {
+		return Test{}, err
+	}
+	var all []float64
+	for range *runs {
+		start := time.Now()
+		if _, err := pgbench("-i", "-q", "-s", "10"); err != nil {
+			return Test{}, err
+		}
+		all = append(all, ms(time.Since(start)))
+	}
+	return Test{Value: median(all), Unit: "ms", All: all}, nil
+}
+
+var tpsLine = regexp.MustCompile(`tps = ([0-9.]+) \(without initial connection time\)`)
+
+// pgbenchTPS runs pgbench for 10 seconds with 4 clients and the given
+// arguments, and reports transactions per second (more is better).
+func pgbenchTPS(args ...string) (Test, error) {
+	if err := startPgbench(); err != nil {
+		return Test{}, err
+	}
+	var all []float64
+	for range *runs {
+		out, err := pgbench(append([]string{"-c", "4", "-j", "4", "-T", "10"}, args...)...)
+		if err != nil {
+			return Test{}, err
+		}
+		m := tpsLine.FindStringSubmatch(out)
+		if m == nil {
+			return Test{}, fmt.Errorf("no tps in the output of pgbench:\n%s", out)
+		}
+		v, _ := strconv.ParseFloat(m[1], 64)
+		all = append(all, v)
+	}
+	return Test{Value: median(all), Unit: "tps", All: all}, nil
 }
 
 func idleMemory() (Test, error) {
@@ -225,12 +323,35 @@ func idleMemory() (Test, error) {
 }
 
 // cleanup removes containers that an interrupted run left.
+// apple reports whether -cli is Apple's container, whose commands differ
+// from docker's in a few places (appleArgs).
+func apple() bool { return filepath.Base(*cli) == "container" }
+
+// appleArgs turns the docker commands of the tests into those of Apple's
+// container: run and exec are alike.
+func appleArgs(args []string) []string {
+	switch args[0] {
+	case "pull":
+		// Without a platform it fetches and unpacks every one of the image.
+		return append([]string{"image", "pull", "--platform", "linux/" + runtime.GOARCH}, args[1:]...)
+	case "ps":
+		return []string{"ls", "-a", "-q"} // no filter: cleanup picks the names out
+	case "rm":
+		return slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "-v" })
+	}
+	return args
+}
+
 func cleanup() {
 	outp, err := c("ps", "-a", "-q", "--filter", "name="+prefix)
 	if err != nil {
 		return
 	}
-	if ids := strings.Fields(outp); len(ids) > 0 {
+	ids := strings.Fields(outp)
+	if apple() { // the IDs are the names
+		ids = slices.DeleteFunc(ids, func(id string) bool { return !strings.HasPrefix(id, prefix) })
+	}
+	if len(ids) > 0 {
 		c(append([]string{"rm", "-f", "-v"}, ids...)...)
 	}
 }
