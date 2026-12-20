@@ -37,17 +37,34 @@ is the `phys_footprint` of the engine's processes, VMs included, as macOS's `foo
 
 ### Memory
 
+The whole of each engine, its VMs included; in brackets, what the containers add to the engine
+alone. Two runs each, from a fresh start of the engine.
+
 | | bacon | Docker Desktop | Apple's container |
 |---|---|---|---|
-| The engine with no containers | **15 MB** | 1,435 MB; 2,408 MB after the tests | 19 MB |
-| Added by 10 idle containers (`alpine sleep`) | 173 MB | **40 MB** | 2,961 MB |
-| Added by one idle PostgreSQL | 96 MB | **16 MB** | 450 MB |
+| The engine with no containers | **13–17 MB** | 1,703–1,797 MB | 19–20 MB |
+| 10 idle containers (`alpine sleep`) | **213 MB** (+200) | 1,700–1,871 MB (+0–75) | 2,983 MB (+2,963) |
+| The containers removed again | **17–18 MB** | 1,809–1,870 MB | 20 MB |
+| One idle PostgreSQL | **112 MB** (+95) | 1,933–1,980 MB (+110–125) | 468 MB (+448) |
 
-Docker Desktop's VM takes most of what it needs at once, and it keeps what its containers used
-after they are gone: so each new container adds little. Apple's container starts a VM for each
-container, which costs hundreds of MB each. bacon is in between for each container and takes
-nothing when nothing runs; it takes as much as Docker Desktop's idle VM only past a hundred idle
-containers.
+Docker Desktop's VM takes most of what it needs at once, so a container adds little to it; but
+the VM is there, a gigabyte and a half or more, whether containers run or not, and it keeps what
+its containers used after they are gone (2,408 MB after the tests of this page). Apple's
+container takes almost nothing until a container runs, then starts a VM of hundreds of MB for
+each. bacon reaches what Docker Desktop takes with no containers only past 80 idle containers,
+and when they end, their memory goes back to macOS.
+
+What keeps bacon small:
+
+- **No guest kernel, no VM that stays up.** A container is a process of the host, with only the
+  memory that its programs use. Memory freed in a container is given back to the host, not kept
+  by a VM.
+- **One copy of each library.** The pages of unchanged files of an image, executables and
+  libraries, are in a page cache in shared memory that all containers map read-only: containers
+  of one image keep one copy of them. See
+  [The shared page cache](../advanced/memfs-and-fork.mdx#the-shared-page-cache).
+- **An engine that sleeps.** `bacon serve` ends after a minute without containers, and starts
+  again with the next command, in a tenth of a second.
 
 ### Disk
 
@@ -55,6 +72,19 @@ containers.
 |---|---|---|---|
 | The programs | **52 MB** | 2.1 GB | 469 MB and a 29 MB kernel |
 | `alpine`, `nginx:alpine` and `postgres:17-alpine` | **137 MB** | 547 MB | 879 MB |
+
+These three images are 153 MB as they are downloaded (compressed with gzip) and 547 MB unpacked.
+bacon keeps less than even the download:
+
+- **Layers are not unpacked.** bacon keeps each layer as one file, the contents of its tar, and
+  builds the tree of files of a container in memory from it. Docker Desktop unpacks the layers
+  into the file system of its VM, and Apple's container into a disk image of ext4 for each image.
+- **They are compressed, in blocks.** The file is stored in blocks of 64 KB, each compressed with
+  [misa77](https://github.com/shibukawa/misa77-go): a half to a third of the size, and any block
+  can be read without those before it. Unpacking a block takes about 17 µs, so containers start
+  and read files about as fast as from an uncompressed file.
+- **Nothing to set up.** Pulling an image stores it this way; `docker push` and `docker save`
+  give the original tar.
 
 <Callout type="warn" title="Apple's container pulls every platform">
   Without `--platform`, `container image pull` fetched and unpacked all eight platforms of these
