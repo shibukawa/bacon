@@ -97,16 +97,16 @@ backends, from the design notes:
 | `alpine true`, bacon's own start included | Snapdragon X, WHP | 0.16 s |
 | `bacon fork` of PostgreSQL with 100,000 rows | Apple M2 / Ryzen AI 9 365 / Snapdragon X2 Plus | 45–47 ms / 66–74 ms / about 265 ms |
 
-<Callout title="Comparison with Docker Desktop">
-  The same measurements with Docker Desktop are not in yet. To add yours, run
-  `go run ./tools/bench -cli docker -out docker.json` and `go run ./tools/bench -cli bacon -out
-  bacon.json` on one machine and send both files.
+<Callout title="Comparison with Docker Desktop and Apple's container">
+  The three measured on one Mac, and when to choose a real Linux kernel instead, are in
+  [Comparison](./comparison.mdx).
 </Callout>
 
 ## Where to go next
 
 - [Installation](./installation.mdx): installers, the `docker` command and a quick start.
 - [Docker compatibility](./docker.mdx): what works, what is partial, what is missing.
+- [Comparison](./comparison.mdx): bacon, Docker Desktop and Apple's container on one Mac.
 - [Compose](./compose.mdx): several containers, health checks, secrets.
 - [bacon UI](./ui/index.mdx): the monitor of containers, the service map, traces and HTTP, and the settings.
 - [Platforms](./platforms.mdx): what each system and backend supports.

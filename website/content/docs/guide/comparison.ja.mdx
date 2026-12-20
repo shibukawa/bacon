@@ -1,0 +1,120 @@
+---
+title: 比較
+description: 1 台の Mac での bacon、Docker Desktop、Apple の container。起動、メモリ、ディスク、サーバー、システムコール、ほかのものを選ぶべきとき。
+---
+
+bacon が狙うのは、リソースを最も少なく使うことである。Linux のカーネルはなく、立ち上がったままの VM もない。
+コンテナ 1 つがホストのプロセス 1 つになり、何も動いていなければエンジン自体も眠る。その代わりに中継が挟まる。
+コンテナのシステムコールはどれもゲストを出て、ホストの bacon が答える。本物の Linux カーネルなら、VM の中で答えるところである。
+しかも bacon の Linux は自前なので、Linux がすることのすべてを試せてはいない。
+
+このページでは 3 つを 1 台の機械で測った。どこでどれが勝つのかが見える。
+
+## エンジン
+
+| | bacon | Docker Desktop | Apple の container |
+|---|---|---|---|
+| Linux カーネル | ない。システムコールには bacon が答える | 本物。全コンテナで 1 つの VM の中 | 本物。コンテナごとに 1 つの VM の中 |
+| コンテナがないときに動いているもの | `bacon serve`。何もなければ 1 分で終わる | VM とその補助プロセス | 小さな API サーバー |
+| CLI | `docker` のコマンド | `docker` | `container`。コマンドは独自 |
+
+## 結果
+
+2026 年 12 月に MacBook Air (Apple M3、16 GB、macOS 27.3) で測った。bacon (開発版)、既定の VM (8 CPU、7.7 GB) の
+Docker Desktop 29.10.2、既定でコンテナごとに 4 CPU と 1 GB の Apple の container 1.8.0 である。動かしたエンジンは一度に 1 つ。
+時間は [`tools/bench`](https://github.com/shibukawa/bacon/tree/main/tools/bench) による 5 回の中央値。
+メモリはエンジンのプロセスの `phys_footprint` を VM も含めて足したもので、macOS の `footprint` の数え方による。
+
+### 起動
+
+| | bacon | Docker Desktop | Apple の container |
+|---|---|---|---|
+| エンジンが止まった状態から、最初の `run` が終わるまで | **0.12 s** | 2.7〜3.0 s | 1.0 s |
+| コンテナの起動と削除 (`alpine true`) | **33 ms** | 139 ms | 657 ms |
+| PostgreSQL の起動から接続を受け付けるまで | 1.80 s | **0.75 s** | 1.25 s |
+
+### メモリ
+
+| | bacon | Docker Desktop | Apple の container |
+|---|---|---|---|
+| コンテナのないエンジン | **15 MB** | 1,435 MB。テストの後は 2,408 MB | 19 MB |
+| アイドルのコンテナ 10 個 (`alpine sleep`) で増える分 | 173 MB | **40 MB** | 2,961 MB |
+| アイドルの PostgreSQL 1 つで増える分 | 96 MB | **16 MB** | 450 MB |
+
+Docker Desktop の VM は、要るものの大半を最初にまとめて取る。コンテナが使った分も、コンテナがなくなった後まで持ち続ける。
+だから新しいコンテナ 1 つで増える分は小さい。Apple の container はコンテナごとに VM を立てるので、1 つにつき数百 MB かかる。
+bacon はコンテナ 1 つあたりでは両者の間にあり、何も動いていなければ何も取らない。
+アイドルの Docker Desktop の VM と同じだけ取るのは、アイドルのコンテナが 100 個を超えてからである。
+
+### ディスク
+
+| | bacon | Docker Desktop | Apple の container |
+|---|---|---|---|
+| プログラム | **52 MB** | 2.1 GB | 469 MB と 29 MB のカーネル |
+| `alpine`、`nginx:alpine`、`postgres:17-alpine` | **137 MB** | 547 MB | 879 MB |
+
+<Callout type="warn" title="Apple の container はすべてのプラットフォームを取ってくる">
+  `--platform` がないと、`container image pull` はこれらのイメージの 8 つのプラットフォーム (amd64、s390x、riscv64 など) を
+  すべて取ってきて展開した。879 MB ではなく 5.37 GB になる。`--platform linux/arm64` を付けて pull するとよい。
+</Callout>
+
+### Web サーバー
+
+ポートを公開した `nginx:alpine` に、ホストから送った:
+
+| | bacon | Docker Desktop | Apple の container |
+|---|---|---|---|
+| 開いた接続でのリクエスト、中央値 / 99 パーセンタイル | **0.07** / 0.24 ms | 0.12 / 0.61 ms | 0.10 / **0.19** ms |
+| リクエストごとに新しい接続、中央値 / 99 パーセンタイル | **0.13 / 0.27 ms** | 0.33 / 0.70 ms | 0.25 / 0.30 ms |
+| 32 並列での毎秒のリクエスト数 | **44,855** | 28,462 | 44,238 |
+
+### コンテナの中の処理
+
+コンテナの起動を含む。Apple の container では、その起動が時間の大半を占める。
+
+| | bacon | Docker Desktop | Apple の container |
+|---|---|---|---|
+| システムコール 100 万回 (`dd bs=1`) | 3.20 s | **0.44 s** | 0.86 s |
+| `/bin/true` を 200 回 (fork と exec) | **170 ms** | 175 ms | 696 ms |
+| `/usr` と `/lib` を tar で写して消す | **59 ms** | 157 ms | 697 ms |
+
+100 万回のシステムコールに中継が表れている。bacon では 1 回あたり約 3 µs かかる。
+VM の中で Linux カーネルが答えるなら、1 µs にはるかに届かない。
+PostgreSQL の起動が遅いのも同じ理由で、`initdb` はシステムコールを多く呼ぶ。
+主に計算しているプログラムや、ネットワークを待っているプログラムでは、中継はほとんど表れない。
+
+## どれを選ぶか
+
+**bacon** が向くのは、リソースが乏しく、コンテナが多いときである。ノート PC での開発やテスト用のサービス (データベース、キャッシュ、Web サーバー)、
+同時に動かす多くのコンテナ、CI の機械、ギガバイト単位の VM が重すぎる機械など。
+0.1 秒で起動し、アイドルのときはメモリを使わず、ディスクも少ししか使わない。
+
+本物の Linux カーネルを動かす **Docker Desktop、Apple の container、Linux の Docker** のほうが向くのは、次のときである。
+
+- **互換性が完全でなければならないとき。** bacon は Linux を自分で実装していて、その一部は、あらゆるプログラムで試せてはいない。
+  まったくないものもある。新しい名前空間 (`unshare`)、`io_uring`、BPF、カーネルモジュール、`perf_event_open`、
+  `--privileged` でのデバイスなど。[Docker との互換性](./docker.mdx)を参照。
+  本番の Linux サーバーと同じように振る舞わなければならないコンテナや、bacon でだけ失敗するプログラムには、本物のカーネルを使うとよい。
+- **システムコールが非常に多いサービスのとき。** 細切れの読み書きを大量にするデータベース、1 バイトずつ読み書きするプログラム、
+  大量のログ、小さなリクエストが大量に来るサーバーなど。bacon ではシステムコール 1 回に、Linux カーネルの何倍もかかる。
+  bacon を選ぶ前に、自分のサービスで測ってほしい。
+- **VM にしかないものが要るとき。** 好きなカーネル、カーネルのパラメーター、コンテナ同士 (Apple の container) やコンテナとホストの間の
+  VM による隔離など。bacon は自分のプロセスを閉じ込めるが、信頼できないイメージのためには作られていない。
+  [セキュリティ](../advanced/security.mdx)を参照。
+
+カーネルのある 2 つのうち、システムコールが最も速く、コンテナ 1 つで増える分が最も小さいのは Docker Desktop である。
+ただし、その VM は最初から 1 GB 以上を取る。Apple の container は、コンテナが動くまではほとんど何も取らない。
+動けば、コンテナごとに VM を 1 つ持つ。
+
+## 自分で測る
+
+`tools/bench` は、`docker` のコマンドを持つ CLI なら何を通してでも同じコマンドを実行する:
+
+```
+go run ./tools/bench -cli bacon  -out bacon.json
+go run ./tools/bench -cli docker -out docker.json
+```
+
+ほかのエンジンを止めてから 1 つずつ実行する。Apple の container はコマンドが独自なので、前に小さなスクリプトを置く必要がある。
+そのスクリプトで `pull`、`ps -a -q`、`rm -f -v` を `image pull`、`ls -a -q`、`rm -f` に変える。
+macOS では、どのプロセスがエンジンのものかを `-procs` で指定する。既定の値は bacon と Docker Desktop を知っている。
