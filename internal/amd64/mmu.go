@@ -23,6 +23,10 @@ const (
 	bitA  = 1 << 5
 	bitD  = 1 << 6
 	bitNX = 1 << 63
+
+	bitPWT  = 1 << 3
+	bitPCD  = 1 << 4
+	bitPAT4 = 1 << 7 // in an entry of a 4 KiB page
 	// Software-available bits [11:9] and [62:52].
 	SwCOW    = 1 << 9  // page is copy-on-write
 	SwShared = 1 << 10 // page backs a MAP_SHARED object
@@ -142,6 +146,19 @@ func (t *Tables) walk(va uint64, alloc bool) ([]byte, error) {
 	}
 	return t.entry(table, index(va, 3)), nil
 }
+
+// The memory types of pages, as PAT, PCD and PWT of their entries, with the
+// PAT that bacon gives the guest's CPUs (PAT): that of Linux, whose entries
+// are WB, WC, UC-, UC, WB, WC, UC-, UC. Memory of the GPU that it writes
+// without the CPU's caches must not be read through them: with KVM the
+// guest's type decides (AMD), so its entries say so (MemWC, MemUC).
+const (
+	PAT     = 0x0007_0106_0007_0106
+	MemWB   = 0
+	MemWC   = bitPWT
+	MemUC   = bitPCD | bitPWT
+	MemMask = bitPAT4 | bitPCD | bitPWT
+)
 
 // PTE builds a leaf entry.
 func PTE(pa uint64, prot Prot) uint64 {

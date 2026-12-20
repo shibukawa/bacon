@@ -574,6 +574,7 @@ func (v *VCPU) initMode() error {
 		amd64.MSRCstar:  stubVA + amd64.StubEntry(amd64.SyscallPort),
 		amd64.MSRSfmask: amd64.SfmaskAll,
 		msrKernelGSBase: fastVA(v.Index),
+		msrPAT:          amd64.PAT, // with WC, for the GPU's memory (pt.MemWC)
 	}); err != nil {
 		return err
 	}

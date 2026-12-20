@@ -278,6 +278,11 @@ func OnGone(res uint32, f func()) {
 // File returns nil: here a resource is memory of this process, not a file.
 func File(res uint32) (*os.File, int64) { return nil, 0 }
 
+// Cache says how a mapped resource is to be accessed: here always through
+// the caches (the hypervisor keeps the GPU's memory coherent, as far as was
+// tried).
+func Cache(res uint32) uint32 { return CacheCached }
+
 // Unmap undoes Map.
 func Unmap(res uint32) {
 	mapMu.Lock()

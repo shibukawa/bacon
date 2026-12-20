@@ -21,3 +21,4 @@ func Map(uint32) (uintptr, uint64, error)                              { return 
 func Unmap(uint32)                                                     {}
 func Unref(uint32)                                                     {}
 func File(uint32) (*os.File, int64)                                    { return nil, 0 }
+func Cache(uint32) uint32                                              { return CacheCached }

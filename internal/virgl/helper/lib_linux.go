@@ -89,6 +89,7 @@ type renderer struct {
 	attach     func(ctx, res int32)
 	detach     func(ctx, res int32)
 	ctxFence   func(ctx, flags, ring uint32, id uint64) int32
+	mapInfo    func(res uint32, info *uint32) int32 // or nil
 }
 
 func load(lib string, fence func(ctx, ring uint32, id uint64)) (*renderer, error) {
@@ -112,6 +113,9 @@ func load(lib string, fence func(ctx, ring uint32, id uint64)) (*renderer, error
 			return nil, fmt.Errorf("%s is too old (1.0 or newer is needed): %w", lib, err)
 		}
 		purego.RegisterFunc(f.fn, sym)
+	}
+	if sym, err := purego.Dlsym(h, "virgl_renderer_resource_get_map_info"); err == nil {
+		purego.RegisterFunc(&r.mapInfo, sym)
 	}
 	cbs = callbacks{
 		version:    callbacksVersion3,
@@ -180,6 +184,16 @@ func (r *renderer) createBlob(res, ctx, mem, flags uint32, id, size uint64) int3
 
 // export returns a descriptor of resource res that others can map, and where
 // in it the resource begins.
+// cache returns how a resource is to be accessed by the CPU (map_info: 1
+// cached, 2 uncached, 3 write-combined), 0 if virglrenderer does not say.
+func (r *renderer) cache(res uint32) uint64 {
+	var info uint32
+	if r.mapInfo == nil || r.mapInfo(res, &info) != 0 {
+		return 0
+	}
+	return uint64(info & 0x0f)
+}
+
 func (r *renderer) export(res uint32) (int, uint64, error) {
 	typ, fd := uint32(0), int32(-1)
 	if ret := r.exportBlob(res, &typ, &fd); ret != 0 || fd < 0 {
