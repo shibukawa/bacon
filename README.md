@@ -165,9 +165,9 @@ hands its new layers to bacon, which checks them before they go into the store),
 filter takes away system calls that it never makes (namespaces, mounts, tracing other processes,
 BPF, kernel modules). A kernel without Landlock gets a warning;
 `BACON_LOCKDOWN=require` makes such a start fail and `BACON_LOCKDOWN=off` turns the confinement off.
-On Windows the process only gives up privileges of administrators, starting programs (where WHP runs
-the container) and DLLs from the network; the files of the user stay within its reach, so
-`BACON_LOCKDOWN=require` is an error there. On macOS a Seatbelt sandbox confines it (see
+On Windows `bacon serve` starts the process with a restricted token: it can read only the image layers
+and what every user of the machine may read (Windows, Program Files), and write only its own files;
+`bacon serve` opens the files of its binds for it. `BACON_LOCKDOWN` works the same there. On macOS a Seatbelt sandbox confines it (see
 [macOS](#macos-experimental)).
 
 On arm64 hosts (WSL2 on Windows on ARM, for one), guest code always runs in traced processes: there
@@ -716,7 +716,7 @@ differences. `F_GETLK` reports a lock held outside the container with `l_pid` 0.
 another process is not detected (`EDEADLK`). A wait for such a lock checks again every few
 milliseconds instead of waking at once. On macOS, a host program's `flock` also conflicts with
 `fcntl` locks, as macOS always does. On Windows, locks only hold between containers, not against
-Windows programs (not tried yet). A copy made by `bacon fork` loses the locks that the original
+Windows programs. A copy made by `bacon fork` loses the locks that the original
 still holds.
 
 inotify works, also for changes that Windows programs make in a bind mount: `node --watch`,
@@ -776,10 +776,11 @@ pipes last only as long as the container runs. File names that Windows does not 
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 `git config --global --add safe.directory DIR` once.
 
-On Linux (Landlock and seccomp) and macOS (Seatbelt), the host process of each container is confined
-to the files that the container needs, in case a guest takes it over through a bug of bacon's (see
-[Linux](#linux-experimental) and [macOS](#macos-experimental)). On Windows it only gives up some
-privileges (an AppContainer is the plan): it reaches your files, so run only images that you trust.
+The host process of each container is confined to the files that the container needs, in case a guest
+takes it over through a bug of bacon's: with Landlock and seccomp on Linux, Seatbelt on macOS and a
+restricted token on Windows (see [Linux](#linux-experimental) and [macOS](#macos-experimental)). On
+Windows it can still read what every user of the machine may read. bacon is not made for images that
+you do not trust.
 `BACON_LOCKDOWN=require` makes containers fail to start rather than run unconfined.
 
 ## Layout

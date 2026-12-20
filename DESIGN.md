@@ -49,7 +49,7 @@ internal/kernel    Linux syscall 実装 (プロセス、スレッド、シグナ
 internal/vfs       オーバーレイ (レイヤ + upper)、/proc, /dev, tmpfs
 internal/image     OCI レジストリ pull、レイヤ展開・索引
 internal/container コンテナの組み立て (ルートファイルシステム、マウント、マシン、カーネル)、fork、閉じ込め
-internal/lockdown  コンテナのプロセスの閉じ込め (Landlock + seccomp、Seatbelt)
+internal/lockdown  コンテナのプロセスの閉じ込め (Landlock + seccomp、Seatbelt、Windows の制限付きトークン)
 internal/build     イメージビルド (BuildKit の LLB を bacon コンテナで実行)
 internal/shim      API サーバのコンテナを 1 つずつ動かす子プロセスと、その通信
 internal/procname  コンテナのプロセスにイメージの名前を付ける (タスクマネージャー、ps)
@@ -151,7 +151,7 @@ internal/alias     bacon に docker という名前を付ける (bacon install d
 - **ファイルのロック** (`kernel/flock.go`、`vfs/hostlock*.go`): flock、POSIX のレコードロック、OFD ロックはカーネルの表 (inode ごと) が決め、コンテナの中では Linux と同じに振る舞う。bind mount とボリュームのファイル (private でない `HostData`) は、ほかのコンテナ (別のプロセス) とホストのプログラムも使うので、ホストにも同じロックを掛ける。ホストが持つのはコンテナの全所有者の和 (範囲ごとに最も強いレコードロック、最も強い flock)。ロック専用の記述子 (Windows はハンドル) を開き、ロックが 1 つもなくなったら閉じる。ゲストに与える前にホストで取り (取れなければ `EAGAIN`、待つなら 1 ms から 50 ms 間隔で取り直す。シグナルで `ERESTARTSYS`、中の競合は今までどおりすぐ起こす)、カーネルが外した後で、誰も持たなくなった範囲だけホストで外す。
   - Linux は OFD ロック (`F_OFD_SETLK`、3.15 以降) と flock(2)。OFD ロックは記述子に付くので、`HostData` がデータの記述子を閉じたり開き直したりしても消えない (従来の POSIX ロックは同じファイルのどの close でも消える)。OFD ロックのない古いカーネルではホストに掛けず、コンテナの中だけで効く。
   - macOS にも OFD ロックがある (ヘッダにはないが `F_OFD_SETLK` = 90 が使え、Linux と同じ振る舞いを実験で確かめた)。macOS では flock とレコードロックが同じもの (flock はファイル全体のロック) なので、ゲストの flock は最後のバイト (`math.MaxInt64`) のレコードロックとし、レコードロックはその手前までにする。同じコンテナの flock とレコードロックはぶつからず、ホストのプログラムの flock はどちらともぶつかる (macOS ではいつもそう)。
-  - Windows は LockFileEx。ロックは強制で、ほかのハンドル (bacon のデータのハンドルも) の読み書きを止めるので、データのない 2^63 より上に掛ける (レコードロック s..e は 2^63+s..2^63+e、flock は 2^63-1)。コンテナどうしは排他になり、Windows のプログラムとはならない。Windows のロックは分割も併合もしないので、範囲を覚えておいて外して掛け直す (型の変更は不可分でない)。コンパイルだけで試していない。
+  - Windows は LockFileEx。ロックは強制で、ほかのハンドル (bacon のデータのハンドルも) の読み書きを止めるので、データのない 2^63 より上に掛ける (レコードロック s..e は 2^63+s..2^63+e、flock は 2^63-1)。コンテナどうしは排他になり、Windows のプログラムとはならない。Windows のロックは分割も併合もしないので、範囲を覚えておいて外して掛け直す (型の変更は不可分でない)。
   - `F_GETLK` はホストの競合も、ロック専用の記述子で調べて返す (自分のコンテナのロックは入らない)。`l_pid` は 0 (別の pid 名前空間のプロセスについて Linux が返す値)。ほかのコンテナは OFD ロックで掛けるので、OFD ロックかどうかは区別しない。プロセス間の `EDEADLK` は見つけない。
   - プロセスが終われば OS がホストのロックを外す。チェックポイントから戻したコピー (`bacon fork`) は、スレッドを動かす前にホストのロックを取り直し、取れないもの (元のコンテナがまだ持つもの) はその inode のレコードロックごと、または flock ごと失う。
   - ハードリンクは名前ごとに inode なので、同じコンテナでも別の名前から掛けたロックはホストでぶつかる。ディレクトリの flock はホストに掛けない。
@@ -213,7 +213,14 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
   - **前もって開くもの**: 閉じ込めた後では届かないもの。共有ページキャッシュはほかのプロセスが持つ memfd を `/proc/<pid>/fd` から開くが、Landlock はドメインの外のプロセスへの ptrace の類を拒むので、先に開く (`pcache.Default`)。ゲストの接続を通す印のファイル (`guestguard.MarkProcess`)、`/dev/kvm` も先。
   - **fork**: コピーの書き込み可能な層とチェックポイントは、元のコンテナのディレクトリの中 (`forks/<newID>`) に書き、閉じ込められていないサーバーが本来の場所へ移す (`container.TakeFork`)。チェックポイントには移した後のパスを記録する (`vfs.Saver.As`)。コンテナのディレクトリ自体は、プロセスには消せないので、サーバーが消す (`container.RemoveDirs`)。
   - 閉じ込められなければ (Landlock のないカーネル) 警告して動かす。`BACON_LOCKDOWN=require` なら起動に失敗し、`=off` なら閉じ込めない。再起動で bind mount が増えると、増えた分には届かない。
-  - **Windows** (`lockdown_windows.go`): 動き出したプロセスが届くファイルを、bind mount を残したまま絞る方法がない (整合性レベルを下げると、利用者のフォルダーのラベルを変えない限り書けない)。そこで、要らないものだけを捨てる: 管理者のトークンにある特権 (SeDebug、SeBackup、SeRestore など)、子プロセスの起動 (WHP のとき。スタブは子プロセスなので残す)、注入される DLL とネットワークや低い整合性の DLL。ファイルは絞れないので、`BACON_LOCKDOWN=require` は起動のエラーになる。macOS は下の「macOS の閉じ込め」。
+  - **Windows** (`lockdown/sandbox_windows.go`、`container/confine_windows.go`): 動き出したプロセスが届くファイルは絞れないので、サーバーが制限付きトークンで起動する。制限 SID は Everyone、Users、RESTRICTED と、bacon が決めた SID (`S-1-9-…`)。Windows は利用者と制限 SID の両方に許されたものだけを開かせるので、利用者のファイル (利用者、SYSTEM、Administrators だけに許すもの) は開けない。
+    - **ストア**: `BACON_HOME` の `layers`、`images`、`blobs`、`tmp` の ACL に、読むための SID を足す。コンテナやビルドの段が書くディレクトリには、ディレクトリごとの SID を足し、その SID を持つプロセスだけが書ける。
+    - **bind mount** (`vfs/hostbroker_windows.go`、`shim/hostfiles_windows.go`): どこにあるか分からない利用者のファイルの ACL は変えない。サーバーがマウントの根から相対に開いて (`NtCreateFile`、リパースポイントはたどらない)、ハンドルを子へ複製する。読み書きは子がそのハンドルで直接行うので速さは変わらず、開く、一覧する、消すなどは 1 回ごとにパイプを往復する (Snapdragon X2 で、1000 個のファイルの作成が 0.34 秒から 0.71 秒、読み込みが 0.14 秒から 0.18 秒。コンテナの起動は約 20 ms 増える)。
+    - **WHP**: デバイスは Authenticated Users にしか開けない。それを制限 SID に足すと `C:\` などにも書けてしまうので、VM を作る間だけ使う偽装トークンをサーバーが渡し、子はゲストのコードが動く前に捨てる。そのため、残るコンテナの再起動は新しいプロセスで行う。残らないコンテナ (`--rm`) はプロセスを使い続け、再起動のときにトークンをもう一度受け取る (ゲストのコードが動いたあとのプロセスが、短い間それを持つ)。
+    - **名前付きオブジェクト**: 子は作れない。共有ページキャッシュはサーバーが作ったものを NT の名前で開き、`guestguard` の印はサーバーが付ける。
+    - **そのほか** (`lockdown_windows.go`): 管理者のトークンにある特権 (SeDebug、SeBackup、SeRestore など)、子プロセスの起動 (WHP のとき。スタブは子プロセスなので残す)、注入される DLL とネットワークや低い整合性の DLL を捨てる。
+    - **残るもの**: その PC の全利用者が読めるファイル (Windows、Program Files、`C:\` の直下に作ったフォルダーなど) は読める。共有ページキャッシュは、どのコンテナのプロセスも書ける。ネットワークは閉じない。
+    - AppContainer は使わない。ループバックへの接続とサーバーソケットに、管理者の設定が要る。
   - **ビルドの段**: 書けるのは自分のディレクトリ、使うキャッシュマウント (`buildcache/mounts/<hash>`) と、作ったレイヤーの置き場 (`containers/<id>-layers`) だけ。レイヤーはそこに書き (`image.AddLayerIn`)、閉じ込められていないビルドのエンジンが中身のダイジェストを確かめてからストアに移す (`Store.TakeLayer`)。段の答えは信じない: 出力のレイヤーは、入力にあったものか、そうして受け取ったものでなければならない。段が手元のほかのイメージのレイヤーを混ぜ込めないためである。
 - **共有ページキャッシュ** (`internal/pcache`): memfd に置き、プロセスが使っている間だけ残る (Windows のセクションと同じ)。名前がないので、使っているプロセスの一覧 (pid、開始時刻、fd) を一時ディレクトリに書き、他のプロセスは `/proc/PID/fd/FD` から同じメモリを開く。
 - **その他の OS 依存部分**: bind mount の監視は inotify (ディレクトリごとに watch)、API への接続元は `/proc/net/tcp{,6}` のソケットの inode を `/proc/*/fd` から探して調べる。プロセスの開始時刻は `/proc/PID/stat`。
@@ -248,4 +255,4 @@ x86-64 の Linux では KVM で動かす。構成は他と同じで、1 コン�
 
 - ARM64 WHP の資料が少ない。定義値は Windows SDK の WinHvPlatformDefs.h と QEMU の WHPX arm64 実装を参照する。
 - 大文字小文字の区別: upper ディレクトリはディレクトリ単位の case-sensitive 属性を立てるか、ファイル名をエンコードする。
-- 分離: dockless と同様に信頼できないイメージ用ではない (ホスト側プロセスはユーザー権限で動く)。Linux と macOS では、コンテナのプロセスを閉じ込めて、乗っ取られても届く範囲を狭める (Landlock と seccomp、Seatbelt)。Windows では特権などを捨てるだけで、届くファイルは絞れない (AppContainer で囲う予定)。`BACON_LOCKDOWN=require` は、閉じ込められない OS ではコンテナの起動を失敗させる。
+- 分離: dockless と同様に信頼できないイメージ用ではない (ホスト側プロセスはユーザー権限で動く)。コンテナのプロセスを閉じ込めて、乗っ取られても届く範囲を狭める (Landlock と seccomp、Seatbelt、Windows の制限付きトークン)。`BACON_LOCKDOWN=require` は、閉じ込められない OS ではコンテナの起動を失敗させる。

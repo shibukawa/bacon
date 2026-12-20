@@ -100,18 +100,23 @@ confined container's process it cannot make a sandbox of its own, and that proce
 to nothing instead.
 </Tab>
 <Tab value="Windows">
-The process that runs a container, and that of each build step, only gives up what reaches beyond your own
-files and processes: the privileges that a process of an administrator may have, starting programs (where WHP
-runs the container), extension points, and DLLs from the network or of low integrity. Windows has no way to
-limit the files of a running process without taking the bind mounts away too, so it can still reach your
-files: run only images that you trust. `BACON_LOCKDOWN=require` is an error on Windows, and
-`BACON_LOCKDOWN=off` leaves the process as it is. An AppContainer is the plan.
+`bacon serve` starts the process that runs a container, and that of each build step, with a restricted token:
+
+- It can **read** only the image layers, its own files, and what every user of the machine may read: Windows,
+  Program Files, and also a folder made directly in `C:\`. Your own files, such as your profile, are refused.
+- It can **write** only its own directories and its layers.
+- What it **binds**, `bacon serve` opens for it, and nothing outside the bound folder (`:ro` binds only for
+  reading). Reading and writing open files costs nothing more; opening, listing and removing take a trip to
+  `bacon serve`. Creating 1000 small files took 0.7 seconds instead of 0.35.
+- It also gives up the privileges that a process of an administrator may have, starting programs (where WHP
+  runs the container), extension points, and DLLs from the network or of low integrity.
+
+The network stays open, since the container's traffic may go anywhere. `BACON_LOCKDOWN` works as on Linux.
 
 With the Windows Hypervisor Platform, guest code runs in a VM partition with no kernel in it. Without it
 ([the stub backend](./without-hypervisor.mdx)), the stub process runs in a sandbox like Chrome's: a
 restricted token at Low integrity, a job that allows no child processes, and mitigations that keep out win32k,
-extension points, fonts and images from remote places. It cannot open your files, bacon's process or other stubs. The sandbox does not slow it
-down.
+extension points, fonts and images from remote places. It cannot open your files or bacon's process. The sandbox does not slow it down.
 </Tab>
 </Tabs>
 

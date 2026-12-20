@@ -33,7 +33,7 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 | 共有ページキャッシュ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | ホストの変更に追従する bind mount | ✅ | ✅ | ✅ | ✅ inotify | ✅ inotify |
 | `IMAGE@container` として見えるプロセス | ✅ タスクマネージャー | ✅ タスクマネージャー | ✅ `ps`、アクティビティモニタ | ✅ `ps`、`top` | ✅ `ps`、`top` |
-| コンテナのプロセスの閉じ込め | ⚠️ 一部 | ⚠️ 一部 | ✅ Seatbelt | ✅ Landlock、seccomp | ✅ Landlock、seccomp |
+| コンテナのプロセスの閉じ込め | ✅ 制限付きトークン | ✅ 制限付きトークン | ✅ Seatbelt | ✅ Landlock、seccomp | ✅ Landlock、seccomp |
 | [サウンド](../advanced/devices/sound.mdx) | ✅ WASAPI | ✅ WASAPI | ✅ Core Audio | ⚠️ PulseAudio、PipeWire。`paplay` は最後に時間切れ | ✅ PulseAudio、PipeWire |
 | [GPU: CUDA](../advanced/devices/gpu.mdx) | ⚠️ 試作 | ⚠️ Adreno に CUDA はない | ❌ | ❌ | ❌ |
 | [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ `bacon-gpu`。AMD Radeon で試した | ⚠️ `bacon-gpu`。実際の GPU では未試験 |
@@ -47,8 +47,8 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 
 補足:
 
-- **Windows での閉じ込め**は、管理者の権限、ほかのプログラムの起動、外部の DLL の読み込みを取り上げる。ファイルには
-  届くままなので、`BACON_LOCKDOWN=require` は Windows では失敗する。
+- **Windows での閉じ込め**は、コンテナのプロセスを利用者のファイルから遠ざけ、自分のファイルにしか書けなくする。その PC の
+  全利用者が読めるものは読める。[セキュリティ](../advanced/security.mdx#プロセスを閉じ込める)を参照。
 - **macOS** では、サウンドと GPU に cgo 付きのビルドが要る。インストーラーのものはそうなっている。`CGO_ENABLED=0` の
   ビルドでは音は無音になり、Vulkan もイベントログもない。ホストが再生する音を録るには macOS 14.2 以降が要る。
 - **macOS のイベントログ**は unified log (コンソール、`log stream`) で、設定なしで見える。

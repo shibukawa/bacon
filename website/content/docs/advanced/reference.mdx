@@ -14,7 +14,7 @@ starts: a `bacon serve` that is already running keeps what it started with (`bac
 | `BACON_BACKEND` | Forces what runs guest code, instead of choosing by itself. Linux x86-64: `kvm`, `systrap` or `ptrace`. Linux arm64: `ptrace` or `interp`. macOS: `stub`, or `interp` to interpret every program (slow, for diagnosis). Windows ARM64: `stub`, or `interp`. See [Without a hypervisor](./without-hypervisor.mdx) |
 | `BACON_PAGECACHE_MB` | Size of the shared page cache in MB (default 1024); `0` turns it off. It comes before the monitor's setting |
 | `BACON_BUILD_MEMORY` | RAM of the VM of each `RUN` step of a build, in MB (at least 256; default 4 GB) |
-| `BACON_LOCKDOWN` | Linux and macOS: `require` makes a container fail to start where it cannot be confined (on Windows always), `off` turns the confinement off. See [Security](./security.mdx) |
+| `BACON_LOCKDOWN` | `require` makes a container fail to start where it cannot be confined, `off` turns the confinement off. See [Security](./security.mdx) |
 | `BACON_STUB` | macOS: where `bacon-stub` is, if it is not next to bacon |
 | `BACON_VIRGL_LIB` | The virglrenderer library for [Vulkan](./devices/gpu.mdx), if it is not where bacon looks (`virglrenderer.dll` on Windows, `libvirglrenderer.1.dylib` on macOS, `libvirglrenderer.so.1` on Linux) |
 | `BACON_GPU_HELPER` | Linux: where `bacon-gpu`, the helper that loads virglrenderer, is, if it is not beside bacon or in `../lib/bacon` |

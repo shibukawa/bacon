@@ -56,9 +56,9 @@ dockless on macOS. Unlike WSL1, which handles Linux system calls in a driver of 
 bacon needs no driver: all of it runs in user mode, with your privileges.
 
 <Callout type="warn">
-  The partitions keep containers apart, and on Linux and macOS the host process of each container
-  confines itself to the files that the container needs. On Windows it only gives up some
-  privileges and can reach your files, so run only images that you trust there. See
+  The partitions keep containers apart, and the host process of each container is confined to the
+  files that the container needs. On Windows it can also read what every user of the machine may
+  read. bacon is still not made for images that you do not trust. See
   [Security](../advanced/security.mdx).
 </Callout>
 
