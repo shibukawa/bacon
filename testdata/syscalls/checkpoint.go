@@ -185,7 +185,9 @@ func checkCheckpoint() {
 	check(string(b[:k]) == "one", "the first packet: %q", b[:k])
 	k, _ = unix.Read(sv[1], b)
 	check(string(b[:k]) == "second", "the second packet: %q", b[:k])
-	_, err = unix.Read(sv[1], b)
+	for err = unix.EINTR; err == unix.EINTR; { // a signal of Go's scheduler: not restarted with a timeout
+		_, err = unix.Read(sv[1], b)
+	}
 	check(err == unix.EAGAIN, "SO_RCVTIMEO: %v", err)
 	k, err = unix.Pread(cpus, b, 0)
 	check(strings.HasPrefix(string(b[:max(k, 0)]), "cpuset cpu"), "the open cgroup file: %q %v", b[:max(k, 0)], err)

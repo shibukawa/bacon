@@ -58,12 +58,16 @@ func checkSockopt() {
 	tv := unix.Timeval{Usec: 100000}
 	must(unix.SetsockoptTimeval(sv[0], unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv))
 	must(unix.SetsockoptTimeval(sv[0], unix.SOL_SOCKET, unix.SO_SNDTIMEO, &tv))
+	// A signal of Go's scheduler interrupts a call that waits with a timeout
+	// of the socket; such calls never restart, so they are made again.
 	begin := time.Now()
-	_, err = unix.Read(sv[0], make([]byte, 1))
+	for err = syscall.EINTR; err == syscall.EINTR; {
+		_, err = unix.Read(sv[0], make([]byte, 1))
+	}
 	d := time.Since(begin)
 	check(err == syscall.EAGAIN && d > 90*time.Millisecond && d < time.Second, "SO_RCVTIMEO: %v after %v", err, d)
 	begin = time.Now()
-	for err = nil; err == nil; {
+	for err = nil; err == nil || err == syscall.EINTR; {
 		_, err = unix.Write(sv[0], make([]byte, 100000))
 	}
 	d = time.Since(begin)
