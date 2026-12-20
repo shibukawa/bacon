@@ -38,7 +38,7 @@ x86-64 のホストでは linux/amd64 のイメージを動かす。どのシス
 | [GPU: CUDA](../advanced/devices/gpu.mdx) | ⚠️ 試作 | ⚠️ Adreno に CUDA はない | ❌ | ❌ | ❌ |
 | [GPU: Vulkan](../advanced/devices/gpu.mdx) | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ 実験的 | ⚠️ `bacon-gpu`。AMD Radeon で試した | ⚠️ `bacon-gpu`。実際の GPU では未試験 |
 | [ビデオコーデック](../advanced/devices/video.mdx) | ✅ NVIDIA、Media Foundation | ✅ Media Foundation | ✅ VideoToolbox | ✅ VA-API (AMD で試した)。VPL、NVIDIA は未試験 | ⚠️ まだ試していない |
-| [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ | ✅ | ✅ | ⚠️ systemd 258 以降 | ⚠️ systemd 258 以降 |
+| [`.bacon.local` の名前と HTTPS](../advanced/local-names.mdx) | ✅ | ✅ | ✅ | ✅ systemd 258 以降。ポートは 1024 以上 (18080、18443) | ✅ systemd 258 以降。ポートは 1024 以上 (18080、18443) |
 | [イベントログ](../advanced/security.mdx#イベントログ) (`bacon install events`) | ✅ イベント ビューアー | ✅ イベント ビューアー | ✅ unified log | ❌ | ❌ |
 | `bacon service install` | Run キー | Run キー | launch agent | `systemd --user` | `systemd --user` |
 | bacon の名前としての `docker` | 利用者の Path に `docker.exe` | 同左 | `~/.local/bin/docker` | 同左 | 同左 |
