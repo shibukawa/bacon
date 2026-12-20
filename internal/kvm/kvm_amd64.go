@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -37,6 +38,75 @@ const CapVCPUAttributes = 127
 const (
 	syncRegs = 1 // KVM_SYNC_X86_REGS
 )
+
+// Offsets in struct kvm_run of the synchronized registers.
+const (
+	offValidRegs = 288
+	offDirtyRegs = 296
+	offSyncRegs  = 304
+)
+
+type vcpuArch struct{}
+
+// NewVM creates a VM.
+func NewVM() (*VM, error) {
+	return newVM(0, []capability{{CapSyncRegs, "synchronized registers"}, {CapImmediateExit, "immediate exit"}, {CapReadonlyMem, "read-only memory"}})
+}
+
+// NewVCPU creates vCPU id, whose general purpose registers are synchronized
+// through the run structure at each exit and entry.
+func (vm *VM) NewVCPU(id uint32) (*VCPU, error) {
+	c, err := vm.newVCPU(id)
+	if err != nil {
+		return nil, err
+	}
+	*c.field32(offValidRegs) = syncRegs
+	return c, nil
+}
+
+// Run enters the guest until an exit, whose reason it returns. A signal
+// or RequestExit makes it fail with EINTR.
+func (c *VCPU) Run() (uint32, error) {
+	dirty := *c.field64(offDirtyRegs) != 0
+	var saved Regs
+	if dirty {
+		saved = *c.Regs()
+	}
+	*c.field32(offExitReason) = 0
+	if _, err := ioctl(c.fd, run, 0); err != nil {
+		if err == unix.EINTR && dirty && *c.field32(offExitReason) != ExitIntr {
+			// Stopped before entering (RequestExit): KVM did not load the
+			// registers but wrote the old ones over them.
+			*c.Regs() = saved
+			c.MarkRegs()
+		}
+		return 0, err
+	}
+	return *c.field32(offExitReason), nil
+}
+
+// RequestWindow makes Run return ExitIRQWindowOpen as soon as the guest
+// enables interrupts (with no interrupt controller in the kernel), until
+// ClearWindow.
+func (c *VCPU) RequestWindow() {
+	atomic.OrUint32(c.field32(offImmediateExit), 1)
+}
+
+func (c *VCPU) ClearWindow() {
+	atomic.AndUint32(c.field32(offImmediateExit), ^uint32(0xFF))
+}
+
+// IO returns the details of an ExitIO: the port, whether it was OUT, the
+// access size and the data.
+func (c *VCPU) IO() (port uint16, out bool, size uint8, data []byte) {
+	p := unsafe.Add(c.run, offExit)
+	dir := *(*uint8)(p)
+	size = *(*uint8)(unsafe.Add(p, 1))
+	port = *(*uint16)(unsafe.Add(p, 2))
+	count := *(*uint32)(unsafe.Add(p, 4))
+	off := *(*uint64)(unsafe.Add(p, 8))
+	return port, dir == 1, size, unsafe.Slice((*byte)(unsafe.Add(c.run, off)), int(size)*int(count))
+}
 
 // Regs is struct kvm_regs.
 type Regs struct {
