@@ -9,7 +9,8 @@
 // Run each with nothing else running in the engine. The images are pulled
 // first and are not timed. Times are the median of -n runs (wall clock, so
 // they include what the CLI and the engine add). The memory is how much less
-// the host has available with ten idle containers running than before them.
+// the host has available with ten idle containers running than before them
+// (on macOS, how much more the processes of this user take, by footprint).
 // Send the JSON files (website/content/bench/) to be shown in the docs.
 package main
 
@@ -199,7 +200,7 @@ func startPostgres() (Test, error) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		all = append(all, ms(time.Since(start)))
-		c("rm", "-f", name)
+		c("rm", "-f", "-v", name) // and the volume that the image declares for its data
 	}
 	return Test{Value: median(all), Unit: "ms", All: all}, nil
 }
@@ -207,7 +208,7 @@ func startPostgres() (Test, error) {
 func idleMemory() (Test, error) {
 	settle := func() uint64 {
 		time.Sleep(5 * time.Second)
-		return availableMemory()
+		return memoryInUse()
 	}
 	before := settle()
 	for i := range *idle {
@@ -217,9 +218,9 @@ func idleMemory() (Test, error) {
 	}
 	after := settle()
 	for i := range *idle {
-		c("rm", "-f", fmt.Sprintf("%sidle%d", prefix, i))
+		c("rm", "-f", "-v", fmt.Sprintf("%sidle%d", prefix, i))
 	}
-	mb := (float64(before) - float64(after)) / (1 << 20)
+	mb := (float64(after) - float64(before)) / (1 << 20)
 	return Test{Value: max(mb, 0), Unit: "MB"}, nil
 }
 
@@ -230,7 +231,7 @@ func cleanup() {
 		return
 	}
 	if ids := strings.Fields(outp); len(ids) > 0 {
-		c(append([]string{"rm", "-f"}, ids...)...)
+		c(append([]string{"rm", "-f", "-v"}, ids...)...)
 	}
 }
 

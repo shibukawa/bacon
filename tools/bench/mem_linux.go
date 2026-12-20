@@ -23,8 +23,8 @@ func meminfo(key string) uint64 {
 	return 0
 }
 
-func availableMemory() uint64 { return meminfo("MemAvailable") }
-func totalMemory() uint64     { return meminfo("MemTotal") }
+func memoryInUse() uint64 { return meminfo("MemTotal") - meminfo("MemAvailable") }
+func totalMemory() uint64 { return meminfo("MemTotal") }
 
 func cpuName() string {
 	b, _ := os.ReadFile("/proc/cpuinfo")

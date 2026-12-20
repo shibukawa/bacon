@@ -2,6 +2,6 @@
 
 package main
 
-func availableMemory() uint64 { return 0 }
-func totalMemory() uint64     { return 0 }
-func cpuName() string         { return cpuFallback() }
+func memoryInUse() uint64 { return 0 }
+func totalMemory() uint64 { return 0 }
+func cpuName() string     { return cpuFallback() }

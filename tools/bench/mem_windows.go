@@ -24,8 +24,8 @@ func memoryStatus() memoryStatusEx {
 	return m
 }
 
-func availableMemory() uint64 { return memoryStatus().availPhys }
-func totalMemory() uint64     { return memoryStatus().totalPhys }
+func memoryInUse() uint64 { m := memoryStatus(); return m.totalPhys - m.availPhys }
+func totalMemory() uint64 { return memoryStatus().totalPhys }
 
 func cpuName() string {
 	b, _ := exec.Command("powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name").Output()
