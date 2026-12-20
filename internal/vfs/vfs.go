@@ -80,6 +80,7 @@ type Inode struct {
 	// Of a file in a bind mount:
 	host     hostState // of a regular file, as last seen
 	hostMode bool      // the mode is stored on the host
+	hostMeta bool      // the mode and the owner are, as they are here
 	// dirSynced is set when a directory of the host is synced, and
 	// cleared when its entries change (lockHost).
 	dirSynced atomic.Bool
