@@ -32,36 +32,36 @@ const text: Record<Lang, Text> = {
     ),
     features: [
       {
-        title: 'No Linux kernel',
-        body: 'Programs run natively in user mode in a partition of the hypervisor. Every system call and page fault exits to bacon, which implements Linux in Go.',
+        title: 'No Linux kernel, little memory',
+        body: 'There is no VM to boot and no kernel holding memory. A container takes only what its programs use, and memory they free goes back to your computer.',
       },
       {
-        title: 'Docker-compatible',
-        body: 'bacon takes the commands of docker and serves the Docker Engine API: run, build, compose, volumes, networks, health checks, Dev Containers, Testcontainers.',
+        title: 'Works like Docker',
+        body: 'Use docker, docker compose, Dev Containers and Testcontainers as they are: bacon serves the Docker Engine API.',
       },
       {
-        title: 'Also without a hypervisor',
-        body: 'Where none can be used (GitHub runners, WSL2 on Arm, cloud VMs), the same code runs guest programs in stub processes.',
+        title: 'Runs anywhere',
+        body: 'Also where no hypervisor can be used, such as GitHub Actions runners, WSL2 on Arm and cloud VMs: the same containers run, only starting programs is slower.',
       },
       {
         title: 'Fork running containers',
-        body: 'bacon fork copies a container with its processes and memory. Seed a database once and give each Go test its own copy with bacontest.',
+        body: 'Copy a running container with its memory in well under a second. Prepare a database once and give every test its own copy.',
       },
       {
         title: 'See every request',
-        body: 'bacon ui shows containers, logs, traces from OpenTelemetry and HTTP between services, on a map of the project.',
+        body: 'bacon ui shows your containers, their logs, and the requests between them on a map, from OpenTelemetry or plain HTTP.',
       },
       {
         title: 'Names and HTTPS',
-        body: 'Containers can be reached by name at NAME.bacon.local, also over HTTPS with certificates of a local CA. Windows, macOS and Linux.',
+        body: 'Reach containers by name, such as web.bacon.local, also over HTTPS with trusted certificates. Windows, macOS and Linux.',
       },
       {
         title: 'GPU, video and sound',
-        body: 'Containers can use the host GPU (CUDA, Vulkan), its hardware video codecs and the sound devices, depending on the system.',
+        body: 'Containers can use the GPU of your computer (CUDA, Vulkan), its hardware video codecs and its sound, depending on the system.',
       },
       {
         title: 'Images take less disk',
-        body: 'Image layers are stored compressed, in blocks of 64 KB with misa77, in a half to a third of the space. Containers start and read files about as fast. Nothing to set up.',
+        body: 'Images are stored compressed, in a half to a third of the space. They are plain files, not a virtual disk that grows and does not shrink back by itself as with WSL2: remove images and the space is free at once.',
       },
     ],
   },
@@ -83,36 +83,36 @@ const text: Record<Lang, Text> = {
     ),
     features: [
       {
-        title: 'Linux カーネルなし',
-        body: 'プログラムはハイパーバイザーのパーティションの中で、ユーザーモードのままそのまま動く。システムコールとページフォルトはすべて bacon に戻り、Go で書いた Linux が答える。',
+        title: 'Linux カーネルなしで省メモリ',
+        body: '起動する VM も、メモリを抱えるカーネルもない。コンテナが使うのはプログラムが使う分だけで、解放したメモリは数秒でパソコンへ返る。',
       },
       {
-        title: 'Docker 互換',
-        body: 'docker のコマンドを受け付け、Docker Engine API を出す。run、build、compose、ボリューム、ネットワーク、ヘルスチェック、Dev Containers、Testcontainers が使える。',
+        title: 'Docker と同じように使える',
+        body: 'docker、docker compose、Dev Containers、Testcontainers がそのまま使える。bacon が Docker Engine API を受け持つ。',
       },
       {
-        title: 'ハイパーバイザーなしでも',
-        body: '使えない環境 (GitHub のランナー、Arm の WSL2、クラウドの VM) では、同じコードがゲストのプログラムを stub プロセスの中で動かす。',
+        title: 'どこでも動く',
+        body: 'GitHub Actions のランナー、Arm の WSL2、クラウドの VM のようにハイパーバイザーが使えない環境でも、同じコンテナが動く。プログラムの起動が遅くなるだけ。',
       },
       {
         title: '動いているコンテナを fork',
-        body: 'bacon fork は、コンテナをプロセスとメモリごと写す。データベースを一度だけ用意し、bacontest で Go のテストごとに写しを渡せる。',
+        body: '動いているコンテナをメモリごと 1 秒もかけずに写せる。データベースを一度だけ用意し、テストごとに写しを渡せる。',
       },
       {
         title: 'リクエストが見える',
-        body: 'bacon ui は、コンテナ、ログ、OpenTelemetry のトレース、サービスの間の HTTP を、プロジェクトの地図の上に見せる。',
+        body: 'bacon ui で、コンテナとそのログ、コンテナの間のリクエストを地図の上で見られる。OpenTelemetry でも、ふつうの HTTP でも。',
       },
       {
         title: '名前と HTTPS',
-        body: 'コンテナに NAME.bacon.local の名前で届くようにできる。ローカルの認証局の証明書で HTTPS も使える。Windows、macOS、Linux に対応。',
+        body: 'web.bacon.local のような名前でコンテナに届き、信頼された証明書で HTTPS も使える。Windows、macOS、Linux に対応。',
       },
       {
         title: 'GPU、ビデオ、サウンド',
-        body: 'コンテナからホストの GPU (CUDA、Vulkan)、ハードウェアのビデオコーデック、サウンドが使える。使えるものはシステムによる。',
+        body: 'コンテナからパソコンの GPU (CUDA、Vulkan)、ハードウェアのビデオコーデック、サウンドが使える。使えるものはシステムによる。',
       },
       {
         title: 'イメージのディスクが小さい',
-        body: 'イメージの層は misa77 で 64 KB ずつ圧縮して保存し、ディスクの消費は 1/2〜1/3 になる。コンテナの起動やファイルの読み込みの速さはほぼ変わらない。設定は要らない。',
+        body: 'イメージは圧縮して保存し、ディスクは 1/2〜1/3 で済む。WSL2 のように仮想ディスクが膨らんだまま戻らないことはなく、ただのファイルなので、イメージを消せばすぐ空く。',
       },
     ],
   },
