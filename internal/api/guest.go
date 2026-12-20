@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shibukawa/bacon/internal/apisock"
 	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/shim"
 )
@@ -40,7 +41,7 @@ func (d *Daemon) isDockerSocket(src string) bool {
 	if p == "/var/run/docker.sock" || p == "/run/docker.sock" {
 		return true
 	}
-	return filepath.Clean(src) == filepath.Join(d.Store.Root, "docker.sock")
+	return filepath.Clean(src) == filepath.Join(d.Store.Root, "docker.sock") || filepath.Clean(src) == apisock.Socket(d.Store.Root)
 }
 
 // guestConn is a connection that the container c made, or with nil a program in

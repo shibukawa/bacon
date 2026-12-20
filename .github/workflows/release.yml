@@ -136,8 +136,8 @@ jobs:
           test -f /usr/share/icons/hicolor/256x256/apps/bacon-desktop.png
           # It finds GTK and WebKit, starts bacon serve, and stops it when it ends.
           dbus-run-session -- xvfb-run -a bacon-desktop &
-          for i in $(seq 60); do test -e ~/.bacon/serve.json && break; sleep 1; done
-          docker_host=$(sed -n 's/.*"Host": *"unix:\/\/\([^"]*\)".*/\1/p' ~/.bacon/serve.json)
+          for i in $(seq 60); do test -e ~/.local/share/bacon/serve.json && break; sleep 1; done
+          docker_host=$(sed -n 's/.*"Host": *"unix:\/\/\([^"]*\)".*/\1/p' ~/.local/share/bacon/serve.json)
           curl -fsS --unix-socket "$docker_host" http://docker/_ping
           # WebKit's own process runs, in its sandbox.
           for i in $(seq 30); do pgrep -f WebKitWebProcess && break; sleep 1; done

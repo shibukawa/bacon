@@ -135,8 +135,18 @@ Containers run in `bacon serve`. You rarely start it yourself:
 The [app](./ui/index.mdx#open-it-in-the-app) starts `bacon serve` too, and keeps it while
 the app runs.
 
-Images and containers are stored under `~/.bacon` (`%USERPROFILE%\.bacon` on Windows); set
-`BACON_HOME` to use another directory.
+Images, containers and volumes are stored in the directory that the system has for programs' data:
+
+| | Images, containers, volumes, settings | Pulled layers |
+|---|---|---|
+| macOS | `~/Library/Application Support/bacon` | `~/Library/Caches/bacon` (also `docker.sock`) |
+| Linux | `$XDG_DATA_HOME/bacon` (`~/.local/share/bacon`) | `$XDG_CACHE_HOME/bacon` (`~/.cache/bacon`) |
+| Windows | `%LOCALAPPDATA%\bacon` | with the images |
+
+Pulled layers can be pulled again, so they are in the cache; layers that an image built here uses stay
+with the images. Set `BACON_HOME` to keep all of it in another directory. A `~/.bacon` that an older
+version made is used as it is; to use the new places, stop `bacon serve` and move what is in it to the
+first column.
 
 ## Uninstall
 
@@ -145,7 +155,7 @@ Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall` on 
 and removes the name `docker` and `bacon service` of the user who removes it. On Linux that is the
 user who ran `sudo` or `pkexec`; an upgrade leaves them.
 
-It leaves `~/.bacon` with your images and containers, and what `bacon install events` and
+It leaves your images and containers (above), and what `bacon install events` and
 `bacon install names` registered: undo those first.
 
 `brew uninstall` removes only the programs. Before it, run:

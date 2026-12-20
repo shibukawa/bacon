@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -13,6 +14,15 @@ import (
 
 // SetEnvCommand sets an environment variable in the usual shell (cmd.exe).
 const SetEnvCommand = "set"
+
+// QuoteEnv is name=value as an argument of SetEnvCommand: in quotes if it
+// has a space, as cmd.exe wants it.
+func QuoteEnv(name, value string) string {
+	if strings.ContainsAny(value, " &|<>^") {
+		return `"` + name + "=" + value + `"`
+	}
+	return name + "=" + value
+}
 
 // Detach makes cmd start in a process group of its own and without a
 // console window, so that Ctrl+C in a console reaches only the parent.

@@ -131,8 +131,25 @@ def contrib(base):
     return out
 
 
+def bacon_home():
+    """Where bacon keeps its store (internal/home)."""
+    user = os.path.expanduser("~")
+    old = os.path.join(user, ".bacon")
+    if os.path.isdir(old):
+        return old
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA", "")
+    elif sys.platform == "darwin":
+        base = os.path.join(user, "Library", "Application Support")
+    else:
+        base = os.environ.get("XDG_DATA_HOME", "")
+        if not os.path.isabs(base):
+            base = os.path.join(user, ".local", "share")
+    return os.path.join(base, "bacon") if os.path.isabs(base) else old
+
+
 def main():
-    home = os.environ.get("BACON_HOME") or os.path.join(os.path.expanduser("~"), ".bacon")
+    home = os.environ.get("BACON_HOME") or bacon_home()
     cli = sys.argv[1] if len(sys.argv) > 1 else os.path.join(home, "docker-cli")
     bacon = go_modules(".")
     data = {

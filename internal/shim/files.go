@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/shibukawa/bacon/internal/container"
+	"github.com/shibukawa/bacon/internal/image"
 )
 
 // Files copies files into or out of the container, which need not run or have
@@ -15,7 +16,7 @@ func (s *Shim) Files(spec container.Spec, f container.FilesRequest, stdin io.Rea
 	spec.Binds = s.files.share(spec.Binds)
 	return s.start(message{
 		Op: opFiles, Files: &f,
-		Start: &startRequest{Root: s.root, ID: s.id, Spec: spec, Trace: spec.Trace != nil, Keep: s.keep},
+		Start: &startRequest{Root: s.root, Cache: image.CacheFor(s.root), ID: s.id, Spec: spec, Trace: spec.Trace != nil, Keep: s.keep},
 	}, stdin, stdout, stderr)
 }
 

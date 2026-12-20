@@ -95,7 +95,7 @@ func cmdServe(args []string) int {
 			engine = h
 		}
 	}
-	fmt.Fprintf(os.Stderr, "bacon: use it with: %s DOCKER_HOST=%s\n", hostos.SetEnvCommand, engine)
+	fmt.Fprintf(os.Stderr, "bacon: use it with: %s %s\n", hostos.SetEnvCommand, hostos.QuoteEnv("DOCKER_HOST", engine))
 	act := newActivity()
 	stop := make(chan struct{})
 	srv.Shutdown = func() { close(stop) }

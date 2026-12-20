@@ -462,6 +462,9 @@ func (g *realGuest) open(r *startRequest) error {
 	if err != nil {
 		return err
 	}
+	if r.Cache != "" {
+		store.Cache = r.Cache // the child's environment may not say
+	}
 	g.store = store
 	if err := useHostFiles(r.Spec.Binds); err != nil {
 		return err

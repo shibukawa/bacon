@@ -58,7 +58,7 @@ func Policy(store *image.Store, id string, binds []Bind) lockdown.Policy {
 	// parent, cache), and the path must be there to be resolved.
 	os.MkdirAll(xlateCache(root), 0o755)
 	p := lockdown.Policy{
-		Read: []string{filepath.Join(root, "layers"), filepath.Join(root, "images"), filepath.Join(root, "blobs")},
+		Read: []string{filepath.Join(root, "layers"), filepath.Join(store.Cache, "layers"), filepath.Join(root, "images"), filepath.Join(root, "blobs")},
 		// The translations of the stub backend are shared by the
 		// containers, like the page cache.
 		Write: append(OwnDirs(store, id), xlateCache(root)),

@@ -299,11 +299,12 @@ bind mount、`docker inspect` でのイメージの利用者とラベル、`dock
 
 ## Engine API
 
-Engine API は、自分だけが使えるソケットで待ち受ける。`BACON_HOME` の `docker.sock`、Windows では名前付きパイプ
-`\\.\pipe\bacon-…` である (どちらかは `BACON_HOME` の `serve.json` に書いてある)。たとえば:
+Engine API は、自分だけが使えるソケットで待ち受ける。Windows では名前付きパイプ
+`\\.\pipe\bacon-…` である (どれかは `BACON_HOME` の `serve.json` に書いてある)。たとえば:
 
 ```
-export DOCKER_HOST=unix://$HOME/.bacon/docker.sock
+export DOCKER_HOST=unix://$HOME/Library/Caches/bacon/docker.sock     # macOS
+export DOCKER_HOST=unix://$HOME/.local/share/bacon/docker.sock       # Linux
 ```
 
 `bacon serve -H tcp://127.0.0.1:2375` は代わりに TCP で待ち受ける。その前に

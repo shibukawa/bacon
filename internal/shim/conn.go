@@ -117,6 +117,7 @@ const (
 
 type startRequest struct {
 	Root    string // image store
+	Cache   string // its cache of layers (image.Store.Cache)
 	ID      string // container ID
 	Spec    container.Spec
 	Trace   bool

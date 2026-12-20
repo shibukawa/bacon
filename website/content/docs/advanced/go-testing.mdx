@@ -184,20 +184,21 @@ by itself: set `DOCKER_HOST` to the socket of `bacon serve`, or put it in
 <Tab value="macOS / Linux">
 
 ```
-DOCKER_HOST=unix://$HOME/.bacon/docker.sock go test ./...
+DOCKER_HOST=unix://$HOME/Library/Caches/bacon/docker.sock go test ./...      # macOS
+DOCKER_HOST=unix://$HOME/.local/share/bacon/docker.sock go test ./...    # Linux
 ```
 
 or, in `~/.testcontainers.properties`:
 
 ```
-docker.host=unix:///Users/me/.bacon/docker.sock
+docker.host=unix:///Users/me/Library/Caches/bacon/docker.sock
 ```
 
 </Tab>
 <Tab value="Windows">
 
 The Engine API is a named pipe `\\.\pipe\bacon-…`. `serve.json` in `BACON_HOME`
-(`%USERPROFILE%\.bacon`) says which.
+(`%LOCALAPPDATA%\bacon`) says which.
 
 </Tab>
 </Tabs>
@@ -228,7 +229,7 @@ has tests for testcontainers-go, in a module of its own:
 
 ```
 bacon serve &                                   # or bacon service install
-DOCKER_HOST=unix://$HOME/.bacon/docker.sock go test -v .
+DOCKER_HOST=unix://$HOME/Library/Caches/bacon/docker.sock go test -v .
 ```
 
 They were run on macOS with testcontainers-go 0.45 and testcontainers-node 12.2: waiting for logs,

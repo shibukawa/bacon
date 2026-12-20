@@ -275,7 +275,7 @@ func (s *Store) importLayer(p, diffID string) (int64, error) {
 	if err := tmp.Close(); err != nil {
 		return 0, err
 	}
-	return n, os.Rename(tmp.Name(), s.LayerPath(diffID))
+	return n, os.Rename(tmp.Name(), s.layerIn(s.Root, diffID))
 }
 
 // RemoveUnusedLayers deletes layer files that no stored image and none of
@@ -297,7 +297,7 @@ func (s *Store) RemoveUnusedLayers(extra []*Image) int64 {
 			continue
 		}
 		for _, d := range im.Config.RootFS.DiffIDs {
-			used[filepath.Base(s.LayerPath(d))] = true
+			used[LayerName(d)] = true
 		}
 	}
 	var freed int64
@@ -320,15 +320,27 @@ func (s *Store) RemoveUnusedLayers(extra []*Image) int64 {
 			}
 		}
 	}
-	ents, err := os.ReadDir(filepath.Join(s.Root, "layers"))
+	dirs := []string{s.Root}
+	if s.cached() {
+		dirs = append(dirs, s.Cache)
+	}
+	for _, dir := range dirs {
+		freed += s.removeLayersIn(dir, used)
+	}
+	return freed
+}
+
+// removeLayersIn deletes the layers in dir that are not used.
+func (s *Store) removeLayersIn(dir string, used map[string]bool) (freed int64) {
+	ents, err := os.ReadDir(filepath.Join(dir, "layers"))
 	if err != nil {
-		return freed
+		return 0
 	}
 	for _, e := range ents {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), layerExt) || used[e.Name()] {
 			continue
 		}
-		p := filepath.Join(s.Root, "layers", e.Name())
+		p := filepath.Join(dir, "layers", e.Name())
 		fi, err := e.Info()
 		if err != nil || time.Since(fi.ModTime()) < time.Hour {
 			// Perhaps just pulled by another bacon process that has not

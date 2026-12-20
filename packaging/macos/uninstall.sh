@@ -1,6 +1,6 @@
 #!/bin/sh
 # Removes what the installer of bacon put on this Mac. Images and containers
-# in ~/.bacon stay.
+# in ~/Library/Application Support/bacon stay.
 set -e
 if [ "$(id -u)" != 0 ]; then
 	exec sudo "$0" "$@"
@@ -23,4 +23,4 @@ rm -rf /usr/local/bacon /Applications/bacon.app
 pkgutil --forget io.github.shibukawa.bacon >/dev/null 2>&1 || true
 pkgutil --forget io.github.shibukawa.bacon.docker >/dev/null 2>&1 || true
 pkgutil --forget io.github.shibukawa.bacon.app >/dev/null 2>&1 || true
-echo "bacon is removed. ~/.bacon is left, with its images and containers."
+echo "bacon is removed. Your images and containers are left in ~/Library/Application Support/bacon."

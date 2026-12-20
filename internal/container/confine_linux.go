@@ -98,7 +98,7 @@ func Policy(store *image.Store, id string, binds []Bind) lockdown.Policy {
 		// The images, and what the kernel reads of the host: names and
 		// time zones (with where /etc links to), CPUs and cgroups.
 		Read: []string{
-			filepath.Join(root, "layers"), filepath.Join(root, "images"), filepath.Join(root, "blobs"),
+			filepath.Join(root, "layers"), filepath.Join(store.Cache, "layers"), filepath.Join(root, "images"), filepath.Join(root, "blobs"),
 			"/etc", "/usr/share/zoneinfo", "/usr/share/ca-certificates", "/run/systemd/resolve",
 			"/proc", "/sys",
 		},

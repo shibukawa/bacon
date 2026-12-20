@@ -16,6 +16,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/apisock"
 	"github.com/shibukawa/bacon/internal/brewpath"
+	"github.com/shibukawa/bacon/internal/home"
 )
 
 // The app does what bacon does from a terminal: it runs the bacon command
@@ -71,14 +72,8 @@ func bacon(exe string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// home is BACON_HOME.
-func home() string {
-	if h := os.Getenv("BACON_HOME"); h != "" {
-		return h
-	}
-	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".bacon")
-}
+// baconHome is bacon's store (BACON_HOME).
+func baconHome() string { return home.Root() }
 
 // engine is the Engine API of the running bacon serve.
 type engine struct {
@@ -88,7 +83,7 @@ type engine struct {
 
 // connect reads serve.json, where bacon serve says where it listens.
 func connect() (*engine, error) {
-	b, err := os.ReadFile(filepath.Join(home(), "serve.json"))
+	b, err := os.ReadFile(filepath.Join(baconHome(), "serve.json"))
 	if err != nil {
 		return nil, err
 	}

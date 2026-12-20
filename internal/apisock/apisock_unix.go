@@ -9,10 +9,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+
+	"github.com/shibukawa/bacon/internal/home"
 )
 
-// Default returns the address of the Engine API for BACON_HOME root.
-func Default(root string) string { return "unix://" + filepath.Join(root, "docker.sock") }
+// Default returns the address of the Engine API for the store root.
+func Default(root string) string { return "unix://" + Socket(root) }
+
+// Socket is the path of the Engine API's socket for the store root.
+func Socket(root string) string { return filepath.Join(home.SocketDir(root), "docker.sock") }
 
 func listenUnix(path string) (net.Listener, error) {
 	// A socket file outlives a process that was killed. Take it over unless

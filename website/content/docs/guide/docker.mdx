@@ -319,11 +319,12 @@ labels of the image in `docker inspect`, label filters for `docker ps` and `dock
 
 ## The Engine API
 
-The Engine API listens on a socket that only you can use: `docker.sock` in `BACON_HOME`, or on
-Windows a named pipe `\\.\pipe\bacon-…` (`serve.json` in `BACON_HOME` says which). For example:
+The Engine API listens on a socket that only you can use, or on Windows a named pipe
+`\\.\pipe\bacon-…` (`serve.json` in `BACON_HOME` says which). For example:
 
 ```
-export DOCKER_HOST=unix://$HOME/.bacon/docker.sock
+export DOCKER_HOST=unix://$HOME/Library/Caches/bacon/docker.sock     # macOS
+export DOCKER_HOST=unix://$HOME/.local/share/bacon/docker.sock       # Linux
 ```
 
 `bacon serve -H tcp://127.0.0.1:2375` listens on TCP instead. Read

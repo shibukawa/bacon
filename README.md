@@ -61,7 +61,7 @@ Without the dialogs: `msiexec /i bacon-….msi /qn MSIINSTALLPERUSER=1 ALLUSERS=
 Removing bacon (Apps in Windows' settings, `sudo /usr/local/bacon/uninstall`, `sudo apt remove`,
 `sudo dnf remove`) stops `bacon serve` with its containers and the app, and removes the name `docker`
 and `bacon service` of the user who removes it (on Linux, the user who ran sudo or pkexec; upgrades
-leave them). It leaves `~/.bacon` with your images and containers,
+leave them). It leaves your images, containers and volumes ([where](#where-bacon-keeps-its-files)),
 and what `bacon install events` and `bacon install names` registered: undo those first. `brew uninstall`
 removes only the programs: run `bacon serve stop`, `bacon service uninstall` and `bacon uninstall docker`
 before it. [packaging](packaging/README.md) tells how the installers are built.
@@ -154,7 +154,7 @@ entries and the `syscall` entry report to the host with an `out` instruction (se
 [DESIGN.md](DESIGN.md)). `bacon run`, `bacon build`, `bacon serve` with the Docker API, `bacon fork`, the
 shared page cache and bind mounts following host changes (inotify) work. Container processes show
 up in `ps` and `top` as `IMAGE@container`. The Engine API refuses connections from containers by
-finding the process behind each connection in `/proc`. Images are stored under `~/.bacon`.
+finding the process behind each connection in `/proc`.
 
 The shared page cache is a memfd. The kernel frees it when the last bacon process that uses it ends.
 
@@ -231,12 +231,12 @@ about the project in the current directory (Go, Python, Node, Rust, Java, PHP, A
 told from its files) and writes a `Dockerfile`, `compose.yaml`, `.dockerignore` and
 `README.Docker.md`, which it replaces only when you say yes.
 
-Images are stored under `%USERPROFILE%\.bacon` (override with `BACON_HOME`).
 `bacon run --strace ...` traces guest system calls to the container's standard error.
 
-The Engine API listens on a socket that only you can use: `docker.sock` in `BACON_HOME`, or on
-Windows a named pipe `\\.\pipe\bacon-…` (`serve.json` in `BACON_HOME` says which), for example for
-`DOCKER_HOST=unix://$HOME/.bacon/docker.sock`. `bacon serve -H tcp://127.0.0.1:2375` listens on
+The Engine API listens on a socket that only you can use: `docker.sock` (see
+[Where bacon keeps its files](#where-bacon-keeps-its-files)), or on Windows a named pipe
+`\\.\pipe\bacon-…` (`serve.json` says which), for example for
+`DOCKER_HOST=unix://$HOME/.local/share/bacon/docker.sock` on Linux. `bacon serve -H tcp://127.0.0.1:2375` listens on
 TCP instead, which has no authentication: whoever can connect to it can mount any of your files
 into a container. Keep that on a loopback address. Connections from containers on the same machine
 are refused (see below for those that need Docker), but containers can reach other services on the host's loopback address through
@@ -254,7 +254,7 @@ Each container runs in a process named after its image, so Task Manager and othe
 show for example `nginx@container.exe`; the command line has the container's name and ID. Dev
 containers are marked, as in `devcontainer--base@container.exe`.
 `Get-Process *@container` lists them. Ending such a process stops the container like
-a crash: files created, deleted or renamed since it last stopped are lost. The names are hard links to `bacon.exe` in `%USERPROFILE%\.bacon\bin`.
+a crash: files created, deleted or renamed since it last stopped are lost. The names are hard links to `bacon.exe` in `%LOCALAPPDATA%\bacon\bin`.
 
 The Linux processes inside are not Windows processes; `docker top` lists them and `docker stats`
 shows the CPU, memory and network use. Inside the container `ps`, `top`, `free`, `netstat` and `ss`
@@ -295,6 +295,23 @@ The memory of a container's process grows with what the programs in it use. Memo
 free goes back to Windows after about 3 to 10 seconds, so that a program that needs it again soon
 is not slowed down. It is returned in pieces of 2 MB that are entirely free, so somewhat more
 than the container uses stays with the process.
+
+### Where bacon keeps its files
+
+bacon uses the directories that each system has for programs, not one of its own in your home directory:
+
+| | Images, containers, volumes, settings | Pulled layers | `docker.sock` |
+|---|---|---|---|
+| macOS | `~/Library/Application Support/bacon` | `~/Library/Caches/bacon` | `~/Library/Caches/bacon` |
+| Linux | `$XDG_DATA_HOME/bacon` (`~/.local/share/bacon`) | `$XDG_CACHE_HOME/bacon` (`~/.cache/bacon`) | with the images |
+| Windows | `%LOCALAPPDATA%\bacon` | with the images | a named pipe |
+
+Pulled layers can be pulled again, so they are in the cache, which backups leave out and which may be
+cleared: `bacon pull` gets them back. Layers that an image made here uses (`bacon build`, `commit`,
+`load`) are kept with the images. On Windows, `%LOCALAPPDATA%` is not copied over the network as Roaming is.
+
+`BACON_HOME` puts all of it in one directory. A store that older versions made in `~/.bacon` is used
+as it is: to use the new places, stop `bacon serve` and move its contents to the first column.
 
 ### Container options
 
@@ -686,7 +703,7 @@ Containers using the GPU, sound or video codec devices cannot be forked.
 
 [Testcontainers](https://testcontainers.com/) works with `bacon serve`. It does not look for bacon
 by itself: set `DOCKER_HOST` to the socket of `bacon serve` (see [Usage](#usage)), or put it in
-`~/.testcontainers.properties` as `docker.host=unix:///Users/me/.bacon/docker.sock`. Testcontainers
+`~/.testcontainers.properties` as `docker.host=unix:///Users/me/Library/Caches/bacon/docker.sock`. Testcontainers
 does not start `bacon serve`; run `bacon serve`, or `bacon service install` to have it always.
 
 Ports published to host port 0, which Testcontainers asks for, get a free port when the container
