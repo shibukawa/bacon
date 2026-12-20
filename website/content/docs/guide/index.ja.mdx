@@ -80,15 +80,23 @@ Hypervisor.framework で 1.4 秒、スタブで 3.7 秒である。システム�
 
 <BenchTable lang="ja" />
 
-この Linux のノート PC では、カーネルが VM からの exit のたびに IBPB を入れる (VMScape と SRSO の対策) ので、
-exit 1 回が約 7 µs かかる。100 万回のシステムコールにそれが表れている。ほかの機械とバックエンドの値
-(設計メモから):
+表は MacBook Air (Apple M3、16 GB、macOS 27.3) で測った。Docker Desktop と Apple の container は既定の設定のままで、
+一度に動かすエンジンは 1 つにした。100 万回のシステムコールは、実際には 200 万回である (`dd bs=1` は 1 バイトずつ
+読んで書く)。bacon では 1 回あたり約 1.4 µs になる。pgbench はサーバーのコンテナの中で Unix ソケットを通して動かし、
+データはイメージのボリュームに置く。1 秒あたりのトランザクションは多いほど良い。TPC-B 風のテストでは、トランザクションの
+たびに先行書き込みログ (WAL) を同期する。bacon ではそれがホストのファイルの `F_FULLFSYNC` で、ディスクのキャッシュも
+書き出す。ほかの 2 つが同期するのは VM の仮想ディスクで、macOS はそれをディスクのキャッシュまでは書き出さない (推定)。
+メモリは、アイドルのコンテナ 10 個で増えた分である。Docker Desktop の VM は、その前からメモリを取っている。
+エンジン全体のメモリは[比較](./comparison.mdx)にある。
+
+ほかの機械とバックエンドの値 (設計メモから):
 
 | 測ったもの | 機械 | 結果 |
 |---|---|---|
 | `postgres:17-alpine` の起動 (initdb を含む) | Apple M1、Hypervisor.framework | 1.4 秒 |
 | 1 回のシステムコール | Apple M1、Hypervisor.framework | 約 2 µs |
 | 1 回のシステムコール | Snapdragon X、WHP / スタブ | 約 8 µs / 0.6〜1.3 µs |
+| 1 回のシステムコール | Ryzen AI 9 365、KVM、Linux 7.3 | 約 7 µs: VM から bacon への exit のたびに、カーネルが IBPB を入れる (VMScape と SRSO の対策) |
 | `alpine true` (bacon 自身の起動を含む) | Snapdragon X、WHP | 0.16 秒 |
 | 10 万行の PostgreSQL の `bacon fork` | Apple M2 / Ryzen AI 9 365 / Snapdragon X2 Plus | 45〜47 ms / 66〜74 ms / 約 265 ms |
 

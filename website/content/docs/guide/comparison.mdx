@@ -113,8 +113,9 @@ The start of the container is included; for Apple's container that is most of it
 | `/bin/true` 200 times (fork and exec) | **139 ms** | 175 ms | 696 ms |
 | Copy `/usr` and `/lib` with tar, then remove the copy | **55 ms** | 157 ms | 697 ms |
 
-The million system calls show the relay: about 2.7 µs each in bacon, against well under 1 µs
-where a Linux kernel answers them in the VM. That is also why PostgreSQL starts slower, as
+The million system calls show the relay. `dd bs=1` reads and writes one byte at a time, so it
+makes two million: about 1.4 µs each in bacon, against less than 0.2 µs where a Linux kernel
+answers them in the VM. That is also why PostgreSQL starts slower, as
 `initdb` makes many system calls. Where a program mostly computes, or waits for the network, the
 relay hardly shows.
 
