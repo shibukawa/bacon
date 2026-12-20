@@ -114,6 +114,5 @@ image keep one copy of its libraries in memory.
   takes effect when `bacon serve` starts again with no container running.
 - It lasts while some bacon process has it open, and `bacon serve` keeps it open. On Linux it is a
   memfd, which the kernel frees when the last bacon process that uses it ends.
-- [Without a hypervisor](./without-hypervisor.mdx) on Linux and Windows on ARM64, the stubs map it
-  read-only too. On Windows they share less: the code that runs is a rewritten copy of each container's own.
-  The stub of macOS does not use it: each container reads the files into its own RAM.
+- [Without a hypervisor](./without-hypervisor.mdx), the stubs map it read-only too. On Windows and
+  macOS they share less: the code that runs is a rewritten copy of each container's own.

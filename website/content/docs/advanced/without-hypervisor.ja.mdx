@@ -122,10 +122,8 @@ Apple M1、macOS 27.2 で測った:
 あるからで、postgres の `exec` 1 回は 14 ms に対して約 30 ms かかる。
 
 サウンド (`--device /dev/snd`) とビデオコーデック (`--device /dev/video10`) は Hypervisor.framework のときと同じに
-動き、コーデックは同じ画像を出す。動かないのは次の 2 つである:
-
-- **Vulkan** (`--gpus all`): スタブは GPU のメモリをゲストに写せないので、Mesa がインスタンスを作れない。
-- **共有ページキャッシュ**: コンテナごとに、イメージのファイルを自分の RAM に読む。
+動き、コーデックは同じ画像を出す。共有ページキャッシュも共有するが、コードは除く。コンテナごとに書き換えた写しを動かすため
+である。**Vulkan** (`--gpus all`) は動かない。スタブは GPU のメモリをゲストに写せないので、Mesa がインスタンスを作れない。
 
 設計のメモ:
 [macos-without-hvf.md](https://github.com/shibukawa/bacon/blob/main/docs/macos-without-hvf.md)。

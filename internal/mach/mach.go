@@ -249,6 +249,23 @@ func NewMemoryEntry(size uint64) (Port, error) {
 	return h, nil
 }
 
+// MemoryEntryOf makes a memory entry of [addr, addr+size) of this
+// process's memory, as it is mapped (shared memory stays shared), that other
+// tasks can map with at most prot.
+func MemoryEntryOf(addr, size uint64, prot int32) (Port, error) {
+	load()
+	var h Port
+	sz := size
+	if err := check(makeMemoryEntry(taskSelf, &sz, addr, prot, &h, 0)); err != nil {
+		return 0, err
+	}
+	if sz < size {
+		Deallocate(h)
+		return 0, fmt.Errorf("mach: memory entry of %d bytes, not %d", sz, size)
+	}
+	return h, nil
+}
+
 // Map maps [off, off+size) of a memory entry into task at addr (Fixed, with
 // Overwrite) or anywhere, and returns the address.
 func Map(task Port, addr, size uint64, flags int32, entry Port, off uint64, cur, max int32) (uint64, error) {

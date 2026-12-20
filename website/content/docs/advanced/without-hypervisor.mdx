@@ -128,11 +128,9 @@ because each `exec` takes hundreds of faults: one `exec` of postgres takes about
 14 ms.
 
 Sound (`--device /dev/snd`) and the video codecs (`--device /dev/video10`) work as with
-Hypervisor.framework; the codecs give the same pictures. Two things do not:
-
-- **Vulkan** (`--gpus all`): the stub cannot map the GPU's memory into the guest, so Mesa cannot
-  create an instance.
-- **The shared page cache**: each container reads image files into its own RAM.
+Hypervisor.framework; the codecs give the same pictures. The shared page cache is shared too, but for
+code, which each container runs a rewritten copy of. **Vulkan** (`--gpus all`) does not work: the stub
+cannot map the GPU's memory into the guest, so Mesa cannot create an instance.
 
 Design notes (Japanese):
 [macos-without-hvf.md](https://github.com/shibukawa/bacon/blob/main/docs/macos-without-hvf.md).

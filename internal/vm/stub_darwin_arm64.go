@@ -13,6 +13,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/a64"
 	"github.com/shibukawa/bacon/internal/mach"
+	"github.com/shibukawa/bacon/internal/pcache"
 	"github.com/shibukawa/bacon/internal/xlate"
 )
 
@@ -126,6 +127,8 @@ func fileExists(p string) bool {
 type stubMachine struct {
 	path   string
 	ram    mach.Port // memory entry of guest RAM
+	mem    *PhysMem
+	shared mach.Port // memory entry of the shared page cache's data, read-only; or 0
 	tramp  mach.Port // memory entry of the trampoline page
 	shadow shadowCache
 	fast   fastWin // system calls without exceptions (stub_fast_darwin_arm64.go)
@@ -178,7 +181,21 @@ func newStubMachine(cfg Config) (*Machine, error) {
 	l := stubLayout
 	mem.layout = &l
 	mem.hintMin = stubLow
-	sm := &stubMachine{path: path, ram: ram, procs: make([]*stubProc, cfg.VCPU), xlateDir: cfg.XlateCache}
+	sm := &stubMachine{path: path, ram: ram, mem: mem, procs: make([]*stubProc, cfg.VCPU), xlateDir: cfg.XlateCache}
+	if c := cfg.Shared; c != nil && c.Unit() == pcache.BlockSize {
+		// The stubs map the cache's blocks from a memory entry that lets
+		// them only read: guest code that reaches vm_protect in the stub
+		// cannot make them writable. Code is never run from them as it
+		// is: the stub runs a rewritten copy (stubMaps.mapBlock).
+		host, size := c.DataHost()
+		if e, err := mach.MemoryEntryOf(uint64(host), size, mach.ProtRead); err == nil {
+			if mem.attachShared(c, 1<<40, func(uintptr, uint64, uint64, uint32) error { return nil }); mem.shared != nil {
+				sm.shared = e
+			} else {
+				mach.Deallocate(e)
+			}
+		}
+	}
 	if err := sm.makeTramp(); err != nil {
 		mem.Close()
 		mach.Deallocate(ram)
@@ -248,6 +265,9 @@ func (sm *stubMachine) close() {
 	sm.fast.close()
 	mach.Deallocate(sm.tramp)
 	mach.Deallocate(sm.ram)
+	if sm.shared != 0 {
+		mach.Deallocate(sm.shared)
+	}
 }
 
 // proc returns the stub of VP index idx, started on first use.
@@ -403,11 +423,21 @@ func (s *stubProc) runUnmappable(c *a64.CPU) *a64.Exception {
 }
 
 func (s *stubProc) regionOf(mem *PhysMem, pa uint64) (base, end uint64, ok bool) {
+	if _, ok := mem.sharedIndex(pa); ok {
+		return mem.shared.base, mem.shared.base + mem.shared.size, true
+	}
 	end = mem.Base + mem.Size
 	return mem.Base, end, pa >= mem.Base && pa < end
 }
 
 func (s *stubProc) mapRAM(lo, hi, pa uint64, prot int32) error {
+	if mem := s.sm.mem; s.sm.shared != 0 && mem.shared != nil && pa >= mem.shared.base && pa < mem.shared.base+mem.shared.size {
+		if prot != protRead {
+			return errors.New("vm: the pages of the shared cache are only read")
+		}
+		_, err := mach.Map(s.stub.Task, lo, hi-lo, mach.Fixed|mach.Overwrite, s.sm.shared, pa-mem.shared.base, prot, mach.ProtRead)
+		return err
+	}
 	off := pa - RAMBase
 	_, err := mach.Map(s.stub.Task, lo, hi-lo, mach.Fixed|mach.Overwrite, s.sm.ram, off, prot, mach.ProtRead|mach.ProtWrite)
 	return err
