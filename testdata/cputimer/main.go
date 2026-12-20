@@ -4,6 +4,15 @@
 // CLOCK_PROCESS_CPUTIME_ID and CLOCK_THREAD_CPUTIME_ID (which counts only
 // its thread). It prints "ok" or what went wrong.
 //
+// How many signals a timer must send at least is not a fixed number. A
+// timer's signal does not queue: while one waits to be handled, the next
+// intervals only count as overrun. On a busy host, where signals are looked
+// at and handled late, a timer of 100 Hz may get a third of its signals
+// through. So a timer on the wall clock runs beside each one on a CPU clock,
+// at the same rate (wallRef), and the CPU timer must send at least half as
+// many signals as that one did while the program computed. On a quiet host
+// that is what the fixed numbers were.
+//
 // It runs on arm64 only: the SIGPROF handler is machine code (Go's own
 // takes SIGPROF for its profiler).
 package main
@@ -30,6 +39,7 @@ const (
 	itimerVirtual = 1
 	itimerProf    = 2
 
+	clockMonotonic  = 1
 	clockProcessCPU = 2
 	clockThreadCPU  = 3
 	sigevSignal     = 0
@@ -58,6 +68,60 @@ func cpuNow(clock int) time.Duration {
 	return time.Duration(ts.Nano())
 }
 
+// wallRef is a timer on the wall clock that sends SIGALRM every interval:
+// how many of them arrive tells how many signals of a timer the host lets
+// through (see the top).
+type wallRef struct {
+	id int
+	ch chan os.Signal
+	n  int
+}
+
+func newWallRef(interval time.Duration) *wallRef {
+	r := &wallRef{ch: make(chan os.Signal, 4096)}
+	signal.Notify(r.ch, syscall.SIGALRM)
+	r.id = timerCreate(clockMonotonic, &sigevent{signo: int32(syscall.SIGALRM), notify: sigevSignal})
+	timerSet(r.id, interval, interval)
+	return r
+}
+
+// count returns how many signals have come so far.
+func (r *wallRef) count() int {
+	for {
+		select {
+		case <-r.ch:
+			r.n++
+		default:
+			return r.n
+		}
+	}
+}
+
+// during returns how many signals came while f ran.
+func (r *wallRef) during(f func()) int {
+	n := r.count()
+	f()
+	return r.count() - n
+}
+
+func (r *wallRef) stop() {
+	syscall.Syscall(syscall.SYS_TIMER_DELETE, uintptr(r.id), 0, 0)
+	signal.Stop(r.ch)
+}
+
+// settle waits until count stops growing, for a second at most: signals
+// that were sent while the program computed arrive late on a busy host, and
+// are not signals of the time it sleeps afterwards.
+func settle(count func() int) {
+	for end := time.Now().Add(time.Second); time.Now().Before(end); {
+		n := count()
+		time.Sleep(50 * time.Millisecond)
+		if count() == n {
+			return
+		}
+	}
+}
+
 func main() {
 	profile()
 	itimers()
@@ -72,23 +136,31 @@ func profile() {
 	if err := pprof.StartCPUProfile(&buf); err != nil {
 		fail("StartCPUProfile: %v", err)
 	}
-	start := cpuNow(clockProcessCPU)
-	busy(300 * time.Millisecond)
+	// The CPU time is that of the threads that compute, by their own clocks:
+	// on a busy host the process's clock also counts the other threads of
+	// Go's while they wait for a processor.
+	ref := newWallRef(10 * time.Millisecond)
+	start := cpuNow(clockThreadCPU)
+	came := ref.during(func() { busy(300 * time.Millisecond) })
+	spent := cpuNow(clockThreadCPU) - start
 	time.Sleep(300 * time.Millisecond) // no samples
-	done := make(chan struct{})
+	other := make(chan time.Duration)
 	go func() { // on another thread, at once
 		runtime.LockOSThread()
+		start := cpuNow(clockThreadCPU)
 		busy(300 * time.Millisecond)
-		close(done)
+		other <- cpuNow(clockThreadCPU) - start
 	}()
-	busy(300 * time.Millisecond)
-	<-done
-	spent := cpuNow(clockProcessCPU) - start
+	start = cpuNow(clockThreadCPU)
+	came += 2 * ref.during(func() { busy(300 * time.Millisecond) }) // two threads
+	spent += cpuNow(clockThreadCPU) - start
+	spent += <-other
 	pprof.StopCPUProfile()
+	ref.stop()
 	n := samples(buf.Bytes())
 	want := int(spent / (10 * time.Millisecond))
-	if n < want/2 || n > want*3/2 {
-		fail("a CPU profile of %v of CPU time has %d samples, want about %d", spent, n, want)
+	if n < min(want, came)/2 || n > want*3/2 {
+		fail("a CPU profile of %v of CPU time has %d samples, want about %d (%d signals of a wall-clock timer came)", spent, n, want, came)
 	}
 }
 
@@ -239,14 +311,17 @@ func itimers() {
 	if iv, _ := getitimer(itimerProf); iv != 10*time.Millisecond {
 		fail("ITIMER_PROF interval %v", iv)
 	}
-	busy(300 * time.Millisecond)
+	ref := newWallRef(10 * time.Millisecond)
+	came := ref.during(func() { busy(300 * time.Millisecond) })
+	ref.stop()
+	settle(func() int { return int(profs.Load()) })
 	n := profs.Load()
 	time.Sleep(300 * time.Millisecond)
 	idle := profs.Load() - n
 	setitimer(itimerProf, 0, 0)
 	restore()
-	if n < 15 || n > 45 {
-		fail("ITIMER_PROF fired %d times in 300 ms of work at 100 Hz", n)
+	if int(n) < min(30, came)/2 || n > 45 {
+		fail("ITIMER_PROF fired %d times in 300 ms of work at 100 Hz (%d signals of a wall-clock timer came)", n, came)
 	}
 	if idle > 2 {
 		fail("ITIMER_PROF fired %d times while sleeping", idle)
@@ -255,15 +330,18 @@ func itimers() {
 	vt := make(chan os.Signal, 100)
 	signal.Notify(vt, syscall.SIGVTALRM)
 	setitimer(itimerVirtual, 20*time.Millisecond, 20*time.Millisecond)
-	busy(300 * time.Millisecond)
+	ref = newWallRef(20 * time.Millisecond)
+	came = ref.during(func() { busy(300 * time.Millisecond) })
+	ref.stop()
+	settle(func() int { return len(vt) })
 	nv := len(vt)
 	time.Sleep(300 * time.Millisecond)
 	idleV := len(vt) - nv
 	setitimer(itimerVirtual, 0, 0)
 	signal.Stop(vt)
-	// Signals that do not queue may merge; at least some came.
-	if nv < 5 || nv > 25 {
-		fail("ITIMER_VIRTUAL fired %d times in 300 ms of work at 50 Hz", nv)
+	// Signals that do not queue may merge even on a quiet host: a third.
+	if nv < min(15, came)/3 || nv > 25 {
+		fail("ITIMER_VIRTUAL fired %d times in 300 ms of work at 50 Hz (%d signals of a wall-clock timer came)", nv, came)
 	}
 	if idleV > 1 {
 		fail("ITIMER_VIRTUAL fired %d times while sleeping", idleV)
@@ -321,19 +399,21 @@ func posixTimers() {
 	// The process's CPU time: fires while it computes.
 	pid := timerCreate(clockProcessCPU, &sigevent{signo: int32(syscall.SIGUSR2), notify: sigevSignal})
 	timerSet(pid, 20*time.Millisecond, 20*time.Millisecond)
-	busy(300 * time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
-	_, n := count()
+	ref := newWallRef(20 * time.Millisecond)
+	came := ref.during(func() { busy(300 * time.Millisecond) })
+	ref.stop()
+	n := 0
+	settle(func() int { _, more := count(); n += more; return n })
 	time.Sleep(300 * time.Millisecond)
 	_, idle := count()
 	syscall.Syscall(syscall.SYS_TIMER_DELETE, uintptr(pid), 0, 0)
-	if n < 5 || n > 25 || idle > 1 {
-		fail("CLOCK_PROCESS_CPUTIME_ID at 50 Hz: %d in 300 ms of work, %d asleep", n, idle)
+	if n < min(15, came)/3 || n > 25 || idle > 1 {
+		fail("CLOCK_PROCESS_CPUTIME_ID at 50 Hz: %d in 300 ms of work, %d asleep (%d signals of a wall-clock timer came)", n, idle, came)
 	}
 
 	// A thread's CPU time, created on that thread: it sleeps, nothing
 	// fires though this one computes; then it computes.
-	tidc, work, done := make(chan int), make(chan struct{}), make(chan struct{})
+	tidc, work, done := make(chan int), make(chan struct{}), make(chan int)
 	var tid int
 	go func() {
 		runtime.LockOSThread()
@@ -342,8 +422,10 @@ func posixTimers() {
 		timerSet(id, 20*time.Millisecond, 20*time.Millisecond)
 		tidc <- id
 		<-work
-		busy(300 * time.Millisecond)
-		close(done)
+		ref := newWallRef(20 * time.Millisecond)
+		came := ref.during(func() { busy(300 * time.Millisecond) })
+		ref.stop()
+		done <- came
 	}()
 	tid = <-tidc
 	left := timerLeft(tid)
@@ -356,10 +438,11 @@ func posixTimers() {
 		fail("CLOCK_THREAD_CPUTIME_ID of a sleeping thread went from %v to %v", left, l)
 	}
 	close(work)
-	<-done
-	time.Sleep(20 * time.Millisecond)
-	if n, _ := count(); n < 5 || n > 25 {
-		fail("CLOCK_THREAD_CPUTIME_ID at 50 Hz: %d in 300 ms of its work", n)
+	came = <-done
+	n = 0
+	settle(func() int { more, _ := count(); n += more; return n })
+	if n < min(15, came)/3 || n > 25 {
+		fail("CLOCK_THREAD_CPUTIME_ID at 50 Hz: %d in 300 ms of its work (%d signals of a wall-clock timer came)", n, came)
 	}
 	syscall.Syscall(syscall.SYS_TIMER_DELETE, uintptr(tid), 0, 0)
 }
