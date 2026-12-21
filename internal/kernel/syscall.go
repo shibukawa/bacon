@@ -700,6 +700,11 @@ func (t *Thread) sysMadvise(addr, length uint64, advice int) uint64 {
 	switch advice {
 	case MADV_DONTNEED:
 		t.P.MM.DiscardPages(addr, length)
+	case MADV_FREE:
+		// Allocators (jemalloc, mimalloc) give memory back with it. The
+		// pages could stay until memory is short, but nothing here asks
+		// for them back then: they go now.
+		t.P.MM.FreeAnon(addr, length)
 	}
 	return 0
 }

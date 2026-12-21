@@ -1817,6 +1817,21 @@ func (as *AddressSpace) DiscardPages(addr, length uint64) {
 	as.dropPages(pageDown(addr), addr+pageUp(length))
 }
 
+// FreeAnon drops the pages of private anonymous mappings in [addr,
+// addr+length), which read as zeros again (MADV_FREE, which Linux may do as
+// late as it likes). Pages of other mappings stay.
+func (as *AddressSpace) FreeAnon(addr, length uint64) {
+	start, end := pageDown(addr), addr+pageUp(length)
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	for _, v := range as.vmas {
+		if v.End <= start || v.Start >= end || v.File != nil || v.Shared != nil {
+			continue
+		}
+		as.dropPages(max(v.Start, start), min(v.End, end))
+	}
+}
+
 // MergeAdjacent merges the VMA containing va with its successor if they are
 // compatible anonymous mappings.
 func (as *AddressSpace) MergeAdjacent(va uint64) {

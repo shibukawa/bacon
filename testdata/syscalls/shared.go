@@ -94,3 +94,27 @@ func checkSharedFiles() {
 	check(lost < 8<<20, "%d MiB lost to %d files mapped and removed", lost>>20, n)
 }
 
+func init() { checks["madvfree"] = checkMadvFree }
+
+// checkMadvFree gives memory back with MADV_FREE: private anonymous pages
+// go (and read as zeros), those of a shared mapping keep what they hold.
+func checkMadvFree() {
+	const size = 16 << 20
+	m, err := unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	must(err)
+	for i := 0; i < size; i += 4096 {
+		m[i] = 1
+	}
+	before := memFree()
+	must(unix.Madvise(m, unix.MADV_FREE))
+	check(memFree()-before >= size/2, "MADV_FREE gave back %d KiB of %d", (memFree()-before)>>10, size>>10)
+	check(m[0] == 0 && m[size-4096] == 0, "a page given back does not read as zeros")
+	m[0] = 2 // still mapped
+	check(m[0] == 2, "page not writable after MADV_FREE")
+
+	s, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED|unix.MAP_ANON)
+	must(err)
+	s[0] = 7
+	unix.Madvise(s, unix.MADV_FREE) // EINVAL in Linux
+	check(s[0] == 7, "MADV_FREE lost what a shared mapping holds")
+}
