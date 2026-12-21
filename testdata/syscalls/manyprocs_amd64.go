@@ -1,7 +1,6 @@
 package main
 
 import (
-	"runtime"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -11,11 +10,8 @@ func init() { checks["manyprocs"] = checkManyProcs }
 
 // checkManyProcs has 300 processes at once, each with an address space of
 // its own: more than there are ASIDs on arm64, where the TLB is tagged with
-// them, so it is for x86-64 only.
+// them, so it is for x86-64 only (manyprocs_other.go).
 func checkManyProcs() {
-	if runtime.GOARCH != "amd64" {
-		return
-	}
 	const n = 300
 	var pids []int
 	for range n {
