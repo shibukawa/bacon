@@ -20,13 +20,8 @@ const initHandler = 4096
 
 // spawnInit makes process 1 in front of p, which gets its PID afterwards.
 func (k *Kernel) spawnInit(p *Process, argv []string) error {
-	asid, err := k.allocASID()
-	if err != nil {
-		return err
-	}
 	as, err := mm.New(k.M.Mem, asid)
 	if err != nil {
-		k.freeASID(asid)
 		return ENOMEM
 	}
 	in := &Process{
@@ -61,7 +56,6 @@ func (k *Kernel) dropInit(in *Process) {
 	}
 	k.mu.Unlock()
 	in.MM.Release()
-	k.freeASID(in.MM.ASID)
 }
 
 // endInit ends process 1 like the program it stands for, which just ended

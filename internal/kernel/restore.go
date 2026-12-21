@@ -203,7 +203,7 @@ func (l *restorer) kernel() {
 	img := l.img
 	k := &Kernel{
 		M: l.o.Machine, Hostname: img.Hostname, Trace: l.o.Trace, Events: l.o.Events, Boot: img.Boot, bootID: randomUUID(),
-		procs: map[int]*Process{}, threads: map[int]*Thread{}, nextID: img.NextID, asids: img.ASIDs,
+		procs: map[int]*Process{}, threads: map[int]*Thread{}, nextID: img.NextID,
 		done: make(chan struct{}),
 	}
 	k.fz.cond.L = &k.fz.mu

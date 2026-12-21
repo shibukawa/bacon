@@ -61,7 +61,6 @@ type ckImage struct {
 	Hostname string
 	Boot     time.Time
 	NextID   int
-	ASIDs    [256]bool
 	Clock    ckClock
 	Root     int         // inode
 	Pts      int         // inode
@@ -682,7 +681,7 @@ func (s *saver) kernel(mem *vm.MemImage) {
 	img.Clock = k.saveClock()
 	img.Used = s.used()
 	k.mu.Lock()
-	img.NextID, img.ASIDs = k.nextID, k.asids
+	img.NextID = k.nextID
 	procs := make([]*Process, 0, len(k.procs))
 	for _, p := range k.procs {
 		procs = append(procs, p)

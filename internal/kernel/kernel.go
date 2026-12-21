@@ -18,7 +18,6 @@ import (
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/mm"
-	"github.com/shibukawa/bacon/internal/pt"
 	"github.com/shibukawa/bacon/internal/vfs"
 	"github.com/shibukawa/bacon/internal/vm"
 	"github.com/shibukawa/bacon/internal/winevent"
@@ -68,7 +67,6 @@ type Kernel struct {
 	procs   map[int]*Process
 	threads map[int]*Thread
 	nextID  int
-	asids   [256]bool
 	init    *Process
 	done    chan struct{}
 	exit    int
@@ -123,7 +121,6 @@ func NewKernel(m *vm.Machine, root *vfs.Inode) (*Kernel, error) {
 	}
 	k.load.at = k.Boot
 	k.fz.cond.L = &k.fz.mu
-	k.asids[0] = true
 	if err := k.initArchPages(); err != nil {
 		return nil, err
 	}
@@ -147,35 +144,12 @@ func (k *Kernel) allocID() int {
 	}
 }
 
-// allocASID gives an address space its ASID. Where the TLB does not tag
-// its entries with one, all have the same, which takes nothing: the
-// processes of a container are not limited to 255 then.
-func (k *Kernel) allocASID() (uint16, error) {
-	if !pt.TaggedTLB {
-		return untaggedASID, nil
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	for i := 1; i < len(k.asids); i++ {
-		if !k.asids[i] {
-			k.asids[i] = true
-			return uint16(i), nil
-		}
-	}
-	return 0, EAGAIN
-}
-
-// untaggedASID is the ASID of every address space where TLBs are untagged.
-const untaggedASID = 1
-
-func (k *Kernel) freeASID(a uint16) {
-	if !pt.TaggedTLB {
-		return
-	}
-	k.mu.Lock()
-	k.asids[a] = false
-	k.mu.Unlock()
-}
+// asid is the ASID of every address space, so that there are as many as
+// there is memory for, not 255. On x86-64 it means nothing (no PCIDs). On
+// arm64 the TLB is tagged with it, but a vCPU never meets two address
+// spaces without a flush in between: one that takes a VP flushes, and so
+// does a new root (vm.VCPU.Run).
+const asid = 1
 
 // Wait blocks until the init process exits and returns its exit status
 // (shell convention: 128+sig for signals).
@@ -885,7 +859,6 @@ func (p *Process) exit() {
 	k.alarms.drop(p, nil)
 	if !p.mmShared {
 		p.MM.Release()
-		k.freeASID(p.MM.ASID)
 	}
 	if p.itimer != nil {
 		p.itimer.Stop()

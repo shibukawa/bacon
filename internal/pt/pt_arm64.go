@@ -60,8 +60,3 @@ func Restricts(old, nw uint64) bool { return old != nw }
 // StaleFaultFlushes is false: a fault through a stale entry is flushed by
 // the fault handler.
 const StaleFaultFlushes = false
-
-// TaggedTLB is true: TLB entries are tagged with the ASID in TTBR0 (8 bits,
-// TCR_EL1.AS clear), so each address space that lives needs one of its own,
-// and there are 255 at most.
-const TaggedTLB = true
