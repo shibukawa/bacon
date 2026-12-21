@@ -37,8 +37,13 @@ func checkDgramQueue() {
 	check(n0 == 0, "epoll says a sender to a full queue is writable")
 	woke := make(chan time.Time, 1)
 	go func() {
-		n, _ := unix.EpollWait(ep, evs, 3000)
-		check(n == 1, "epoll_wait for room: %d", n)
+		// The Go runtime's signals (preemption) interrupt the wait, as
+		// on Linux: EINTR, and it waits again.
+		n, err := unix.EpollWait(ep, evs, 3000)
+		for err == unix.EINTR {
+			n, err = unix.EpollWait(ep, evs, 3000)
+		}
+		check(n == 1, "epoll_wait for room: %d (%v)", n, err)
 		woke <- time.Now()
 	}()
 	time.Sleep(50 * time.Millisecond)

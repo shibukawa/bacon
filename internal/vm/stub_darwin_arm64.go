@@ -688,8 +688,10 @@ func sameState(a, b *mach.ThreadState) bool {
 // begun to raise an exception that has not come yet cannot be told; ended,
 // it raises none, and the next run makes a new thread.
 func (s *stubProc) retire() {
+	// TerminateThread takes the right: releasing the name again would
+	// release whatever right it names by then, such as another stub's
+	// thread or an exception's reply port.
 	mach.TerminateThread(s.thread)
-	mach.Deallocate(s.thread)
 	s.thread = 0
 	s.inExc, s.suspended, s.tlsSet, s.replied = false, false, false, false
 	s.parked = nil
