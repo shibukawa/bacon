@@ -255,9 +255,7 @@ func (l *restorer) kernel() {
 	if len(img.SharedObjs) > 0 {
 		k.sharedObjs = map[*vfs.Inode]*mm.SharedObject{}
 		for n, o := range img.SharedObjs {
-			ino := l.ino(n)
-			k.sharedObjs[ino] = l.shared(o)
-			ino.Shared.Store(true)
+			k.addShared(l.ino(n), l.shared(o))
 		}
 	}
 	for _, u := range img.Unsupp {

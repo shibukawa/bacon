@@ -44,6 +44,8 @@ func TestSyscalls(t *testing.T) {
 		{"ptrace", nil},
 		{"fallocate", func(s *Spec) { s.MemFS = false }},
 		{"sizes", nil},
+		{"sharedfiles", nil},
+		{"sharedfiles/disk", func(s *Spec) { s.MemFS = false; s.Cmd[1] = "sharedfiles" }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			runGuest(t, g, []string{"/syscalls", tt.name}, tt.change)

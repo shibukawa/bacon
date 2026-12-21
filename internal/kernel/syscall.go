@@ -596,6 +596,7 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 	name := ""
 	var backing mm.Backing
 	var shared *mm.SharedObject
+	var unused func() // forgets a file's shared object that nothing maps
 	if flags&mm.MAP_ANONYMOUS == 0 {
 		f, err := p.FDs.Get(fd)
 		if err != nil {
@@ -625,6 +626,8 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 				backing = inodeReader{p.k, f.Inode}
 			} else {
 				shared = p.k.sharedObjectFor(f)
+				ino, o := f.Inode, shared
+				unused = func() { p.k.sharedIdle(ino, o) }
 				off = 0 + off
 			}
 		}
@@ -638,6 +641,9 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 	}
 	a, err := p.MM.Mmap(addr, length, prot, flags, backing, off, shared, name)
 	if err != nil {
+		if unused != nil {
+			unused()
+		}
 		return errno(err)
 	}
 	if backing == nil && shared == nil {
