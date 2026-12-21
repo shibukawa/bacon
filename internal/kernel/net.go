@@ -2006,13 +2006,9 @@ func (t *Thread) sysSendmsg(fd int, msg uint64, flags int) uint64 {
 	if err != nil {
 		return errno(err)
 	}
-	var data []byte
-	for _, v := range vec {
-		b := make([]byte, v[1])
-		if err := t.P.MM.CopyIn(v[0], b); err != nil {
-			return errno(EFAULT)
-		}
-		data = append(data, b...)
+	data, err := t.gather(vec, 1<<20) // as much as sendto takes
+	if err != nil {
+		return errno(err)
 	}
 	var to *sockAddr
 	if name != 0 && namelen > 0 {

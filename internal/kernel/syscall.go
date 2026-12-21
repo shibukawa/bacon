@@ -249,12 +249,26 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_MLOCK, SYS_MUNLOCK, SYS_FADVISE64:
 		return 0
 	case SYS_MINCORE:
-		n := (a1 + 4095) / 4096
-		b := make([]byte, n)
-		for j := range b {
-			b[j] = 1
+		// Every page is reported resident. The vector is written a piece at
+		// a time: its length comes from the guest.
+		if a0&4095 != 0 {
+			return errno(EINVAL)
 		}
-		return errno(p.MM.CopyOut(a2, b))
+		if a0+a1 > mm.UserTop || a0+a1 < a0 {
+			return errno(ENOMEM)
+		}
+		var ones [4096]byte
+		for j := range ones {
+			ones[j] = 1
+		}
+		for n, at := (a1+4095)/4096, a2; n > 0; {
+			k := min(n, uint64(len(ones)))
+			if err := p.MM.CopyOut(at, ones[:k]); err != nil {
+				return errno(EFAULT)
+			}
+			n, at = n-k, at+k
+		}
+		return 0
 
 	// --- time ---
 	case SYS_CLOCK_GETTIME:
@@ -389,6 +403,9 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_UNAME:
 		return t.sysUname(a0)
 	case SYS_SETHOSTNAME:
+		if a1 > 64 { // __NEW_UTS_LEN
+			return errno(EINVAL)
+		}
 		s := make([]byte, a1)
 		if err := p.MM.CopyIn(a0, s); err != nil {
 			return errno(EFAULT)

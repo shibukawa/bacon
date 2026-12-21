@@ -627,8 +627,34 @@ func (t *Thread) readIovec(iov uint64, cnt int) ([][2]uint64, error) {
 	v := make([][2]uint64, cnt)
 	for i := range v {
 		v[i] = [2]uint64{binary.LittleEndian.Uint64(b[16*i:]), binary.LittleEndian.Uint64(b[16*i+8:])}
+		if int64(v[i][1]) < 0 { // more than ssize_t holds
+			return nil, EINVAL
+		}
 	}
 	return v, nil
+}
+
+// gather copies in the buffers of vec, at most limit bytes in all: as with
+// MAX_RW_COUNT of Linux, a longer request is cut short, not refused. The
+// lengths come from the guest, so the sum is taken before anything is
+// allocated.
+func (t *Thread) gather(vec [][2]uint64, limit uint64) ([]byte, error) {
+	var total uint64
+	for _, v := range vec {
+		total = min(total+v[1], limit) // v[1] < 1<<63 and total <= limit
+	}
+	out := make([]byte, 0, total)
+	for _, v := range vec {
+		n := min(v[1], total-uint64(len(out)))
+		if n == 0 {
+			continue
+		}
+		out = out[:len(out)+int(n)]
+		if err := t.P.MM.CopyIn(v[0], out[len(out)-int(n):]); err != nil {
+			return nil, EFAULT
+		}
+	}
+	return out, nil
 }
 
 func (t *Thread) sysReadv(fd int, iov uint64, cnt int, off int64, positioned bool) uint64 {
@@ -689,16 +715,9 @@ func (t *Thread) sysWritev(fd int, iov uint64, cnt int, off int64, positioned bo
 		return errno(EBADF)
 	}
 	// Gather into one buffer so pipe/tty writes stay atomic.
-	var all []byte
-	for _, v := range vec {
-		if v[1] == 0 {
-			continue
-		}
-		b := make([]byte, v[1])
-		if err := t.P.MM.CopyIn(v[0], b); err != nil {
-			return errno(EFAULT)
-		}
-		all = append(all, b...)
+	all, err := t.gather(vec, maxIO)
+	if err != nil {
+		return errno(err)
 	}
 	var n int
 	if positioned {
@@ -916,7 +935,10 @@ func (t *Thread) getdents(fd int, buf uint64, count uint64, legacy bool) uint64 
 		f.dirNames = append([]string{".", ".."}, d.ino.Names()...)
 	}
 	ents := d.ino.Entries()
-	out := make([]byte, 0, count)
+	count = uint64(uint32(count)) // an unsigned int in Linux
+	// The records are no more than the directory has, whatever count says:
+	// what is beyond a usual buffer is allocated as it is filled.
+	out := make([]byte, 0, min(count, 64<<10))
 	for int(f.Off) < len(f.dirNames) {
 		name := f.dirNames[f.Off]
 		var ino uint64
@@ -947,7 +969,8 @@ func (t *Thread) getdents(fd int, buf uint64, count uint64, legacy bool) uint64 
 			}
 			break
 		}
-		rec := make([]byte, reclen)
+		out = append(out, make([]byte, reclen)...)
+		rec := out[len(out)-reclen:]
 		binary.LittleEndian.PutUint64(rec[0:], ino)
 		binary.LittleEndian.PutUint64(rec[8:], uint64(f.Off+1))
 		binary.LittleEndian.PutUint16(rec[16:], uint16(reclen))
@@ -958,7 +981,6 @@ func (t *Thread) getdents(fd int, buf uint64, count uint64, legacy bool) uint64 
 			rec[18] = typ
 			copy(rec[19:], name)
 		}
-		out = append(out, rec...)
 		f.Off++
 	}
 	if err := t.P.MM.CopyOut(buf, out); err != nil {
