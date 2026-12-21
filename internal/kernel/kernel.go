@@ -18,6 +18,7 @@ import (
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/pt"
 	"github.com/shibukawa/bacon/internal/vfs"
 	"github.com/shibukawa/bacon/internal/vm"
 	"github.com/shibukawa/bacon/internal/winevent"
@@ -146,7 +147,13 @@ func (k *Kernel) allocID() int {
 	}
 }
 
+// allocASID gives an address space its ASID. Where the TLB does not tag
+// its entries with one, all have the same, which takes nothing: the
+// processes of a container are not limited to 255 then.
 func (k *Kernel) allocASID() (uint16, error) {
+	if !pt.TaggedTLB {
+		return untaggedASID, nil
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for i := 1; i < len(k.asids); i++ {
@@ -158,7 +165,13 @@ func (k *Kernel) allocASID() (uint16, error) {
 	return 0, EAGAIN
 }
 
+// untaggedASID is the ASID of every address space where TLBs are untagged.
+const untaggedASID = 1
+
 func (k *Kernel) freeASID(a uint16) {
+	if !pt.TaggedTLB {
+		return
+	}
 	k.mu.Lock()
 	k.asids[a] = false
 	k.mu.Unlock()

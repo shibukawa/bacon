@@ -58,3 +58,8 @@ func Restricts(old, nw uint64) bool {
 // StaleFaultFlushes says that a page fault removes the TLB entries of its
 // address (x86): one that a stale entry caused goes away by itself.
 const StaleFaultFlushes = true
+
+// TaggedTLB is false: TLB entries are not tagged with an address space (no
+// PCIDs), so the ASIDs that address spaces get mean nothing here, and there
+// are as many address spaces as there is memory for.
+const TaggedTLB = false
