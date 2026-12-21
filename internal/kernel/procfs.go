@@ -640,6 +640,7 @@ func (k *Kernel) SetupMounts() {
 	for _, d := range []string{"fs", "kernel", "class", "devices", "bus"} {
 		sys.SetChild(d, vfs.NewInode(sys.FS, S_IFDIR|0o555))
 	}
+	k.setupSysCPU(sys)
 	cg := vfs.NewInode(sys.FS, S_IFDIR|0o555)
 	sys.Child("fs").SetChild("cgroup", cg)
 	k.cgRoot = k.cgroupDir()
@@ -656,6 +657,37 @@ func (k *Kernel) SetupMounts() {
 	if c := root.Child("tmp"); c == nil {
 		root.SetChild("tmp", vfs.NewInode(root.FS, S_IFDIR|0o1777))
 	}
+}
+
+// setupSysCPU makes /sys/devices/system/cpu with the CPUs of /proc/cpuinfo:
+// the lists possible, present and online, and a directory for each CPU.
+// Programs size themselves by them: tcmalloc (MongoDB) stops if it cannot
+// read possible, glibc's get_nprocs_conf counts the directories. As in
+// Linux, a cpuset does not change them.
+func (k *Kernel) setupSysCPU(sys *vfs.Inode) {
+	n := runtime.NumCPU()
+	dir := vfs.NewInode(sys.FS, S_IFDIR|0o755)
+	system := vfs.NewInode(sys.FS, S_IFDIR|0o755)
+	sys.Child("devices").SetChild("system", system)
+	system.SetChild("cpu", dir)
+	all := cpuRange(n)
+	for name, text := range map[string]string{
+		"possible": all, "present": all, "online": all, "offline": "\n",
+		"kernel_max": fmt.Sprintf("%d\n", max(n, 8192)-1),
+	} {
+		dir.SetChild(name, genText(func() string { return text }))
+	}
+	for i := range n {
+		dir.SetChild(fmt.Sprintf("cpu%d", i), vfs.NewInode(sys.FS, S_IFDIR|0o755))
+	}
+}
+
+// cpuRange is the list of CPUs 0 to n-1 as /sys has it: "0-7", or "0".
+func cpuRange(n int) string {
+	if n <= 1 {
+		return "0\n"
+	}
+	return fmt.Sprintf("0-%d\n", n-1)
 }
 
 // WriteFile creates or replaces a file in the container (e.g. /etc/hosts).

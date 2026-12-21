@@ -2,7 +2,8 @@
 // container whose cpuset is CPUs 0-1: a thread's mask is what it set,
 // intersected with the cpuset; one without a CPU of the cpuset is EINVAL;
 // another thread and a child (forked and executed) inherit it; and
-// /proc/self/task/TID/status shows it. It prints "ok" or what went wrong.
+// /proc/self/task/TID/status shows it; /sys/devices/system/cpu lists all the
+// CPUs all the same. It prints "ok" or what went wrong.
 package main
 
 import (
@@ -50,6 +51,20 @@ func main() {
 	}
 	if m := get(0); m != 3 {
 		fail("start: %#x", m)
+	}
+	// /sys lists every CPU of /proc/cpuinfo, whatever the cpuset.
+	info, _ := os.ReadFile("/proc/cpuinfo")
+	n := strings.Count(string(info), "processor\t")
+	want := fmt.Sprintf("0-%d\n", n-1)
+	for _, f := range []string{"possible", "present", "online"} {
+		if b, err := os.ReadFile("/sys/devices/system/cpu/" + f); err != nil || string(b) != want {
+			fail("/sys/devices/system/cpu/%s: %q %v, want %q", f, b, err, want)
+		}
+	}
+	for i := range n {
+		if st, err := os.Stat(fmt.Sprintf("/sys/devices/system/cpu/cpu%d", i)); err != nil || !st.IsDir() {
+			fail("/sys/devices/system/cpu/cpu%d: %v", i, err)
+		}
 	}
 	if e := set(0, 1<<2); e != syscall.EINVAL {
 		fail("a CPU outside the cpuset: %v", e)
