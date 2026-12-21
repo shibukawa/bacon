@@ -536,7 +536,8 @@ func (s *socket) attachConn(c net.Conn) {
 }
 
 func (s *socket) readLoop(c net.Conn) {
-	buf := make([]byte, 64<<10)
+	rd := newHostReader(c)
+	defer rd.close()
 	watch := s.incoming && s.k.OnSighting != nil
 	tap := s.incoming && s.k.NewTap != nil
 	defer func() {
@@ -562,7 +563,11 @@ func (s *socket) readLoop(c net.Conn) {
 				return
 			}
 		}
-		n, err := c.Read(buf)
+		bp, n, err := rd.read()
+		var buf []byte
+		if bp != nil {
+			buf = *bp
+		}
 		if n > 0 {
 			if s.family != AF_UNIX && !s.hostPeer {
 				s.k.traffic.rx(n)
@@ -589,6 +594,7 @@ func (s *socket) readLoop(c net.Conn) {
 			s.rx.mu.Unlock()
 			s.q.Notify()
 		}
+		rd.done(bp)
 		if err != nil {
 			s.rx.mu.Lock()
 			s.rx.eof = true
