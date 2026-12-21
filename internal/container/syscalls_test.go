@@ -48,6 +48,7 @@ func TestSyscalls(t *testing.T) {
 		{"dgramqueue", nil},
 		{"madvfree", nil},
 		{"sharedfiles/disk", func(s *Spec) { s.MemFS = false; s.Cmd[1] = "sharedfiles" }},
+		{"signalfd", nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			runGuest(t, g, []string{"/syscalls", tt.name}, tt.change)

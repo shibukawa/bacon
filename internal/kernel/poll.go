@@ -804,11 +804,11 @@ type signalFD struct {
 	mu   sync.Mutex
 	mask uint64
 	p    *Process
-	q    WaitQueue
-	stop chan struct{}
 }
 
-func (s *signalFD) Queue() *WaitQueue { return &s.q }
+// Queue is the process's: it is notified when a signal is queued for it
+// (Process.sigQ), which is when the signalfd may become readable.
+func (s *signalFD) Queue() *WaitQueue { return &s.p.sigQ }
 
 func (s *signalFD) pendingFor(t *Thread) uint64 {
 	pend := s.p.sharedPending.pending()
@@ -839,6 +839,7 @@ func (s *signalFD) Read(t *Thread, f *File, p []byte) (int, error) {
 		return 0, EINVAL
 	}
 	n := 0
+	var ch chan struct{}
 	for {
 		for n+128 <= len(p) {
 			s.mu.Lock()
@@ -875,7 +876,14 @@ func (s *signalFD) Read(t *Thread, f *File, p []byte) (int, error) {
 		if f.NonBlock() {
 			return 0, EAGAIN
 		}
-		if err := t.Block(nil, 50*time.Millisecond); err == EINTR {
+		if ch == nil {
+			// A signal for another thread does not interrupt this one.
+			ch = make(chan struct{}, 1)
+			s.p.sigQ.Subscribe(ch)
+			defer s.p.sigQ.Unsubscribe(ch)
+			continue // one may have come meanwhile
+		}
+		if err := t.Block(ch, -1); err == EINTR {
 			// Signals in our mask are blocked, so a wake means one arrived
 			// that we may be able to read; only bail for others.
 			if t.signalPending() {
@@ -883,28 +891,6 @@ func (s *signalFD) Read(t *Thread, f *File, p []byte) (int, error) {
 			}
 		}
 	}
-}
-
-func (s *signalFD) Release() {
-	close(s.stop)
-}
-
-// poll watches for pending signals so that epoll/poll users wake up.
-func (s *signalFD) poll() {
-	go func() {
-		tk := time.NewTicker(20 * time.Millisecond)
-		defer tk.Stop()
-		for {
-			select {
-			case <-s.stop:
-				return
-			case <-tk.C:
-				if s.Readiness(POLLIN) != 0 {
-					s.q.Notify()
-				}
-			}
-		}
-	}()
 }
 
 func (t *Thread) sysSignalfd(fd int, maskAddr, size uint64, flags int) uint64 {
@@ -928,8 +914,7 @@ func (t *Thread) sysSignalfd(fd int, maskAddr, size uint64, flags int) uint64 {
 		s.mu.Unlock()
 		return uint64(fd)
 	}
-	s := &signalFD{mask: mask, p: t.P, stop: make(chan struct{})}
-	s.poll()
+	s := &signalFD{mask: mask, p: t.P}
 	f := NewFile(s, nil, O_RDONLY|flags&O_NONBLOCK, "anon_inode:[signalfd]")
 	return t.newFD(f, flags&O_CLOEXEC != 0)
 }

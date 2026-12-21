@@ -680,10 +680,7 @@ func (l *restorer) ops(f *File, r *ckOps) FileOps {
 		}
 		return o
 	case okSignal:
-		o := &signalFD{mask: r.Mask, stop: make(chan struct{})}
-		o.p = l.proc(r.P)
-		l.post = append(l.post, o.poll)
-		return o
+		return &signalFD{mask: r.Mask, p: l.proc(r.P)}
 	case okTTY:
 		t := l.tty(r.TTY)
 		t.slaves++
