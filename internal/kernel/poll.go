@@ -8,6 +8,16 @@ import (
 	. "github.com/shibukawa/bacon/internal/linux"
 )
 
+// pollBackstop is the longest that poll, select and epoll_wait wait without
+// looking again whether a file is ready. Each file whose readiness changes
+// notifies its queue when it does (files without one, regular files, are
+// always ready), so this is only for a change that would not: it would come
+// late rather than never. It was 250 ms (epoll) and 500 ms (poll): threads
+// that wait for nothing woke 2 to 4 times a second, each time with a timer
+// and a look at every file. A run of the tests that logged each wakeup by
+// it that found a file ready found none.
+const pollBackstop = 5 * time.Second
+
 // waitReady blocks until check() returns true, any of the files' queues fire,
 // a signal arrives, or the timeout expires. Returns EINTR/ETIMEDOUT/nil.
 func (t *Thread) waitReady(files []*File, timeout time.Duration, check func() bool) error {
@@ -27,10 +37,8 @@ func (t *Thread) waitReady(files []*File, timeout time.Duration, check func() bo
 		if rem == 0 {
 			return ETIMEDOUT
 		}
-		// Files without a queue (regular files) are always ready, so a
-		// bounded poll interval only matters for sources we don't model.
-		if rem < 0 || rem > 500*time.Millisecond {
-			rem = 500 * time.Millisecond
+		if rem < 0 || rem > pollBackstop {
+			rem = pollBackstop
 		}
 		if err := t.Block(ch, rem); err == EINTR {
 			return EINTR
@@ -519,8 +527,8 @@ func (t *Thread) sysEpollWait(epfd int, evAddr uint64, maxev int, timeoutMs int,
 		if rem == 0 {
 			return 0
 		}
-		if rem < 0 || rem > 250*time.Millisecond {
-			rem = 250 * time.Millisecond
+		if rem < 0 || rem > pollBackstop {
+			rem = pollBackstop
 		}
 		if err := t.Block(ch, rem); err == EINTR {
 			return errno(EINTR)
