@@ -3,16 +3,36 @@ package kernel
 import (
 	"net"
 	"sync"
+	"syscall"
 )
 
 // readBufs lends the buffers that host connections read into while data
 // comes in. A connection keeps none while it waits where the host can tell
-// it when data is there (hostRead_unix.go): 1000 idle connections held
-// 64 MiB before.
+// it when data is there (hostread_unix.go, hostread_windows.go): 1000 idle
+// connections held 64 MiB before.
 var readBufs = sync.Pool{New: func() any {
 	b := make([]byte, 64<<10)
 	return &b
 }}
+
+// rawReader reads a socket when it is readable, into a buffer of readBufs.
+type rawReader interface {
+	read() (*[]byte, int, error)
+}
+
+// rawConn returns the socket under c, nil if c is not just a socket.
+func rawConn(c net.Conn) syscall.RawConn {
+	switch c.(type) {
+	case *net.TCPConn, *net.UnixConn:
+	default:
+		return nil // its Read may do more than read the socket
+	}
+	rc, err := c.(syscall.Conn).SyscallConn()
+	if err != nil {
+		return nil
+	}
+	return rc
+}
 
 // hostReader reads what comes on a host connection.
 type hostReader struct {
