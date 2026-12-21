@@ -24,6 +24,36 @@ func checkDgramQueue() {
 		}
 	}
 	check(sent > 0 && sent < 100000, "%d datagrams queued for a socket that does not read", sent)
+	// The sender is not writable while the queue is full (a poll would
+	// not spin), and an edge-triggered epoll wakes when there is room.
+	pfd := []unix.PollFd{{Fd: int32(fds[0]), Events: unix.POLLOUT}}
+	n0, _ := unix.Poll(pfd, 0)
+	check(n0 == 0, "sender to a full queue is writable: %d %#x", n0, pfd[0].Revents)
+	ep, err := unix.EpollCreate1(0)
+	must(err)
+	must(unix.EpollCtl(ep, unix.EPOLL_CTL_ADD, fds[0], &unix.EpollEvent{Events: unix.EPOLLOUT | unix.EPOLLET, Fd: int32(fds[0])}))
+	evs := make([]unix.EpollEvent, 1)
+	n0, _ = unix.EpollWait(ep, evs, 0)
+	check(n0 == 0, "epoll says a sender to a full queue is writable")
+	woke := make(chan time.Time, 1)
+	go func() {
+		n, _ := unix.EpollWait(ep, evs, 3000)
+		check(n == 1, "epoll_wait for room: %d", n)
+		woke <- time.Now()
+	}()
+	time.Sleep(50 * time.Millisecond)
+	read := time.Now()
+	{
+		b := make([]byte, 1024)
+		_, _, err := unix.Recvfrom(fds[1], b, 0)
+		must(err)
+		sent-- // taken
+	}
+	at := <-woke
+	check(at.Sub(read) < 100*time.Millisecond, "epoll woke %v after there was room", at.Sub(read))
+	unix.Close(ep)
+	must(unix.Send(fds[0], msg, unix.MSG_DONTWAIT))
+	sent++
 	// A blocked sender goes on once one is read.
 	done := make(chan error, 1)
 	go func() { done <- unix.Send(fds[0], msg, 0) }()

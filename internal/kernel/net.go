@@ -307,6 +307,12 @@ type socket struct {
 	// datagram
 	dgrams    []datagram // pushDgram, popDgram
 	dgramSize int        // bytes in dgrams, about: what a restore queued is not
+	// dgramFull is dgramsFull(0), for the Readiness of the sockets that
+	// are connected to this one, which do not take s.mu (the two ends
+	// of a pair are polled at once). Senders that found the queue full
+	// are in waitSend, notified when there is room or s closes.
+	dgramFull atomic.Bool
+	waitSend  map[*socket]struct{}
 	udp       *net.UDPConn
 	// pubPeers has the senders of datagrams to a published UDP port, by
 	// source port, while the container sees them come from the host's
@@ -402,6 +408,9 @@ func (s *socket) Readiness(mask uint32) uint32 {
 	}
 	if !s.stream() && s.state == ssConnected {
 		r = POLLOUT
+		if p := s.peer; p != nil && p.dgramFull.Load() {
+			r = 0 // as in Linux: until the peer's queue has room
+		}
 		if len(s.dgrams) > 0 {
 			r |= POLLIN
 		}
@@ -429,6 +438,7 @@ func (s *socket) Release() {
 	s.backlog = nil
 	tx, sending := s.tx, s.shutWr && !s.allSent
 	s.tx = nil
+	s.wakeSenders() // they get ECONNREFUSED now
 	s.mu.Unlock()
 	n := s.k.net()
 	n.mu.Lock()
@@ -1645,6 +1655,10 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File, no
 			if !peer.dgramsFull(len(data)) {
 				break
 			}
+			if peer.waitSend == nil {
+				peer.waitSend = map[*socket]struct{}{}
+			}
+			peer.waitSend[s] = struct{}{} // for poll and epoll too
 			peer.mu.Unlock()
 			if nonblock {
 				return 0, EAGAIN
@@ -2495,6 +2509,7 @@ func (s *socket) dgramsFull(n int) bool {
 func (s *socket) pushDgram(d datagram) {
 	s.dgrams = append(s.dgrams, d)
 	s.dgramSize += len(d.data)
+	s.dgramFull.Store(s.dgramsFull(0))
 }
 
 // popDgram takes the first datagram off the queue. Called with s.mu held.
@@ -2505,4 +2520,19 @@ func (s *socket) popDgram() {
 	if len(s.dgrams) == 0 {
 		s.dgrams, s.dgramSize = nil, 0
 	}
+	if full := s.dgramsFull(0); full != s.dgramFull.Load() {
+		s.dgramFull.Store(full)
+	}
+	if !s.dgramsFull(1) {
+		s.wakeSenders()
+	}
+}
+
+// wakeSenders notifies the senders that found the queue of s full. Called
+// with s.mu held.
+func (s *socket) wakeSenders() {
+	for w := range s.waitSend {
+		w.q.Notify()
+	}
+	s.waitSend = nil
 }
