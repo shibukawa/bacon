@@ -662,7 +662,12 @@ func (t *Thread) run() {
 		if !t.P.k.clock.calibrated() {
 			t.P.k.clock.sample(v)
 		}
-		flush = false
+		// A canceled Run may have returned before it flushed (a cancel
+		// that was waiting), and v.FlushGen says that it did: the next
+		// one flushes then. Flushing twice does no harm.
+		if !errors.Is(err, vm.ErrCanceled) {
+			flush = false
+		}
 		t.stepDone()
 		if errors.Is(err, vm.ErrCanceled) {
 			if dbg {
