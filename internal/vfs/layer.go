@@ -57,6 +57,9 @@ func applyTar(root *Inode, blob LayerBlob, whiteouts bool, chown func(*Inode), i
 	if _, err := blob.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
+	if d, ok := blob.(interface{ ReadDone() }); ok {
+		defer d.ReadDone() // the tar is read once
+	}
 	cr := &countingReader{r: blob}
 	tr := tar.NewReader(cr)
 	w := Walker{Root: root}
