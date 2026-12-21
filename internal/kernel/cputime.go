@@ -167,6 +167,10 @@ func (k *Kernel) Usage() Usage {
 	return u
 }
 
+// OOMKills is how many processes the kernel killed because memory ran out
+// (memory.events of the container's cgroup counts them as oom_kill).
+func (k *Kernel) OOMKills() uint64 { return k.oomKills.Load() }
+
 // taskCounts returns how many threads there are and how many are runnable.
 func (k *Kernel) taskCounts() (runnable, total int) {
 	k.mu.Lock()

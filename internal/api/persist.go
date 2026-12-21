@@ -32,6 +32,7 @@ type savedCtr struct {
 	Networks   []savedEndpoint
 	State      string
 	ExitCode   int
+	OOMKilled  bool   `json:",omitempty"`
 	Error      string `json:",omitempty"`
 	StartedAt  time.Time
 	FinishedAt time.Time
@@ -111,6 +112,7 @@ func (d *Daemon) loadCtr(id string) (*Ctr, error) {
 		c.nets = append(c.nets, endpoint{ref: ep.Ref, networkID: ep.NetworkID, EndpointConfig: ep.EndpointConfig})
 	}
 	c.state, c.exitCode, c.errMsg, c.startedAt, c.finishedAt = s.State, s.ExitCode, s.Error, s.StartedAt, s.FinishedAt
+	c.oomKilled = s.OOMKilled
 	c.health = s.Health
 	c.stopped, c.restarts = s.Stopped, s.RestartCount
 	if c.state == "restarting" { // the restart is up to StartByPolicy
@@ -139,7 +141,7 @@ func (c *Ctr) saveLocked() error {
 	}
 	s := savedCtr{
 		ID: c.ID, Created: c.Created, Config: c.Config, Host: c.Host, Image: c.Image, Mounts: c.mounts,
-		State: c.state, ExitCode: c.exitCode, Error: c.errMsg, StartedAt: c.startedAt, FinishedAt: c.finishedAt, Health: c.health,
+		State: c.state, ExitCode: c.exitCode, OOMKilled: c.oomKilled, Error: c.errMsg, StartedAt: c.startedAt, FinishedAt: c.finishedAt, Health: c.health,
 		Stopped: c.stopped, RestartCount: c.restarts,
 	}
 	c.d.mu.Lock()

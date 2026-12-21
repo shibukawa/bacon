@@ -153,6 +153,7 @@ type Ctr struct {
 	paused       bool                 // while running
 	pid          int
 	exitCode     int
+	oomKilled    bool // memory ran out in the last run (State.OOMKilled)
 	startedAt    time.Time
 	finishedAt   time.Time
 	errMsg       string
@@ -745,7 +746,7 @@ func (c *Ctr) startLocked(restore bool) error {
 	c.proc = proc
 	c.pid = c.shim.PID()
 	c.startedAt = time.Now()
-	c.exitCode = 0
+	c.exitCode, c.oomKilled = 0, false
 	c.errMsg = ""
 	c.stdinW = stdinW
 	exitCh := c.nextExitLocked()
@@ -763,7 +764,7 @@ func (c *Ctr) startLocked(restore bool) error {
 		if c.state != "removing" {
 			c.state = "exited"
 		}
-		c.exitCode = code
+		c.exitCode, c.oomKilled = code, proc.OOMKilled()
 		if err != nil {
 			c.errMsg = err.Error()
 		}
@@ -784,6 +785,9 @@ func (c *Ctr) startLocked(restore bool) error {
 		c.out.endRun()
 		close(exitCh) // before anyone can start it again
 		c.mu.Unlock()
+		if c.oomKilled {
+			c.event("oom", nil) // before die, as in Docker
+		}
 		c.event("die", map[string]string{"exitCode": strconv.Itoa(code)})
 		if c.Host.AutoRemove && !restart {
 			c.d.RemoveWithVolumes(c, true)

@@ -244,6 +244,9 @@ type Process struct {
 	reaped        bool
 	childEv       WaitQueue // children changed state
 	sharedPending sigQueue
+	// sigQ is notified when a signal is queued for the process or one of
+	// its threads, for signalfd.
+	sigQ WaitQueue
 	vforkDone     chan struct{}
 	rlimits       map[int][2]uint64
 	itimer        *time.Timer

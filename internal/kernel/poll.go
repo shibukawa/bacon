@@ -8,6 +8,16 @@ import (
 	. "github.com/shibukawa/bacon/internal/linux"
 )
 
+// pollBackstop is the longest that poll, select and epoll_wait wait without
+// looking again whether a file is ready. Each file whose readiness changes
+// notifies its queue when it does (files without one, regular files, are
+// always ready), so this is only for a change that would not: it would come
+// late rather than never. It was 250 ms (epoll) and 500 ms (poll): threads
+// that wait for nothing woke 2 to 4 times a second, each time with a timer
+// and a look at every file. A run of the tests that logged each wakeup by
+// it that found a file ready found none.
+const pollBackstop = 5 * time.Second
+
 // waitReady blocks until check() returns true, any of the files' queues fire,
 // a signal arrives, or the timeout expires. Returns EINTR/ETIMEDOUT/nil.
 func (t *Thread) waitReady(files []*File, timeout time.Duration, check func() bool) error {
@@ -27,10 +37,8 @@ func (t *Thread) waitReady(files []*File, timeout time.Duration, check func() bo
 		if rem == 0 {
 			return ETIMEDOUT
 		}
-		// Files without a queue (regular files) are always ready, so a
-		// bounded poll interval only matters for sources we don't model.
-		if rem < 0 || rem > 500*time.Millisecond {
-			rem = 500 * time.Millisecond
+		if rem < 0 || rem > pollBackstop {
+			rem = pollBackstop
 		}
 		if err := t.Block(ch, rem); err == EINTR {
 			return EINTR
@@ -519,8 +527,8 @@ func (t *Thread) sysEpollWait(epfd int, evAddr uint64, maxev int, timeoutMs int,
 		if rem == 0 {
 			return 0
 		}
-		if rem < 0 || rem > 250*time.Millisecond {
-			rem = 250 * time.Millisecond
+		if rem < 0 || rem > pollBackstop {
+			rem = pollBackstop
 		}
 		if err := t.Block(ch, rem); err == EINTR {
 			return errno(EINTR)
@@ -804,11 +812,11 @@ type signalFD struct {
 	mu   sync.Mutex
 	mask uint64
 	p    *Process
-	q    WaitQueue
-	stop chan struct{}
 }
 
-func (s *signalFD) Queue() *WaitQueue { return &s.q }
+// Queue is the process's: it is notified when a signal is queued for it
+// (Process.sigQ), which is when the signalfd may become readable.
+func (s *signalFD) Queue() *WaitQueue { return &s.p.sigQ }
 
 func (s *signalFD) pendingFor(t *Thread) uint64 {
 	pend := s.p.sharedPending.pending()
@@ -839,6 +847,7 @@ func (s *signalFD) Read(t *Thread, f *File, p []byte) (int, error) {
 		return 0, EINVAL
 	}
 	n := 0
+	var ch chan struct{}
 	for {
 		for n+128 <= len(p) {
 			s.mu.Lock()
@@ -875,7 +884,14 @@ func (s *signalFD) Read(t *Thread, f *File, p []byte) (int, error) {
 		if f.NonBlock() {
 			return 0, EAGAIN
 		}
-		if err := t.Block(nil, 50*time.Millisecond); err == EINTR {
+		if ch == nil {
+			// A signal for another thread does not interrupt this one.
+			ch = make(chan struct{}, 1)
+			s.p.sigQ.Subscribe(ch)
+			defer s.p.sigQ.Unsubscribe(ch)
+			continue // one may have come meanwhile
+		}
+		if err := t.Block(ch, -1); err == EINTR {
 			// Signals in our mask are blocked, so a wake means one arrived
 			// that we may be able to read; only bail for others.
 			if t.signalPending() {
@@ -883,28 +899,6 @@ func (s *signalFD) Read(t *Thread, f *File, p []byte) (int, error) {
 			}
 		}
 	}
-}
-
-func (s *signalFD) Release() {
-	close(s.stop)
-}
-
-// poll watches for pending signals so that epoll/poll users wake up.
-func (s *signalFD) poll() {
-	go func() {
-		tk := time.NewTicker(20 * time.Millisecond)
-		defer tk.Stop()
-		for {
-			select {
-			case <-s.stop:
-				return
-			case <-tk.C:
-				if s.Readiness(POLLIN) != 0 {
-					s.q.Notify()
-				}
-			}
-		}
-	}()
 }
 
 func (t *Thread) sysSignalfd(fd int, maskAddr, size uint64, flags int) uint64 {
@@ -928,8 +922,7 @@ func (t *Thread) sysSignalfd(fd int, maskAddr, size uint64, flags int) uint64 {
 		s.mu.Unlock()
 		return uint64(fd)
 	}
-	s := &signalFD{mask: mask, p: t.P, stop: make(chan struct{})}
-	s.poll()
+	s := &signalFD{mask: mask, p: t.P}
 	f := NewFile(s, nil, O_RDONLY|flags&O_NONBLOCK, "anon_inode:[signalfd]")
 	return t.newFD(f, flags&O_CLOEXEC != 0)
 }

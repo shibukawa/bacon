@@ -714,3 +714,30 @@ func TestCollector(t *testing.T) {
 	s.Kill()
 	<-p.Done()
 }
+
+// TestRealOOMKilled runs a container out of memory: its main process says so
+// (State.OOMKilled), and a run that ends normally says not.
+func TestRealOOMKilled(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "oomhog")
+	t.Setenv(roleEnv, "real")
+	s, err := Launch(store.Root, strings.Repeat("d", 64), false, Label{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, tt := range []struct {
+		args []string
+		oom  bool
+	}{{nil, true}, {[]string{"quit"}, false}} {
+		var out bytes.Buffer
+		p, err := s.Start(container.Spec{Image: im, Cmd: append([]string{"/oomhog"}, tt.args...), RAM: 64 << 20, MemFS: true, Stdout: &out, Stderr: &out}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := result(t, p)
+		if p.OOMKilled() != tt.oom {
+			t.Errorf("%v: exit %d, OOMKilled %v, want %v; output %q", tt.args, code, p.OOMKilled(), tt.oom, out.String())
+		}
+	}
+}

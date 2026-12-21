@@ -113,6 +113,7 @@ type Process struct {
 	PeerAddr string // of the main process: where other containers connect (kernel.Peer)
 
 	code int
+	oom  bool
 	err  error
 }
 
@@ -291,6 +292,7 @@ func (s *Shim) handle(m message) {
 		p.in.stop()
 	case opExit:
 		delete(s.procs, m.ID)
+		p.oom = m.OOM
 		p.finish(m.Code, nil)
 	}
 }
@@ -443,6 +445,13 @@ func (p *Process) Done() <-chan struct{} { return p.done }
 func (p *Process) Result() (int, error) {
 	<-p.ended
 	return p.code, p.err
+}
+
+// OOMKilled reports whether memory ran out while the main process of a
+// container ran: the kernel killed a process of it for that.
+func (p *Process) OOMKilled() bool {
+	<-p.ended
+	return p.oom
 }
 
 // Resize changes the size of the process's terminal.

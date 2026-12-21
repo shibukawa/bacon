@@ -414,7 +414,11 @@ func (s *server) run(m message) {
 	}
 	code := proc.wait()
 	forget()
-	s.conn.send(message{Op: opExit, ID: m.ID, Code: code})
+	exit := message{Op: opExit, ID: m.ID, Code: code}
+	if o, ok := proc.(interface{ oomKilled() bool }); ok {
+		exit.OOM = o.oomKilled()
+	}
+	s.conn.send(exit)
 }
 
 // realGuest runs a container.Container.
@@ -442,7 +446,7 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 		}
 		if r.Restore {
 			g.stopped, g.unsaved = false, true
-			return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
+			return newMainProcess(g), nil
 		}
 	} else {
 		if err := useHostFiles(r.Spec.Binds); err != nil {
@@ -454,7 +458,7 @@ func (g *realGuest) start(r *startRequest) (process, error) {
 		return nil, err
 	}
 	g.stopped, g.unsaved = false, true
-	return &mainProcess{execProcess{g.c.Init, g.c.TTY, g.c.K}, g}, nil
+	return newMainProcess(g), nil
 }
 
 // open sets g.c; with r.Restore it runs then. The process is confined
@@ -702,8 +706,18 @@ func (p *execProcess) wait() int             { return p.p.ExitCode() }
 
 type mainProcess struct {
 	execProcess
-	g *realGuest
+	g    *realGuest
+	ooms uint64 // OOMKills when it started (a restored kernel counts on)
 }
+
+func newMainProcess(g *realGuest) *mainProcess {
+	k := g.c.K
+	return &mainProcess{execProcess{g.c.Init, g.c.TTY, k}, g, k.OOMKills()}
+}
+
+// oomKilled reports whether memory ran out in the run, as Docker's
+// State.OOMKilled does: a process of the container was killed for it.
+func (p *mainProcess) oomKilled() bool { return p.k.OOMKills() > p.ooms }
 
 func (p *mainProcess) done() <-chan struct{} { return p.k.Done() }
 

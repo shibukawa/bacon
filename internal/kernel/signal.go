@@ -168,6 +168,7 @@ func (p *Process) signalTo(si SigInfo, target *Thread) {
 		return
 	}
 	p.sharedPending.push(si)
+	p.sigQ.Notify()
 	if target != nil {
 		target.interrupt()
 		return
@@ -196,6 +197,7 @@ func (t *Thread) signalThread(si SigInfo) {
 		return
 	}
 	t.pending.push(si)
+	p.sigQ.Notify()
 	t.interrupt()
 }
 
