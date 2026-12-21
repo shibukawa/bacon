@@ -216,8 +216,10 @@ func serve(in io.Reader, out io.Writer, g guest, closing func()) {
 		case opWatch:
 			f = func() { g.watch(watchTime) }
 		case opKeep:
+			// Here, not in control: an opContent that comes after it must
+			// not find the files still there (content runs at once).
 			if m.Dir == "" {
-				f = s.files.Forget
+				s.files.Forget()
 			} else {
 				s.files.Keep(m.Dir, m.Contents)
 			}
