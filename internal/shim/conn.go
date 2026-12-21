@@ -17,11 +17,12 @@ package shim
 import (
 	"bufio"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"sync"
+
+	json "github.com/goccy/go-json"
 
 	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/httptap"
@@ -144,7 +145,9 @@ type Stats struct {
 // because everything the two processes exchange passes through it.
 //
 // On the wire a message is the lengths of the JSON and of Data (uint32, little
-// endian), then both.
+// endian), then both. The JSON is written and read with goccy/go-json: every
+// line of output and its acknowledgement is a message, and it takes a third
+// of the time of encoding/json.
 type conn struct {
 	mu  sync.Mutex
 	w   io.Writer
