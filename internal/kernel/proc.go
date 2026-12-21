@@ -174,13 +174,8 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return err
 	}
-	asid, err := p.k.allocASID()
-	if err != nil {
-		return err
-	}
 	as, err := mm.New(p.k.M.Mem, asid)
 	if err != nil {
-		p.k.freeASID(asid)
 		return ENOMEM
 	}
 	if p.personality&ADDR_NO_RANDOMIZE == 0 {
@@ -188,7 +183,6 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	}
 	fail := func(e error) error {
 		as.Release()
-		p.k.freeASID(asid)
 		return e
 	}
 	open := func(path string) (io.ReaderAt, error) {
@@ -248,7 +242,6 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	p.mmShared = false
 	if old != nil && !sharedOld {
 		old.Release()
-		p.k.freeASID(old.ASID)
 	}
 	if secure {
 		p.deathSig.Store(0)
@@ -559,13 +552,8 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			np.MM = p.MM
 			np.mmShared = true
 		} else {
-			asid, err := k.allocASID()
-			if err != nil {
-				return errno(EAGAIN)
-			}
 			child, err := p.MM.Fork(asid)
 			if err != nil {
-				k.freeASID(asid)
 				return errno(ENOMEM)
 			}
 			np.setMM(child)

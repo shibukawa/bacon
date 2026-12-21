@@ -9,21 +9,21 @@ import (
 func init() { checks["manyprocs"] = checkManyProcs }
 
 // checkManyProcs has 300 processes at once, each with an address space of
-// its own: more than there are ASIDs on arm64, where the TLB is tagged with
-// them, so it is for x86-64 only (manyprocs_other.go).
+// its own: more than the 255 ASIDs of arm64.
 func checkManyProcs() {
 	const n = 300
 	var pids []int
 	for range n {
-		// The child only waits for its signal, with raw system calls.
-		pid, _, e := syscall.RawSyscall(syscall.SYS_FORK, 0, 0, 0)
+		// The child only waits for its signal, with raw system calls (a
+		// fork: arm64 has neither fork nor pause).
+		pid, _, e := syscall.RawSyscall6(unix.SYS_CLONE, uintptr(unix.SIGCHLD), 0, 0, 0, 0, 0)
 		if e != 0 {
 			check(false, "fork %d: %v", len(pids), e)
 			break
 		}
 		if pid == 0 {
 			for {
-				syscall.RawSyscall(syscall.SYS_PAUSE, 0, 0, 0)
+				syscall.RawSyscall6(unix.SYS_PPOLL, 0, 0, 0, 0, 0, 0)
 			}
 		}
 		pids = append(pids, int(pid))

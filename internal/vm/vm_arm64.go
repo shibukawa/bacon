@@ -220,7 +220,8 @@ func (v *VCPU) leaveStub() {
 
 // resumeStub lets a stubbed vCPU continue after its hvc without writing
 // registers: the requests go to the scratch page and the stub's post-hvc
-// path, where the vCPU continues, applies them.
+// path, where the vCPU continues, applies them. A new root is not one of
+// them (Run).
 func (v *VCPU) resumeStub(flush bool) {
 	le := binary.LittleEndian
 	var flags uint64
@@ -230,11 +231,6 @@ func (v *VCPU) resumeStub(flush bool) {
 	}
 	if flush {
 		flags |= arm64.ResumeFlush
-	}
-	if v.root != v.wantRoot {
-		le.PutUint64(v.scratch[arm64.ScratchRoot:], v.wantRoot)
-		flags |= arm64.ResumeRoot
-		v.root = v.wantRoot
 	}
 	le.PutUint64(v.scratch[arm64.ScratchFlags:], flags)
 	v.hvPastHvc()
@@ -339,14 +335,21 @@ type vpExit struct {
 // Run enters the guest. flush requests a TLB/I-cache invalidation first.
 // It returns the next trap taken from EL0.
 func (v *VCPU) Run(flush bool, t *Trap) error {
-	if v.stubbed {
-		v.resumeStub(flush)
-		flush = false
-	} else if v.root != v.wantRoot {
+	if v.root != v.wantRoot {
+		// Every address space has the same ASID (mm.ASID), so what the TLB
+		// holds of the old one must go. The new root is written here, not
+		// by the stub (ResumeRoot): there the flush follows the msr before
+		// an isb has made the new root count, and a walk of the old tables
+		// in between would put entries back.
 		if err := v.setRegs([]reg{rTTBR0}, []uint64{v.wantRoot}); err != nil {
 			return err
 		}
 		v.root = v.wantRoot
+		flush = true
+	}
+	if v.stubbed {
+		v.resumeStub(flush)
+		flush = false
 	}
 	if flush {
 		// Enter at the EL1 flush routine, which erets to ELR/SPSR.
