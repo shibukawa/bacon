@@ -43,6 +43,11 @@ func TestSyscalls(t *testing.T) {
 		{"throttle", func(s *Spec) { s.Limits = kernel.Limits{CPUQuota: 50000} }},
 		{"ptrace", nil},
 		{"fallocate", func(s *Spec) { s.MemFS = false }},
+		{"sizes", nil},
+		{"sharedfiles", nil},
+		{"dgramqueue", nil},
+		{"madvfree", nil},
+		{"sharedfiles/disk", func(s *Spec) { s.MemFS = false; s.Cmd[1] = "sharedfiles" }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			runGuest(t, g, []string{"/syscalls", tt.name}, tt.change)

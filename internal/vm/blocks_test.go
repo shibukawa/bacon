@@ -66,3 +66,54 @@ func TestBlockKeepsFreedPage(t *testing.T) {
 		t.Errorf("%d pages in use after the block went, want %d", got, used-blockPages)
 	}
 }
+
+// Reclaiming the cached pages of a file block whose one page is still mapped
+// breaks the block up: it no longer holds just the file, so a backend must
+// not map its other pages with the mapped one (FileBlock), and a page of it
+// given out again and freed is freed, not kept for a block that is gone.
+func TestReclaimBreaksBlock(t *testing.T) {
+	m := newMem(t, 1024)
+	m.blocks = true
+	mapped, err := m.ImageGetAt(1, 0, func(off uint64, b []byte) { b[0] = 'f' })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.FileBlock(mapped) {
+		t.Fatal("a block of the file cache is not one")
+	}
+	used := m.Used()
+	if !m.reclaim() {
+		t.Fatal("nothing reclaimed")
+	}
+	if got := m.Used(); got != used-(blockPages-1) {
+		t.Errorf("%d pages in use after reclaim, want %d", got, used-(blockPages-1))
+	}
+	if m.FileBlock(mapped) {
+		t.Error("block still taken for the file's after its pages were reclaimed")
+	}
+	if m.Page(mapped)[0] != 'f' || m.RefCount(mapped) != 2 {
+		t.Error("the mapped page was reclaimed")
+	}
+	// Some page alone takes a page of the block again.
+	var got []uint64
+	defer func() {
+		for _, pa := range got {
+			m.FreePage(pa)
+		}
+	}()
+	for {
+		pa, err := m.AllocPage()
+		if err != nil {
+			t.Fatal("no page of the block given out again")
+		}
+		if pa&^(blockPages*4096-1) != mapped&^(blockPages*4096-1) {
+			got = append(got, pa)
+			continue
+		}
+		m.FreePage(pa)
+		if m.Reserved(pa) || m.RefCount(pa) != 0 {
+			t.Error("a page of a reclaimed block was kept when freed")
+		}
+		break
+	}
+}

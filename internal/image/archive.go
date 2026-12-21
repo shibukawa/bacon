@@ -269,7 +269,7 @@ func (s *Store) importLayer(p, diffID string) (int64, error) {
 	if HashDigest(h) != diffID {
 		return 0, errors.New("layer diff ID mismatch")
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := syncFile(tmp); err != nil {
 		return 0, err
 	}
 	if err := tmp.Close(); err != nil {

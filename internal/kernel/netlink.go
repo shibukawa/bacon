@@ -205,11 +205,9 @@ func (nl *netlinkSock) sendmsg(t *Thread, msg uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
-	var data []byte
-	for _, v := range vec {
-		b := make([]byte, v[1])
-		t.P.MM.CopyIn(v[0], b)
-		data = append(data, b...)
+	data, err := t.gather(vec, 1<<20)
+	if err != nil {
+		return errno(err)
 	}
 	nl.handle(t, data)
 	return uint64(len(data))

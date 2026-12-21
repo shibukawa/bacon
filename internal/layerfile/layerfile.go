@@ -247,6 +247,11 @@ func (l *File) Read(p []byte) (int, error) { return l.r.Read(p) }
 // Seek sets where the next Read starts.
 func (l *File) Seek(off int64, whence int) (int64, error) { return l.r.Seek(off, whence) }
 
+// ReadDone gives back the buffers of Read: a reader of the tar (archive/tar)
+// stops at its end marker, before Read found the end of the records and
+// gave them back on its own. A Read after it reads them again.
+func (l *File) ReadDone() { l.r.ReadDone() }
+
 // Reader reads a File from a position of its own.
 type Reader struct {
 	l    *File
@@ -284,6 +289,14 @@ func (r *Reader) Read(p []byte) (int, error) {
 		err = nil
 	}
 	return n, err
+}
+
+// ReadDone is that of the File.
+func (r *Reader) ReadDone() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := &r.meta
+	m.next, m.chunk, m.rec, m.off, m.lo, m.eof, m.buf = m.start, nil, nil, 0, 0, false, nil
 }
 
 // Seek sets where the next Read starts.

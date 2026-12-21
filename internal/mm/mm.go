@@ -208,6 +208,23 @@ type SharedObject struct {
 	phys  Phys
 	near  uint64 // pages that a fault fills in (SetFaultAround); 0: one
 	mem   uint64 // memory type of its pages in the page tables (pt.MemWC...)
+	idle  func() // called when only the creator holds it again (SetIdle)
+}
+
+// SetIdle has f called whenever the last mapping lets go of the object and
+// only its creator holds it, without the object's lock. The creator may then
+// Release it, if nothing can map it any more.
+func (o *SharedObject) SetIdle(f func()) {
+	o.mu.Lock()
+	o.idle = f
+	o.mu.Unlock()
+}
+
+// Idle reports whether only the creator holds the object.
+func (o *SharedObject) Idle() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.users == 1
 }
 
 // FileWriter is a file that shared mappings write back to.
@@ -244,6 +261,11 @@ var pageSeed = maphash.MakeSeed()
 func (o *SharedObject) WriteBack() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.writeBack()
+}
+
+// writeBack is WriteBack with o.mu held.
+func (o *SharedObject) writeBack() {
 	if o.file == nil || len(o.pages) == 0 {
 		return
 	}
@@ -439,14 +461,26 @@ func (o *SharedObject) Release() { o.hold(-1) }
 // hold changes the number of users by n.
 func (o *SharedObject) hold(n int) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if o.users += n; o.users > 0 {
+		idle := o.idle
+		if n >= 0 || o.users != 1 {
+			idle = nil
+		}
+		o.mu.Unlock()
+		if idle != nil {
+			idle()
+		}
 		return
 	}
+	defer o.mu.Unlock()
+	// What guests stored goes to the file before the pages go. The unmap
+	// that let go last writes back too, but after the object let go.
+	o.writeBack()
 	for _, pa := range o.pages {
 		o.phys.FreePage(pa)
 	}
 	o.pages = nil
+	clear(o.clean)
 }
 
 type VMA struct {
@@ -1781,6 +1815,21 @@ func (as *AddressSpace) DiscardPages(addr, length uint64) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	as.dropPages(pageDown(addr), addr+pageUp(length))
+}
+
+// FreeAnon drops the pages of private anonymous mappings in [addr,
+// addr+length), which read as zeros again (MADV_FREE, which Linux may do as
+// late as it likes). Pages of other mappings stay.
+func (as *AddressSpace) FreeAnon(addr, length uint64) {
+	start, end := pageDown(addr), addr+pageUp(length)
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	for _, v := range as.vmas {
+		if v.End <= start || v.Start >= end || v.File != nil || v.Shared != nil {
+			continue
+		}
+		as.dropPages(max(v.Start, start), min(v.End, end))
+	}
 }
 
 // MergeAdjacent merges the VMA containing va with its successor if they are

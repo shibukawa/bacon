@@ -244,7 +244,7 @@ func copyLayer(src, tmpDir, dst string) error {
 	if _, err := io.Copy(tmp, in); err != nil {
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := syncFile(tmp); err != nil {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
@@ -929,7 +929,7 @@ func (s *Store) fetchLayer(c *client, l descriptor, diffID string, cb func(int64
 	if HashDigest(diffHash) != diffID {
 		return 0, errors.New("layer diff ID mismatch")
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := syncFile(tmp); err != nil {
 		return 0, err
 	}
 	if err := tmp.Close(); err != nil {
@@ -959,7 +959,7 @@ func (s *Store) AddLayer(write func(w io.Writer) error) (diffID string, size int
 		return "", 0, err
 	}
 	size = lw.Size()
-	if err := tmp.Sync(); err != nil {
+	if err := syncFile(tmp); err != nil {
 		return "", 0, err
 	}
 	if err := tmp.Close(); err != nil {

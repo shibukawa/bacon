@@ -305,8 +305,15 @@ type socket struct {
 	flow      flow // while the kernel is watched
 
 	// datagram
-	dgrams []datagram
-	udp    *net.UDPConn
+	dgrams    []datagram // pushDgram, popDgram
+	dgramSize int        // bytes in dgrams, about: what a restore queued is not
+	// dgramFull is dgramsFull(0), for the Readiness of the sockets that
+	// are connected to this one, which do not take s.mu (the two ends
+	// of a pair are polled at once). Senders that found the queue full
+	// are in waitSend, notified when there is room or s closes.
+	dgramFull atomic.Bool
+	waitSend  map[*socket]struct{}
+	udp       *net.UDPConn
 	// pubPeers has the senders of datagrams to a published UDP port, by
 	// source port, while the container sees them come from the host's
 	// gateway address like the clients of published TCP ports. nil: the port
@@ -401,6 +408,9 @@ func (s *socket) Readiness(mask uint32) uint32 {
 	}
 	if !s.stream() && s.state == ssConnected {
 		r = POLLOUT
+		if p := s.peer; p != nil && p.dgramFull.Load() {
+			r = 0 // as in Linux: until the peer's queue has room
+		}
 		if len(s.dgrams) > 0 {
 			r |= POLLIN
 		}
@@ -428,6 +438,7 @@ func (s *socket) Release() {
 	s.backlog = nil
 	tx, sending := s.tx, s.shutWr && !s.allSent
 	s.tx = nil
+	s.wakeSenders() // they get ECONNREFUSED now
 	s.mu.Unlock()
 	n := s.k.net()
 	n.mu.Lock()
@@ -1411,8 +1422,8 @@ func (s *socket) openUDP() {
 				from = netip.AddrPortFrom(gw, from.Port())
 			}
 			d := datagram{data: append([]byte(nil), buf[:k]...), from: sockAddr{family: s.family, ap: from}}
-			if len(s.dgrams) < 1024 {
-				s.dgrams = append(s.dgrams, d)
+			if !s.dgramsFull(k) {
+				s.pushDgram(d)
 			}
 			s.mu.Unlock()
 			s.q.Notify()
@@ -1472,7 +1483,7 @@ func (s *socket) publishedPeer(n *NetConfig, dst netip.AddrPort) (netip.AddrPort
 func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAddr, anc []*File) (int, error) {
 	nonblock := f.NonBlock() || flags&MSG_DONTWAIT != 0
 	if !s.stream() {
-		return t.sendDgram(s, data, to, anc)
+		return t.sendDgram(s, data, to, anc, nonblock)
 	}
 	s.mu.Lock()
 	if s.state != ssConnected {
@@ -1596,7 +1607,7 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 	return sent, nil
 }
 
-func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (int, error) {
+func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File, nonblock bool) (int, error) {
 	s.mu.Lock()
 	dst := s.remote
 	connected := s.state == ssConnected
@@ -1632,16 +1643,43 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 		if peer == nil {
 			return 0, ECONNREFUSED
 		}
-		peer.mu.Lock()
-		if peer.state == ssClosed {
+		// A receiver that does not read makes the sender wait, as in
+		// Linux; it is woken when one is taken (popDgram).
+		var ch chan struct{}
+		for {
+			peer.mu.Lock()
+			if peer.state == ssClosed {
+				peer.mu.Unlock()
+				return 0, ECONNREFUSED
+			}
+			if !peer.dgramsFull(len(data)) {
+				break
+			}
+			if peer.waitSend == nil {
+				peer.waitSend = map[*socket]struct{}{}
+			}
+			peer.waitSend[s] = struct{}{} // for poll and epoll too
 			peer.mu.Unlock()
-			return 0, ECONNREFUSED
+			if nonblock {
+				return 0, EAGAIN
+			}
+			if ch == nil {
+				ch = make(chan struct{}, 1)
+				peer.q.Subscribe(ch)
+				defer peer.q.Unsubscribe(ch)
+				continue // it may have been read meanwhile
+			}
+			if err := t.Block(ch, sockTimeout(s.sndTimeo.Load())); err == EINTR {
+				return 0, sockInterrupted(s.sndTimeo.Load())
+			} else if err == ETIMEDOUT {
+				return 0, EAGAIN
+			}
 		}
 		d := datagram{data: append([]byte(nil), data...), from: s.local, anc: anc}
 		if peer.passCred {
 			d.cred = &[3]uint32{uint32(t.P.PID), t.P.Creds.UID, t.P.Creds.GID}
 		}
-		peer.dgrams = append(peer.dgrams, d)
+		peer.pushDgram(d)
 		peer.mu.Unlock()
 		peer.q.Notify()
 		return len(data), nil
@@ -1681,7 +1719,9 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File) (i
 				t.ensureUDP(s)
 			}
 			target.mu.Lock()
-			target.dgrams = append(target.dgrams, datagram{data: append([]byte(nil), data...), from: sockAddr{family: target.family, ap: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.local.ap.Port())}})
+			if !target.dgramsFull(len(data)) { // else lost, as UDP is
+				target.pushDgram(datagram{data: append([]byte(nil), data...), from: sockAddr{family: target.family, ap: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.local.ap.Port())}})
+			}
 			target.mu.Unlock()
 			target.q.Notify()
 			return len(data), nil
@@ -1764,9 +1804,12 @@ func (t *Thread) sockRecvSome(s *socket, f *File, p []byte, flags int) (received
 			if len(s.dgrams) > 0 {
 				d := s.dgrams[0]
 				if flags&MSG_PEEK == 0 {
-					s.dgrams = s.dgrams[1:]
+					s.popDgram()
 				}
 				s.mu.Unlock()
+				if flags&MSG_PEEK == 0 {
+					s.q.Notify() // senders that wait for room
+				}
 				r := received{n: copy(p, d.data), full: len(d.data), from: &d.from}
 				if r.n < r.full {
 					r.flags |= MSG_TRUNC
@@ -2006,13 +2049,9 @@ func (t *Thread) sysSendmsg(fd int, msg uint64, flags int) uint64 {
 	if err != nil {
 		return errno(err)
 	}
-	var data []byte
-	for _, v := range vec {
-		b := make([]byte, v[1])
-		if err := t.P.MM.CopyIn(v[0], b); err != nil {
-			return errno(EFAULT)
-		}
-		data = append(data, b...)
+	data, err := t.gather(vec, 1<<20) // as much as sendto takes
+	if err != nil {
+		return errno(err)
 	}
 	var to *sockAddr
 	if name != 0 && namelen > 0 {
@@ -2454,4 +2493,46 @@ func (n *NetConfig) findListener(dst netip.AddrPort) *socket {
 func (n *NetConfig) turnLocked(of int) int {
 	n.turn++
 	return int(n.turn % uint32(of))
+}
+
+// dgramBytes is how many bytes of datagrams may wait for one socket, with
+// at most dgramQueue datagrams. One alone may be larger.
+const dgramBytes = 4 * sockBufSize
+
+// dgramsFull reports whether a datagram of n bytes finds no room in the
+// queue of s. Called with s.mu held.
+func (s *socket) dgramsFull(n int) bool {
+	return len(s.dgrams) >= dgramQueue || len(s.dgrams) > 0 && s.dgramSize+n > dgramBytes
+}
+
+// pushDgram queues d. Called with s.mu held.
+func (s *socket) pushDgram(d datagram) {
+	s.dgrams = append(s.dgrams, d)
+	s.dgramSize += len(d.data)
+	s.dgramFull.Store(s.dgramsFull(0))
+}
+
+// popDgram takes the first datagram off the queue. Called with s.mu held.
+func (s *socket) popDgram() {
+	s.dgramSize = max(s.dgramSize-len(s.dgrams[0].data), 0)
+	s.dgrams[0] = datagram{} // not kept by the array
+	s.dgrams = s.dgrams[1:]
+	if len(s.dgrams) == 0 {
+		s.dgrams, s.dgramSize = nil, 0
+	}
+	if full := s.dgramsFull(0); full != s.dgramFull.Load() {
+		s.dgramFull.Store(full)
+	}
+	if !s.dgramsFull(1) {
+		s.wakeSenders()
+	}
+}
+
+// wakeSenders notifies the senders that found the queue of s full. Called
+// with s.mu held.
+func (s *socket) wakeSenders() {
+	for w := range s.waitSend {
+		w.q.Notify()
+	}
+	s.waitSend = nil
 }

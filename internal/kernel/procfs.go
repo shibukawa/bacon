@@ -733,8 +733,7 @@ func (k *Kernel) sharedObjectFor(f *File) *mm.SharedObject {
 	o, ok := k.sharedObjs[f.Inode]
 	if !ok {
 		o = mm.NewSharedObject(k.M.Mem, fileReader{f.Inode})
-		k.sharedObjs[f.Inode] = o
-		f.Inode.Shared.Store(true)
+		k.addShared(f.Inode, o)
 	}
 	if f.Writable() && !o.HasWriter() {
 		if w, err := f.Inode.Writable(); err == nil {
@@ -796,6 +795,33 @@ func (k *Kernel) fileTruncated(n *vfs.Inode, size int64) {
 		o.Truncate(size)
 	}
 	k.M.Mem.ImageInvalidate(n.Ino, size, -1)
+}
+
+// addShared makes o the object of n's shared mappings. The map holds it
+// as its creator, until no mapping does any more (sharedIdle). Called with
+// k.sharedMu held.
+func (k *Kernel) addShared(n *vfs.Inode, o *mm.SharedObject) {
+	k.sharedObjs[n] = o
+	n.Shared.Store(true)
+	o.SetIdle(func() { k.sharedIdle(n, o) })
+}
+
+// sharedIdle forgets o, the object of n's shared mappings, once none is
+// left: what they stored is written back, their pages are freed, and n
+// (with its contents, if it was unlinked) is no longer held. A mapping made
+// later gets a new object, which reads the file again.
+func (k *Kernel) sharedIdle(n *vfs.Inode, o *mm.SharedObject) {
+	k.sharedMu.Lock()
+	if k.sharedObjs[n] != o || !o.Idle() { // mapped again meanwhile
+		k.sharedMu.Unlock()
+		return
+	}
+	delete(k.sharedObjs, n)
+	n.Shared.Store(false)
+	k.sharedMu.Unlock()
+	// Nothing can hold it any more: mappings take it from the map, or from
+	// another mapping.
+	o.Release()
 }
 
 // sharedObject returns the page cache object of an inode if it is mmapped.
