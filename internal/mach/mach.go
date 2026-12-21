@@ -126,6 +126,7 @@ var (
 	portInsertRight     func(task, name, poly Port, polyType uint32) int32
 	portDeallocate      func(task, name Port) int32
 	portModRefs         func(task, name Port, right uint32, delta int32) int32
+	portType            func(task, name Port, ptype *uint32) int32
 	makeMemoryEntry     func(task Port, size *uint64, off uint64, perm int32, handle *Port, parent Port) int32
 	vmMap               func(task Port, addr *uint64, size, mask uint64, flags int32, obj Port, off uint64, copy int32, cur, max int32, inh uint32) int32
 	vmMapLocal          func(task Port, addr *unsafe.Pointer, size, mask uint64, flags int32, obj Port, off uint64, copy int32, cur, max int32, inh uint32) int32
@@ -164,6 +165,7 @@ func load() {
 		reg(&portInsertRight, "mach_port_insert_right")
 		reg(&portDeallocate, "mach_port_deallocate")
 		reg(&portModRefs, "mach_port_mod_refs")
+		reg(&portType, "mach_port_type")
 		reg(&makeMemoryEntry, "mach_make_memory_entry_64")
 		reg(&vmMap, "mach_vm_map")
 		reg(&vmMapLocal, "mach_vm_map")
@@ -356,10 +358,30 @@ func GetExceptionState(t Port, st *ExceptionState) error {
 	return check(threadGetState(t, FlavorException, unsafe.Pointer(st), &n))
 }
 
-func SuspendThread(t Port) error   { load(); return check(threadSuspend(t)) }
-func ResumeThread(t Port) error    { load(); return check(threadResume(t)) }
-func AbortThread(t Port) error     { load(); return check(threadAbort(t)) }
-func TerminateThread(t Port) error { load(); return check(threadTerminate(t)) }
+func SuspendThread(t Port) error { load(); return check(threadSuspend(t)) }
+func ResumeThread(t Port) error  { load(); return check(threadResume(t)) }
+func AbortThread(t Port) error   { load(); return check(threadAbort(t)) }
+
+// TerminateThread ends a thread. It takes the send right t (thread_terminate
+// moves it: thread_act_consume_ref_t), also when the thread could not be
+// ended, unless the request was not sent at all; then it releases t here.
+// Either way the caller must not use or release the name t again: the
+// name may already be another right's, of any thread of bacon.
+func TerminateThread(t Port) error {
+	load()
+	err := check(threadTerminate(t))
+	if err != nil && isSendError(err) {
+		portDeallocate(taskSelf, t)
+	}
+	return err
+}
+
+// isSendError reports a MACH_SEND_* error: the message was not sent, and
+// the rights it was to move are still the sender's.
+func isSendError(err error) bool {
+	e, ok := err.(Error)
+	return ok && uint32(e)&^0x3FFF == 0x10000000
+}
 
 // Thread run states (thread_basic_info.run_state).
 const (
