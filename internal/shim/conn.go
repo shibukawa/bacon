@@ -42,6 +42,7 @@ type message struct {
 	Stdin    bool                    `json:",omitempty"` // with Start and Exec: opData follows
 	Error    string                  `json:",omitempty"`
 	PID      int                     `json:",omitempty"` // reply to Start and Exec
+	OOM      bool                    `json:",omitempty"` // with opExit of the main process: memory ran out
 	Procs    []kernel.ProcInfo       `json:",omitempty"` // reply to opTop
 	Stats    *Stats                  `json:",omitempty"` // reply to opStats
 	NewID    string                  `json:",omitempty"` // with opCheckpoint

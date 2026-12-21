@@ -563,7 +563,7 @@ func (s *Server) containerInspect(w http.ResponseWriter, r *http.Request) {
 	state := map[string]any{
 		// As in Docker, a container that waits to be restarted runs.
 		"Status": c.shownStateLocked(), "Running": c.state == "running" || c.state == "restarting", "Paused": c.paused, "Restarting": c.state == "restarting",
-		"OOMKilled": false, "Dead": false, "Pid": 0, "ExitCode": c.exitCode, "Error": c.errMsg,
+		"OOMKilled": c.oomKilled, "Dead": false, "Pid": 0, "ExitCode": c.exitCode, "Error": c.errMsg,
 		"StartedAt": fmtTime(c.startedAt), "FinishedAt": fmtTime(c.finishedAt),
 	}
 	if c.state == "running" {
