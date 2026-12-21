@@ -388,11 +388,35 @@ func (n *Inode) detach() func() {
 	return h.attach
 }
 
+// HardLink gives the file c another name in the directory n (link(2)). It
+// fails with EEXIST if the name exists, which is decided with n locked.
+func (n *Inode) HardLink(name string, c *Inode) error {
+	if n.Host != "" {
+		return n.LinkHost(name, c)
+	}
+	defer lockHost(n)()
+	if n.gone {
+		return ENOENT
+	}
+	if n.Child(name) != nil {
+		return EEXIST
+	}
+	c.mu.Lock()
+	c.Nlink++
+	c.Ctime = time.Now()
+	c.mu.Unlock()
+	n.SetChild(name, c)
+	return nil
+}
+
 // LinkHost makes a hard link to the file c as name in the host directory n.
 // The new name gets its own inode, because each one tracks a single host
 // path.
 func (n *Inode) LinkHost(name string, c *Inode) error {
 	defer lockHost(n)()
+	if n.Child(name) != nil {
+		return EEXIST
+	}
 	if c.Host == "" {
 		if c.IsReg() && c.Nlink == 0 {
 			if err := n.settle(name, c); err != nil {

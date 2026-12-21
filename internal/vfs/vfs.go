@@ -54,6 +54,10 @@ func nextIno() uint64 { return inoCounter.Add(1) }
 
 type Inode struct {
 	mu sync.Mutex
+	// nsMu is held while the entries of a directory in memory change
+	// (lockHost): a name looked up and then added or removed must be the
+	// same in between.
+	nsMu sync.Mutex
 
 	Ino   uint64
 	Mode  uint32
@@ -84,7 +88,7 @@ type Inode struct {
 	// dirSynced is set when a directory of the host is synced, and
 	// cleared when its entries change (lockHost).
 	dirSynced atomic.Bool
-	gone      bool // Host does not name it any more
+	gone      bool // Host does not name it any more; of a directory: it was removed
 
 	// Proc nodes generate their content and children dynamically.
 	Gen     func() []byte
@@ -167,6 +171,7 @@ type FS struct {
 
 	host     *hostRoot                // of a bind mount
 	hostMu   sync.Mutex               // see lockHost
+	renameMu sync.Mutex               // renames between two directories in memory, see lockHost
 	hostSync atomic.Pointer[hostSync] // of the watcher of the bind mount, for Recheck
 }
 
@@ -490,12 +495,12 @@ func (n *Inode) create(name string, mode, uid, gid uint32, target string) (*Inod
 	if n.ReadOnly() {
 		return nil, EROFS
 	}
+	if n.gone {
+		return nil, ENOENT // as in Linux: nothing is made in a removed directory
+	}
 	c := NewInode(n.FS, mode)
 	c.UID, c.GID, c.Target = uid, gid, target
 	if n.Host != "" {
-		if n.gone {
-			return nil, ENOENT
-		}
 		if err := n.makeHost(c, name); err != nil {
 			return nil, err
 		}
@@ -549,6 +554,12 @@ func (n *Inode) Rmdir(name string) error {
 	if !c.IsDir() {
 		return ENOTDIR
 	}
+	if c.Host == "" {
+		// Nothing may be made in it until it is gone. (On the host, the
+		// host refuses to remove a directory that is not empty.)
+		c.nsMu.Lock()
+		defer c.nsMu.Unlock()
+	}
 	if n.ReadOnly() {
 		return EROFS
 	}
@@ -562,17 +573,33 @@ func (n *Inode) Rmdir(name string) error {
 		if err := n.FS.host.remove(c.Host); err != nil {
 			return hostErr(err)
 		}
-		c.gone = true
 	}
+	c.gone = true
 	n.RemoveChild(name)
 	return nil
 }
 
 // Rename moves src/oldName to dst/newName.
 func Rename(src *Inode, oldName string, dst *Inode, newName string) error {
+	return rename(src, oldName, dst, newName, false)
+}
+
+// RenameNoReplace is Rename that fails with EEXIST if dst/newName exists
+// (RENAME_NOREPLACE): which is decided with the directories locked.
+func RenameNoReplace(src *Inode, oldName string, dst *Inode, newName string) error {
+	return rename(src, oldName, dst, newName, true)
+}
+
+func rename(src *Inode, oldName string, dst *Inode, newName string, noReplace bool) error {
 	defer lockHost(src, dst)()
 	c := src.Child(oldName)
 	if c == nil {
+		return ENOENT
+	}
+	if noReplace && dst.Child(newName) != nil {
+		return EEXIST
+	}
+	if dst.gone {
 		return ENOENT
 	}
 	if src.ReadOnly() || dst.ReadOnly() {
