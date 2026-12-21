@@ -465,7 +465,16 @@ func (n *Inode) writable(keep bool) (WritableData, error) {
 	for {
 		k, err := n.Data.ReadAt(buf, off)
 		if k > 0 {
-			w.WriteAt(buf[:k], off)
+			if _, err := w.WriteAt(buf[:k], off); err != nil {
+				// A full disk, say: the file stays as it was.
+				if h, ok := w.(*HostData); ok {
+					h.drop()
+				}
+				if e, ok := err.(Errno); ok {
+					return nil, e
+				}
+				return nil, EIO
+			}
 			off += int64(k)
 		}
 		if err != nil || k == 0 {
@@ -537,11 +546,24 @@ func (n *Inode) Unlink(name string) error {
 		c.gone = true
 	}
 	n.RemoveChild(name)
+	c.unlinked()
+	return nil
+}
+
+// unlinked is called after the non-directory c lost a name. A file of the
+// writable layer that nothing reaches any more (no name, open file or
+// mapping) is deleted from the host there and then; it would stay open,
+// and on the disk, until the container stopped.
+func (c *Inode) unlinked() {
 	c.mu.Lock()
 	c.Nlink--
 	c.Ctime = time.Now()
+	gone := c.Nlink == 0
+	d := c.Data
 	c.mu.Unlock()
-	return nil
+	if h, ok := d.(*HostData); ok && gone && h.private {
+		h.orphan()
+	}
 }
 
 // Rmdir removes an empty directory child.
@@ -650,8 +672,12 @@ func rename(src *Inode, oldName string, dst *Inode, newName string, noReplace bo
 			return hostErr(err)
 		}
 	}
+	old := dst.Child(newName)
 	src.RemoveChild(oldName)
 	dst.SetChild(newName, c)
+	if old != nil && !old.IsDir() {
+		old.unlinked() // replaced
+	}
 	return nil
 }
 

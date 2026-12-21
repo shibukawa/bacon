@@ -1299,9 +1299,6 @@ func (t *Thread) sysRenameat2(olddirfd int, oldpath uint64, newdirfd int, newpat
 		return errno(err)
 	}
 	if n != old {
-		if old != nil && !old.IsDir() {
-			old.Nlink--
-		}
 		t.P.k.renamed(dirEntry{sdir, sname}, dirEntry{ddir, dname}, n, old)
 	}
 	return 0

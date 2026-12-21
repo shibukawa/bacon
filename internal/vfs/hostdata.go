@@ -27,6 +27,7 @@ type HostData struct {
 	users    int       // open guest files
 	unlinked bool      // Path no longer names this file
 	private  bool      // in the container's writable layer; stays open
+	dropped  bool      // private, and deleted with its last name (drop)
 	fs       *FS       // of a private file, for FS.CloseFiles
 	root     *hostRoot // of a file in a bind mount
 	lock     *HostLock // made by Inode.HostLock
@@ -109,9 +110,40 @@ func (h *HostData) Open(write bool) error {
 // Release undoes one Open and closes the host file after the last one.
 func (h *HostData) Release() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.users--; h.users == 0 && !h.pinned() {
+	h.users--
+	orphan := h.users == 0 && h.private && h.unlinked && !h.mapped.Load()
+	if h.users == 0 && !orphan && !h.pinned() {
 		h.close()
+	}
+	h.mu.Unlock()
+	if orphan {
+		h.drop()
+	}
+}
+
+// orphan notes that a file of the writable layer has no name any more, and
+// deletes it if nothing uses it either. A file that was ever mapped stays:
+// mappings are not counted, a private one may still read it.
+func (h *HostData) orphan() {
+	h.mu.Lock()
+	h.unlinked = true
+	free := h.users == 0 && !h.mapped.Load()
+	h.mu.Unlock()
+	if free {
+		h.drop()
+	}
+}
+
+// drop deletes a file of the writable layer and forgets it.
+func (h *HostData) drop() {
+	h.mu.Lock()
+	h.dropped = true
+	h.mu.Unlock()
+	h.remove()
+	if fs := h.fs; fs != nil {
+		fs.mu.Lock()
+		delete(fs.open, h)
+		fs.mu.Unlock()
 	}
 }
 
@@ -371,6 +403,9 @@ func (h *HostData) detach() {
 func (h *HostData) attach() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.dropped {
+		return // there is no file to attach
+	}
 	h.unlinked = false
 	if h.f != nil && h.users == 0 {
 		h.closeWhenIdle()
@@ -404,7 +439,11 @@ func (n *Inode) HardLink(name string, c *Inode) error {
 	c.mu.Lock()
 	c.Nlink++
 	c.Ctime = time.Now()
+	d := c.Data
 	c.mu.Unlock()
+	if h, ok := d.(*HostData); ok && h.private {
+		h.attach() // a file of O_TMPFILE, say, that had no name
+	}
 	n.SetChild(name, c)
 	return nil
 }
