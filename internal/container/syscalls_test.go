@@ -45,6 +45,7 @@ func TestSyscalls(t *testing.T) {
 		{"fallocate", func(s *Spec) { s.MemFS = false }},
 		{"sizes", nil},
 		{"sharedfiles", nil},
+		{"dgramqueue", nil},
 		{"sharedfiles/disk", func(s *Spec) { s.MemFS = false; s.Cmd[1] = "sharedfiles" }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

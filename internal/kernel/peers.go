@@ -501,8 +501,8 @@ func (n *NetConfig) receiveUDP(from, to netip.AddrPort, data []byte) bool {
 // deliver queues a datagram for the guest. It takes over data.
 func (s *socket) deliver(from netip.AddrPort, data []byte) {
 	s.mu.Lock()
-	if len(s.dgrams) < dgramQueue {
-		s.dgrams = append(s.dgrams, datagram{data: data, from: sockAddr{family: s.family, ap: from}})
+	if !s.dgramsFull(len(data)) {
+		s.pushDgram(datagram{data: data, from: sockAddr{family: s.family, ap: from}})
 	}
 	s.mu.Unlock()
 	s.q.Notify()
