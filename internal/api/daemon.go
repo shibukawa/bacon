@@ -298,7 +298,11 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	}()
 	d.volMu.Lock()
 	defer d.volMu.Unlock()
-	mounts, err := d.resolveMountsLocked(host, merged(im.Config.Config.Volumes, cfg.Volumes))
+	var declared map[string]struct{} // get anonymous volumes
+	if !memFS(cfg, host) {
+		declared = merged(im.Config.Config.Volumes, cfg.Volumes)
+	}
+	mounts, err := d.resolveMountsLocked(host, declared)
 	defer func() {
 		for _, m := range mounts {
 			if !created && m.fresh {
@@ -349,6 +353,24 @@ func (d *Daemon) Create(name string, cfg ContainerConfig, host HostConfig, netCf
 	return c, nil
 }
 
+// memFS reports whether the writable layer of the container is kept in
+// memory and discarded on stop: a tmpfs on / (docker run --tmpfs / or
+// --mount type=tmpfs,target=/) or the "bacon.memfs" label (-l bacon.memfs).
+// The label's presence enables it unless set to an explicit false value.
+// The directories declared as volumes without a name (VOLUME of the image,
+// docker run -v /path) then stay in the writable layer too.
+func memFS(cfg ContainerConfig, host HostConfig) bool {
+	if v, ok := cfg.Labels["bacon.memfs"]; ok && v != "0" && v != "false" {
+		return true
+	}
+	if _, ok := host.Tmpfs["/"]; ok {
+		return true
+	}
+	return slices.ContainsFunc(host.Mounts, func(m Mount) bool {
+		return m.Type == "tmpfs" && path.Clean(m.Target) == "/"
+	})
+}
+
 func (d *Daemon) newCtr(name string, cfg ContainerConfig, host HostConfig, im *image.Image) *Ctr {
 	return &Ctr{
 		rows: uint16(host.ConsoleSize[0]), cols: uint16(host.ConsoleSize[1]),
@@ -397,21 +419,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 			spec.RAM = 256 << 20
 		}
 	}
-	// A tmpfs on / (docker run --tmpfs / or --mount type=tmpfs,target=/)
-	// or the "bacon.memfs" label (-l bacon.memfs) keeps the writable layer in
-	// memory and discards it on stop. The label's presence enables it
-	// unless set to an explicit false value.
-	if v, ok := cfg.Labels["bacon.memfs"]; ok && v != "0" && v != "false" {
-		spec.MemFS = true
-	}
-	if _, ok := host.Tmpfs["/"]; ok {
-		spec.MemFS = true
-	}
-	for _, m := range host.Mounts {
-		if m.Type == "tmpfs" && path.Clean(m.Target) == "/" {
-			spec.MemFS = true
-		}
-	}
+	spec.MemFS = memFS(cfg, host)
 	// The SDKs of OpenTelemetry send to the monitor unless the image or the
 	// user names another receiver, or the label "bacon.otel" is 0 or false.
 	if v := cfg.Labels["bacon.otel"]; v != "0" && v != "false" && (c.d.OnSpans != nil || c.d.ForwardTo() != "") &&

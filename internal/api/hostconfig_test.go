@@ -326,3 +326,44 @@ func TestPublishWithoutHostPort(t *testing.T) {
 		seen[addr] = true
 	}
 }
+
+// With the writable layer in memory, the directories declared as volumes
+// without a name stay in it; named volumes and bind mounts are kept.
+func TestMemFSVolumes(t *testing.T) {
+	s := imageServer(t)
+	for i, body := range []string{
+		`{"Image":"app","Labels":{"bacon.memfs":"true"},"Volumes":{"/more":{}},"HostConfig":{"Binds":["named:/named","` + jsonPath(t.TempDir()) + `:/bound"]}}`,
+		`{"Image":"app","Volumes":{"/more":{}},"HostConfig":{"Tmpfs":{"/":""},"Binds":["named:/named","` + jsonPath(t.TempDir()) + `:/bound"]}}`,
+		`{"Image":"app","Volumes":{"/more":{}},"HostConfig":{"Mounts":[{"Type":"tmpfs","Target":"/"}],"Binds":["named:/named","` + jsonPath(t.TempDir()) + `:/bound"]}}`,
+	} {
+		name := "m" + strconv.Itoa(i)
+		call(t, s, "POST", "/containers/create?name="+name, body, 201)
+		c, err := s.D.Lookup(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := map[string]string{}
+		for _, m := range c.mounts {
+			at[m.Guest] = m.Volume
+		}
+		if _, ok := at["/bound"]; len(at) != 2 || at["/named"] != "named" || !ok {
+			t.Errorf("%s: mounts: %+v", name, c.mounts)
+		}
+	}
+	vols := 0
+	for _, v := range s.D.volumes() {
+		if _, ok := v.Labels[anonymousLabel]; ok {
+			vols++
+		}
+	}
+	if vols != 0 {
+		t.Errorf("%d anonymous volumes made", vols)
+	}
+	// An explicit false value does not enable it.
+	call(t, s, "POST", "/containers/create?name=off", `{"Image":"app","Labels":{"bacon.memfs":"false"}}`, 201)
+	if c, _ := s.D.Lookup("off"); len(c.mounts) != 1 || c.mounts[0].Guest != "/data" {
+		t.Errorf("bacon.memfs=false: mounts: %+v", c.mounts)
+	}
+}
+
+func jsonPath(p string) string { return strings.ReplaceAll(p, `\`, `\\`) }

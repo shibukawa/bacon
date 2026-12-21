@@ -3,8 +3,11 @@ package vfs
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unsafe"
 
 	. "github.com/shibukawa/bacon/internal/linux"
 )
@@ -62,13 +65,25 @@ func (n *Inode) Recheck(name string) {
 	}
 }
 
-// lockHost keeps hostSync from looking while a guest changes directory
-// entries on the host and in the tree. Call the result to unlock.
+// lockHost is held while the entries of directories change, so that what
+// is looked up first (whether a name exists, O_EXCL, mkdir) still holds
+// when the entry is added or removed. For directories on the host it also
+// keeps hostSync from looking meanwhile: their file system's hostMu. A
+// directory in memory has a lock of its own (nsMu), as in Linux; a rename
+// between two of them takes their file system's renameMu first, as Linux
+// does, so that two such renames cannot move directories into each other.
+// Call the result to unlock.
 func lockHost(dirs ...*Inode) func() {
 	var fs []*FS
+	var mem []*Inode
 	for _, d := range dirs {
-		if d.Host != "" && (len(fs) == 0 || fs[0] != d.FS) {
-			fs = append(fs, d.FS)
+		switch {
+		case d.Host != "":
+			if len(fs) == 0 || fs[0] != d.FS {
+				fs = append(fs, d.FS)
+			}
+		case d.IsDir() && !slices.Contains(mem, d):
+			mem = append(mem, d)
 		}
 	}
 	if len(fs) == 2 && fs[0].Dev > fs[1].Dev {
@@ -77,7 +92,34 @@ func lockHost(dirs ...*Inode) func() {
 	for _, f := range fs {
 		f.hostMu.Lock()
 	}
+	var rename *sync.Mutex
+	if len(mem) == 2 {
+		if mem[0].FS == mem[1].FS && mem[0].FS != nil {
+			rename = &mem[0].FS.renameMu
+			rename.Lock()
+		}
+		// In a fixed order: an ancestor before what is below it, as Rmdir
+		// locks a directory and then the one it removes (renameMu keeps
+		// the tree still meanwhile); else by address, which inode
+		// numbers from a restored tree need not give.
+		switch {
+		case dirBelow(mem[0], mem[1]):
+			mem[0], mem[1] = mem[1], mem[0]
+		case dirBelow(mem[1], mem[0]):
+		case uintptr(unsafe.Pointer(mem[0])) > uintptr(unsafe.Pointer(mem[1])):
+			mem[0], mem[1] = mem[1], mem[0]
+		}
+	}
+	for _, d := range mem {
+		d.nsMu.Lock()
+	}
 	return func() {
+		for i := len(mem) - 1; i >= 0; i-- {
+			mem[i].nsMu.Unlock()
+		}
+		if rename != nil {
+			rename.Unlock()
+		}
 		// After the change: a sync that starts before it ends finds the
 		// directory changed.
 		for _, d := range dirs {
@@ -89,6 +131,16 @@ func lockHost(dirs ...*Inode) func() {
 			f.hostMu.Unlock()
 		}
 	}
+}
+
+// dirBelow reports whether the directory d is somewhere below a.
+func dirBelow(d, a *Inode) bool {
+	for i := 0; i < 4096 && d.Parent != nil && d.Parent != d; i++ {
+		if d = d.Parent; d == a {
+			return true
+		}
+	}
+	return false
 }
 
 // peek returns a child without reading the directory from the host.

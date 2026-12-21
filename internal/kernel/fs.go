@@ -1212,14 +1212,8 @@ func (t *Thread) sysLinkat(olddirfd int, oldpath uint64, newdirfd int, newpath u
 	if err := t.mayCreate(dir); err != nil {
 		return errno(err)
 	}
-	if dir.Host != "" {
-		if err := dir.LinkHost(name, src); err != nil {
-			return errno(err)
-		}
-	} else {
-		src.Nlink++
-		src.Ctime = time.Now()
-		dir.SetChild(name, src)
+	if err := dir.HardLink(name, src); err != nil {
+		return errno(err)
 	}
 	t.P.k.fileEvent(src, t.at, IN_ATTRIB)
 	t.P.k.entryEvent(dir, name, src, IN_CREATE)
@@ -1275,7 +1269,11 @@ func (t *Thread) sysRenameat2(olddirfd int, oldpath uint64, newdirfd int, newpat
 		return 0
 	}
 	n, old := sdir.Child(sname), ddir.Child(dname)
-	if err := vfs.Rename(sdir, sname, ddir, dname); err != nil {
+	rename := vfs.Rename
+	if flags&RENAME_NOREPLACE != 0 {
+		rename = vfs.RenameNoReplace
+	}
+	if err := rename(sdir, sname, ddir, dname); err != nil {
 		return errno(err)
 	}
 	if n != old {

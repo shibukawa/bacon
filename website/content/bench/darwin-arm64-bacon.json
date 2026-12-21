@@ -1,121 +1,121 @@
 {
   "cli": "bacon",
-  "version": "bacon 0.0.0-dev (8b3b3cfa0bab, darwin/arm64)",
+  "version": "bacon 0.0.0-dev (9e3ea9d75b9b, darwin/arm64)",
   "os": "darwin",
   "arch": "arm64",
   "cpu": "Apple M3",
   "memoryMB": 16384,
-  "date": "2026-12-20T21:29:41Z",
+  "date": "2026-12-20T23:48:56Z",
   "runs": 5,
   "tests": [
     {
       "id": "start",
       "name": "Start and remove a container (alpine true)",
-      "value": 29.197,
+      "value": 37.371,
       "unit": "ms",
       "all": [
-        28.807,
-        29.31,
-        28.997,
-        29.197,
-        29.448
+        36.924,
+        57.694,
+        36.766,
+        37.371,
+        39.403
       ]
     },
     {
       "id": "postgres",
       "name": "Start PostgreSQL until it accepts connections",
-      "value": 1593.697,
+      "value": 1666.919,
       "unit": "ms",
       "all": [
-        1607.052,
-        1612.364,
-        1560.874,
-        1593.697,
-        1557.642
+        2140.292,
+        1716.248,
+        1666.919,
+        1548.681,
+        1542.372
       ]
     },
     {
       "id": "syscalls",
       "name": "1,000,000 system calls (dd bs=1), start included",
-      "value": 2773.173,
+      "value": 2727.063,
       "unit": "ms",
       "all": [
-        2800.848,
-        2773.173,
-        2758.771,
-        2738.685,
-        2789.983
+        2715.245,
+        2727.063,
+        2947.646,
+        2983.913,
+        2678.102
       ]
     },
     {
       "id": "exec",
       "name": "Run /bin/true 200 times (fork and exec), start included",
-      "value": 139.653,
+      "value": 140.808,
       "unit": "ms",
       "all": [
-        141.579,
-        140.935,
-        137.632,
-        139.653,
-        137.889
+        138.783,
+        144.277,
+        140.808,
+        142.868,
+        136.065
       ]
     },
     {
       "id": "files",
       "name": "Copy /usr and /lib with tar and remove the copy, start included",
-      "value": 55.933,
+      "value": 55.004,
       "unit": "ms",
       "all": [
-        54.767,
-        55.933,
-        56.504,
-        56.411,
-        55.617
+        57.22,
+        55.216,
+        54.474,
+        54.886,
+        55.004
       ]
     },
     {
       "id": "pgbench-init",
       "name": "pgbench: load 1,000,000 rows (-i -s 10)",
-      "value": 925.61,
+      "value": 814.042,
       "unit": "ms",
       "all": [
-        893.62,
-        928.473,
-        925.61,
-        913.923,
-        932.055
+        796.517,
+        819.411,
+        807.58,
+        814.042,
+        817.73
       ]
     },
     {
       "id": "pgbench-select",
       "name": "pgbench: read-only queries, 4 clients (-S), transactions per second",
-      "value": 31675.997182,
+      "value": 31203.186467,
       "unit": "tps",
       "all": [
-        32120.820547,
-        32580.999837,
-        31675.997182,
-        31497.439993,
-        31244.979341
+        31203.186467,
+        31286.170204,
+        30693.282572,
+        28473.113839,
+        31335.790379
       ]
     },
     {
       "id": "pgbench-tpcb",
       "name": "pgbench: TPC-B-like updates, 4 clients, transactions per second",
-      "value": 494.293974,
+      "value": 3587.569189,
       "unit": "tps",
       "all": [
-        481.668618,
-        497.073721,
-        489.964773,
-        494.293974,
-        515.71006
+        3439.052579,
+        3587.569189,
+        3768.787668,
+        3494.208647,
+        3652.701571
       ]
     },
     {
       "id": "memory",
       "name": "Host memory taken by 10 idle containers",
-      "value": 200.1177520751953,
+      "value": 178.2583770751953,
       "unit": "MB"
     }
   ]
