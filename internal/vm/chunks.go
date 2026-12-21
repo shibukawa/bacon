@@ -785,6 +785,15 @@ func (m *PhysMem) blockBusy(pfn uint32) bool {
 	return false
 }
 
+// breakBlock forgets that pfn's block was given out whole while its pages
+// are in use: each is freed for itself from now on, not kept as an orphan
+// (blockBusy). Orphans it already has go as before, with the last of the
+// others (blockFreed). Called with m.mu held.
+func (m *PhysMem) breakBlock(pfn uint32) {
+	b := pfn / blockPages
+	m.wholeBlk[b/64] &^= 1 << (b % 64)
+}
+
 // blockGone forgets that pfn's block was given out whole once all its
 // pages are free. Called with m.mu held.
 func (m *PhysMem) blockGone(pfn uint32) {

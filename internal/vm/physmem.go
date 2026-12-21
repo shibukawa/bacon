@@ -313,29 +313,44 @@ func (m *PhysMem) FreePage(pa uint64) {
 		m.setReserved(pa, true)
 		return
 	}
-	if freed {
-		m.putPage(pfn)
-	}
 	var orphans []uint64
-	if freed && m.blocks {
-		if orphans = m.blockFreed(pfn); orphans == nil {
-			m.blockGone(pfn)
-		}
+	if freed {
+		orphans = m.putFreed(pfn)
 	}
 	m.mu.Unlock()
-	if freed && m.imgBlk != nil {
+	if orphans != nil {
+		m.freeOrphans(pfn, orphans)
+	}
+}
+
+// putFreed gives back page pfn, whose last reference went, and returns the
+// orphans of its block that go with it (blockFreed), for freeOrphans.
+// Called with m.mu held.
+func (m *PhysMem) putFreed(pfn uint32) []uint64 {
+	m.putPage(pfn)
+	if m.imgBlk != nil {
 		// The block no longer holds just the one file's pages.
-		m.setFileBlock(pa, false)
+		m.setFileBlock(m.Base+uint64(pfn)<<arm64.PageShift, false)
 	}
+	if !m.blocks {
+		return nil
+	}
+	orphans := m.blockFreed(pfn)
 	if orphans == nil {
-		return
+		m.blockGone(pfn)
 	}
-	// The orphans go with the block's last page, all at once: freed one
-	// by one, each would keep the block busy for the next.
+	return orphans
+}
+
+// freeOrphans frees the orphans that putFreed returned for pfn. They go
+// with the block's last page, all at once: freed one by one, each would
+// keep the block busy for the next.
+func (m *PhysMem) freeOrphans(pfn uint32, orphans []uint64) {
 	for _, o := range orphans {
 		m.setReserved(o, false)
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, o := range orphans {
 		q := uint32((o - m.Base) >> arm64.PageShift)
 		if m.ref[q] != 1 {
@@ -345,10 +360,6 @@ func (m *PhysMem) FreePage(pa uint64) {
 		m.putPage(q)
 	}
 	m.blockGone(pfn)
-	m.mu.Unlock()
-	if m.imgBlk != nil {
-		m.setFileBlock(pa, false)
-	}
 }
 
 // keepOrphans keeps the unused pages of a block reservation (blockSpace)
@@ -612,20 +623,35 @@ const reclaimBatch = 1024
 
 // reclaim frees cached pages no mapping uses and reports whether it freed
 // any. Pages are picked in map order, i.e. arbitrarily.
+//
+// They are freed as by FreePage, which keeps the blocks right: the block of
+// such a page no longer holds just its file (FileBlock), nor is it given out
+// whole. FreePage would keep a page of a whole block whose other pages are
+// in use, as an orphan; here memory is short, so the block is given up
+// (breakBlock) and the page freed for anything.
 func (m *PhysMem) reclaim() bool {
 	m.imgMu.Lock()
 	defer m.imgMu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	type orphaned struct {
+		pfn     uint32
+		orphans []uint64
+	}
+	var later []orphaned
 	freed := 0
+	m.mu.Lock()
 	for id, f := range m.imgCache {
 		for o, pa := range f.pages {
 			pfn := uint32((pa - m.Base) >> arm64.PageShift)
 			if m.ref[pfn] != 1 {
 				continue
 			}
-			m.ref[pfn] = 0
-			m.putPage(pfn)
+			if m.blocks && m.blockBusy(pfn) {
+				m.breakBlock(pfn)
+			}
+			m.ref[pfn] = 0 // the cache's reference
+			if orphans := m.putFreed(pfn); orphans != nil {
+				later = append(later, orphaned{pfn, orphans})
+			}
 			delete(f.pages, o)
 			m.imgPages--
 			if freed++; freed == reclaimBatch {
@@ -636,6 +662,10 @@ func (m *PhysMem) reclaim() bool {
 		if freed == reclaimBatch {
 			break
 		}
+	}
+	m.mu.Unlock()
+	for _, l := range later {
+		m.freeOrphans(l.pfn, l.orphans)
 	}
 	return freed > 0
 }
