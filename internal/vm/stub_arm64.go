@@ -863,7 +863,12 @@ func (s *stubMaps) handleExc(v *VCPU, p *ipVP, e stubExc) (*a64.Exception, error
 		// the ptrace backend does: a fault at the PC is a fetch; a fault in
 		// a block mapped without write is a write; else a read, and if it
 		// was a write, it faults again once the block is mapped.
+		// Pointers may carry a tag in their top byte, which the MMU ignores
+		// (TBI): the guest's tables and the stub's blocks are without it.
 		addr := e.addr
+		if addr&(1<<55) == 0 {
+			addr &^= 0xff << 56
+		}
 		exec, write := e.acc == accExec, e.acc == accWrite
 		if e.acc == accUnknown {
 			exec = addr == c.PC
@@ -888,6 +893,20 @@ func (s *stubMaps) handleExc(v *VCPU, p *ipVP, e stubExc) (*a64.Exception, error
 				fsc = a64.FSCPermission
 			}
 			return &a64.Exception{Kind: a64.ExcDataAbort, Addr: addr, Write: write, FSC: fsc}, nil
+		}
+		if addr != e.addr {
+			// A tagged access to a block that is mapped already: the host
+			// does not ignore tags (Windows). The interpreter does.
+			want := int32(protRead)
+			switch need {
+			case a64.PermWrite:
+				want = protWrite
+			case a64.PermExec:
+				want = protExec
+			}
+			if prot, ok := s.mapped[addr&^blockMask]; ok && prot&want == want {
+				return s.emulate(v, p, exec)
+			}
 		}
 		ok, fault := s.mapBlock(v, p, addr, exec)
 		if fault != 0 {

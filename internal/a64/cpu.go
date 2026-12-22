@@ -261,8 +261,12 @@ func (c *CPU) fetch() (uint32, bool) {
 }
 
 // translate returns the host address of va for an access needing perm.
-// On failure it fills c.exc with a data abort for va.
+// On failure it fills c.exc with a data abort for va. The top byte of a user
+// address is ignored (TBI0, as Linux has it).
 func (c *CPU) translate(va uint64, perm Perm) (unsafe.Pointer, bool) {
+	if va&(1<<55) == 0 {
+		va &^= 0xff << 56
+	}
 	vpn := va >> 12
 	e := &c.tlb[vpn%tlbSize]
 	if e.tag == vpn<<1|1 && e.perm&perm == perm {
