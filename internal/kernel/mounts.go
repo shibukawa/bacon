@@ -97,7 +97,9 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	case "cgroup2":
 		root = k.cgroupDir()
 		root.FS.ReadOnly = flags&msRdonly != 0
-	case "securityfs", "debugfs", "tracefs", "bpf", "mqueue", "hugetlbfs", "configfs":
+	case "bpf":
+		root = k.newBpfFS()
+	case "securityfs", "debugfs", "tracefs", "mqueue", "hugetlbfs", "configfs":
 		root = vfs.NewDir(vfs.NewFS(""), 0o755)
 	default:
 		k.Unsupported("mount -t " + typ)

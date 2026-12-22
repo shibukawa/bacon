@@ -191,6 +191,9 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 	if ops, ok := t.openBinder(major, minor); ok {
 		return devFile{ops, n}, nil
 	}
+	if major == 10 && minor == ashmemMinor && t.P.k.Android {
+		return devFile{t.P.k.openAshmem(), n}, nil
+	}
 	switch {
 	case major == 1 && minor == kmsgMinor && t.P.k.kmsg != nil:
 		return devFile{t.P.k.openKmsg(), n}, nil
@@ -1888,6 +1891,9 @@ func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
 	}
 	if s := t.P.k.selinux; s != nil && n != nil && n.FS == s.fs {
 		le.PutUint64(b[0:], selinuxMagic) // how libselinux finds it
+	}
+	if n != nil && t.P.k.bpfs != nil && t.P.k.bpf().isBpfFS(n.FS) {
+		le.PutUint64(b[0:], bpfFsMagic)
 	}
 	le.PutUint64(b[8:], 4096)
 	le.PutUint64(b[16:], 1<<26)

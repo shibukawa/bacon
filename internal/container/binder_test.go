@@ -49,3 +49,20 @@ func TestAndroidKernel(t *testing.T) {
 		t.Fatalf("output: %q", out)
 	}
 }
+
+// TestAndroidBpf checks bpf(2) as Android's bpfloader and netd use it: maps
+// that work, pins, programs that are taken (and never run).
+func TestAndroidBpf(t *testing.T) {
+	out := runGuestGoWith(t, "binder", func(s *Spec) {
+		s.AddDevice("/dev/binder")
+		caps, err := kernel.ContainerCaps(true, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Caps, s.Privileged = &caps, true
+		s.Cmd = append(s.Cmd, "-bpf")
+	})
+	if !strings.Contains(out, "ok") {
+		t.Fatalf("output: %q", out)
+	}
+}

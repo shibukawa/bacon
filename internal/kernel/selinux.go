@@ -350,6 +350,14 @@ func (s *selinuxFS) loadFC() {
 	s.fc = append(pattern, exact...)
 }
 
+// labelOf is the label of a file: its own, else fileLabel's.
+func (s *selinuxFS) labelOf(path string, n *vfs.Inode) string {
+	if v, ok := n.Xattr["security.selinux"]; ok {
+		return strings.TrimRight(string(v), "\x00")
+	}
+	return s.fileLabel(path, n)
+}
+
 // fileLabel is the label of a file that has none of its own: what
 // restorecon would give it, else unlabeled.
 func (s *selinuxFS) fileLabel(path string, n *vfs.Inode) string {

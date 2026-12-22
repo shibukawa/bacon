@@ -120,7 +120,9 @@ type Kernel struct {
 	inputs      []*inputDev                     // likewise
 	kmsg        *kmsgLog                        // /dev/kmsg; nil without Android
 	sysctls     *sysctlStore                    // writable sysctls; nil without Android
-	video       map[*vidFile]struct{}           // open codec devices; nil without video
+	bpfOnce     sync.Once
+	bpfs        *bpfState             // bpf(2): see bpf()
+	video       map[*vidFile]struct{} // open codec devices; nil without video
 }
 
 // NewKernel creates a kernel for a container whose root is root.

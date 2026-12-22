@@ -700,6 +700,7 @@ func (t *Thread) sysMremap(old, oldSize, newSize uint64, flags int, newAddr uint
 	}
 	oldSize = (oldSize + 4095) &^ 4095
 	newSize = (newSize + 4095) &^ 4095
+	p.MM.MergeRange(old, old+oldSize)
 	v, ok := p.MM.FindVMA(old)
 	if !ok {
 		return errno(EFAULT)

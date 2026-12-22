@@ -6,10 +6,11 @@
 # apex-info-list.xml lists them for linkerconfig; init hides both under the
 # tmpfs it mounts on /apex.
 set -e
-apk add -q e2fsprogs-extra erofs-utils python3 >/dev/null
+apk add -q e2fsprogs-extra erofs-utils python3 tar >/dev/null
+X="--xattrs --xattrs-include=security.selinux"
 R=/root/rootfs; rm -rf $R; mkdir -p $R
-tar -xpf /in/system.tar -C $R
-for p in system_ext product vendor; do tar -xpf /in/$p.tar -C $R/$p; done
+tar $X -xpf /in/system.tar -C $R
+for p in system_ext product vendor; do tar $X -xpf /in/$p.tar -C $R/$p; done
 mkdir -p /w; : > /w.list
 for a in $(find $R/system/apex $R/system_ext/apex $R/product/apex $R/vendor/apex -name '*.apex' 2>/dev/null); do
   rm -rf /w/*; (cd /w && unzip -q -o $a apex_payload.img apex_manifest.pb original_apex 2>/dev/null || true)
@@ -25,6 +26,7 @@ for a in $(find $R/system/apex $R/system_ext/apex $R/product/apex $R/vendor/apex
     fmt=erofs
   else
     debugfs -R "rdump / $dir" /w/apex_payload.img >/dev/null 2>&1
+    python3 /s/labels.py /w/apex_payload.img $dir >/dev/null
     fmt=ext4
   fi
   [ -n "$(ls $dir)" ] || echo "EMPTY: $name"
@@ -36,4 +38,4 @@ for a in $(find $R/system/apex $R/system_ext/apex $R/product/apex $R/vendor/apex
 done
 { echo '<?xml version="1.0" encoding="utf-8"?>'; echo '<apex-info-list>'; cat /w.list; echo '</apex-info-list>'; } > $R/apex/apex-info-list.xml
 sed -i 's/^ro.apex.updatable=true$/ro.apex.updatable=false/' $R/vendor/build.prop
-tar --numeric-owner -cf /out/rootfs.tar -C $R .
+tar $X --numeric-owner -cf /out/rootfs.tar -C $R .

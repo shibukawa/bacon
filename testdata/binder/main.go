@@ -449,6 +449,8 @@ func main() {
 		checkSELinux()
 	case len(os.Args) > 1 && os.Args[1] == "-android":
 		checkAndroid()
+	case len(os.Args) > 1 && os.Args[1] == "-bpf":
+		checkBpf()
 	case len(os.Args) > 1 && os.Args[1] == "-label":
 		label()
 	default:
@@ -567,5 +569,178 @@ func checkAndroid() {
 	}
 	must(unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: 1}))
 	unix.Close(fd)
+
+	// ashmem: a region named and sized, mapped twice, the same memory.
+	fd, err = unix.Open("/dev/ashmem", unix.O_RDWR, 0)
+	must(err)
+	name := append([]byte("test region"), 0)
+	if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), 0x41007701, uintptr(unsafe.Pointer(&name[0]))); e != 0 {
+		fail("ASHMEM_SET_NAME: %v", e)
+	}
+	if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), 0x40087703, 8192); e != 0 {
+		fail("ASHMEM_SET_SIZE: %v", e)
+	}
+	if n, _, _ := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), 0x7704, 0); n != 8192 {
+		fail("ASHMEM_GET_SIZE: %d", n)
+	}
+	m1, err := unix.Mmap(fd, 0, 8192, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	must(err)
+	m2, err := unix.Mmap(fd, 0, 8192, unix.PROT_READ, unix.MAP_SHARED)
+	must(err)
+	copy(m1[5000:], "shared")
+	if string(m2[5000:5006]) != "shared" {
+		fail("ashmem mappings differ: %q", m2[5000:5006])
+	}
+	var st, dev unix.Stat_t
+	must(unix.Fstat(fd, &st))
+	must(unix.Stat("/dev/ashmem", &dev))
+	if st.Rdev != dev.Rdev {
+		fail("ashmem rdev %#x, /dev/ashmem %#x", st.Rdev, dev.Rdev)
+	}
+	fmt.Println("ok")
+}
+
+// bpf makes a bpf(2) call with attr.
+func bpf(cmd int, attr []byte) (int, error) {
+	r, _, e := unix.Syscall(unix.SYS_BPF, uintptr(cmd), uintptr(unsafe.Pointer(&attr[0])), uintptr(len(attr)))
+	runtime.KeepAlive(attr)
+	if e != 0 {
+		return -1, e
+	}
+	return int(r), nil
+}
+
+func ptr(b []byte) uint64 { return uint64(uintptr(unsafe.Pointer(&b[0]))) }
+
+// checkBpf uses maps and programs as Android's bpfloader and netd do.
+func checkBpf() {
+	mapAttr := func(typ, key, val, max uint32) []byte {
+		a := make([]byte, 72)
+		le.PutUint32(a[0:], typ)
+		le.PutUint32(a[4:], key)
+		le.PutUint32(a[8:], val)
+		le.PutUint32(a[12:], max)
+		return a
+	}
+	elem := func(fd int, key, val []byte, flags uint64) []byte {
+		a := make([]byte, 32)
+		le.PutUint32(a[0:], uint32(fd))
+		le.PutUint64(a[8:], ptr(key))
+		if val != nil {
+			le.PutUint64(a[16:], ptr(val))
+		}
+		le.PutUint64(a[24:], flags)
+		return a
+	}
+	hash, err := bpf(0, mapAttr(1, 4, 8, 2))
+	must(err)
+	k1, k2, k3 := []byte{1, 0, 0, 0}, []byte{2, 0, 0, 0}, []byte{3, 0, 0, 0}
+	v := []byte("12345678")
+	_, err = bpf(2, elem(hash, k1, v, 0))
+	must(err)
+	_, err = bpf(2, elem(hash, k2, v, 0))
+	must(err)
+	if _, err = bpf(2, elem(hash, k3, v, 0)); err != unix.E2BIG {
+		fail("update of a full map: %v", err)
+	}
+	if _, err = bpf(2, elem(hash, k1, v, 1)); err != unix.EEXIST {
+		fail("BPF_NOEXIST of a key that is there: %v", err)
+	}
+	got := make([]byte, 8)
+	_, err = bpf(1, elem(hash, k1, got, 0))
+	must(err)
+	if string(got) != "12345678" {
+		fail("lookup %q", got)
+	}
+	next := make([]byte, 4)
+	_, err = bpf(4, elem(hash, k1, next, 0))
+	must(err)
+	if next[0] != 2 {
+		fail("next key %v", next)
+	}
+	if _, err = bpf(4, elem(hash, k2, next, 0)); err != unix.ENOENT {
+		fail("next key after the last: %v", err)
+	}
+	_, err = bpf(3, elem(hash, k1, nil, 0))
+	must(err)
+	if _, err = bpf(1, elem(hash, k1, got, 0)); err != unix.ENOENT {
+		fail("lookup after delete: %v", err)
+	}
+
+	array, err := bpf(0, mapAttr(2, 4, 8, 4))
+	must(err)
+	got = []byte("xxxxxxxx")
+	_, err = bpf(1, elem(array, k3, got, 0))
+	must(err)
+	if string(got) != "\x00\x00\x00\x00\x00\x00\x00\x00" {
+		fail("array element not zero: %q", got)
+	}
+
+	devmap, err := bpf(0, mapAttr(25, 4, 4, 64))
+	must(err)
+	info := make([]byte, 88)
+	a := make([]byte, 16)
+	le.PutUint32(a[0:], uint32(devmap))
+	le.PutUint32(a[4:], uint32(len(info)))
+	le.PutUint64(a[8:], ptr(info))
+	_, err = bpf(15, a)
+	must(err)
+	if typ, flags := le.Uint32(info[0:]), le.Uint32(info[20:]); typ != 25 || flags&0x80 == 0 {
+		fail("devmap info: type %d flags %#x", typ, flags)
+	}
+
+	must(os.MkdirAll("/tmp/bpf", 0o755))
+	must(unix.Mount("bpf", "/tmp/bpf", "bpf", 0, ""))
+	var st unix.Statfs_t
+	must(unix.Statfs("/tmp/bpf", &st))
+	if uint32(st.Type) != 0xcafe4a11 {
+		fail("bpffs magic %#x", st.Type)
+	}
+	path := append([]byte("/tmp/bpf/map_hash"), 0)
+	pin := make([]byte, 16)
+	le.PutUint64(pin[0:], ptr(path))
+	le.PutUint32(pin[8:], uint32(hash))
+	_, err = bpf(6, pin)
+	must(err)
+	if _, err = bpf(6, pin); err != unix.EEXIST {
+		fail("pin again: %v", err)
+	}
+	again, err := bpf(7, pin)
+	must(err)
+	_, err = bpf(1, elem(again, k2, got, 0))
+	must(err)
+	if string(got) != "12345678" {
+		fail("lookup through the pinned map %q", got)
+	}
+
+	insns := make([]byte, 16) // r0 = 0; exit
+	insns[0], insns[8] = 0xb7, 0x95
+	license := append([]byte("Apache 2.0"), 0)
+	load := make([]byte, 80)
+	le.PutUint32(load[0:], 8) // BPF_PROG_TYPE_CGROUP_SKB
+	le.PutUint32(load[4:], 2)
+	le.PutUint64(load[8:], ptr(insns))
+	le.PutUint64(load[16:], ptr(license))
+	prog, err := bpf(5, load)
+	must(err)
+	cg, err := unix.Open("/sys/fs/cgroup", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	must(err)
+	attach := make([]byte, 20)
+	le.PutUint32(attach[0:], uint32(cg))
+	le.PutUint32(attach[4:], uint32(prog))
+	le.PutUint32(attach[8:], 1) // BPF_CGROUP_INET_EGRESS
+	_, err = bpf(8, attach)
+	must(err)
+	ids := make([]byte, 16)
+	q := make([]byte, 40)
+	le.PutUint32(q[0:], uint32(cg))
+	le.PutUint32(q[4:], 1)
+	le.PutUint64(q[16:], ptr(ids))
+	le.PutUint32(q[24:], 4)
+	_, err = bpf(16, q)
+	must(err)
+	if n := le.Uint32(q[24:]); n != 1 || le.Uint32(ids) == 0 {
+		fail("query: %d programs, %v", n, ids)
+	}
 	fmt.Println("ok")
 }

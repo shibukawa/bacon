@@ -235,5 +235,26 @@ Android 14, `google_apis` arm64 (`arm64-v8a-34_r14.zip`), on an M3.
 - Debugging: `BACON_TRACE_KMS=1` prints the DRM ioctls. `/kms -demo` of `testdata/kms` (built for
   Linux) draws until it is stopped, for looking at the viewer.
 
+### Step 5 so far
+
+With `--device /dev/binder --privileged`, `init selinux_setup` as the command (after making
+`/dev/socket`), Android 14's init boots without rebooting: logd, servicemanager, hwservicemanager,
+vold, keystore2, apexd (flattened APEXes), bpfloader, credstore and the HALs start; `bacon exec NAME
+logcat` reads the log, tombstones included. What it took, besides binder and SELinux:
+
+- SELinux from the image's policy (CIL): classes, permissions, domain transitions at exec and for
+  `create` (typetransition, else `X_exec` to `X`); labels from the image (`tools/android/labels.py`
+  keeps them, layers store them as xattrs), else from file_contexts; `SO_PEERSEC`.
+- bpf(2) without running programs (`internal/kernel/bpf.go`): maps, pins in bpffs, programs and
+  BTF taken, attachments noted. bpfloader loads all of the system's objects.
+- `/dev/kmsg`, `/dev/ashmem`, `/proc/pressure`, reboot(2) ending the container, bind mounts and a
+  shared mount namespace, the sysctls init.rc writes, the uevent socket.
+- mremap of a range that mprotect had split into several VMAs (bionic's atexit array).
+
+It stops at graphics. SurfaceFlinger finds no GLES implementation: this image has only the
+emulator's (`libEGL_emulation`, over the goldfish pipe to gfxstream on the host) and ANGLE on
+`vulkan.ranchu` (gfxstream too); gralloc and the composer are ranchu's (goldfish address space and
+pipe). The sensors HAL wants the pipe as well. No SwiftShader, minigbm or drm_hwcomposer.
+
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

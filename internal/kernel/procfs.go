@@ -99,6 +99,9 @@ func (k *Kernel) procDir() *vfs.Inode {
 		})
 		m["mounts"] = symNode(func() string { return "self/mounts" })
 		m["sys"] = k.withSysctls(k.procSys(), "")
+		if k.Android {
+			m["pressure"] = pressureDir()
+		}
 		if k.snd != nil {
 			m["asound"] = dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{"cards": genText(func() string { return sndCards })}
@@ -669,6 +672,7 @@ func (k *Kernel) SetupMounts() {
 		k.sysctls = newSysctlStore(androidSysctls)
 		k.setupKmsg(dev)
 		k.setupBinder(dev)
+		k.setupAshmem(dev)
 		k.setupSELinux(sys)
 	}
 	vfs.Mount(sysMount, sys)

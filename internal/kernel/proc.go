@@ -254,6 +254,10 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 			old.Release()
 		}
 	}
+	if s := p.k.selinux; s != nil && creds.seExec == "" {
+		// The domain the program starts in, as SELinux would move it.
+		creds.seExec = s.execDomain(*creds.selinuxCurrent(), s.labelOf(exe, ino))
+	}
 	creds.selinuxExec()
 	p.mu.Lock()
 	p.Creds = creds

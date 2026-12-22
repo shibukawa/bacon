@@ -472,6 +472,8 @@ func (t *Thread) miscSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	switch nr {
 	case SYS_REBOOT:
 		return t.sysReboot(uint32(a0), uint32(a1), uint32(a2)), true
+	case SYS_BPF:
+		return t.sysBpf(int(int32(a0)), a1, a2), true
 	case SYS_SPLICE:
 		return t.sysSplice(i(a0), a1, i(a2), a3, a4, i(a5)), true
 	case SYS_TEE:
@@ -496,7 +498,7 @@ func (t *Thread) miscSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return 0, true
 	case SYS_MLOCKALL, SYS_MUNLOCKALL, SYS_MLOCK2: // no page is ever swapped out
 		return 0, true
-	case SYS_CLOCK_SETTIME, SYS_SETDOMAINNAME, SYS_SYSLOG, SYS_PERF_EVENT_OPEN, SYS_BPF, SYS_KEYCTL:
+	case SYS_CLOCK_SETTIME, SYS_SETDOMAINNAME, SYS_SYSLOG, SYS_PERF_EVENT_OPEN, SYS_KEYCTL:
 		return errno(EPERM), true // like Docker's containers
 	case SYS_CLOCK_ADJTIME:
 		var b [208]byte
