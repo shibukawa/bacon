@@ -1,0 +1,6 @@
+//go:build !(darwin && arm64)
+
+package screen
+
+// View reports that this system has no viewer yet.
+func View(name, title string) error { return ErrUnsupported }

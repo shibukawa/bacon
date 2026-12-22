@@ -65,6 +65,7 @@ bacon:
               events (Event Viewer, macOS log, systemd journal), names (<container>.bacon.local)
   uninstall   Take back what install added
   version     Show the version
+  android     view CONTAINER: show the screen of a container with --device /dev/dri/card0
   report      Show the system, its hypervisor and which backend bacon uses
               (also bacon --report), to paste into a bug report
 
@@ -86,7 +87,7 @@ var commands = map[string]func([]string) int{
 var baconCommands = map[string]func([]string) int{
 	"fork": cmdFork, "ui": cmdUI, "serve": cmdServe, "service": cmdService,
 	"install": cmdInstall, "uninstall": cmdUninstall, "rootfs": cmdRootfs,
-	"report": cmdReport,
+	"report": cmdReport, "android": cmdAndroid,
 }
 
 func main() {
