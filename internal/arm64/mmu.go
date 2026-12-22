@@ -55,7 +55,9 @@ const (
 	CPACR = 3 << 20
 )
 
-// TCR returns TCR_EL1 for 48-bit VA on both halves with the given IPS encoding.
+// TCR returns TCR_EL1 for 48-bit VA on both halves with the given IPS
+// encoding. The MMU ignores the top byte of user addresses (TBI0), as in
+// Linux: programs keep tags there (bionic's allocator does).
 func TCR(ips uint64) uint64 {
 	const (
 		t0sz  = 16
@@ -68,8 +70,9 @@ func TCR(ips uint64) uint64 {
 		orgn1 = 1 << 26
 		sh1   = 3 << 28
 		tg1   = 2 << 30 // 4KB
+		tbi0  = 1 << 37
 	)
-	return t0sz | irgn0 | orgn0 | sh0 | tg0 | t1sz | irgn1 | orgn1 | sh1 | tg1 | ips<<32
+	return t0sz | irgn0 | orgn0 | sh0 | tg0 | t1sz | irgn1 | orgn1 | sh1 | tg1 | ips<<32 | tbi0
 }
 
 // IPSForBits converts a physical address width to the TCR.IPS encoding.

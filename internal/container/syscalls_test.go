@@ -16,10 +16,15 @@ import (
 // its own.
 func TestSyscalls(t *testing.T) {
 	g := guestImage(t, "syscalls")
-	for _, tt := range []struct {
+	type test struct {
 		name   string
 		change func(*Spec)
-	}{
+	}
+	var archTests []test
+	if runtime.GOARCH == "arm64" {
+		archTests = append(archTests, test{"tagged", nil})
+	}
+	for _, tt := range append([]test{
 		{"flock", nil},
 		{"fcntl", nil},
 		{"pdeathsig", nil},
@@ -50,7 +55,7 @@ func TestSyscalls(t *testing.T) {
 		{"sharedfiles/disk", func(s *Spec) { s.MemFS = false; s.Cmd[1] = "sharedfiles" }},
 		{"signalfd", nil},
 		{"manyprocs", nil},
-	} {
+	}, archTests...) {
 		t.Run(tt.name, func(t *testing.T) {
 			runGuest(t, g, []string{"/syscalls", tt.name}, tt.change)
 		})

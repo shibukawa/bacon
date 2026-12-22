@@ -1,0 +1,519 @@
+// Command binder checks /dev/binder with raw ioctls, in three processes: a
+// context manager that keeps one object by name, a server that registers
+// its object there, and this one, the client, which looks it up and calls
+// it. Objects, file descriptors, a call back into the client while it
+// waits for its reply, one-way calls in order, the death of the server and
+// a call to it after it are checked. It prints "ok" when all is well.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	binderWriteRead     = 0xc0306201
+	binderSetContextMgr = 0x40046207
+	binderVersion       = 0xc0046209
+
+	bcTransaction    = 0x40406300
+	bcReply          = 0x40406301
+	bcFreeBuffer     = 0x40086303
+	bcAcquire        = 0x40046305
+	bcIncrefsDone    = 0x40106308
+	bcAcquireDone    = 0x40106309
+	bcEnterLooper    = 0x630c
+	bcRequestDeath   = 0x400c630e
+	bcDeadBinderDone = 0x40086310
+
+	brTransaction         = 0x80407202
+	brReply               = 0x80407203
+	brDeadReply           = 0x7205
+	brTransactionComplete = 0x7206
+	brIncrefs             = 0x80107207
+	brAcquire             = 0x80107208
+	brRelease             = 0x80107209
+	brDecrefs             = 0x8010720a
+	brNoop                = 0x720c
+	brDeadBinder          = 0x8008720f
+	brFailedReply         = 0x7211
+
+	typeBinder = 0x73622a85
+	typeHandle = 0x73682a85
+	typeFD     = 0x66642a85
+
+	tfOneWay = 1
+
+	serverPtr, serverCookie = 0x1111, 0x2222
+	clientPtr, clientCookie = 0x3333, 0x4444
+)
+
+// Calls.
+const (
+	codeAdd      = iota + 1 // manager: keep the object
+	codeGet                 // manager: give it
+	codeEcho                // server: "echo:" + data, and the content of a file
+	codeCallback            // server: call the object sent, then reply what it said
+	codeOneway              // server: note the data
+	codeOrder               // server: the notes so far
+	codeIsMine              // server: whether the object sent is its own
+)
+
+var le = binary.LittleEndian
+
+// conn is an open of the device, used by one OS thread.
+type conn struct {
+	fd   int
+	mem  []byte
+	base uintptr
+}
+
+func open() *conn {
+	runtime.LockOSThread()
+	fd, err := unix.Open("/dev/binder", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	must(err)
+	var v int32
+	ioctl(fd, binderVersion, uintptr(unsafe.Pointer(&v)))
+	if v != 8 {
+		fail("protocol version %d", v)
+	}
+	mem, err := unix.Mmap(fd, 0, 1<<20-2*4096, unix.PROT_READ, unix.MAP_PRIVATE|unix.MAP_NORESERVE)
+	must(err)
+	return &conn{fd: fd, mem: mem, base: uintptr(unsafe.Pointer(&mem[0]))}
+}
+
+func ioctl(fd int, cmd, arg uintptr) {
+	for {
+		_, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), cmd, arg)
+		if e == unix.EINTR {
+			continue
+		}
+		if e != 0 {
+			fail("ioctl %#x: %v", cmd, e)
+		}
+		return
+	}
+}
+
+// talk writes cmds and reads what comes back.
+func (c *conn) talk(cmds []byte, read bool) []byte {
+	in := make([]byte, 4096)
+	var bwr [6]uint64
+	if len(cmds) > 0 {
+		bwr[0], bwr[2] = uint64(len(cmds)), uint64(uintptr(unsafe.Pointer(&cmds[0])))
+	}
+	if read {
+		bwr[3], bwr[5] = uint64(len(in)), uint64(uintptr(unsafe.Pointer(&in[0])))
+	}
+	ioctl(c.fd, binderWriteRead, uintptr(unsafe.Pointer(&bwr)))
+	runtime.KeepAlive(cmds)
+	if bwr[1] != bwr[0] {
+		fail("wrote %d of %d bytes of commands", bwr[1], bwr[0])
+	}
+	return in[:bwr[4]]
+}
+
+// txn is a transaction or a reply as it arrives.
+type txn struct {
+	ptr, cookie uint64
+	code, flags uint32
+	pid         int32
+	data        []byte
+	objs        []uint64 // offsets of the objects in data
+	buf         uint64   // to free
+}
+
+// obj makes a flat object: a binder (ptr, cookie), a handle or an fd.
+func obj(typ uint32, a, b uint64) []byte {
+	o := make([]byte, 24)
+	le.PutUint32(o, typ)
+	le.PutUint64(o[8:], a)
+	le.PutUint64(o[16:], b)
+	return o
+}
+
+// payload is data with objects in it.
+type payload struct {
+	data []byte
+	offs []uint64
+}
+
+func (p *payload) add(b []byte) *payload { p.data = append(p.data, b...); return p }
+func (p *payload) obj(o []byte) *payload {
+	p.offs = append(p.offs, uint64(len(p.data)))
+	return p.add(o)
+}
+
+func txnCmd(cmd uint32, handle uint32, code, flags uint32, p *payload) []byte {
+	if p == nil {
+		p = &payload{}
+	}
+	td := make([]byte, 64)
+	le.PutUint32(td[0:], handle)
+	le.PutUint32(td[16:], code)
+	le.PutUint32(td[20:], flags)
+	le.PutUint64(td[32:], uint64(len(p.data)))
+	le.PutUint64(td[40:], uint64(8*len(p.offs)))
+	keep := append([]byte(nil), p.data...)
+	offs := make([]byte, 8*len(p.offs)+8)
+	for i, o := range p.offs {
+		le.PutUint64(offs[8*i:], o)
+	}
+	if len(keep) > 0 {
+		le.PutUint64(td[48:], uint64(uintptr(unsafe.Pointer(&keep[0]))))
+	}
+	le.PutUint64(td[56:], uint64(uintptr(unsafe.Pointer(&offs[0]))))
+	pinned = append(pinned, keep, offs) // until the kernel has copied them
+	return append(le.AppendUint32(nil, cmd), td...)
+}
+
+var pinned [][]byte
+
+// handler answers a transaction; it returns the reply, or nil for none
+// (one-way).
+type handler func(c *conn, t *txn) *payload
+
+// wait reads until a reply comes (want), handling transactions on the way
+// with h, and the counts of nodes. It returns the reply, or nil with the
+// error return (BR_DEAD_REPLY...). With want false it serves until a death
+// notification, whose cookie it returns as the data.
+func (c *conn) wait(want bool, h handler) (*txn, uint32) {
+	var pending []byte
+	for {
+		in := c.talk(pending, true)
+		pending = nil
+		pinned = nil
+		for len(in) > 0 {
+			cmd := le.Uint32(in)
+			n := 4 + int(cmd>>16&0x3fff)
+			arg := in[4:n]
+			in = in[n:]
+			switch cmd {
+			case brNoop, brTransactionComplete:
+			case brIncrefs:
+				pending = append(le.AppendUint32(pending, bcIncrefsDone), arg...)
+			case brAcquire:
+				pending = append(le.AppendUint32(pending, bcAcquireDone), arg...)
+			case brRelease, brDecrefs:
+			case brDeadReply, brFailedReply:
+				return nil, cmd
+			case brDeadBinder:
+				pending = append(le.AppendUint32(pending, bcDeadBinderDone), arg...)
+				c.talk(pending, false)
+				return &txn{data: arg}, cmd
+			case brTransaction, brReply:
+				t := c.parse(arg)
+				if cmd == brReply {
+					if !want {
+						fail("a reply nobody waited for")
+					}
+					c.talk(pending, false)
+					return t, cmd
+				}
+				r := h(c, t)
+				free := le.AppendUint64(le.AppendUint32(nil, bcFreeBuffer), t.buf)
+				if t.flags&tfOneWay != 0 {
+					pending = append(pending, free...)
+					continue
+				}
+				// The reply goes first; then this thread waits for its
+				// completion along with the rest.
+				pending = append(append(pending, free...), txnCmd(bcReply, 0, 0, 0, r)...)
+			}
+		}
+	}
+}
+
+func (c *conn) parse(td []byte) *txn {
+	t := &txn{
+		ptr: le.Uint64(td[0:]), cookie: le.Uint64(td[8:]),
+		code: le.Uint32(td[16:]), flags: le.Uint32(td[20:]), pid: int32(le.Uint32(td[24:])),
+		buf: le.Uint64(td[48:]),
+	}
+	size, nobj := le.Uint64(td[32:]), le.Uint64(td[40:])/8
+	at := func(va uint64) []byte { return c.mem[uintptr(va)-c.base:] }
+	t.data = append([]byte(nil), at(t.buf)[:size]...)
+	offs := at(le.Uint64(td[56:]))
+	for i := uint64(0); i < nobj; i++ {
+		t.objs = append(t.objs, le.Uint64(offs[8*i:]))
+	}
+	return t
+}
+
+// call makes a call and waits for its reply, serving calls back meanwhile.
+func (c *conn) call(handle, code uint32, p *payload, h handler) (*txn, uint32) {
+	c.talk(txnCmd(bcTransaction, handle, code, 0, p), false)
+	pinned = nil
+	return c.wait(true, h)
+}
+
+func noCalls(c *conn, t *txn) *payload {
+	fail("unexpected call %d", t.code)
+	return nil
+}
+
+// manager keeps one object and gives it to whoever asks.
+func manager() {
+	c := open()
+	ioctl(c.fd, binderSetContextMgr, 0)
+	c.talk(le.AppendUint32(nil, bcEnterLooper), false)
+	fmt.Println("ready")
+	var kept []byte
+	c.wait(false, func(c *conn, t *txn) *payload {
+		switch t.code {
+		case codeAdd:
+			if len(t.objs) != 1 || le.Uint32(t.data[t.objs[0]:]) != typeHandle {
+				fail("manager: add without a handle: %x", t.data)
+			}
+			kept = append([]byte(nil), t.data[t.objs[0]:t.objs[0]+24]...)
+			// Hold it: the buffer lets go of its count when it is freed.
+			h := le.Uint32(kept[8:])
+			c.talk(le.AppendUint32(le.AppendUint32(nil, bcAcquire), h), false)
+			return &payload{}
+		case codeGet:
+			return (&payload{}).obj(kept)
+		}
+		fail("manager: code %d", t.code)
+		return nil
+	})
+}
+
+// server registers its object and answers calls to it.
+func server() {
+	c := open()
+	if _, e := c.call(0, codeAdd, (&payload{}).obj(obj(typeBinder, serverPtr, serverCookie)), noCalls); e != brReply {
+		fail("server: add: %#x", e)
+	}
+	c.talk(le.AppendUint32(nil, bcEnterLooper), false)
+	fmt.Println("ready")
+	var order []string
+	c.wait(false, func(c *conn, t *txn) *payload {
+		if t.ptr != serverPtr || t.cookie != serverCookie {
+			fail("server: call for %#x/%#x", t.ptr, t.cookie)
+		}
+		switch t.code {
+		case codeEcho:
+			r := (&payload{}).add([]byte(fmt.Sprintf("echo:%s pid %d", t.data[:bytes.IndexByte(t.data, 0)], t.pid)))
+			for _, o := range t.objs {
+				if le.Uint32(t.data[o:]) != typeFD {
+					fail("server: echo with %#x", le.Uint32(t.data[o:]))
+				}
+				fd := int(le.Uint32(t.data[o+8:]))
+				b := make([]byte, 64)
+				n, err := unix.Read(fd, b)
+				must(err)
+				unix.Close(fd)
+				r.add([]byte("|" + string(b[:n])))
+			}
+			return r
+		case codeCallback:
+			h := le.Uint32(t.data[t.objs[0]+8:])
+			r, e := c.call(h, codeEcho, (&payload{}).add([]byte("from server\x00")), noCalls)
+			if e != brReply {
+				fail("server: callback: %#x", e)
+			}
+			return (&payload{}).add(append([]byte("callback said "), r.data...))
+		case codeOneway:
+			order = append(order, string(t.data))
+			return nil
+		case codeOrder:
+			return (&payload{}).add([]byte(strings.Join(order, ",")))
+		case codeIsMine:
+			o := t.data[t.objs[0]:]
+			mine := le.Uint32(o) == typeBinder && le.Uint64(o[8:]) == serverPtr && le.Uint64(o[16:]) == serverCookie
+			return (&payload{}).add([]byte(fmt.Sprint(mine)))
+		}
+		fail("server: code %d", t.code)
+		return nil
+	})
+}
+
+func start(role string) (*exec.Cmd, *bufio.Reader) {
+	cmd := exec.Command("/proc/self/exe", "-"+role)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.StdoutPipe()
+	must(err)
+	must(cmd.Start())
+	r := bufio.NewReader(out)
+	line, err := r.ReadString('\n')
+	if err != nil || line != "ready\n" {
+		fail("%s: %q %v", role, line, err)
+	}
+	return cmd, r
+}
+
+func client() {
+	go func() {
+		time.Sleep(60 * time.Second)
+		fail("timed out")
+	}()
+	mgr, _ := start("manager")
+	defer mgr.Process.Kill()
+	srv, _ := start("server")
+	defer srv.Process.Kill()
+
+	c := open()
+	r, e := c.call(0, codeGet, nil, noCalls)
+	if e != brReply || len(r.objs) != 1 || le.Uint32(r.data[r.objs[0]:]) != typeHandle {
+		fail("get: %#x %+v", e, r)
+	}
+	h := le.Uint32(r.data[r.objs[0]+8:])
+	c.talk(le.AppendUint32(le.AppendUint32(nil, bcAcquire), h), false)
+	c.talk(le.AppendUint64(le.AppendUint32(nil, bcFreeBuffer), r.buf), false)
+
+	// Data, the sender's pid and a file.
+	var p [2]int
+	must(unix.Pipe(p[:]))
+	unix.Write(p[1], []byte("piped"))
+	unix.Close(p[1])
+	r, e = c.call(h, codeEcho, (&payload{}).add([]byte("hello\x00\x00\x00")).obj(obj(typeFD, uint64(p[0]), 0)), noCalls)
+	want := fmt.Sprintf("echo:hello pid %d|piped", os.Getpid())
+	if e != brReply || string(r.data) != want {
+		fail("echo: %#x %q, want %q", e, r.data, want)
+	}
+	unix.Close(p[0])
+
+	// The server's own object comes back to it as itself.
+	r, e = c.call(h, codeIsMine, (&payload{}).obj(obj(typeHandle, uint64(h), 0)), noCalls)
+	if e != brReply || string(r.data) != "true" {
+		fail("is mine: %#x %q", e, r.data)
+	}
+
+	// A call back while this thread waits: it comes to this thread.
+	r, e = c.call(h, codeCallback, (&payload{}).obj(obj(typeBinder, clientPtr, clientCookie)), func(c *conn, t *txn) *payload {
+		if t.ptr != clientPtr || t.code != codeEcho {
+			fail("callback: %#x code %d", t.ptr, t.code)
+		}
+		return (&payload{}).add([]byte("hi " + string(bytes.TrimRight(t.data, "\x00"))))
+	})
+	if e != brReply || string(r.data) != "callback said hi from server" {
+		fail("callback: %#x %q", e, r.data)
+	}
+
+	// One-way calls arrive in order.
+	var cmds []byte
+	for i := range 5 {
+		cmds = append(cmds, txnCmd(bcTransaction, h, codeOneway, tfOneWay, (&payload{}).add([]byte(fmt.Sprint(i))))...)
+	}
+	c.talk(cmds, false)
+	pinned = nil
+	// They are not ordered with calls that wait: ask until all have come.
+	for range 1000 {
+		r, e = c.call(h, codeOrder, nil, noCalls)
+		if e != brReply || strings.Count(string(r.data), ",") == 4 {
+			break
+		}
+		c.talk(le.AppendUint64(le.AppendUint32(nil, bcFreeBuffer), r.buf), false)
+	}
+	if e != brReply || string(r.data) != "0,1,2,3,4" {
+		fail("one-way order: %#x %q", e, r.data)
+	}
+
+	// The server dies: the death notification comes to a looper thread,
+	// and a call fails.
+	cmd := le.AppendUint32(nil, bcEnterLooper)
+	cmd = le.AppendUint32(cmd, bcRequestDeath)
+	cmd = le.AppendUint32(cmd, h)
+	cmd = le.AppendUint64(cmd, 0xdead)
+	c.talk(cmd, false)
+	srv.Process.Signal(syscall.SIGKILL)
+	srv.Wait()
+	d, e := c.wait(false, noCalls)
+	if e != brDeadBinder || le.Uint64(d.data) != 0xdead {
+		fail("death: %#x %+v", e, d)
+	}
+	if _, e = c.call(h, codeEcho, (&payload{}).add([]byte("x\x00")), noCalls); e != brDeadReply {
+		fail("call to the dead: %#x", e)
+	}
+	fmt.Println("ok")
+}
+
+func main() {
+	switch {
+	case len(os.Args) > 1 && os.Args[1] == "-manager":
+		manager()
+	case len(os.Args) > 1 && os.Args[1] == "-server":
+		server()
+	case len(os.Args) > 1 && os.Args[1] == "-selinux":
+		checkSELinux()
+	case len(os.Args) > 1 && os.Args[1] == "-label":
+		label()
+	default:
+		client()
+	}
+}
+
+func must(err error) {
+	if err != nil {
+		fail("%v", err)
+	}
+}
+
+func fail(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "binder: "+format+"\n", args...)
+	os.Exit(1)
+}
+
+// checkSELinux looks at the permissive SELinux that comes with binder.
+func checkSELinux() {
+	var st unix.Statfs_t
+	must(unix.Statfs("/sys/fs/selinux", &st))
+	if uint32(st.Type) != 0xf97cff8c {
+		fail("selinuxfs magic %#x", st.Type)
+	}
+	b, err := os.ReadFile("/sys/fs/selinux/enforce")
+	must(err)
+	if string(b) != "0" {
+		fail("enforce %q", b)
+	}
+	fd, err := unix.Open("/sys/fs/selinux/status", unix.O_RDONLY, 0)
+	must(err)
+	page, err := unix.Mmap(fd, 0, 4096, unix.PROT_READ, unix.MAP_SHARED)
+	must(err)
+	if v := le.Uint32(page); v != 1 {
+		fail("status version %d", v)
+	}
+	f, err := os.OpenFile("/sys/fs/selinux/access", os.O_RDWR, 0)
+	must(err)
+	_, err = f.WriteString("u:r:su:s0 u:object_r:system_file:s0 7 1")
+	must(err)
+	b = make([]byte, 128)
+	n, err := f.Read(b)
+	must(err)
+	if !strings.HasPrefix(string(b[:n]), "ffffffff ffffffff ") {
+		fail("access %q", b[:n])
+	}
+	b, err = os.ReadFile("/proc/self/attr/current")
+	must(err)
+	if string(b) != "u:r:kernel:s0\x00" {
+		fail("label %q", b)
+	}
+	must(os.WriteFile("/proc/self/attr/current", []byte("u:r:init:s0"), 0))
+	must(os.WriteFile("/proc/self/attr/exec", []byte("u:r:shell:s0"), 0))
+	out, err := exec.Command("/proc/self/exe", "-label").Output()
+	must(err)
+	if string(out) != "u:r:shell:s0\x00u:r:init:s0\x00" {
+		fail("label after exec %q", out)
+	}
+	fmt.Println("ok")
+}
+
+// label prints the labels of this process: current and the one before exec.
+func label() {
+	for _, f := range []string{"current", "prev"} {
+		b, err := os.ReadFile("/proc/self/attr/" + f)
+		must(err)
+		os.Stdout.Write(b)
+	}
+}

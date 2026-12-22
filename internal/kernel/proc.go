@@ -254,6 +254,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 			old.Release()
 		}
 	}
+	creds.selinuxExec()
 	p.mu.Lock()
 	p.Creds = creds
 	p.mu.Unlock()

@@ -18,6 +18,7 @@ func TestAddDevice(t *testing.T) {
 		{"/dev/snd:rw", kernel.AudioAll, true},
 		{"/dev/snd/pcmC0D0p", kernel.AudioOutput, true},
 		{"/dev/snd:/dev/sound", 0, false},
+		{"/dev/binder", 0, true},
 		{"/dev/fuse", 0, false},
 	} {
 		var s Spec

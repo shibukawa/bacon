@@ -58,6 +58,7 @@ type Kernel struct {
 
 	Audio  AudioMode // provide /dev/snd; set before SetupMounts
 	Video  bool      // provide the codec devices; set before SetupMounts
+	Android bool     // provide what Android expects: binder, selinuxfs; set before SetupMounts
 	Limits Limits    // set before SetupMounts
 	Conf   HostConf  // likewise
 	Boot   time.Time
@@ -109,6 +110,8 @@ type Kernel struct {
 	paused      atomic.Bool // see Pause
 	killed      atomic.Bool
 	snd         *sndCard              // nil without audio
+	binders     [len(binderNames)]*binderDevice // nil without Android
+	selinux     *selinuxFS                      // nil without Android
 	video       map[*vidFile]struct{} // open codec devices; nil without video
 }
 
@@ -174,6 +177,9 @@ func (k *Kernel) Thread(tid int) *Thread {
 // Creds are process credentials.
 type Creds struct {
 	UID, EUID, SUID, FSUID uint32
+	// SELinux labels (selinux.go): of the process, the one before exec,
+	// and those asked for the next program and new objects.
+	seLabel, seLabelPrev, seExec, seFSCreate, seKeyCreate, seSockCreate string
 	GID, EGID, SGID, FSGID uint32
 	Groups                 []uint32
 
