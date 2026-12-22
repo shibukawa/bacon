@@ -281,6 +281,9 @@ func (n *Inode) load() {
 		return
 	}
 	for i := range ents {
+		if _, ok := n.children[ents[i].name]; ok {
+			continue // looked up before (HostChild), and maybe in use
+		}
 		c := n.FS.node(&ents[i])
 		if c.IsDir() {
 			c.Parent = n
@@ -329,6 +332,31 @@ func (n *Inode) ShareHost() {
 	if !n.hostMode {
 		n.Mode |= 0o777
 	}
+}
+
+// HostChild looks up one name of the host directory n without listing it. A
+// confined container process may read a file that it binds, but not the
+// directory that has it, so Child finds nothing there (single-file binds).
+func (n *Inode) HostChild(name string) *Inode {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if c := n.children[name]; c != nil || n.Host == "" {
+		return c
+	}
+	e, err := n.FS.host.stat(filepath.Join(n.Host, name))
+	if err != nil {
+		return nil
+	}
+	c := n.FS.node(e)
+	if c.IsDir() {
+		c.Parent = n
+		n.Nlink++
+	}
+	if n.children == nil {
+		n.children = map[string]*Inode{}
+	}
+	n.children[e.name] = c
+	return c
 }
 
 // Child looks up one name in a directory (no mount crossing).

@@ -429,6 +429,36 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 
 // TestRealFiles copies files into and out of a container before its first
 // start, while it runs, and after its end.
+// TestRealBindFile binds one file of a host directory that the container
+// must not see otherwise. The process of the container is confined to what it
+// binds (package lockdown), so the file has to be found without listing the
+// directory, which it may not read.
+func TestRealBindFile(t *testing.T) {
+	whptest.Need(t)
+	store, im := realImage(t, "keepfs")
+	t.Setenv(roleEnv, "real")
+	dir := t.TempDir()
+	host := filepath.Join(dir, "config.txt")
+	if err := os.WriteFile(host, []byte("bound\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("not for the container\n"), 0o600)
+	s, err := Launch(store.Root, strings.Repeat("b", 64), false, Label{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var out bytes.Buffer
+	p, err := s.Start(container.Spec{Image: im, Cmd: []string{"/keepfs", "cat", "/etc/app.conf"}, RAM: 256 << 20, Stdout: &out, Stderr: &out,
+		Binds: []container.Bind{{Host: host, Guest: "/etc/app.conf", ReadOnly: true}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := result(t, p); code != 0 || out.String() != "bound\n" {
+		t.Errorf("cat of the bound file: %d %q", code, out.String())
+	}
+}
+
 func TestRealFiles(t *testing.T) {
 	whptest.Need(t)
 	store, im := realImage(t, "keepfs", tar.Header{Typeflag: tar.TypeDir, Name: "img/", Mode: 0o755})
