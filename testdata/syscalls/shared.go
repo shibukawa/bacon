@@ -55,12 +55,18 @@ func checkSharedFiles() {
 	must(unix.Munmap(m))
 	f.Close()
 
-	// 64 files of 1 MiB each, mapped, read, unmapped and removed.
+	// 64 files of 1 MiB each, mapped, read, unmapped and removed. MemFree
+	// counts this program's heap too: the data of the files is one buffer,
+	// made before, not 64 MiB of garbage that the heap may grow for.
 	const big, n = 1 << 20, 64
+	data := make([]byte, big)
 	before := memFree()
 	for i := range n {
 		name := fmt.Sprintf("/tmp/shared%d", i)
-		must(os.WriteFile(name, bytes.Repeat([]byte{byte(i)}, big), 0o600))
+		for j := range data {
+			data[j] = byte(i)
+		}
+		must(os.WriteFile(name, data, 0o600))
 		for _, write := range []bool{false, true} {
 			flags, prot := os.O_RDONLY, unix.PROT_READ
 			if write {
