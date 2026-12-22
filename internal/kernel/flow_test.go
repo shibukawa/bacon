@@ -62,7 +62,7 @@ func TestBursts(t *testing.T) {
 
 // waitBursts waits until n bursts were reported: each ends a while after its
 // last bytes (burstGap), later on a slow or busy host.
-func waitBursts(mu *sync.Mutex, got *[]Burst, n int) {
+func waitBursts[T any](mu *sync.Mutex, got *[]T, n int) {
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Duration(burstGap)) {
 		mu.Lock()
 		have := len(*got)
@@ -102,7 +102,8 @@ func TestTurns(t *testing.T) {
 		s.carried(true, make([]byte, 3), preciseNow())
 		s.carried(false, make([]byte, 5), preciseNow())
 	}
-	time.Sleep(3 * time.Duration(burstGap))
+	// The last two end by their timers (pause), late on a busy host.
+	waitBursts(&mu, &got, 4)
 	mu.Lock()
 	defer mu.Unlock()
 	slices.Sort(got)
