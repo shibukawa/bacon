@@ -18,9 +18,14 @@ mkdir -p "$stage" "$OUT"
 prefix=usr/local/bacon
 
 # The package bacon: the command, its licence and the uninstaller.
+# The commands are built with go-treeshake (pinned in go.mod): go build, then
+# initialization the program never uses is removed (about 14% smaller for bacon).
+# It is built for this machine: go tool would build it for GOOS and GOARCH.
+treeshake=$PWD/$stage/go-treeshake
+GOOS= GOARCH= go build -o "$treeshake" github.com/shibukawa/go-treeshake/cmd/go-treeshake
 root=$stage/bacon
 mkdir -p "$root/$prefix/bin" "$root/usr/local/bin"
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags bdf_nowebpenc,bdf_nowoff2enc \
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$treeshake" build -tags bdf_nowebpenc,bdf_nowoff2enc \
 	-ldflags "-s -w -X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$root/$prefix/bin/bacon" ./cmd/bacon
 # What macOS says when it asks for the microphone for bacon (bacon service).

@@ -48,7 +48,8 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - run: go build -o bacon.exe ./cmd/bacon
+      # Built as the packages build it (packaging/*/build.*): with go-treeshake.
+      - run: go tool go-treeshake build -o bacon.exe ./cmd/bacon
       - run: go vet ./...
 
       - name: Run a container
@@ -128,7 +129,8 @@ jobs:
       # Runners differ, and some failures depend on the CPU.
       - run: lscpu
 
-      - run: go build -o bacon ./cmd/bacon
+      # Built as the packages build it (packaging/*/build.*): with go-treeshake.
+      - run: go tool go-treeshake build -o bacon ./cmd/bacon
       - run: go vet ./...
 
       - name: Run a container
@@ -190,8 +192,9 @@ jobs:
       # Whether this runner is a virtual machine (kern.hv_vmm_present: 1).
       - run: sw_vers; sysctl machdep.cpu.brand_string kern.hv_vmm_present || true
 
+      # Built as the packages build it (packaging/*/build.*): with go-treeshake.
       - run: |
-          go build -o bacon ./cmd/bacon
+          go tool go-treeshake build -o bacon ./cmd/bacon
           codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bacon
           go run ./tools/package macos -out "$RUNNER_TEMP/bacon-macos"
           cp "$RUNNER_TEMP/bacon-macos/bin/bacon-stub" .

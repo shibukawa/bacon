@@ -18,11 +18,16 @@ stage=packaging/linux/_stage # go ignores _ directories; bacon-docker's licenses
 rm -rf "$stage"
 mkdir -p "$stage" "$OUT"
 
-CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -tags bdf_nowebpenc,bdf_nowoff2enc \
+# The commands are built with go-treeshake (pinned in go.mod): go build, then
+# initialization the program never uses is removed (about 14% smaller for bacon).
+# It is built for this machine: go tool would build it for GOOS and GOARCH.
+treeshake=$PWD/$stage/go-treeshake
+GOOS= GOARCH= go build -o "$treeshake" github.com/shibukawa/go-treeshake/cmd/go-treeshake
+CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH "$treeshake" build -tags bdf_nowebpenc,bdf_nowoff2enc \
 	-ldflags "-s -w -X github.com/shibukawa/bacon/internal/api.Version=$VERSION" \
 	-o "$stage/bacon" ./cmd/bacon
 # The helper for --gpus, which loads the GPU drivers of the distribution.
-CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -ldflags "-s -w" -o "$stage/bacon-gpu" ./cmd/bacon-gpu
+CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH "$treeshake" build -trimpath -ldflags "-s -w" -o "$stage/bacon-gpu" ./cmd/bacon-gpu
 go run ./tools/package contrib -goos linux -goarch "$ARCH" -out "$stage/docker-cli"
 # purego: Wails loads GTK and WebKit when the app starts, so building needs
 # neither them nor a C compiler.

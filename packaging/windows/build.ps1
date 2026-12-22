@@ -29,14 +29,20 @@ try {
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     New-Item -ItemType Directory -Force $stage, $Out | Out-Null
 
+    # The commands are built with go-treeshake (pinned in go.mod): go build, then
+    # initialization the program never uses is removed (about 14% smaller for bacon).
+    # It is built for this machine, before GOARCH is set: go tool would build it for GOARCH.
+    $treeshake = Join-Path $stage 'go-treeshake.exe'
+    Run go build -o $treeshake github.com/shibukawa/go-treeshake/cmd/go-treeshake
+
     $env:GOARCH = $goarch
     $env:CGO_ENABLED = '0'
     try {
-        Run go build -tags bdf_nowebpenc,bdf_nowoff2enc `
+        Run $treeshake build -tags bdf_nowebpenc,bdf_nowoff2enc `
             -ldflags "-s -w -X github.com/shibukawa/bacon/internal/api.Version=$Version" `
             -o "$stage\bacon.exe" ./cmd/bacon
-        Run go build -ldflags '-s -w' -o "$stage\bacon-alias.exe" ./cmd/bacon-alias
-        Run go build -ldflags '-H windowsgui -s -w' -o "$stage\baconw.exe" ./cmd/baconw
+        Run $treeshake build -ldflags '-s -w' -o "$stage\bacon-alias.exe" ./cmd/bacon-alias
+        Run $treeshake build -ldflags '-H windowsgui -s -w' -o "$stage\baconw.exe" ./cmd/baconw
         # The tray app, a module of its own (gui); a GUI program, without a console.
         Run go build -C gui -ldflags '-H windowsgui -s -w' -o "$stage\bacon-desktop.exe" .
     } finally {
