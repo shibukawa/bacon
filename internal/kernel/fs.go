@@ -188,6 +188,9 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		return devFile{ops.(FileOps), n}, nil
 	}
 	major, minor := vfs.DevMajorMinor(n.Rdev)
+	if ops, ok := t.openBinder(major, minor); ok {
+		return devFile{ops, n}, nil
+	}
 	switch {
 	case major == 1 && minor == 3:
 		return devFile{devNull{}, n}, nil
@@ -1868,6 +1871,9 @@ func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
 	le.PutUint64(b[0:], 0x794c7630) // overlayfs magic
 	if n != nil && n.FS == t.P.k.ptys.dir.FS {
 		le.PutUint64(b[0:], ptsMag) // older C libraries check for devpts
+	}
+	if s := t.P.k.selinux; s != nil && n != nil && n.FS == s.fs {
+		le.PutUint64(b[0:], selinuxMagic) // how libselinux finds it
 	}
 	le.PutUint64(b[8:], 4096)
 	le.PutUint64(b[16:], 1<<26)

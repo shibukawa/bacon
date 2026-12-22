@@ -27,6 +27,8 @@ func (s *Spec) AddDevice(dev string) error {
 		s.Audio = max(s.Audio, kernel.AudioOutput)
 	case "/dev/video10", "/dev/video11":
 		s.Video = true
+	case "/dev/binder", "/dev/hwbinder", "/dev/vndbinder":
+		s.Android = true // binder comes with the rest of what Android needs
 	default:
 		return fmt.Errorf("device %s: not available in bacon", host)
 	}

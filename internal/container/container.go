@@ -71,6 +71,7 @@ type Spec struct {
 	MemFS       bool              // keep the writable layer in memory; discard on stop
 	Audio       kernel.AudioMode  // set by AddDevice
 	Video       bool              // set by AddDevice
+	Android     bool              // what Android expects of the kernel (binder, selinuxfs); set by AddDevice
 	NoNetwork   bool              // only loopback
 	// HostNetwork is the address of the host where the container's ports
 	// are (docker run --network host): kernel.NetConfig.HostNetwork.
@@ -298,6 +299,7 @@ func (c *Container) boot() error {
 	k.Audio = spec.Audio
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
+	k.Android = spec.Android
 	k.Limits, k.Conf = spec.Limits, spec.hostConf()
 	k.NetConfig().DNS = spec.DNS
 	c.setPrivileged()

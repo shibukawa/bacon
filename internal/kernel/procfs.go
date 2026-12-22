@@ -91,7 +91,11 @@ func (k *Kernel) procDir() *vfs.Inode {
 			return "Linux version 6.12.0-bacon (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
 		})
 		m["filesystems"] = genText(func() string {
-			return "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\nnodev\tcgroup2\nnodev\tmqueue\n"
+			fs := "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\nnodev\tcgroup2\nnodev\tmqueue\n"
+			if k.Android {
+				fs += "nodev\tselinuxfs\nnodev\tbinder\n"
+			}
+			return fs
 		})
 		m["mounts"] = symNode(func() string { return "self/mounts" })
 		m["sys"] = k.withSysctls(k.procSys(), "")
@@ -252,6 +256,9 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"loginuid":      genText(func() string { return "4294967295\n" }),
 			"statm":         genText(p.statmText),
 			"io":            genText(p.ioText),
+		}
+		if k.Android {
+			m["attr"] = p.attrDir()
 		}
 		exe := symNode(func() string { return p.Exe })
 		exe.Magic = func() *vfs.Inode {
@@ -650,6 +657,10 @@ func (k *Kernel) SetupMounts() {
 	}
 	if k.GPU {
 		k.setupGPU(dev, sys)
+	}
+	if k.Android {
+		k.setupBinder(dev)
+		k.setupSELinux(sys)
 	}
 	vfs.Mount(sysMount, sys)
 

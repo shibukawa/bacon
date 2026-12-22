@@ -87,7 +87,9 @@ above. To decide in step 1, from what the images contain.
 
 Risks:
 
-- SELinux: permissive, or a kernel without it. Needs a userdebug image.
+- SELinux: Android's programs need to find it, even permissive (servicemanager stops without
+  selinuxfs). bacon has a permissive one; see below. An enforcing image (user build, Google Play)
+  would need SELinux itself.
 - eBPF: bpfloader and netd expect `bpf()` since Android 12. To find out: stubs, or a changed image.
 - Page size: the macOS host has 16 KiB pages, most apps expect 4 KiB.
 - Windows: how Android gets GLES and Vulkan from `/dev/dxg` (Mesa's d3d12 driver?) is unexplored.
@@ -160,8 +162,8 @@ Proposals in parentheses.
 
 ## Steps
 
-1. Bionic binaries (`toybox`, `servicemanager`) from a system image, run with `bacon run`.
-2. binder: `service list`, `dumpsys` through `servicemanager`.
+1. Bionic binaries (`toybox`, `servicemanager`) from a system image, run with `bacon run`. Done.
+2. binder. Done for the driver (`testdata/binder`); `service list` waits for step 5.
 3. KMS with dumb buffers in windows; a test program in `testdata` that draws and flips.
 4. The viewer protocol and the macOS viewer (IOSurface, CALayer, input). Steps 3 and 4 need no
    Android and can go alongside step 2.
@@ -170,6 +172,37 @@ Proposals in parentheses.
 7. The Windows viewer, then Linux.
 8. GPU rendering, macOS first.
 9. Audio (tinyalsa, `/dev/snd`).
+
+## Found so far
+
+Android 14, `google_apis` arm64 (`arm64-v8a-34_r14.zip`), on an M3.
+
+- The image: `system.img` is a GPT disk with `vbmeta` and `super`; `super` holds system,
+  system_ext and product (dynamic partitions); `vendor.img` holds vendor. All ext4, except
+  system_dlkm (EROFS, not needed). `tools/android/convert.sh` makes a bacon image of them.
+- APEXes hold nearly all libraries, the linker and ART. Most of Google's are compressed (the APEX is
+  `original_apex` inside), their payloads EROFS or ext4. Unpacked to `/apex/NAME` with an
+  `apex-info-list.xml`, as apexd would mount them; linkerconfig and derive_classpath read that.
+- Bionic tags the pointers of its heap in the top byte, which the MMU of arm64 ignores (TBI) and
+  Linux always lets it. bacon now does too (`mm.Untag`, TCR_EL1.TBI0); before, every program crashed
+  in its first `malloc`.
+- With that, `sh`, `toybox` and the rest run. Programs that init starts at boot (linkerconfig,
+  derive_classpath) stop without system properties: they are init's (the property service and
+  `/dev/__properties__`), so they come with step 5.
+- binder (`internal/kernel/binder.go`, with `--device /dev/binder`): `testdata/binder` passes
+  objects and handles, files, a nested call, one-way calls in order, a death notification and a call
+  to the dead, across three processes.
+- servicemanager starts on it once selinuxfs is there, loads the service contexts and serves. Its
+  clients (`service`, `dumpsys`) wait for the property `servicemanager.ready`, which it cannot set
+  without the property service: step 5 again.
+- SELinux (`internal/kernel/selinux.go`), permissive, with binder: `/sys/fs/selinux` (its magic
+  number, `enforce`, the status page, `access` allowing all, `load` taking a policy and dropping
+  it), `/proc/PID/attr` with the labels of processes (exec takes `attr/exec`). Classes are unknown
+  and therefore allowed (`deny_unknown` 0). Binder gives a manager that asks for it the context
+  `u:r:su:s0`.
+- Debugging: `bacon run --in-process` takes the environment (`BACON_TRACE_BINDER=1` prints
+  commands and returns); `--strace` shows paths. Android logs to logd, or `/dev/kmsg` without it: a
+  host file linked there shows `LOG(FATAL)` messages.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).
