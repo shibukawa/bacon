@@ -19,6 +19,9 @@ if [ -n "$ODM" ]; then
   rm -rf $R/odm && mkdir $R/odm && tar $X -xpf $ODM -C $R/odm
 fi
 if [ -n "$BOOTCONFIG" ]; then cp $BOOTCONFIG $R/bootconfig; fi
+# There are no block devices: /data is a tmpfs that mount_all mounts
+# (androidboot.fstab_suffix=bacon), unencrypted, which lets zygote start.
+printf '%s\n' 'tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount' > $R/vendor/etc/fstab.bacon
 mkdir -p /w; : > /w.list
 for a in $(find $R/system/apex $R/system_ext/apex $R/product/apex $R/vendor/apex -name '*.apex' 2>/dev/null); do
   rm -rf /w/*; (cd /w && unzip -q -o $a apex_payload.img apex_manifest.pb original_apex 2>/dev/null || true)
@@ -44,6 +47,17 @@ for a in $(find $R/system/apex $R/system_ext/apex $R/product/apex $R/vendor/apex
   echo "$name <- $(basename $a) ($fmt)"
   rel=${dir#$R}; part=$(echo $rel | cut -d/ -f2 | tr a-z A-Z)
   echo "    <apex-info moduleName=\"$name\" modulePath=\"$rel\" preinstalledModulePath=\"$rel\" versionCode=\"$ver\" versionName=\"\" isFactory=\"true\" isActive=\"true\" lastUpdateMillis=\"0\" provideSharedApexLibs=\"false\" partition=\"$part\"/>" >> /w.list
+done
+# APEXes link the libraries they share to /apex/sharedlibs, which apexd
+# makes of the shared libraries' APEX only when it mounts APEX files. The
+# links go to that APEX where apexd mounts it flattened (the same layout).
+find $R/system/apex $R/system_ext/apex $R/vendor/apex -type l 2>/dev/null | while read l; do
+  t=$(readlink $l)
+  case $t in /apex/sharedlibs/*) ;; *) continue ;; esac
+  rest=${t#/apex/sharedlibs/}
+  for d in $R/system/apex/* $R/system_ext/apex/* $R/vendor/apex/*; do
+    if [ -e $d/$rest ]; then ln -sfn /apex/$(basename $d)/$rest $l; break; fi
+  done
 done
 { echo '<?xml version="1.0" encoding="utf-8"?>'; echo '<apex-info-list>'; cat /w.list; echo '</apex-info-list>'; } > $R/apex/apex-info-list.xml
 sed -i 's/^ro.apex.updatable=true$/ro.apex.updatable=false/' $R/vendor/build.prop

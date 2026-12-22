@@ -360,6 +360,11 @@ func (t *Thread) traceExec(was int) {
 // interpreter.
 func (t *Thread) exePath(name string, ino *vfs.Inode) string {
 	p, w := t.P, t.walker()
+	// By the way to it: a program in a bound directory (Android's APEXes)
+	// is named where it was run from, which its linker goes by.
+	if at, n, err := w.Canonical(p.cwd(), p.cwdPath(w), name); err == nil && n == ino {
+		return at
+	}
 	if n, dir, base, err := w.LookupEntry(p.cwd(), name, true); err == nil && n == ino && dir != nil {
 		return path.Join(w.Path(dir), base)
 	}

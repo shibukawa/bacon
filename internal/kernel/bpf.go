@@ -216,8 +216,18 @@ func (t *Thread) sysBpf(cmd int, attr, size uint64) uint64 {
 	if !t.P.k.Android {
 		return errno(EPERM) // like Docker's containers
 	}
-	if !t.capable(capSysAdmin) && !t.capable(capBPF) {
-		return errno(EPERM)
+	// As in Linux 6: making maps, programs and BTF, attaching and walking
+	// all objects need privilege; using what one has an fd of, or a pin
+	// one may open, does not (netd does so as a system user).
+	switch cmd {
+	case bpfMapCreate, bpfProgLoad, bpfBtfLoad, bpfProgAttach, bpfProgDetach, bpfProgQuery, bpfLinkCreate,
+		bpfRawTracepointOpen, bpfMapGetNextID, bpfProgGetNextID, bpfBtfGetNextID, bpfMapGetFdByID,
+		bpfProgGetFdByID, bpfBtfGetFdByID:
+		// Attaching to a cgroup takes CAP_NET_ADMIN (netd has it).
+		cgroup := cmd == bpfProgAttach || cmd == bpfProgDetach || cmd == bpfProgQuery
+		if !t.capable(capSysAdmin) && !t.capable(capBPF) && !(cgroup && t.capable(capNetAdmin)) {
+			return errno(EPERM)
+		}
 	}
 	a := make([]byte, 128)
 	if size > uint64(len(a)) {
@@ -368,6 +378,17 @@ func (t *Thread) sysBpf(cmd int, attr, size uint64) uint64 {
 		pin, ok := n.Dev.(bpfPin)
 		if !ok {
 			return errno(EINVAL)
+		}
+		// file_flags: BPF_F_RDONLY (1<<3), BPF_F_WRONLY (1<<4).
+		want := uint32(6)
+		switch u32(12) & (1<<3 | 1<<4) {
+		case 1 << 3:
+			want = 4
+		case 1 << 4:
+			want = 2
+		}
+		if err := t.access(n, want); err != nil {
+			return errno(err)
 		}
 		return t.bpfFD(pin.obj, "obj")
 	case bpfProgAttach, bpfProgDetach:

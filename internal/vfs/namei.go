@@ -164,6 +164,64 @@ func (w Walker) parent(n *Inode) *Inode {
 	return cross(n.Parent)
 }
 
+// Canonical resolves path as Lookup does (following links) and names what
+// it finds by the way to it: as Linux names a file by the mounts it is
+// reached through, where Path, going up from the file, names a directory
+// bound in several places by its first. cwdPath is the name of cwd.
+func (w Walker) Canonical(cwd *Inode, cwdPath, path string) (string, *Inode, error) {
+	return w.canonical(cwd, cwdPath, path, 0)
+}
+
+func (w Walker) canonical(cwd *Inode, cwdPath, p string, depth int) (string, *Inode, error) {
+	if p == "" {
+		return "", nil, ENOENT
+	}
+	cur, at := cross(cwd), cwdPath
+	if p[0] == '/' {
+		cur, at = cross(w.Root), "/"
+	}
+	for _, c := range strings.Split(p, "/") {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			cur = w.parent(cur)
+			if i := strings.LastIndexByte(at, '/'); i > 0 {
+				at = at[:i]
+			} else {
+				at = "/"
+			}
+			continue
+		}
+		if !cur.IsDir() {
+			return "", nil, ENOTDIR
+		}
+		next := cur.Child(c)
+		if next == nil {
+			return "", nil, ENOENT
+		}
+		next = cross(next)
+		if next.IsSymlink() && next.Magic == nil {
+			if depth >= maxSymlinks {
+				return "", nil, ELOOP
+			}
+			np, n, err := w.canonical(cur, at, w.Readlink(next), depth+1)
+			if err != nil {
+				return "", nil, err
+			}
+			cur, at = n, np
+			continue
+		}
+		cur = next
+		if at == "/" {
+			at = "/" + c
+		} else {
+			at += "/" + c
+		}
+	}
+	return at, cur, nil
+}
+
 func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *Inode, string, error) {
 	if path == "" {
 		return nil, nil, "", ENOENT

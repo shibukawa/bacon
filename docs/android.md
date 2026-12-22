@@ -256,5 +256,30 @@ emulator's (`libEGL_emulation`, over the goldfish pipe to gfxstream on the host)
 `vulkan.ranchu` (gfxstream too); gralloc and the composer are ranchu's (goldfish address space and
 pipe). The sensors HAL wants the pipe as well. No SwiftShader, minigbm or drm_hwcomposer.
 
+### Step 5: SDK's system on Cuttlefish's vendor
+
+The SDK image's graphics need goldfish devices, so its system, system_ext and product (Google
+APIs) run on the vendor and odm of Cuttlefish's Android 14 build (`aosp-android14-gsi`,
+`aosp_cf_arm64_phone-userdebug`, from ci.android.com), whose graphics run in the guest: ANGLE on
+SwiftShader, minigbm, composer3 on DRM. `tools/android` takes Cuttlefish's partitions out of its
+sparse `super.img` (EROFS), makes them 64-bit only, adds `/bootconfig` (`androidboot.*`: graphics,
+`fstab_suffix=bacon`) and an fstab that mounts `/data` as tmpfs.
+
+With `--device /dev/binder --device /dev/dri/card0 --privileged`, the boot animation shows (Google's,
+from SDK's product), drawn by SwiftShader through bacon's KMS. What it took on top: the KMS driver
+named `vkms` (minigbm's dumb-buffer backend), `lseek` on dma-bufs, `/proc/bootconfig`, the names
+of programs and files as reached (bind mounts of APEXes: the linker picks namespaces by them),
+APEXes' shared libraries (`/apex/sharedlibs`) linked to where flattened apexd mounts them, and
+bpf(2) privileges as Linux 6 checks them (netd uses pins, attaches with CAP_NET_ADMIN).
+
+Next, before zygote and system_server:
+
+- netd lists and loads iptables rules: netfilter (`IPT_SO_*`), holding tables without filtering, as
+  bpf(2) holds maps without running programs.
+- keystore2 needs KeyMint; Cuttlefish's (and its gatekeeper, oemlock) talk to its host through
+  `/dev/hvc*`. The SDK vendor's software KeyMint and gatekeeper could take their place.
+- The boot HAL wants a misc partition; wificond wants nlinterceptor (both restart without ending
+  the boot).
+
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).
