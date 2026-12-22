@@ -15,6 +15,31 @@ R=/root/rootfs; rm -rf $R; mkdir -p $R
 tar $X -xpf /in/system.tar -C $R
 for p in system_ext product; do tar $X -xpf /in/$p.tar -C $R/$p; done
 tar $X -xpf ${VENDOR:-/in/vendor.tar} -C $R/vendor
+# On another device's vendor, the HALs that talk to its host (Cuttlefish's
+# KeyMint, gatekeeper and oemlock, over /dev/hvc*) give way to the software
+# ones of the image's own vendor (SDK_VENDOR: its tar).
+if [ -n "$SDK_VENDOR" ]; then
+  for f in bin/hw/android.hardware.security.keymint-service.rust bin/hw/android.hardware.gatekeeper-service.remote \
+      bin/hw/android.hardware.oemlock-service.remote etc/init/android.hardware.security.keymint-service.rust.rc \
+      etc/init/android.hardware.gatekeeper-service.remote.rc etc/init/android.hardware.oemlock-service.remote.rc \
+      etc/vintf/manifest/android.hardware.security.keymint-service.rust.xml \
+      etc/vintf/manifest/android.hardware.security.secureclock-service.rust.xml \
+      etc/vintf/manifest/android.hardware.security.sharedsecret-service.rust.xml \
+      etc/vintf/manifest/android.hardware.gatekeeper-service.remote.xml \
+      etc/vintf/manifest/android.hardware.oemlock-service.remote.xml \
+      etc/permissions/android.hardware.hardware_keystore.rust-keymint.xml; do
+    rm -f $R/vendor/$f
+  done
+  tar $X -xpf $SDK_VENDOR -C $R/vendor ./bin/hw/android.hardware.security.keymint-service \
+    ./bin/hw/android.hardware.gatekeeper@1.0-service.software ./etc/init/android.hardware.security.keymint-service.rc \
+    ./etc/init/android.hardware.gatekeeper@1.0-service.software.rc \
+    ./etc/vintf/manifest/android.hardware.security.keymint-service.xml \
+    ./etc/vintf/manifest/android.hardware.security.secureclock-service.xml \
+    ./etc/vintf/manifest/android.hardware.security.sharedsecret-service.xml \
+    ./etc/vintf/manifest/android.hardware.gatekeeper@1.0-service.software.xml
+  # Their libraries: those of the image's vendor that the other has not.
+  tar $X --skip-old-files -xpf $SDK_VENDOR -C $R/vendor ./lib64
+fi
 if [ -n "$ODM" ]; then
   rm -rf $R/odm && mkdir $R/odm && tar $X -xpf $ODM -C $R/odm
 fi
@@ -68,4 +93,5 @@ for f in $R/vendor/build.prop $R/odm/etc/build.prop; do
     -e '/^ro\.[a-z]*\.product\.cpu\.abilist32=/d' \
     -e 's/^ro.zygote=zygote64_32$/ro.zygote=zygote64/' $f
 done
+echo 'dalvik.vm.dex2oat64.enabled=true' >> $R/vendor/build.prop # not dex2oat32
 tar $X --numeric-owner -cf /out/rootfs.tar -C $R .

@@ -29,6 +29,7 @@ const (
 	capSetUID        = 7
 	capSetPCap       = 8
 	capNetAdmin      = 12
+	capNetRaw        = 13
 	capIPCOwner      = 15
 	capSysChroot     = 18
 	capSysPtrace     = 19

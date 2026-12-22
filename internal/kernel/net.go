@@ -730,6 +730,12 @@ func (t *Thread) sysSocket(family, typ, proto int) uint64 {
 		}
 	case AF_INET, AF_INET6:
 		if typ == SOCK_RAW {
+			// IPPROTO_RAW is how iptables reaches its tables (netfilter.go).
+			const IPPROTO_RAW = 255
+			if t.P.k.Android && proto == IPPROTO_RAW && t.capable(capNetRaw) {
+				f := NewFile(&nfSock{family: family}, nil, O_RDWR|flags&O_NONBLOCK, "socket:[raw]")
+				return t.newFD(f, flags&O_CLOEXEC != 0)
+			}
 			t.P.k.Unsupported("raw sockets")
 			return errno(EPERM)
 		}

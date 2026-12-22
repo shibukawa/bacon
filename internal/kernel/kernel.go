@@ -93,6 +93,8 @@ type Kernel struct {
 	mounts      []dynMount // under mountMu
 	cgroupMu    sync.Mutex
 	cgroups     map[*vfs.Inode]map[string]*vfs.Inode // the groups in each; under cgroupMu
+	cgParent    map[*vfs.Inode]*vfs.Inode            // the group each is in; under cgroupMu
+	cgMember    map[*Process]*vfs.Inode              // where processes are, if not in the root; likewise
 	dockerds    atomic.Int32                         // see dockerd.go
 	unsupported sync.Map
 	Net         *NetConfig
@@ -121,6 +123,8 @@ type Kernel struct {
 	kmsg        *kmsgLog                        // /dev/kmsg; nil without Android
 	sysctls     *sysctlStore                    // writable sysctls; nil without Android
 	bpfOnce     sync.Once
+	nfOnce      sync.Once
+	nf          *netfilter // iptables' tables: see netfilter()
 	bpfs        *bpfState             // bpf(2): see bpf()
 	video       map[*vidFile]struct{} // open codec devices; nil without video
 }
@@ -245,6 +249,7 @@ type Process struct {
 	zombie        bool
 	status        int // wait status
 	rebootSig     atomic.Int32 // the signal its end by reboot shows as (sysReboot)
+	startStack    atomic.Uint64 // where argc is on the stack of its program (/proc/pid/stat)
 	reaped        bool
 	childEv       WaitQueue // children changed state
 	sharedPending sigQueue

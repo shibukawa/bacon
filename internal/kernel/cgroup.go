@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	. "github.com/shibukawa/bacon/internal/linux"
@@ -31,8 +32,8 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 // processes, or of one that a program made below it (cgroupMkdir). The caller
 // holds k.cgroupMu.
 func (k *Kernel) cgroupNode(fs *vfs.FS, root bool) *vfs.Inode {
-	files := k.cgroupFiles(fs, root)
 	d := vfs.NewInode(fs, S_IFDIR|0o555)
+	files := k.cgroupFiles(fs, root, d)
 	d.GenDir = func() map[string]*vfs.Inode {
 		k.cgroupMu.Lock()
 		defer k.cgroupMu.Unlock()
@@ -47,7 +48,7 @@ func (k *Kernel) cgroupNode(fs *vfs.FS, root bool) *vfs.Inode {
 	return d
 }
 
-func (k *Kernel) cgroupFiles(fs *vfs.FS, root bool) map[string]*vfs.Inode {
+func (k *Kernel) cgroupFiles(fs *vfs.FS, root bool, d *vfs.Inode) map[string]*vfs.Inode {
 	text := func(s string) func() string { return func() string { return s + "\n" } }
 	num := func(f func() uint64) func() string { return func() string { return fmt.Sprintln(f()) } }
 	// orMax shows the limit that f picks; 0: none.
@@ -127,15 +128,35 @@ func (k *Kernel) cgroupFiles(fs *vfs.FS, root bool) map[string]*vfs.Inode {
 	for _, r := range []string{"cpu", "memory", "io"} {
 		files[r+".pressure"] = text("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0")
 	}
-	if !root { // nothing is in it
-		none := func() string { return "" }
-		files["cgroup.procs"], files["cgroup.threads"] = none, none
-		files["cgroup.events"] = text("populated 0\nfrozen 0")
+	if !root {
+		files["cgroup.procs"] = func() string { return k.cgroupList(d, false) }
+		files["cgroup.threads"] = func() string { return k.cgroupList(d, true) }
+		files["cgroup.events"] = func() string {
+			if k.cgroupPopulated(d) {
+				return "populated 1\nfrozen 0\n"
+			}
+			return "populated 0\nfrozen 0\n"
+		}
 	}
 	out := make(map[string]*vfs.Inode, len(files))
 	for name, f := range files {
 		n := vfs.NewInode(fs, S_IFREG|0o444)
 		n.Gen = func() []byte { return []byte(f()) }
+		out[name] = n
+	}
+	// Processes move by writing their pids; cgroup.kill ends all of them.
+	for _, name := range []string{"cgroup.procs", "cgroup.threads", "cgroup.kill"} {
+		get := files[name]
+		if get == nil {
+			get = func() string { return "" }
+		}
+		n := vfs.NewInode(fs, S_IFREG|0o644)
+		if name == "cgroup.kill" {
+			n.Mode = S_IFREG | 0o200
+		}
+		n.Dev = selinuxOpener(func() FileOps {
+			return &textFile{get: get, set: func(v string) error { return k.cgroupWrite(d, root, name, v) }}
+		})
 		out[name] = n
 	}
 	return out
@@ -268,4 +289,147 @@ func (p *Process) limitsText() string {
 		fmt.Fprintf(&sb, "%-25s %-20s %-20s %-10s\n", l.name, show(v[0]), show(v[1]), l.units)
 	}
 	return sb.String()
+}
+
+// cgroupOf is the cgroup a process is in: nil for the root.
+func (k *Kernel) cgroupOf(p *Process) *vfs.Inode {
+	k.cgroupMu.Lock()
+	defer k.cgroupMu.Unlock()
+	return k.cgMember[p]
+}
+
+// cgroupJoin puts a new process where its parent is.
+func (k *Kernel) cgroupJoin(child, parent *Process) {
+	k.cgroupMu.Lock()
+	defer k.cgroupMu.Unlock()
+	if g := k.cgMember[parent]; g != nil {
+		if k.cgMember == nil {
+			k.cgMember = map[*Process]*vfs.Inode{}
+		}
+		k.cgMember[child] = g
+	}
+}
+
+// cgroupMembers are the live processes in d (nil: the root) and, with
+// below, in the cgroups under it. The caller holds k.cgroupMu.
+func (k *Kernel) cgroupMembers(d *vfs.Inode, below bool) []*Process {
+	counts := func(g *vfs.Inode) bool {
+		if g == d || below && d == nil {
+			return true
+		}
+		for below && g != nil {
+			if g = k.cgParent[g]; g == d {
+				return true
+			}
+		}
+		return false
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var out []*Process
+	for _, p := range k.procs {
+		if !p.zombieNow() && counts(k.cgMember[p]) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// cgroupList is cgroup.procs or cgroup.threads of a cgroup made below the
+// root: its processes, or their threads.
+func (k *Kernel) cgroupList(d *vfs.Inode, threads bool) string {
+	k.cgroupMu.Lock()
+	ps := k.cgroupMembers(d, false)
+	k.cgroupMu.Unlock()
+	var ids []int
+	for _, p := range ps {
+		if !threads {
+			ids = append(ids, p.PID)
+			continue
+		}
+		p.mu.Lock()
+		for tid := range p.threads {
+			ids = append(ids, tid)
+		}
+		p.mu.Unlock()
+	}
+	slices.Sort(ids)
+	var sb strings.Builder
+	for _, id := range ids {
+		fmt.Fprintln(&sb, id)
+	}
+	return sb.String()
+}
+
+func (k *Kernel) cgroupPopulated(d *vfs.Inode) bool {
+	k.cgroupMu.Lock()
+	defer k.cgroupMu.Unlock()
+	return len(k.cgroupMembers(d, true)) > 0
+}
+
+// cgroupWrite moves a process (by pid, 0 for the writer, or a thread's
+// process) into d, or with cgroup.kill ends all processes in d and below.
+func (k *Kernel) cgroupWrite(d *vfs.Inode, root bool, name, v string) error {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return EINVAL
+	}
+	if !k.Android {
+		// Elsewhere the groups only exist, as they did: Docker in a
+		// container moves its init into one, then removes it.
+		return nil
+	}
+	if root {
+		d = nil
+	}
+	if name == "cgroup.kill" {
+		if n != 1 {
+			return EINVAL
+		}
+		k.cgroupMu.Lock()
+		ps := k.cgroupMembers(d, true)
+		k.cgroupMu.Unlock()
+		for _, p := range ps {
+			p.signal(SigInfo{Signo: SIGKILL, Code: SI_KERNEL})
+		}
+		return nil
+	}
+	var p *Process
+	k.mu.Lock()
+	if t := k.threads[n]; t != nil {
+		p = t.P
+	}
+	k.mu.Unlock()
+	if p == nil {
+		return ESRCH
+	}
+	k.cgroupMu.Lock()
+	defer k.cgroupMu.Unlock()
+	if k.cgMember == nil {
+		k.cgMember = map[*Process]*vfs.Inode{}
+	}
+	if d == nil {
+		delete(k.cgMember, p)
+	} else {
+		k.cgMember[p] = d
+	}
+	return nil
+}
+
+// cgroupPath is the path of a process's cgroup below the root, for
+// /proc/PID/cgroup.
+func (k *Kernel) cgroupPath(p *Process) string {
+	k.cgroupMu.Lock()
+	defer k.cgroupMu.Unlock()
+	var parts []string
+	for g := k.cgMember[p]; g != nil && k.cgParent[g] != nil; g = k.cgParent[g] {
+		for name, c := range k.cgroups[k.cgParent[g]] {
+			if c == g {
+				parts = append(parts, name)
+				break
+			}
+		}
+	}
+	slices.Reverse(parts)
+	return "/" + strings.Join(parts, "/")
 }

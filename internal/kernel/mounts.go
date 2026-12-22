@@ -95,7 +95,10 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	case "proc":
 		root = k.procDir()
 	case "cgroup2":
-		root = k.cgroupDir()
+		// One hierarchy, wherever it is mounted again (Android's init does).
+		if root = k.cgRoot; root == nil {
+			root = k.cgroupDir()
+		}
 		root.FS.ReadOnly = flags&msRdonly != 0
 	case "bpf":
 		root = k.newBpfFS()
@@ -114,6 +117,12 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	}
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
+	if n == root {
+		// The one cgroup hierarchy mounted again where it is: nothing to
+		// mount, or it would be mounted on itself.
+		k.mounts = append(k.mounts, m)
+		return 0
+	}
 	if n.Mounted != nil {
 		return errno(EBUSY) // another thread was faster
 	}
@@ -232,9 +241,16 @@ func (t *Thread) cgroupMkdir(dir *vfs.Inode, name string) (err error, ok bool) {
 	if dir.ReadOnly() || !t.capable(capSysAdmin) {
 		return EROFS, true
 	}
+	if kids[name] != nil {
+		return EEXIST, true
+	}
 	n := k.cgroupNode(dir.FS, false)
 	n.Parent = dir
 	kids[name] = n
+	if k.cgParent == nil {
+		k.cgParent = map[*vfs.Inode]*vfs.Inode{}
+	}
+	k.cgParent[n] = dir
 	return nil, true
 }
 
@@ -250,10 +266,16 @@ func (t *Thread) cgroupRmdir(dir *vfs.Inode, name string) (err error, ok bool) {
 	if !t.capable(capSysAdmin) {
 		return EROFS, true
 	}
-	if len(k.cgroups[n]) > 0 {
+	if len(k.cgroups[n]) > 0 || len(k.cgroupMembers(n, false)) > 0 {
 		return EBUSY, true
 	}
 	delete(k.cgroups[dir], name)
 	delete(k.cgroups, n)
+	delete(k.cgParent, n)
+	for p, g := range k.cgMember {
+		if g == n { // ended processes
+			delete(k.cgMember, p)
+		}
+	}
 	return nil, true
 }

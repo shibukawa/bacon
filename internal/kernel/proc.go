@@ -259,6 +259,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		creds.seExec = s.execDomain(*creds.selinuxCurrent(), s.labelOf(exe, ino))
 	}
 	creds.selinuxExec()
+	p.startStack.Store(sp)
 	p.mu.Lock()
 	p.Creds = creds
 	p.mu.Unlock()
@@ -549,6 +550,8 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			personality: p.personality, auxv: p.auxv,
 		}
 		np.undumpable.Store(p.undumpable.Load())
+		np.startStack.Store(p.startStack.Load())
+		k.cgroupJoin(np, p)
 		np.maker.Store(t)
 		np.ctty.Store(p.ctty.Load())
 		for k, v := range p.rlimits {

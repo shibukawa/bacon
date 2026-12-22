@@ -594,7 +594,7 @@ func (s *bpfState) isBpfFS(fs *vfs.FS) bool {
 
 // newBpfFS makes the root of a bpffs mount.
 func (k *Kernel) newBpfFS() *vfs.Inode {
-	root := vfs.NewDir(vfs.NewFS(""), 0o755)
+	root := vfs.NewDir(vfs.NewFS(""), 0o1777) // as Linux makes it
 	if k.Android {
 		s := k.bpf()
 		s.mu.Lock()

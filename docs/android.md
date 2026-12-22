@@ -23,8 +23,9 @@ bacon android adb NAME -- ARGS...
 ```
 
 - `run` starts the emulator as a container of `bacon serve` and opens the viewer, a process of its
-  own (`bacon android view`). In the foreground, closing the window or Ctrl-C stops the emulator.
-  With `-d` it runs on, and `view` opens the screen later. `--headless` opens none (CI).
+  own (`bacon android view`). Closing the window puts it to sleep (see Decisions); `run` of a
+  sleeping one wakes it. With `-d` it runs on, and `view` opens the screen later. `--headless`
+  opens none (CI).
 - `--browser` shows the screen in the browser instead of the viewer (see below).
 - `shell`, `install`, `push`, `pull` and `logcat` need neither adb nor adbd: bacon is the kernel.
   `shell` is `bacon exec NAME /system/bin/sh`, `install` runs `pm install -S SIZE` with the APK on
@@ -148,7 +149,12 @@ Input comes back over a data channel into the same evdev.
 - No Google Play at first. `google_apis_playstore` images are user builds, where SELinux presumably
   cannot be permissive: they would need SELinux in bacon (selinuxfs, labels in xattrs, enforcing).
   `default` and `google_apis` first.
-- The app only launches; closing the window of `run` in the foreground stops the emulator.
+- The app only launches.
+- Closing the window puts the emulator to sleep rather than stopping it, as Android takes long to
+  boot: the screen goes off (the power key, through evdev), then the container is paused
+  (`Kernel.Pause`: no CPU, memory kept). `run` or `view` wakes it (unpause, power key); `bacon
+  android stop` ends it. A sleeping emulator does not survive bacon serve or the host: a container
+  with a screen cannot be checkpointed.
 - The Docker API does not show Android containers: not in `docker ps`, not in compose. `bacon
   android` and the monitor (with the app's "Open screen") do.
 - Android 14 (API 34) and newer only. That settles ashmem or memfd, eBPF and ART's userfaultfd for

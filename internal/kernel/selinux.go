@@ -212,10 +212,14 @@ func (s *selinuxFS) class(name string) *selinuxClass {
 // selinuxPolicy is what bacon takes from the policy (CIL) of the image: the
 // classes with their permissions, and the domains that programs start in.
 type selinuxPolicy struct {
-	index map[string]int       // class -> number (classorder, from 1)
-	perms map[string][]string  // class -> permissions, common ones first
-	trans map[[2]string]string // (domain, type of the program) -> new domain
+	index map[string]int         // class -> number (classorder, from 1)
+	perms map[string][]string    // class -> permissions, common ones first
+	trans map[[2]string]string   // (domain, type of the program) -> new domain
+	genfs map[string][]genfsRule // by file system type: labels by path, for those without xattrs
 }
+
+// genfsRule labels the files of a file system below a path (genfscon).
+type genfsRule struct{ path, label string }
 
 // policyFiles hold the policy. The classes are in the platform's.
 var policyFiles = []string{
@@ -231,11 +235,12 @@ var (
 	cilClassOrder  = regexp.MustCompile(`(?m)^\(classorder \(([^)]*)\)\)`)
 	cilClassCommon = regexp.MustCompile(`(?m)^\(classcommon (\S+) (\S+)\)`)
 	cilProcTrans   = regexp.MustCompile(`(?m)^\(typetransition (\S+) (\S+) process (\S+)\)`)
+	cilGenfs       = regexp.MustCompile(`(?m)^\(genfscon (\S+) "?([^" ]+)"? \((\S+) (\S+) (\S+) `)
 )
 
 func (s *selinuxFS) loadPolicy() *selinuxPolicy {
 	s.policyOnce.Do(func() {
-		pol := &selinuxPolicy{index: map[string]int{}, perms: map[string][]string{}, trans: map[[2]string]string{}}
+		pol := &selinuxPolicy{index: map[string]int{}, perms: map[string][]string{}, trans: map[[2]string]string{}, genfs: map[string][]genfsRule{}}
 		commons, own, uses := map[string][]string{}, map[string][]string{}, map[string]string{}
 		var order []string
 		for _, name := range policyFiles {
@@ -262,6 +267,10 @@ func (s *selinuxFS) loadPolicy() *selinuxPolicy {
 			}
 			for _, m := range cilProcTrans.FindAllSubmatch(b, -1) {
 				pol.trans[[2]string{string(m[1]), string(m[2])}] = string(m[3])
+			}
+			for _, m := range cilGenfs.FindAllSubmatch(b, -1) {
+				fs := string(m[1])
+				pol.genfs[fs] = append(pol.genfs[fs], genfsRule{string(m[2]), string(m[3]) + ":" + string(m[4]) + ":" + string(m[5]) + ":s0"})
 			}
 		}
 		for _, c := range order {
@@ -358,9 +367,30 @@ func (s *selinuxFS) labelOf(path string, n *vfs.Inode) string {
 	return s.fileLabel(path, n)
 }
 
-// fileLabel is the label of a file that has none of its own: what
-// restorecon would give it, else unlabeled.
+// genfsLabel is the label of a file of a file system that policy labels by
+// path (genfscon): the rule of the longest path that the file is below.
+// rel is its path from the root of the file system.
+func (s *selinuxFS) genfsLabel(fs, rel string) (string, bool) {
+	best, label := -1, ""
+	for _, r := range s.loadPolicy().genfs[fs] {
+		under := rel == r.path || strings.HasPrefix(rel, strings.TrimSuffix(r.path, "/")+"/") || r.path == "/"
+		if under && len(r.path) > best {
+			best, label = len(r.path), r.label
+		}
+	}
+	return label, best >= 0
+}
+
+// fileLabel is the label of a file that has none of its own: by genfscon
+// for bpffs, else what restorecon would give it, else unlabeled.
 func (s *selinuxFS) fileLabel(path string, n *vfs.Inode) string {
+	if b := s.k.bpfs; b != nil && b.isBpfFS(n.FS) {
+		// bpffs is mounted at /sys/fs/bpf, where Android mounts it.
+		rel := "/" + strings.TrimPrefix(strings.TrimPrefix(path, "/sys/fs/bpf"), "/")
+		if l, ok := s.genfsLabel("bpf", rel); ok {
+			return l
+		}
+	}
 	if l, ok := s.labels.Load(n); ok {
 		return l.(string)
 	}

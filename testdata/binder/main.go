@@ -451,6 +451,8 @@ func main() {
 		checkAndroid()
 	case len(os.Args) > 1 && os.Args[1] == "-bpf":
 		checkBpf()
+	case len(os.Args) > 1 && os.Args[1] == "-sleep":
+		time.Sleep(time.Minute)
 	case len(os.Args) > 1 && os.Args[1] == "-label":
 		label()
 	default:
@@ -596,6 +598,40 @@ func checkAndroid() {
 	must(unix.Stat("/dev/ashmem", &dev))
 	if st.Rdev != dev.Rdev {
 		fail("ashmem rdev %#x, /dev/ashmem %#x", st.Rdev, dev.Rdev)
+	}
+
+	// cgroups that hold processes: init stops a service by its cgroup.
+	g := "/sys/fs/cgroup/uid_9/pid_9"
+	must(os.MkdirAll(g, 0o755))
+	child := exec.Command("/proc/self/exe", "-sleep")
+	must(child.Start())
+	must(os.WriteFile(g+"/cgroup.procs", []byte(fmt.Sprint(child.Process.Pid)), 0))
+	if b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", child.Process.Pid)); string(b) != "0::/uid_9/pid_9\n" {
+		fail("cgroup of the child: %q", b)
+	}
+	if b, _ := os.ReadFile(g + "/cgroup.procs"); strings.TrimSpace(string(b)) != fmt.Sprint(child.Process.Pid) {
+		fail("cgroup.procs: %q", b)
+	}
+	if err := unix.Rmdir(g); err != unix.EBUSY {
+		fail("rmdir of a cgroup in use: %v", err)
+	}
+	must(os.WriteFile(g+"/cgroup.kill", []byte("1"), 0))
+	if err := child.Wait(); err == nil || !strings.Contains(err.Error(), "killed") {
+		fail("cgroup.kill: %v", err)
+	}
+	must(unix.Rmdir(g))
+
+	// iptables' tables (held, not applied).
+	nf, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_RAW)
+	must(err)
+	info := make([]byte, 84)
+	copy(info, "filter")
+	l := uint32(len(info))
+	if _, _, e := unix.Syscall6(unix.SYS_GETSOCKOPT, uintptr(nf), 0, 64, uintptr(unsafe.Pointer(&info[0])), uintptr(unsafe.Pointer(&l)), 0); e != 0 {
+		fail("IPT_SO_GET_INFO: %v", e)
+	}
+	if hooks, entries := le.Uint32(info[32:]), le.Uint32(info[76:]); hooks != 0b01110 || entries != 4 {
+		fail("filter: hooks %#b, %d entries", hooks, entries)
 	}
 	fmt.Println("ok")
 }

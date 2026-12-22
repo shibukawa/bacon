@@ -259,7 +259,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"net":           k.procNet(),
 			"mounts":        genText(k.mountsText),
 			"mountinfo":     genText(k.mountinfoText),
-			"cgroup":        genText(func() string { return "0::/\n" }),
+			"cgroup":        genText(func() string { return "0::" + k.cgroupPath(p) + "\n" }),
 			"limits":        genText(p.limitsText),
 			"oom_score_adj": genText(func() string { return "0\n" }),
 			"oom_score":     genText(func() string { return "0\n" }),
@@ -441,10 +441,11 @@ func (p *Process) statLine(t *Thread) string {
 		prio = -1 - sc.priority
 	}
 	u := p.usage()
-	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194560 %d 0 0 0 %d %d %d %d %d %d %d 0 %d %d %d 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 %d %d 0 0 0 0 0 0 0 0 0 0 0\n",
+	// startstack: bionic finds the main thread's stack in maps by it.
+	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194560 %d 0 0 0 %d %d %d %d %d %d %d 0 %d %d %d 18446744073709551615 0 0 %d 0 0 0 0 0 0 0 0 0 17 0 %d %d 0 0 0 0 0 0 0 0 0 0 0\n",
 		id, name, p.state(t), ppid, p.PGID, p.SID, ttyNr, tpgid, p.faults.Load(),
 		ticks(cpu.user), ticks(cpu.sys), ticks(kids.user), ticks(kids.sys), prio, sc.nice,
-		nthreads, ticks(p.start.Sub(p.k.bootAt())), uint64(u.Size)*mm.PageSize, u.RSS, sc.priority, sc.policy)
+		nthreads, ticks(p.start.Sub(p.k.bootAt())), uint64(u.Size)*mm.PageSize, u.RSS, p.startStack.Load(), sc.priority, sc.policy)
 }
 
 // statmText is /proc/<pid>/statm, in pages.

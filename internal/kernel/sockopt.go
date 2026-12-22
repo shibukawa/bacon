@@ -176,6 +176,9 @@ func (t *Thread) lingerClose(s *socket, nonblock bool) {
 func (t *Thread) sysSetsockopt(fd, level, name int, val, vlen uint64) uint64 {
 	s, f, err := t.sockFile(fd)
 	if err != nil {
+		if nf, ok := t.nfFile(fd); ok {
+			return nf.setsockopt(t, level, name, val, vlen)
+		}
 		if nl, ok := t.netlinkFile(fd); ok {
 			b := make([]byte, min(vlen, 256))
 			if err := t.P.MM.CopyIn(val, b); err != nil {
@@ -294,6 +297,9 @@ func (s *socket) membership(group netip.Addr, join bool) error {
 func (t *Thread) sysGetsockopt(fd, level, name int, val, lenp uint64) uint64 {
 	s, f, err := t.sockFile(fd)
 	if err != nil {
+		if nf, ok := t.nfFile(fd); ok {
+			return nf.getsockopt(t, level, name, val, lenp)
+		}
 		if nl, ok := t.netlinkFile(fd); ok {
 			return t.netlinkGetsockopt(nl, level, name, val, lenp)
 		}
