@@ -25,7 +25,8 @@ for a in $(find $R/system/apex $R/system_ext/apex $R/product/apex $R/vendor/apex
   # A compressed APEX holds the APEX itself as original_apex.
   if [ -f /w/original_apex ]; then (cd /w && unzip -q -o original_apex apex_payload.img); fi
   set -- $(python3 /s/pbname.py /w/apex_manifest.pb); name=$1; ver=$2
-  if [ -e $R/apex/$name ]; then echo "dup $name ($a)"; rm $a; continue; fi
+  # The link is absolute, to where it is in the image: -e would follow it here.
+  if [ -L $R/apex/$name ]; then echo "dup $name ($a)"; rm $a; continue; fi
   dir=$(dirname $a)/$name
   mkdir -p $dir
   magic=$(dd if=/w/apex_payload.img bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' ')
@@ -46,4 +47,11 @@ for a in $(find $R/system/apex $R/system_ext/apex $R/product/apex $R/vendor/apex
 done
 { echo '<?xml version="1.0" encoding="utf-8"?>'; echo '<apex-info-list>'; cat /w.list; echo '</apex-info-list>'; } > $R/apex/apex-info-list.xml
 sed -i 's/^ro.apex.updatable=true$/ro.apex.updatable=false/' $R/vendor/build.prop
+# 64-bit only: neither bacon nor Apple's CPUs run 32-bit ARM code. A vendor
+# built for both (Cuttlefish's) would start 32-bit programs and zygote32.
+for f in $R/vendor/build.prop $R/odm/etc/build.prop; do
+  [ -f $f ] && sed -i -e 's/^\(ro\.[a-z]*\.product\.cpu\.abilist\)=.*/\1=arm64-v8a/' \
+    -e '/^ro\.[a-z]*\.product\.cpu\.abilist32=/d' \
+    -e 's/^ro.zygote=zygote64_32$/ro.zygote=zygote64/' $f
+done
 tar $X --numeric-owner -cf /out/rootfs.tar -C $R .

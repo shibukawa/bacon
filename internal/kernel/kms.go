@@ -564,7 +564,10 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		le.PutUint32(b[0:], 1)
 		le.PutUint32(b[4:], 0)
 		le.PutUint32(b[8:], 0)
-		for i, s := range []string{"bacon", "20261222", "bacon display"} {
+		// The name of Linux's virtual KMS driver, which this is too:
+		// minigbm (Android's gralloc) takes dumb buffers from drivers it
+		// knows by name, vkms among them.
+		for i, s := range []string{"vkms", "20261222", "bacon display (virtual KMS)"} {
 			lenOff, ptrOff := 16+16*i, 24+16*i
 			if n := le.Uint64(b[lenOff:]); n > 0 && le.Uint64(b[ptrOff:]) != 0 {
 				c := []byte(s)
@@ -1735,6 +1738,9 @@ func (x *kmsDmabuf) Queue() *WaitQueue            { return &x.q }
 func (x *kmsDmabuf) Readiness(mask uint32) uint32 { return (POLLIN | POLLOUT) & mask }
 func (x *kmsDmabuf) Stat(*File) (Stat, error) {
 	return Stat{Mode: S_IFREG | 0o600, Size: int64(x.buf.size)}, nil
+}
+func (x *kmsDmabuf) Seek(_ *File, off int64, whence int) (int64, error) {
+	return dmabufSeek(off, whence, x.buf.size)
 }
 func (x *kmsDmabuf) Release() {
 	x.d.mu.Lock()

@@ -205,6 +205,23 @@ func (d *gpuDmabuf) Stat(*File) (Stat, error) {
 	return Stat{Mode: S_IFREG | 0o600, Size: int64(d.bo.size)}, nil
 }
 func (d *gpuDmabuf) Release() { d.bo.put() }
+func (d *gpuDmabuf) Seek(_ *File, off int64, whence int) (int64, error) {
+	return dmabufSeek(off, whence, d.bo.size)
+}
+
+// dmabufSeek is lseek of a dma-buf as Linux has it: to its start or its
+// end, which tells its size (minigbm asks so), and nowhere else.
+func dmabufSeek(off int64, whence int, size uint64) (int64, error) {
+	switch {
+	case off != 0:
+		return 0, EINVAL
+	case whence == 0:
+		return 0, nil
+	case whence == 2:
+		return int64(size), nil
+	}
+	return 0, EINVAL
+}
 func (d *gpuDmabuf) Mmap(off, length uint64) (*mm.SharedObject, uint64, error) {
 	obj, err := d.bo.object(off + length)
 	return obj, off, err
