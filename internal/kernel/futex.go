@@ -59,6 +59,7 @@ func (ft *futexTable) forget(w *futexWaiter) {
 // lose the wakeup of a waiter that keyed it before (glibc's pthread_join
 // waits on the thread ID without the flag).
 func (k *Kernel) futexKeyFor(p *Process, addr uint64, private bool) (futexKey, error) {
+	addr = mm.Untag(addr) // the same futex with and without its tag (arm64)
 	if private || !p.MM.SharedAt(addr) {
 		return futexKey{p.MM, addr}, nil
 	}

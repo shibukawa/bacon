@@ -1053,6 +1053,7 @@ const (
 
 // HandleFault resolves an EL0 abort at va.
 func (as *AddressSpace) HandleFault(va uint64, write, exec bool) FaultResult {
+	va = Untag(va)
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	v := as.find(va)
@@ -1481,6 +1482,7 @@ func (as *AddressSpace) copyBlockMates(page uint64) {
 // resolve returns the host bytes backing [va, va+n) within one page,
 // faulting pages in. If check is set, EL0 permissions are enforced.
 func (as *AddressSpace) resolve(va uint64, write, check bool) ([]byte, error) {
+	va = Untag(va)
 	page := pageDown(va)
 	for tries := 0; tries < 3; tries++ {
 		d := as.tables.Lookup(page)
@@ -1529,6 +1531,7 @@ func (as *AddressSpace) copy(va uint64, b []byte, write, check bool) error {
 		// whose owner just ended).
 		return ErrFault
 	}
+	va = Untag(va)
 	for len(b) > 0 {
 		if va >= UserTop {
 			return ErrFault

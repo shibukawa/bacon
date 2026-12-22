@@ -37,15 +37,34 @@ func errno(err error) uint64 {
 
 func itoa(v int) string { return strconv.Itoa(v) }
 
+// tracePath is the path that a system call takes, quoted for the trace, or "".
+func (t *Thread) tracePath(nr, a0, a1 uint64) string {
+	var va uint64
+	switch nr {
+	case SYS_EXECVE:
+		va = a0
+	case SYS_OPENAT, SYS_NEWFSTATAT, SYS_FACCESSAT, SYS_FACCESSAT2, SYS_READLINKAT, SYS_UNLINKAT, SYS_MKDIRAT, SYS_STATX, SYS_EXECVEAT, SYS_MKNODAT:
+		va = a1
+	default:
+		return ""
+	}
+	p, err := t.P.MM.CopyInString(va, 4096)
+	if err != nil {
+		return " <bad path>"
+	}
+	return " " + strconv.Quote(p)
+}
+
 func (t *Thread) syscall(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	k := t.P.k
 	var ret uint64
 	if k.Trace != nil && nr != SYS_RT_SIGRETURN {
+		path := t.tracePath(nr, a0, a1) // before the call: execve replaces the memory
 		defer func() {
 			if !t.regsSet {
-				fmt.Fprintf(k.Trace, "[%d] %s(%#x, %#x, %#x, %#x) = %s\n", t.TID, sysName(nr), a0, a1, a2, a3, retString(ret))
+				fmt.Fprintf(k.Trace, "[%d] %s(%#x, %#x, %#x, %#x)%s = %s\n", t.TID, sysName(nr), a0, a1, a2, a3, path, retString(ret))
 			} else {
-				fmt.Fprintf(k.Trace, "[%d] %s(...) -> new context\n", t.TID, sysName(nr))
+				fmt.Fprintf(k.Trace, "[%d] %s(...)%s -> new context\n", t.TID, sysName(nr), path)
 			}
 		}()
 	}
@@ -572,6 +591,18 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		}
 		return errno(EINVAL)
 	case PR_SET_TAGGED_ADDR_CTRL, PR_GET_TAGGED_ADDR_CTRL:
+		// arm64 only. bacon always takes tagged pointers (mm.Untag), so
+		// enabling them succeeds and they are on; MTE (the other bits)
+		// is not there.
+		const PR_TAGGED_ADDR_ENABLE = 1
+		switch {
+		case runtime.GOARCH != "arm64":
+			return errno(EINVAL)
+		case op == PR_GET_TAGGED_ADDR_CTRL && a1|a2|a3|a4 == 0:
+			return PR_TAGGED_ADDR_ENABLE
+		case op == PR_SET_TAGGED_ADDR_CTRL && a1&^PR_TAGGED_ADDR_ENABLE == 0 && a2|a3|a4 == 0:
+			return 0
+		}
 		return errno(EINVAL)
 	}
 	p.mu.Lock()
