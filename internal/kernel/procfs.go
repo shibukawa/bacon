@@ -101,7 +101,14 @@ func (k *Kernel) procDir() *vfs.Inode {
 		m["sys"] = k.withSysctls(k.procSys(), "")
 		if k.Android {
 			m["pressure"] = pressureDir()
+			// The boot parameters of Android (androidboot.*), from the
+			// image as vendor_boot would bring them.
+			m["bootconfig"] = genFileNode(func() []byte {
+				b, _ := k.readFile("/bootconfig")
+				return b
+			})
 		}
+		m["cmdline"] = genText(func() string { return "console=hvc0\n" })
 		if k.snd != nil {
 			m["asound"] = dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{"cards": genText(func() string { return sndCards })}

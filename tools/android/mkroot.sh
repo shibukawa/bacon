@@ -9,8 +9,16 @@ set -e
 apk add -q e2fsprogs-extra erofs-utils python3 tar >/dev/null
 X="--xattrs --xattrs-include=security.selinux"
 R=/root/rootfs; rm -rf $R; mkdir -p $R
+# VENDOR and ODM may name the tars of other partitions (another device's,
+# such as Cuttlefish's); BOOTCONFIG a file that becomes /bootconfig, the
+# boot parameters bacon shows in /proc/bootconfig.
 tar $X -xpf /in/system.tar -C $R
-for p in system_ext product vendor; do tar $X -xpf /in/$p.tar -C $R/$p; done
+for p in system_ext product; do tar $X -xpf /in/$p.tar -C $R/$p; done
+tar $X -xpf ${VENDOR:-/in/vendor.tar} -C $R/vendor
+if [ -n "$ODM" ]; then
+  rm -rf $R/odm && mkdir $R/odm && tar $X -xpf $ODM -C $R/odm
+fi
+if [ -n "$BOOTCONFIG" ]; then cp $BOOTCONFIG $R/bootconfig; fi
 mkdir -p /w; : > /w.list
 for a in $(find $R/system/apex $R/system_ext/apex $R/product/apex $R/vendor/apex -name '*.apex' 2>/dev/null); do
   rm -rf /w/*; (cd /w && unzip -q -o $a apex_payload.img apex_manifest.pb original_apex 2>/dev/null || true)
