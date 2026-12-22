@@ -16,7 +16,7 @@ distributed under their own licenses:
     github.com/cespare/xxhash, github.com/felixge/httpsnoop, github.com/gohugoio/hashstructure,
     github.com/secure-systems-lab/go-securesystemslib, github.com/sirupsen/logrus,
     go.etcd.io/bbolt, github.com/shibukawa/bdf, github.com/clipperhouse/uax29,
-    github.com/mattn/go-runewidth,
+    github.com/mattn/go-runewidth, github.com/goccy/go-json, github.com/shibukawa/misa77-go,
     github.com/molecule-man/go-brrr (a copy inside github.com/shibukawa/bdf) (MIT)
   - github.com/ulikunitz/xz, github.com/gofrs/flock, github.com/google/uuid,
     github.com/grpc-ecosystem/grpc-gateway, github.com/pkg/errors,
