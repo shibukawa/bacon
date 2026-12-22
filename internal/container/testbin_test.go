@@ -86,11 +86,12 @@ func TestTestbin(t *testing.T) {
 	}
 }
 
-// clip shortens what a program printed for a failure's message.
+// clip shortens what a program printed for a failure's message: its start,
+// and its end, where a Go program that crashed prints its registers.
 func clip(s string) string {
-	const max = 4000
-	if len(s) > max {
-		return s[:max] + "\n[...]"
+	const head, tail = 3000, 3000
+	if len(s) > head+tail {
+		return s[:head] + "\n[...]\n" + s[len(s)-tail:]
 	}
 	return s
 }

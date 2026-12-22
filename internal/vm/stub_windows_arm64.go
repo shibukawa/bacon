@@ -808,7 +808,13 @@ func (s *stubProc) run(v *VCPU, p *ipVP) (*a64.Exception, error) {
 				return nil, fmt.Errorf("vm: resume the stub: %w", err)
 			}
 		} else if !waiting {
-			if c.TakeCancel() {
+			// Not while the thread is in a window (at a fault there that
+			// was dealt with): its registers are the window's, not the
+			// guest's, whose are in the stub's block. Taken so, they
+			// would be the guest's context, and go on in another stub with
+			// that stub's block. The thread goes on, and stops for the
+			// cancel once it is out (wait).
+			if !inWindows(s.wins, c.PC) && c.TakeCancel() {
 				return canceled, nil
 			}
 			if p.xStale && (p.vDirty || !s.tlsSet || s.tls != c.TPIDR) {
@@ -1012,7 +1018,9 @@ func (s *stubProc) wait(c *a64.CPU, p *ipVP) (*winstub.Event, error) {
 		bell = []windows.Handle{s.bellEv}
 	}
 	withCancel := append(bell[:len(bell):len(bell)], s.cancelEv)
-	stepping, settling := false, false
+	// A cancel that run left pending (the thread was in a window) stops it
+	// soon, though its event was taken.
+	stepping, settling := false, c.CancelPending()
 	for {
 		timeout, extra := time.Duration(-1), withCancel
 		switch {
