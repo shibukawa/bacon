@@ -494,7 +494,10 @@ func (k *Kernel) groupID(name string) uint32 {
 }
 
 // readFile reads a small file of the container.
-func (k *Kernel) readFile(p string) ([]byte, error) {
+func (k *Kernel) readFile(p string) ([]byte, error) { return k.readFileUpTo(p, 1<<20) }
+
+// readFileUpTo reads a file of the container of up to limit bytes.
+func (k *Kernel) readFileUpTo(p string, limit int64) ([]byte, error) {
 	w := vfs.Walker{Root: k.Root}
 	n, err := w.Lookup(k.Root, p, true)
 	if err != nil {
@@ -503,7 +506,6 @@ func (k *Kernel) readFile(p string) ([]byte, error) {
 	if !n.IsReg() || n.Contents() == nil {
 		return nil, EINVAL
 	}
-	const limit = 1 << 20
 	size := n.Size()
 	if size > limit {
 		return nil, EFBIG

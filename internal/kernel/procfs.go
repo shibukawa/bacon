@@ -662,6 +662,12 @@ func (k *Kernel) SetupMounts() {
 		k.setupDisplay(dev, sys)
 	}
 	if k.Android {
+		// Where init mounts file systems, as in Linux's sysfs.
+		for _, d := range [][2]string{{"fs", "bpf"}, {"fs", "pstore"}, {"fs", "fuse"}, {"kernel", "debug"}, {"kernel", "tracing"}, {"kernel", "config"}} {
+			sys.Child(d[0]).SetChild(d[1], vfs.NewInode(sys.FS, S_IFDIR|0o755))
+		}
+		k.sysctls = newSysctlStore(androidSysctls)
+		k.setupKmsg(dev)
 		k.setupBinder(dev)
 		k.setupSELinux(sys)
 	}

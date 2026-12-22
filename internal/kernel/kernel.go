@@ -118,6 +118,8 @@ type Kernel struct {
 	selinux     *selinuxFS                      // nil without Android
 	kms         *kmsDevice                      // nil without Screen
 	inputs      []*inputDev                     // likewise
+	kmsg        *kmsgLog                        // /dev/kmsg; nil without Android
+	sysctls     *sysctlStore                    // writable sysctls; nil without Android
 	video       map[*vidFile]struct{}           // open codec devices; nil without video
 }
 
@@ -240,6 +242,7 @@ type Process struct {
 	exiting       bool
 	zombie        bool
 	status        int // wait status
+	rebootSig     atomic.Int32 // the signal its end by reboot shows as (sysReboot)
 	reaped        bool
 	childEv       WaitQueue // children changed state
 	sharedPending sigQueue
@@ -844,6 +847,9 @@ func (p *Process) exitGroup(status int, signaled bool) {
 	}
 	p.exiting = true
 	if signaled {
+		if sig := p.rebootSig.Load(); sig != 0 && status == SIGKILL {
+			status = int(sig) // reboot: the signal it stands for (sysReboot)
+		}
 		p.status = status
 	} else {
 		p.status = status << 8

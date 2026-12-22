@@ -42,7 +42,9 @@ func (k *Kernel) interfaces() []iface {
 type netlinkSock struct {
 	fileBase
 	mu    sync.Mutex
+	typ   int
 	proto int
+	opts  map[[2]int][]byte // set by setsockopt, for getsockopt
 	resp  [][]byte
 	q     WaitQueue
 	pid   uint32
@@ -66,12 +68,14 @@ func (nl *netlinkSock) Stat(*File) (Stat, error) {
 
 func (t *Thread) newNetlink(typ, proto, flags int) uint64 {
 	// NETLINK_ROUTE. Privileged containers also get NETLINK_NETFILTER, which
-	// refuses all requests: iptables --version needs the socket.
-	if proto != 0 && !(proto == 12 && t.P.k.Privileged) {
+	// refuses all requests: iptables --version needs the socket. Android's
+	// get NETLINK_KOBJECT_UEVENT for ueventd, on which no device comes.
+	const netlinkUevent = 15
+	if proto != 0 && !(proto == 12 && t.P.k.Privileged) && !(proto == netlinkUevent && t.P.k.Android) {
 		t.P.k.Unsupported("netlink protocol " + itoa(proto))
 		return errno(EPROTONOSUPPORT)
 	}
-	nl := &netlinkSock{proto: proto, pid: uint32(t.P.PID)}
+	nl := &netlinkSock{typ: typ & 0xf, proto: proto, pid: uint32(t.P.PID)}
 	f := NewFile(nl, nil, O_RDWR|flags&O_NONBLOCK, "socket:[netlink]")
 	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
@@ -121,6 +125,9 @@ func rtattr(typ uint16, data []byte) []byte {
 }
 
 func (nl *netlinkSock) handle(t *Thread, req []byte) {
+	if nl.proto == 15 {
+		return // uevents go from the kernel only
+	}
 	for len(req) >= 16 {
 		l := int(binary.LittleEndian.Uint32(req[0:]))
 		if l < 16 || l > len(req) {
@@ -385,4 +392,43 @@ func (t *Thread) ifIoctl(cmd, arg uint64) (uint64, error) {
 		}
 	}
 	return 0, mm.CopyOut(arg, req)
+}
+
+// setsockopt keeps what is set; nothing else changes.
+func (nl *netlinkSock) setsockopt(level, name int, v []byte) {
+	nl.mu.Lock()
+	defer nl.mu.Unlock()
+	if nl.opts == nil {
+		nl.opts = map[[2]int][]byte{}
+	}
+	if level == SOL_SOCKET && (name == SO_RCVBUFFORCE || name == SO_SNDBUFFORCE) {
+		name -= SO_RCVBUFFORCE - SO_RCVBUF // the same buffers, beyond the limit
+	}
+	nl.opts[[2]int{level, name}] = append([]byte(nil), v...)
+}
+
+// getsockopt answers as Linux does for what a netlink socket is, and with
+// what was set for the rest (0 if nothing).
+func (nl *netlinkSock) getsockopt(level, name int) []byte {
+	le := binary.LittleEndian
+	i32 := func(v int) []byte { return le.AppendUint32(nil, uint32(v)) }
+	nl.mu.Lock()
+	defer nl.mu.Unlock()
+	v := nl.opts[[2]int{level, name}]
+	switch {
+	case level == SOL_SOCKET && name == SO_TYPE:
+		return i32(nl.typ)
+	case level == SOL_SOCKET && name == SO_DOMAIN:
+		return i32(AF_NETLINK)
+	case level == SOL_SOCKET && name == SO_PROTOCOL:
+		return i32(nl.proto)
+	case level == SOL_SOCKET && (name == SO_RCVBUF || name == SO_SNDBUF):
+		if len(v) >= 4 && le.Uint32(v) > 0 && le.Uint32(v) < 1<<30 {
+			return i32(2 * int(le.Uint32(v))) // doubled, as Linux does
+		}
+		return i32(sockBufSize)
+	case len(v) > 0:
+		return v
+	}
+	return i32(0)
 }

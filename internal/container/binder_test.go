@@ -3,6 +3,8 @@ package container
 import (
 	"strings"
 	"testing"
+
+	"github.com/shibukawa/bacon/internal/kernel"
 )
 
 // TestBinder runs testdata/binder: a context manager, a server and a client
@@ -25,6 +27,23 @@ func TestSELinuxFS(t *testing.T) {
 	out := runGuestGoWith(t, "binder", func(s *Spec) {
 		s.AddDevice("/dev/binder")
 		s.Cmd = append(s.Cmd, "-selinux")
+	})
+	if !strings.Contains(out, "ok") {
+		t.Fatalf("output: %q", out)
+	}
+}
+
+// TestAndroidKernel checks the rest of what Android's init needs, in a
+// privileged container as Android runs in.
+func TestAndroidKernel(t *testing.T) {
+	out := runGuestGoWith(t, "binder", func(s *Spec) {
+		s.AddDevice("/dev/binder")
+		caps, err := kernel.ContainerCaps(true, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Caps, s.Privileged = &caps, true
+		s.Cmd = append(s.Cmd, "-android")
 	})
 	if !strings.Contains(out, "ok") {
 		t.Fatalf("output: %q", out)

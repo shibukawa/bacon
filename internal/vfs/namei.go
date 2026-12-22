@@ -18,6 +18,16 @@ func Mount(mountpoint, root *Inode) {
 	treeGen.Add(1)
 }
 
+// Bind makes dir visible at mountpoint as well (mount --bind). dir stays
+// where it is: ".." in it leads to its own parent, and paths in it are
+// named after where it is.
+func Bind(mountpoint, dir *Inode) {
+	mountpoint.mu.Lock()
+	mountpoint.Mounted = dir
+	mountpoint.mu.Unlock()
+	treeGen.Add(1)
+}
+
 // Unmount detaches what was mounted at mountpoint.
 func Unmount(mountpoint *Inode) {
 	mountpoint.mu.Lock()
@@ -25,6 +35,9 @@ func Unmount(mountpoint *Inode) {
 	mountpoint.mu.Unlock()
 	treeGen.Add(1)
 }
+
+// Crossed is n, or what is mounted on it.
+func Crossed(n *Inode) *Inode { return cross(n) }
 
 func cross(n *Inode) *Inode {
 	for n.Mounted != nil {

@@ -81,6 +81,12 @@ const (
 	sockBufSize = 256 << 10
 )
 
+// The buffer sizes beyond the limit, for privileged programs (ueventd).
+const (
+	SO_SNDBUFFORCE = 32
+	SO_RCVBUFFORCE = 33
+)
+
 // NetConfig describes the container's network view.
 type NetConfig struct {
 	IP      netip.Addr        // main container address (e.g. 10.89.0.2)

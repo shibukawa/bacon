@@ -97,6 +97,10 @@ type Inode struct {
 	Pipe    any // FIFO state, owned by the kernel
 	Socket  any // bound unix socket
 
+	// GenChild makes the entry of a name that a directory does not list,
+	// or returns nil: for directories of which any name may be asked.
+	GenChild func(name string) *Inode
+
 	// SelfLink makes a symlink point at the calling process (/proc/self), or
 	// with Target "task" at the calling thread (/proc/thread-self).
 	SelfLink bool
@@ -362,9 +366,16 @@ func (n *Inode) HostChild(name string) *Inode {
 // Child looks up one name in a directory (no mount crossing).
 func (n *Inode) Child(name string) *Inode {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	n.load()
-	return n.children[name]
+	c := n.children[name]
+	gen := n.GenChild
+	n.mu.Unlock()
+	if c == nil && gen != nil {
+		if c = gen(name); c != nil && c.Parent == nil {
+			c.Parent = n
+		}
+	}
+	return c
 }
 
 // Names returns sorted child names.

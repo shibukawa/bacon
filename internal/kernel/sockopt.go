@@ -176,7 +176,12 @@ func (t *Thread) lingerClose(s *socket, nonblock bool) {
 func (t *Thread) sysSetsockopt(fd, level, name int, val, vlen uint64) uint64 {
 	s, f, err := t.sockFile(fd)
 	if err != nil {
-		if _, ok := t.netlinkFile(fd); ok {
+		if nl, ok := t.netlinkFile(fd); ok {
+			b := make([]byte, min(vlen, 256))
+			if err := t.P.MM.CopyIn(val, b); err != nil {
+				return errno(EFAULT)
+			}
+			nl.setsockopt(level, name, b)
 			return 0
 		}
 		return errno(err)
@@ -289,6 +294,9 @@ func (s *socket) membership(group netip.Addr, join bool) error {
 func (t *Thread) sysGetsockopt(fd, level, name int, val, lenp uint64) uint64 {
 	s, f, err := t.sockFile(fd)
 	if err != nil {
+		if nl, ok := t.netlinkFile(fd); ok {
+			return t.netlinkGetsockopt(nl, level, name, val, lenp)
+		}
 		return errno(err)
 	}
 	defer f.DecRef()
@@ -358,6 +366,18 @@ func (t *Thread) sysGetsockopt(fd, level, name int, val, lenp uint64) uint64 {
 	case level == IPPROTO_TCP && name == TCP_INFO && s.stream() && s.family != AF_UNIX:
 		out = s.tcpInfo()
 	case level == IPPROTO_IP && name == IP_OPTIONS: // none; sshd refuses connections with options
+	case level == SOL_SOCKET && name == SO_PEERSEC && t.P.k.Android && s.family == AF_UNIX && s.peerCred[0] != 0:
+		// The label of the peer (selinux.go); Android's property service
+		// and servicemanager decide by it.
+		pid := int(s.peerCred[0])
+		s.mu.Unlock()
+		label := selinuxKernel
+		if p := t.P.k.Process(pid); p != nil {
+			c := p.creds()
+			label = *c.selinuxCurrent()
+		}
+		s.mu.Lock()
+		out = append([]byte(label), 0)
 	case level == SOL_SOCKET && (name == SO_PEERSEC || name == SO_PASSPIDFD):
 		// No security module names the peer. A 0 here would be an answer.
 		s.mu.Unlock()
@@ -645,4 +665,25 @@ func (n *NetConfig) removeUDP(s *socket) {
 	} else {
 		n.udp[port] = ss
 	}
+}
+
+func (t *Thread) netlinkGetsockopt(nl *netlinkSock, level, name int, val, lenp uint64) uint64 {
+	le := binary.LittleEndian
+	var lb [4]byte
+	if err := t.P.MM.CopyIn(lenp, lb[:]); err != nil {
+		return errno(EFAULT)
+	}
+	max := int(int32(le.Uint32(lb[:])))
+	if max < 0 {
+		return errno(EINVAL)
+	}
+	out := nl.getsockopt(level, name)
+	if len(out) > max {
+		out = out[:max]
+	}
+	if err := t.P.MM.CopyOut(val, out); err != nil {
+		return errno(EFAULT)
+	}
+	le.PutUint32(lb[:], uint32(len(out)))
+	return errno(t.P.MM.CopyOut(lenp, lb[:]))
 }

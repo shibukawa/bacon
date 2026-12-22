@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"net"
+	"path"
 	"strconv"
 	"strings"
 
@@ -58,6 +59,8 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 		return errno(err)
 	}
 	switch {
+	case flags&msRemount != 0 && flags&msBind != 0 && k.Android:
+		return 0 // the flags of a bind mount
 	case flags&msRemount != 0:
 		if n.FS == nil || n.FS.ReadOnly || flags&msRdonly != 0 {
 			k.Unsupported("remount " + p)
@@ -66,8 +69,15 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 		return 0
 	case flags&msPropagation != 0:
 		return 0 // there is only one mount namespace
-	case flags&(msBind|msMove) != 0:
+	case flags&msBind != 0 && k.Android:
+		// Android's init and apexd (flattened APEXes) need them. Elsewhere
+		// they stay refused: ".." in one leads to the source's parent.
+		return t.bindMount(opt(source), n)
+	case flags&msBind != 0:
 		k.Unsupported("mount --bind")
+		return errno(EPERM)
+	case flags&msMove != 0:
+		k.Unsupported("mount --move")
 		return errno(EPERM)
 	}
 	if !n.IsDir() {
@@ -135,6 +145,28 @@ func tmpfsRoot(opts string) *vfs.Inode {
 	return root
 }
 
+// bindMount makes the directory or file src visible at n too. What is
+// mounted below src is seen there as well (MS_REC or not).
+func (t *Thread) bindMount(src string, n *vfs.Inode) uint64 {
+	k := t.P.k
+	from, err := t.lookupAt(AT_FDCWD, src, true, 0)
+	if err != nil {
+		return errno(err)
+	}
+	from = vfs.Crossed(from)
+	if from.IsDir() != n.IsDir() {
+		return errno(ENOTDIR)
+	}
+	m := dynMount{source: src, target: t.walker().Path(n), typ: "none", opts: "rw,relatime", on: n, root: from}
+	k.mountMu.Lock()
+	defer k.mountMu.Unlock()
+	if from != n && from != vfs.Crossed(n) { // onto itself: a mount point, nothing to see
+		vfs.Bind(n, from)
+	}
+	k.mounts = append(k.mounts, m)
+	return 0
+}
+
 func (t *Thread) sysUmount(target uint64) uint64 {
 	k := t.P.k
 	if !t.capable(capSysAdmin) {
@@ -150,8 +182,15 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 	}
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
+	at := path.Clean(p) // n is what is mounted, which may be bound in several places
+	match := -1
 	for i, m := range k.mounts {
-		if m.root == n {
+		if m.root == n && (match < 0 || m.target == at) {
+			match = i // a directory bound in several places: the one named
+		}
+	}
+	for i, m := range k.mounts {
+		if i == match {
 			vfs.Unmount(m.on)
 			k.mounts = append(k.mounts[:i:i], k.mounts[i+1:]...)
 			return 0

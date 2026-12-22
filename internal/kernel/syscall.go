@@ -472,6 +472,12 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_SECCOMP:
 		return t.sysSeccomp(i(a0), i(a1), a2)
 	case SYS_UNSHARE:
+		// Android's init and zygote ask for mount namespaces of their own;
+		// there is one, which they then share.
+		const CLONE_FS, CLONE_FILES, CLONE_NEWNS, CLONE_SYSVSEM = 0x200, 0x400, 0x20000, 0x40000
+		if p.k.Android && a0&^(CLONE_FS|CLONE_FILES|CLONE_NEWNS|CLONE_SYSVSEM) == 0 && t.capable(capSysAdmin) {
+			return 0
+		}
 		p.k.Unsupported("unshare")
 		return errno(EPERM)
 	case SYS_IO_URING_SETUP:

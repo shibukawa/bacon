@@ -447,6 +447,8 @@ func main() {
 		server()
 	case len(os.Args) > 1 && os.Args[1] == "-selinux":
 		checkSELinux()
+	case len(os.Args) > 1 && os.Args[1] == "-android":
+		checkAndroid()
 	case len(os.Args) > 1 && os.Args[1] == "-label":
 		label()
 	default:
@@ -516,4 +518,54 @@ func label() {
 		must(err)
 		os.Stdout.Write(b)
 	}
+}
+
+// checkAndroid looks at the rest of what comes with binder for Android's
+// init, in a privileged container: /dev/kmsg, sysctls that take writes,
+// bind mounts, a mount namespace of one's own and the uevent socket.
+func checkAndroid() {
+	f, err := os.OpenFile("/dev/kmsg", os.O_RDWR, 0)
+	must(err)
+	_, err = f.WriteString("<3>test: hello")
+	must(err)
+	b := make([]byte, 256)
+	n, err := f.Read(b)
+	must(err)
+	if !strings.HasPrefix(string(b[:n]), "3,0,") || !strings.HasSuffix(string(b[:n]), ";test: hello\n") {
+		fail("kmsg %q", b[:n])
+	}
+	f.Close()
+
+	must(os.WriteFile("/proc/sys/kernel/kptr_restrict", []byte("2\n"), 0))
+	if b, err := os.ReadFile("/proc/sys/kernel/kptr_restrict"); err != nil || string(b) != "2\n" {
+		fail("kptr_restrict %q %v", b, err)
+	}
+
+	must(os.MkdirAll("/tmp/src/sub", 0o755))
+	must(os.WriteFile("/tmp/src/sub/f", []byte("bound"), 0o644))
+	must(os.MkdirAll("/tmp/a", 0o755))
+	must(os.MkdirAll("/tmp/b", 0o755))
+	must(unix.Mount("/tmp/src", "/tmp/a", "", unix.MS_BIND|unix.MS_REC, ""))
+	must(unix.Mount("/tmp/src", "/tmp/b", "", unix.MS_BIND, ""))
+	if b, err := os.ReadFile("/tmp/a/sub/f"); err != nil || string(b) != "bound" {
+		fail("bind %q %v", b, err)
+	}
+	must(unix.Unmount("/tmp/b", 0))
+	if _, err := os.Stat("/tmp/b/sub"); err == nil {
+		fail("/tmp/b still bound")
+	}
+	if _, err := os.Stat("/tmp/a/sub"); err != nil {
+		fail("/tmp/a unbound with /tmp/b: %v", err)
+	}
+	must(unix.Unshare(unix.CLONE_NEWNS))
+
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_KOBJECT_UEVENT)
+	must(err)
+	must(unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, 256<<10))
+	if v, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF); err != nil || v != 512<<10 {
+		fail("uevent socket SO_RCVBUF %d %v", v, err)
+	}
+	must(unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: 1}))
+	unix.Close(fd)
+	fmt.Println("ok")
 }

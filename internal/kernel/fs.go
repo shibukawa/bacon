@@ -192,6 +192,8 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		return devFile{ops, n}, nil
 	}
 	switch {
+	case major == 1 && minor == kmsgMinor && t.P.k.kmsg != nil:
+		return devFile{t.P.k.openKmsg(), n}, nil
 	case major == 1 && minor == 3:
 		return devFile{devNull{}, n}, nil
 	case major == 1 && minor == 5:
@@ -1916,12 +1918,18 @@ func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
 	// The f calls take a descriptor, the l calls do not follow a link.
 	var n *vfs.Inode
 	var err error
+	var at string // the path, for a label from file_contexts
 	switch nr {
 	case SYS_FGETXATTR, SYS_FSETXATTR, SYS_FREMOVEXATTR, SYS_FLISTXATTR:
 		n, err = t.fileInode(int(int32(a0)))
+		if f, e := t.getFile(int(int32(a0))); e == nil {
+			at = f.Path
+			f.DecRef()
+		}
 	default:
 		var p string
 		if p, err = t.str(a0); err == nil {
+			at = t.absPath(AT_FDCWD, p)
 			follow := nr == SYS_GETXATTR || nr == SYS_SETXATTR || nr == SYS_REMOVEXATTR || nr == SYS_LISTXATTR
 			n, err = t.lookupAt(AT_FDCWD, p, follow, 0)
 		}
@@ -1939,6 +1947,12 @@ func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
 			return errno(err)
 		}
 		v, ok := n.Xattr[name]
+		if s := t.P.k.selinux; !ok && name == "security.selinux" && s != nil {
+			// Under SELinux every file has a label, if only unlabeled.
+			// Android's restorecon fails on ENODATA. The image's labels
+			// are not kept (the layers have no xattrs): restorecon's.
+			v, ok = []byte(s.fileLabel(at, n)+"\x00"), true
+		}
 		if !ok {
 			return errno(ENODATA)
 		}
@@ -2015,6 +2029,11 @@ func (t *Thread) mayXattr(n *vfs.Inode, name string, write bool) error {
 	switch ns, _, _ := strings.Cut(name, "."); {
 	case name == xattrCapability:
 		if write && !t.capable(capSetFCap) {
+			return EPERM
+		}
+	case name == "security.selinux" && t.P.k.Android:
+		// Labels are SELinux's to allow (permissive here), as relabeling.
+		if write && !t.P.Creds.owns(n) && !t.capable(capFOwner) {
 			return EPERM
 		}
 	case ns == "security":
