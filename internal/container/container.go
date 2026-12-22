@@ -697,7 +697,7 @@ func (c *Container) bindFile(b Bind) error {
 	if !b.OwnerOnly {
 		parent.ShareHost()
 	}
-	n := parent.Child(filepath.Base(b.Host))
+	n := parent.HostChild(filepath.Base(b.Host))
 	if n == nil {
 		return fmt.Errorf("bind %s: not found", b.Host)
 	}
