@@ -1,0 +1,175 @@
+# Android (plan)
+
+Not implemented yet. This is the plan for running Android on bacon: without a Linux kernel, the
+same way as containers.
+
+Android is a Linux userland. On bacon it would be what Waydroid is on a Linux host (Android in a
+container on the host's kernel), with bacon as the kernel. The VM, the stubs and the system call
+handling stay as they are. Android forks Zygote for every app, which suits bacon's fork and
+copy-on-write. Images: arm64 on Apple Silicon and Windows on ARM64, x86_64 on Windows x64.
+
+## Commands
+
+```
+bacon android run [IMAGE] [--name N] [-d] [--browser] [--headless]
+                  [--size 1080x2400] [--dpi 420] [--gpu]
+bacon android view NAME [--browser]
+bacon android shell NAME [CMD...]
+bacon android install NAME app.apk
+bacon android push|pull NAME SRC DST
+bacon android logcat NAME
+bacon android ls | stop | rm
+bacon android adb NAME -- ARGS...
+```
+
+- `run` starts the emulator as a container of `bacon serve` and opens the viewer, a process of its
+  own (`bacon android view`). In the foreground, closing the window or Ctrl-C stops the emulator.
+  With `-d` it runs on, and `view` opens the screen later. `--headless` opens none (CI).
+- `--browser` shows the screen in the browser instead of the viewer (see below).
+- `shell`, `install`, `push`, `pull` and `logcat` need neither adb nor adbd: bacon is the kernel.
+  `shell` is `bacon exec NAME /system/bin/sh`, `install` runs `pm install -S SIZE` with the APK on
+  its standard input, `push` and `pull` copy through the file system as `bacon cp` does, `logcat` runs
+  `logcat`.
+- adbd's port 5555 is published on localhost, so that the adb of the SDK works too (Android Studio,
+  Gradle's `connectedCheck`, scrcpy). `bacon android adb` runs that adb with `-s 127.0.0.1:PORT`.
+- Images: see below. Without IMAGE, a default image for the host's architecture.
+- The app (`gui/`, Wails) only launches: Android containers appear in the monitor, and "Open screen"
+  starts `bacon android view`. It shows no screen itself.
+
+## Images
+
+The SDK's emulator gets its images with `sdkmanager "system-images;android-35;google_apis;arm64-v8a"`:
+API level, variant (`default`, `google_apis`, `google_apis_playstore`) and ABI. The repository's XML
+(`dl.google.com/android/repository/sys-img/...`) lists zip files with `system.img`, `vendor.img`,
+`ramdisk.img`, `userdata.img`, `kernel-ranchu` and `build.prop`. Newer API levels may have dynamic
+partitions (super) and EROFS; to be checked.
+
+bacon keeps them as images in its store (`internal/image`):
+
+```
+bacon android images
+bacon android pull 35                        # 35-google_apis, the host's ABI
+bacon android pull 35-default
+bacon android rmi 35
+bacon android run 35 --name pixel            # pulls first if needed
+```
+
+- Names are references such as `android:35-google_apis-arm64`. They are ordinary images: `bacon
+  images` lists them, `rmi` and disk usage work as for others.
+- Pulling happens on the user's machine: the XML, the zip, its sha1, then the partitions unpacked into
+  layers (`internal/layerfile`). New: read-only ext4 and EROFS readers in Go, super partitions (as
+  lpunpack), sparse images.
+- Not used: `kernel-ranchu` (bacon is the kernel) and the first-stage init of the ramdisk. bacon mounts
+  the partitions and starts second-stage init, as Waydroid does.
+- User data (`userdata`) is the container's writable layer or a named volume: what an AVD is to the
+  SDK's emulator. It survives `stop` and `run`, `rm` resets it. Checkpoints would be snapshots.
+- License: the `google_apis` and `playstore` images come with the Android SDK's license, which
+  presumably forbids passing them on. So bacon does not serve converted copies; each user pulls from
+  Google after agreeing to the license once (as `sdkmanager --licenses`).
+- Images built from AOSP (Cuttlefish's CI builds, for example) can be OCI images in a registry:
+  `bacon android run ghcr.io/.../aosp:15` pulls as for containers.
+
+Which to start with: the SDK's images are what users know, with Google Play, but expect goldfish's
+devices (goldfish pipe, gfxstream). Cuttlefish's use virtio-gpu and drm_hwcomposer, closer to the KMS
+above. To decide in step 1, from what the images contain.
+
+## What the kernel has to add
+
+| | |
+|---|---|
+| binder | `/dev/binder`, `hwbinder`, `vndbinder`, binderfs. Transactions, nodes and handles with their reference counts, death notifications, file descriptors passed along, the receive buffer mapped by the receiver (bacon writes into it directly). The largest part. |
+| ashmem, memfd | Recent Android uses memfd. |
+| KMS | `/dev/dri/card0`: one CRTC, one plane, dumb buffers, atomic commit and page flip events, for drm_hwcomposer. Today there is only the render node. |
+| dma-buf, sync files | gralloc buffers passed between processes as file descriptors: PRIME export and import in `virtgpu.go`. |
+| evdev | `/dev/input/event*`: a multi-touch panel and a keyboard. |
+| init | Its mounts, uevent netlink, cgroups for task profiles. The property service is user space. |
+| VINTF | The kernel version and `/proc/config.gz` that Android checks. |
+
+Risks:
+
+- SELinux: permissive, or a kernel without it. Needs a userdebug image.
+- eBPF: bpfloader and netd expect `bpf()` since Android 12. To find out: stubs, or a changed image.
+- Page size: the macOS host has 16 KiB pages, most apps expect 4 KiB.
+- Windows: how Android gets GLES and Vulkan from `/dev/dxg` (Mesa's d3d12 driver?) is unexplored.
+
+## The screen
+
+No pixels are copied between processes. Scanout buffers are host memory mapped into the guest as
+windows (`internal/vm/window.go`), backed by an object that can be shared, and the viewer maps the
+same memory.
+
+```
+Android (SurfaceFlinger -> drm_hwcomposer)
+  -> atomic commit -> bacon serve: KMS
+     -> IPC "show buffer 3" -> viewer: shows the shared buffer
+     <- IPC "buffer 2 is free, vblank" <- (the viewer's display link paces the guest)
+  <- page flip event
+input: viewer -> IPC -> evdev
+```
+
+The viewer is native on each OS, without cgo (purego, as for the rest of bacon), part of the bacon
+binary. It only puts buffers on the screen and reads input.
+
+| | Window | Shown with | Shared |
+|---|---|---|---|
+| macOS | NSWindow, layer-backed NSView | `layer.contents = IOSurface`, no copy | memory entry (`internal/mach`) or shm descriptor; mach port through a service in the login's bootstrap namespace |
+| Windows | HWND | D3D11 flip-model swap chain; a GPU copy per frame (DirectComposition for none) | section or shared NT handle, `DuplicateHandle` (bacon serve runs as the user) |
+| Linux | Wayland | `zwp_linux_dmabuf_v1`, no copy | dmabuf |
+
+Rendering:
+
+1. CPU (SwiftShader into dumb buffers). First: booting needs it anyway.
+2. GPU. macOS: Venus -> MoltenVK, exported as IOSurface (`VK_EXT_metal_objects`) from the render
+   server. Windows: D3DKMT allocations with shared handles.
+
+### Browser
+
+`--browser` serves the screen over WebRTC at `/android/NAME` of the monitor's server (`bacon ui`) and
+opens it. hwmediacodec has what it takes: `capture.Recorder` encodes any `Source` (`Bounds`,
+`ReadPixels`), `net/webrtc` streams it (pion, signalling by one HTTP POST, keyframe on joining and on
+picture loss, about 100 ms of latency). bacon's `Source` reads the scanout buffer at each page flip.
+Input comes back over a data channel into the same evdev.
+
+- Needs a hwmediacodec release with `net/webrtc` (bacon uses v0.6.0).
+- Later: native surfaces (IOSurface, D3D11 textures) as encoder input, so that the GPU path needs
+  no copy for the browser either.
+
+## Decisions
+
+- No Google Play at first. `google_apis_playstore` images are user builds, where SELinux presumably
+  cannot be permissive: they would need SELinux in bacon (selinuxfs, labels in xattrs, enforcing).
+  `default` and `google_apis` first.
+- The app only launches; closing the window of `run` in the foreground stops the emulator.
+- The Docker API does not show Android containers: not in `docker ps`, not in compose. `bacon
+  android` and the monitor (with the app's "Open screen") do.
+- Android 14 (API 34) and newer only. That settles ashmem or memfd, eBPF and ART's userfaultfd for
+  the versions that matter, without the compatibility of older ones.
+- macOS on Apple Silicon (arm64 images) first, with the macOS viewer. Windows x64 later: its images
+  are x86_64, and apps for ARM need the native bridge there.
+- Emulator features: rotation and clipboard first. Later, as needed: resizing, dropping APKs,
+  location, sensors, camera, telephony.
+
+## Open questions
+
+Proposals in parentheses.
+
+- The SDK emulator's network: `10.0.2.2` is the host (keep it, developers rely on it).
+- Security: separation between apps rests on bacon's users, permissions and seccomp (say it is a
+  development tool, not a sandbox for untrusted apps).
+- Screen size and density: fixed at `run` or following the window (fixed first).
+
+## Steps
+
+1. Bionic binaries (`toybox`, `servicemanager`) from a system image, run with `bacon run`.
+2. binder: `service list`, `dumpsys` through `servicemanager`.
+3. KMS with dumb buffers in windows; a test program in `testdata` that draws and flips.
+4. The viewer protocol and the macOS viewer (IOSurface, CALayer, input). Steps 3 and 4 need no
+   Android and can go alongside step 2.
+5. Boot with SwiftShader to `sys.boot_completed`; adbd, `bacon android` commands.
+6. `--browser`.
+7. The Windows viewer, then Linux.
+8. GPU rendering, macOS first.
+9. Audio (tinyalsa, `/dev/snd`).
+
+Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
+Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).
