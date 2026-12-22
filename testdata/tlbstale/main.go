@@ -2,6 +2,10 @@
 // region, it is unmapped and mapped again at the same address, and the
 // threads read it, which must give zeros. A thread whose vCPU kept an old
 // translation reads what the region had, or what its pages hold since.
+//
+// Between munmap and mmap another thread of the Go runtime may map the
+// freed address for itself. Then the region moves to wherever the kernel
+// puts it and the rounds go on there.
 package main
 
 import (
@@ -26,8 +30,12 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	region := m // mapped again at the same place below
+	// region is mapped again at the same place below, or moved when the
+	// runtime took the place. The workers read it after each start, which
+	// orders it after the write.
+	region := m
 	addr := uintptr(unsafe.Pointer(&m[0]))
+	moved := 0
 	start := make([]chan int, workers)
 	var done sync.WaitGroup
 	bad := 0
@@ -36,8 +44,8 @@ func main() {
 		start[w] = make(chan int)
 		go func() {
 			runtime.LockOSThread()
-			part := region[w*size/workers : (w+1)*size/workers]
 			for r := range start[w] {
+				part := region[w*size/workers : (w+1)*size/workers]
 				if r > 0 { // write
 					for i := 0; i < len(part); i += 4096 {
 						part[i] = byte(r)
@@ -71,12 +79,22 @@ func main() {
 			panic(e)
 		}
 		got, _, e := unix.Syscall6(unix.SYS_MMAP, addr, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_FIXED_NOREPLACE, ^uintptr(0), 0)
-		if e != 0 || got != addr {
+		if e == unix.EEXIST {
+			// The runtime mapped part of the place since munmap. Leave
+			// that to it and go on with a region elsewhere.
+			m, err := unix.Mmap(-1, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+			if err != nil {
+				panic(fmt.Sprint("mmap elsewhere: ", err))
+			}
+			region = m
+			addr = uintptr(unsafe.Pointer(&m[0]))
+			moved++
+		} else if e != 0 || got != addr {
 			panic(fmt.Sprint("mmap again: ", e))
 		}
 		step(0)
 	}
-	fmt.Printf("%d stale pages in %d rounds\n", bad, rounds)
+	fmt.Printf("%d stale pages in %d rounds, %d moved\n", bad, rounds, moved)
 	if bad > 0 {
 		os.Exit(1)
 	}
