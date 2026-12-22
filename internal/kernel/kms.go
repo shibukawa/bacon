@@ -455,7 +455,7 @@ func (d *kmsDevice) newBuffer(width, height, pitch uint32, size uint64) (*kmsBuf
 	var w *vm.Window
 	sb, err := screen.NewBuffer(width, height, pitch, size)
 	if err == nil {
-		if w, err = mem.AddWindow(sb.Host, sb.Size, true, sb.Free); err != nil {
+		if w, err = mem.AddFileWindow(sb.File, 0, sb.Host, sb.Size, true, sb.Free); err != nil {
 			sb.Free()
 		}
 	} else {
@@ -1369,11 +1369,26 @@ func (f *kmsFile) commit(t *Thread, st kmsState, c *kmsCommit, nonblock, wait bo
 	done := c.done
 	d.mu.Unlock()
 	if wait {
-		// Done already as far as the program can tell: a signal only
-		// ends the wait.
-		t.Block(done, -1)
+		// The commit is made: it is not undone for a signal, and the
+		// program sees its effect when the call returns (a page flip
+		// right after it is not EBUSY). A signal (Go's preemption, say)
+		// waits for the flip, which takes a frame or two.
+		for !closed(done) {
+			if t.Block(done, -1) == EINTR {
+				<-done
+			}
+		}
 	}
 	return nil
+}
+
+func closed(ch chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 func (f *kmsFile) setCRTC(t *Thread, b []byte) error {

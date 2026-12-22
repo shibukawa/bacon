@@ -15,8 +15,10 @@ package screen
 import (
 	"encoding/binary"
 	"errors"
+	"os"
 	"sync"
 	"time"
+	"unsafe"
 )
 
 // Mode is what the screen is: its size in pixels, its density and how often
@@ -400,9 +402,13 @@ type Buffer struct {
 	Host                 uintptr
 	Size                 uint64
 	Width, Height, Pitch uint32
+	// File is what Host maps, from its start, if the memory is a file
+	// (a memfd on Linux, which stub processes map too); else nil.
+	File *os.File
 
 	id   uint32
 	surf uintptr // IOSurfaceRef
+	mem  []byte  // the mapping of File
 	port uint32  // its Mach port, for viewers
 }
 
@@ -417,6 +423,8 @@ func bufferID() uint32 {
 	nextBuffer.id++
 	return nextBuffer.id
 }
+
+func uintptrOf(b []byte) uintptr { return uintptr(unsafe.Pointer(unsafe.SliceData(b))) }
 
 // ServiceName is the name under which a container's screen is found.
 func ServiceName(containerID string) string {

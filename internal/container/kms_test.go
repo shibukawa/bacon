@@ -58,6 +58,9 @@ func TestKMS(t *testing.T) {
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
+	if !c.M.Mem.HasWindows() {
+		t.Skip("dumb buffers need host windows: not with stub processes")
+	}
 	done := make(chan int, 1)
 	go func() { done <- c.Wait() }()
 	select {

@@ -2,16 +2,6 @@
 
 package screen
 
-// Without viewers, the kernel uses memory of its own for scanout buffers.
-
-// NewBuffer reports that this system has no buffers that viewers show.
-func NewBuffer(width, height, pitch uint32, size uint64) (*Buffer, error) {
-	return nil, ErrUnsupported
-}
-
-// Free does nothing: there are no such buffers.
-func (b *Buffer) Free() {}
-
 func (b *Buffer) machPort() uint32 { return 0 }
 
 // Listen reports that there are no viewers here.
