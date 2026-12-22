@@ -658,6 +658,9 @@ func (k *Kernel) SetupMounts() {
 	if k.GPU {
 		k.setupGPU(dev, sys)
 	}
+	if k.Screen != nil {
+		k.setupDisplay(dev, sys)
+	}
 	if k.Android {
 		k.setupBinder(dev)
 		k.setupSELinux(sys)

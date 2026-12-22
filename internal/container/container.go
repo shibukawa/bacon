@@ -26,6 +26,7 @@ import (
 	"github.com/shibukawa/bacon/internal/layerfile"
 	"github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/pcache"
+	"github.com/shibukawa/bacon/internal/screen"
 	"github.com/shibukawa/bacon/internal/vfs"
 	"github.com/shibukawa/bacon/internal/vm"
 	"github.com/shibukawa/bacon/internal/winevent"
@@ -72,7 +73,13 @@ type Spec struct {
 	Audio       kernel.AudioMode  // set by AddDevice
 	Video       bool              // set by AddDevice
 	Android     bool              // what Android expects of the kernel (binder, selinuxfs); set by AddDevice
-	NoNetwork   bool              // only loopback
+	// Screen is the display, /dev/dri/card0 with /dev/input (set by
+	// AddDevice); nil: none. Viewers find it by the container's ID
+	// (screen.ServiceName).
+	Screen *screen.Mode `json:",omitempty"`
+	// OnFrame sees each frame shown on the screen (for tests).
+	OnFrame   func(*screen.Frame) `json:"-"`
+	NoNetwork bool                // only loopback
 	// HostNetwork is the address of the host where the container's ports
 	// are (docker run --network host): kernel.NetConfig.HostNetwork.
 	HostNetwork string              `json:",omitempty"`
@@ -140,6 +147,8 @@ type Container struct {
 	unwatch []func() // stop following changes of bind mounts by Windows programs
 
 	mountpoints []*vfs.Inode // of bind mounts
+
+	screen *screen.Server // nil without Spec.Screen
 }
 
 // NewID returns a random ID as Docker has them: 64 hex digits.
@@ -300,6 +309,11 @@ func (c *Container) boot() error {
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
 	k.Android = spec.Android
+	if spec.Screen != nil {
+		c.screen = screen.NewServer(*spec.Screen)
+		c.screen.OnShow = spec.OnFrame
+		k.Screen = c.screen
+	}
 	k.Limits, k.Conf = spec.Limits, spec.hostConf()
 	k.NetConfig().DNS = spec.DNS
 	c.setPrivileged()
@@ -326,6 +340,13 @@ func (c *Container) boot() error {
 		if err := k.JoinNetwork(spec.Network); err != nil {
 			c.shutdownVM()
 			return err
+		}
+	}
+	if c.screen != nil {
+		// Viewers find it from now on; without them (other systems), it is
+		// a screen that nobody looks at.
+		if err := c.screen.Listen(screen.ServiceName(c.ID)); err != nil && err != screen.ErrUnsupported {
+			fmt.Fprintf(os.Stderr, "bacon: screen: %v\n", err)
 		}
 	}
 	c.writeEtc()
@@ -370,6 +391,10 @@ func (c *Container) shutdownVM() {
 	}
 	c.unwatch = nil
 	c.unmountBinds()
+	if c.screen != nil {
+		c.screen.Close()
+		c.screen = nil
+	}
 	if c.M != nil {
 		if c.K != nil {
 			c.K.CloseAudio()

@@ -1,0 +1,427 @@
+// Package screen is between the display of a container (the KMS device of
+// internal/kernel) and the viewers that show it (bacon android view).
+//
+// Scanout buffers are host memory that the guest maps and a viewer shows
+// without copies: on macOS, IOSurfaces. A Server is one screen. The kernel
+// shows a frame (a buffer, its format and size); each viewer puts it on its
+// window and says so; then the kernel completes the page flip. Viewers send
+// input back. A screen has no viewer to wait for when nobody looks at it.
+//
+// Viewers find a screen by name, in the bootstrap namespace of the login on
+// macOS: the protocol runs over Mach messages, which carry the IOSurfaces.
+// Other systems have no viewer yet.
+package screen
+
+import (
+	"encoding/binary"
+	"errors"
+	"sync"
+	"time"
+)
+
+// Mode is what the screen is: its size in pixels, its density and how often
+// it refreshes.
+type Mode struct {
+	Width, Height int
+	DPI           int
+	Refresh       int // Hz
+}
+
+// DefaultMode is a phone's screen.
+var DefaultMode = Mode{Width: 1080, Height: 2400, DPI: 420, Refresh: 60}
+
+// Pixel formats (DRM fourccs) that viewers show.
+const (
+	XRGB8888 = 0x34325258 // XR24: B, G, R, X in memory
+	ARGB8888 = 0x34325241 // AR24
+	XBGR8888 = 0x34324258 // XB24: R, G, B, X in memory (Android's RGBX_8888)
+	ABGR8888 = 0x34324241 // AB24 (Android's RGBA_8888)
+)
+
+// Frame is what is shown: a buffer, or nothing (Buffer nil: black).
+type Frame struct {
+	Buffer        *Buffer
+	Format        uint32
+	Width, Height uint32
+	Pitch, Offset uint32
+}
+
+// Input events from viewers.
+const (
+	TouchDown = iota + 1
+	TouchMove
+	TouchUp
+	KeyDown
+	KeyUp
+)
+
+// Event is input: a touch at X, Y in pixels of the screen, or a key (Code is
+// Linux's, such as KEY_A).
+type Event struct {
+	Kind uint8
+	Code uint16
+	X, Y int32
+}
+
+const eventSize = 12
+
+func putEvents(evs []Event) []byte {
+	b := make([]byte, eventSize*len(evs))
+	for i, e := range evs {
+		p := b[eventSize*i:]
+		p[0] = e.Kind
+		le.PutUint16(p[2:], e.Code)
+		le.PutUint32(p[4:], uint32(e.X))
+		le.PutUint32(p[8:], uint32(e.Y))
+	}
+	return b
+}
+
+func getEvents(b []byte) []Event {
+	evs := make([]Event, 0, len(b)/eventSize)
+	for len(b) >= eventSize {
+		evs = append(evs, Event{Kind: b[0], Code: le.Uint16(b[2:]), X: int32(le.Uint32(b[4:])), Y: int32(le.Uint32(b[8:]))})
+		b = b[eventSize:]
+	}
+	return evs
+}
+
+var le = binary.LittleEndian
+
+// Message IDs.
+const (
+	// viewer -> screen
+	msgHello = 1 // Reply: the viewer's port. Data: version.
+	msgShown = 2 // Data: u64 sequence number of the frame now on the window
+	msgInput = 3 // Data: events
+	msgBye   = 4 // also screen -> viewer: the screen goes
+
+	// screen -> viewer
+	msgMode   = 10 // Data: width, height, DPI, refresh. Ports: where the viewer sends to.
+	msgBuffer = 11 // Data: id, width, height, pitch. Ports: the buffer (IOSurface).
+	msgShow   = 12 // Data: u64 seq, id (0: none), format, width, height, pitch, offset
+	msgFree   = 13 // Data: id, which the viewer forgets
+)
+
+const protocolVersion = 1
+
+// ErrNoScreen: nothing has the screen of that name.
+var ErrNoScreen = errors.New("screen: no such screen")
+
+// ErrUnsupported: this system has no viewers (yet).
+var ErrUnsupported = errors.New("screen: no viewers on this system")
+
+// ackTimeout is how long a frame waits for a viewer that does not say it
+// showed it: the guest is not held up by a viewer that hangs.
+const ackTimeout = 100 * time.Millisecond
+
+// Server is a screen.
+type Server struct {
+	Mode Mode
+	// OnInput gets the viewers' input. Set before Listen.
+	OnInput func(Event)
+	// OnShow sees each frame as it is shown (for tests).
+	OnShow func(*Frame)
+
+	mu      sync.Mutex
+	viewers []*viewer
+	cur     *Frame
+	seq     uint64
+	waits   []*frameWait
+	closed  bool
+	stop    func()
+}
+
+type frameWait struct {
+	seq     uint64
+	pending map[*viewer]bool
+	done    chan struct{}
+	timer   *time.Timer
+}
+
+// viewer is a viewer's connection, kept by a transport.
+type viewer struct {
+	s      *Server
+	known  map[*Buffer]bool // buffers it has
+	shown  uint64
+	send   func(id int32, data []byte, buf *Buffer) error
+	closed bool
+}
+
+// NewServer makes a screen with nobody looking at it.
+func NewServer(m Mode) *Server { return &Server{Mode: m} }
+
+// Show puts f on the screen (nil: black). The channel is closed when every
+// viewer has it on its window, or has had ackTimeout for it.
+func (s *Server) Show(f *Frame) <-chan struct{} {
+	if s.OnShow != nil {
+		s.OnShow(f)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq++
+	s.cur = f
+	w := &frameWait{seq: s.seq, pending: map[*viewer]bool{}, done: make(chan struct{})}
+	for _, v := range s.viewers {
+		if v.showLocked(s.seq, f) == nil {
+			w.pending[v] = true
+		}
+	}
+	if len(w.pending) == 0 {
+		close(w.done)
+		return w.done
+	}
+	s.waits = append(s.waits, w)
+	w.timer = time.AfterFunc(ackTimeout, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.finishLocked(w)
+	})
+	return w.done
+}
+
+func (s *Server) finishLocked(w *frameWait) {
+	for i, x := range s.waits {
+		if x == w {
+			s.waits = append(s.waits[:i], s.waits[i+1:]...)
+			close(w.done)
+			if w.timer != nil {
+				w.timer.Stop()
+			}
+			return
+		}
+	}
+}
+
+// Forget tells the viewers that b goes: they drop it.
+func (s *Server) Forget(b *Buffer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur != nil && s.cur.Buffer == b {
+		s.cur = nil
+	}
+	for _, v := range s.viewers {
+		if v.known[b] {
+			delete(v.known, b)
+			var d [4]byte
+			le.PutUint32(d[:], b.id)
+			v.sendLocked(msgFree, d[:], nil)
+		}
+	}
+}
+
+// Viewers is the number of viewers connected.
+func (s *Server) Viewers() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.viewers)
+}
+
+// Close disconnects the viewers and stops listening.
+func (s *Server) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	vs := s.viewers
+	s.viewers = nil
+	for _, w := range append([]*frameWait(nil), s.waits...) {
+		s.finishLocked(w)
+	}
+	stop := s.stop
+	s.mu.Unlock()
+	for _, v := range vs {
+		v.sendLocked(msgBye, nil, nil)
+	}
+	if stop != nil {
+		stop()
+	}
+}
+
+// addViewer starts showing to a new viewer: the mode, then what is on the
+// screen. The transport sent the mode already.
+func (s *Server) addViewer(v *viewer) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	v.s, v.known = s, map[*Buffer]bool{}
+	s.viewers = append(s.viewers, v)
+	v.shown = s.seq
+	if s.cur != nil {
+		v.showLocked(s.seq, s.cur)
+	}
+	return true
+}
+
+func (s *Server) removeViewer(v *viewer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v.closed = true
+	for i, x := range s.viewers {
+		if x == v {
+			s.viewers = append(s.viewers[:i], s.viewers[i+1:]...)
+		}
+	}
+	for _, w := range append([]*frameWait(nil), s.waits...) {
+		delete(w.pending, v)
+		if len(w.pending) == 0 {
+			s.finishLocked(w)
+		}
+	}
+}
+
+// received handles a message from a viewer.
+func (s *Server) received(v *viewer, id int32, data []byte) {
+	switch id {
+	case msgShown:
+		if len(data) < 8 {
+			return
+		}
+		seq := le.Uint64(data)
+		s.mu.Lock()
+		v.shown = max(v.shown, seq)
+		for _, w := range append([]*frameWait(nil), s.waits...) {
+			if w.seq <= seq && w.pending[v] {
+				delete(w.pending, v)
+				if len(w.pending) == 0 {
+					s.finishLocked(w)
+				}
+			}
+		}
+		s.mu.Unlock()
+	case msgInput:
+		if f := s.OnInput; f != nil {
+			for _, e := range getEvents(data) {
+				f(e)
+			}
+		}
+	case msgBye:
+		s.removeViewer(v)
+	}
+}
+
+func (v *viewer) sendLocked(id int32, data []byte, b *Buffer) error {
+	if v.closed {
+		return errors.New("screen: viewer gone")
+	}
+	err := v.send(id, data, b)
+	if err != nil {
+		v.closed = true
+	}
+	return err
+}
+
+// showLocked sends the frame, and its buffer first if the viewer does not
+// have it yet.
+func (v *viewer) showLocked(seq uint64, f *Frame) error {
+	var id uint32
+	if f != nil && f.Buffer != nil {
+		b := f.Buffer
+		id = b.id
+		if !v.known[b] {
+			var d [16]byte
+			le.PutUint32(d[0:], b.id)
+			le.PutUint32(d[4:], b.Width)
+			le.PutUint32(d[8:], b.Height)
+			le.PutUint32(d[12:], b.Pitch)
+			if err := v.sendLocked(msgBuffer, d[:], b); err != nil {
+				return err
+			}
+			v.known[b] = true
+		}
+	}
+	var d [32]byte
+	le.PutUint64(d[0:], seq)
+	le.PutUint32(d[8:], id)
+	if f != nil {
+		le.PutUint32(d[12:], f.Format)
+		le.PutUint32(d[16:], f.Width)
+		le.PutUint32(d[20:], f.Height)
+		le.PutUint32(d[24:], f.Pitch)
+		le.PutUint32(d[28:], f.Offset)
+	}
+	return v.sendLocked(msgShow, d[:], nil)
+}
+
+func putMode(m Mode) []byte {
+	var d [16]byte
+	le.PutUint32(d[0:], uint32(m.Width))
+	le.PutUint32(d[4:], uint32(m.Height))
+	le.PutUint32(d[8:], uint32(m.DPI))
+	le.PutUint32(d[12:], uint32(m.Refresh))
+	return d[:]
+}
+
+func getMode(d []byte) (Mode, bool) {
+	if len(d) < 16 {
+		return Mode{}, false
+	}
+	return Mode{Width: int(le.Uint32(d)), Height: int(le.Uint32(d[4:])), DPI: int(le.Uint32(d[8:])), Refresh: int(le.Uint32(d[12:]))}, true
+}
+
+// What a viewer receives (Client.Next).
+type (
+	// Added is a buffer that frames will show. Surface is the
+	// system's handle (an IOSurfaceRef on macOS), the client's to release
+	// (Client.Release) once Forget names it.
+	Added struct {
+		ID                   uint32
+		Width, Height, Pitch uint32
+		Surface              uintptr
+	}
+	// Show is a frame to put on the window, then to confirm with Shown.
+	Show struct {
+		Seq                          uint64
+		ID                           uint32 // 0: nothing, black
+		Format                       uint32
+		Width, Height, Pitch, Offset uint32
+	}
+	// Forget says that a buffer goes.
+	Forget struct{ ID uint32 }
+	// Closed says that the screen went (the container stopped).
+	Closed struct{}
+)
+
+func getShow(d []byte) (Show, bool) {
+	if len(d) < 32 {
+		return Show{}, false
+	}
+	return Show{Seq: le.Uint64(d), ID: le.Uint32(d[8:]), Format: le.Uint32(d[12:]), Width: le.Uint32(d[16:]),
+		Height: le.Uint32(d[20:]), Pitch: le.Uint32(d[24:]), Offset: le.Uint32(d[28:])}, true
+}
+
+// Buffer is scanout memory: Size bytes at Host in this process, which
+// viewers can show.
+type Buffer struct {
+	Host                 uintptr
+	Size                 uint64
+	Width, Height, Pitch uint32
+
+	id   uint32
+	surf uintptr // IOSurfaceRef
+	port uint32  // its Mach port, for viewers
+}
+
+var nextBuffer struct {
+	sync.Mutex
+	id uint32
+}
+
+func bufferID() uint32 {
+	nextBuffer.Lock()
+	defer nextBuffer.Unlock()
+	nextBuffer.id++
+	return nextBuffer.id
+}
+
+// ServiceName is the name under which a container's screen is found.
+func ServiceName(containerID string) string {
+	if len(containerID) > 12 {
+		containerID = containerID[:12]
+	}
+	return "com.github.shibukawa.bacon.screen." + containerID
+}

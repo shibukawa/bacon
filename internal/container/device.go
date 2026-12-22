@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/shibukawa/bacon/internal/kernel"
+	"github.com/shibukawa/bacon/internal/screen"
 )
 
 // AddDevice adds a device in the syntax of docker run --device:
@@ -27,6 +28,11 @@ func (s *Spec) AddDevice(dev string) error {
 		s.Audio = max(s.Audio, kernel.AudioOutput)
 	case "/dev/video10", "/dev/video11":
 		s.Video = true
+	case "/dev/dri/card0", "/dev/input", "/dev/input/event0", "/dev/input/event1":
+		if s.Screen == nil { // the screen comes with its input, and the reverse
+			m := screen.DefaultMode
+			s.Screen = &m
+		}
 	case "/dev/binder", "/dev/hwbinder", "/dev/vndbinder":
 		s.Android = true // binder comes with the rest of what Android needs
 	default:

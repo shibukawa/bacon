@@ -15,7 +15,7 @@ package kernel
 // network) belong to the source; in the copy they appear reset. Published
 // ports are listened on again at the addresses given for the copy. Standard
 // input reads nothing; output goes to the streams the restore names. The
-// GPU, sound and video devices cannot be checkpointed.
+// GPU, sound and video devices and screens cannot be checkpointed.
 //
 // File layout:
 //
@@ -495,6 +495,9 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 	}
 	if k.Audio != AudioNone || k.Video {
 		return errors.New("kernel: a container using sound or video devices cannot be checkpointed")
+	}
+	if k.Screen != nil {
+		return errors.New("kernel: a container with a screen cannot be checkpointed")
 	}
 	if k.dockerds.Load() > 0 {
 		return errors.New("kernel: a container that runs a Docker daemon cannot be checkpointed")
