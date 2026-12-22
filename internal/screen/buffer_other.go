@@ -1,0 +1,13 @@
+//go:build !linux && !(darwin && arm64)
+
+package screen
+
+// Without such buffers, the kernel uses memory of its own for scanout.
+
+// NewBuffer reports that this system has no buffers that viewers show.
+func NewBuffer(width, height, pitch uint32, size uint64) (*Buffer, error) {
+	return nil, ErrUnsupported
+}
+
+// Free does nothing: there are no such buffers.
+func (b *Buffer) Free() {}

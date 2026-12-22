@@ -1,7 +1,7 @@
 # Android (plan)
 
-Not implemented yet. This is the plan for running Android on bacon: without a Linux kernel, the
-same way as containers.
+Partly implemented (steps 1 to 4 below). This is the plan for running Android on bacon: without a
+Linux kernel, the same way as containers.
 
 Android is a Linux userland. On bacon it would be what Waydroid is on a Linux host (Android in a
 container on the host's kernel), with bacon as the kernel. The VM, the stubs and the system call
@@ -79,9 +79,9 @@ above. To decide in step 1, from what the images contain.
 |---|---|
 | binder | `/dev/binder`, `hwbinder`, `vndbinder`, binderfs. Transactions, nodes and handles with their reference counts, death notifications, file descriptors passed along, the receive buffer mapped by the receiver (bacon writes into it directly). The largest part. |
 | ashmem, memfd | Recent Android uses memfd. |
-| KMS | `/dev/dri/card0`: one CRTC, one plane, dumb buffers, atomic commit and page flip events, for drm_hwcomposer. Today there is only the render node. |
+| KMS | `/dev/dri/card0`: one CRTC, one plane, dumb buffers, atomic commit and page flip events, for drm_hwcomposer. Done (step 3). |
 | dma-buf, sync files | gralloc buffers passed between processes as file descriptors: PRIME export and import in `virtgpu.go`. |
-| evdev | `/dev/input/event*`: a multi-touch panel and a keyboard. |
+| evdev | `/dev/input/event*`: a multi-touch panel and a keyboard. Done (step 3), fed by the viewer. |
 | init | Its mounts, uevent netlink, cgroups for task profiles. The property service is user space. |
 | VINTF | The kernel version and `/proc/config.gz` that Android checks. |
 
@@ -102,19 +102,26 @@ same memory.
 
 ```
 Android (SurfaceFlinger -> drm_hwcomposer)
-  -> atomic commit -> bacon serve: KMS
-     -> IPC "show buffer 3" -> viewer: shows the shared buffer
-     <- IPC "buffer 2 is free, vblank" <- (the viewer's display link paces the guest)
-  <- page flip event
-input: viewer -> IPC -> evdev
+  -> atomic commit -> bacon: KMS (internal/kernel/kms.go)
+     -> "show buffer 3" -> viewer: puts the shared buffer on its window
+     <- "frame 17 shown" <- viewer
+  <- page flip event, at the next vblank after the viewers showed the frame
+input: viewer -> "touch at x, y" -> evdev (internal/kernel/evdev.go)
 ```
+
+`internal/screen` is between the two: a `Server` per screen, which the kernel shows frames on, and
+the `Client` and window of a viewer. Vblanks come from a clock of the mode's refresh rate in the
+kernel, not from the viewer: a screen that nobody looks at (or `--headless`) runs at the same pace.
+A flip completes at the first vblank after every viewer has said that its frame is on the window, so
+a buffer is free again, as in Linux, once the flip that replaced it is done. A viewer that does not
+answer within 100 ms is not waited for.
 
 The viewer is native on each OS, without cgo (purego, as for the rest of bacon), part of the bacon
 binary. It only puts buffers on the screen and reads input.
 
 | | Window | Shown with | Shared |
 |---|---|---|---|
-| macOS | NSWindow, layer-backed NSView | `layer.contents = IOSurface`, no copy | memory entry (`internal/mach`) or shm descriptor; mach port through a service in the login's bootstrap namespace |
+| macOS | NSWindow, layer-backed NSView | `layer.contents = IOSurface`, no copy | each dumb buffer is an IOSurface; its Mach port goes to the viewer, which finds the screen as a service in the login's bootstrap namespace (`bootstrap_check_in`, named after the container's ID) |
 | Windows | HWND | D3D11 flip-model swap chain; a GPU copy per frame (DirectComposition for none) | section or shared NT handle, `DuplicateHandle` (bacon serve runs as the user) |
 | Linux | Wayland | `zwp_linux_dmabuf_v1`, no copy | dmabuf |
 
@@ -164,9 +171,10 @@ Proposals in parentheses.
 
 1. Bionic binaries (`toybox`, `servicemanager`) from a system image, run with `bacon run`. Done.
 2. binder. Done for the driver (`testdata/binder`); `service list` waits for step 5.
-3. KMS with dumb buffers in windows; a test program in `testdata` that draws and flips.
-4. The viewer protocol and the macOS viewer (IOSurface, CALayer, input). Steps 3 and 4 need no
-   Android and can go alongside step 2.
+3. KMS with dumb buffers in windows; a test program in `testdata` that draws and flips. Done
+   (`testdata/kms`, with evdev).
+4. The viewer protocol and the macOS viewer (IOSurface, CALayer, input). Done (`internal/screen`,
+   `bacon android view`).
 5. Boot with SwiftShader to `sys.boot_completed`; adbd, `bacon android` commands.
 6. `--browser`.
 7. The Windows viewer, then Linux.
@@ -203,6 +211,29 @@ Android 14, `google_apis` arm64 (`arm64-v8a-34_r14.zip`), on an M3.
 - Debugging: `bacon run --in-process` takes the environment (`BACON_TRACE_BINDER=1` prints
   commands and returns); `--strace` shows paths. Android logs to logd, or `/dev/kmsg` without it: a
   host file linked there shows `LOG(FATAL)` messages.
+
+- KMS (`internal/kernel/kms.go`, with `--device /dev/dri/card0`; `/dev/input` comes along):
+  one CRTC, encoder, connector (virtual, one mode) and primary plane, which takes XRGB8888,
+  ARGB8888, XBGR8888 and ABGR8888 and covers the whole screen. Dumb buffers (pitch aligned to 256
+  bytes), ADDFB/ADDFB2 (linear only), SETCRTC, PAGE_FLIP, SETPLANE, atomic commits (TEST_ONLY,
+  NONBLOCK, ALLOW_MODESET, flip events, IN_FENCE_FD and OUT_FENCE_PTR as sync files), WAIT_VBLANK
+  and vblank events, PRIME export and import of dumb buffers. The driver calls itself `bacon`; if
+  gralloc (minigbm) wants a name it knows for dumb buffers (`vkms`?), that is for step 5. The
+  default screen is 1080x2400 at 420 dpi, 60 Hz; the size is fixed until `bacon android run --size`.
+- Dumb buffers need host windows: not with the stub backend (no hypervisor). Elsewhere than
+  macOS they are bacon's own memory, which no viewer shows yet. A container with a screen cannot be
+  checkpointed or forked, as with the GPU.
+- evdev (`internal/kernel/evdev.go`): `event0` is a touch panel (multi-touch protocol B, one
+  slot used, `INPUT_PROP_DIRECT`), `event1` a keyboard; each open has its own queue, timestamps
+  follow `EVIOCSCLOCKID`. The viewer's mouse is a finger, its keys Linux key codes.
+- The viewer (`bacon android view CONTAINER`, `internal/screen/view_darwin.go`): AppKit through
+  purego, the window at the screen's aspect ratio. The layer shows the frame's IOSurface; a Core
+  Image color matrix on it swaps R and B for RGBA buffers (Android's) and makes it opaque, as a
+  display ignores the X of XRGB. Closing the window ends the viewer, not the container. `TestView`
+  (with `BACON_TEST_VIEWER=1`) opens the window, clicks and types into it, and takes a picture of it
+  to check the colors, which macOS only allows while the display is on and the session unlocked.
+- Debugging: `BACON_TRACE_KMS=1` prints the DRM ioctls. `/kms -demo` of `testdata/kms` (built for
+  Linux) draws until it is stopped, for looking at the viewer.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

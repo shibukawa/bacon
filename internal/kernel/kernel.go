@@ -18,6 +18,7 @@ import (
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/screen"
 	"github.com/shibukawa/bacon/internal/vfs"
 	"github.com/shibukawa/bacon/internal/vm"
 	"github.com/shibukawa/bacon/internal/winevent"
@@ -56,11 +57,14 @@ type Kernel struct {
 	Privileged bool
 	HostDial   func(what string, c net.Conn)
 
-	Audio  AudioMode // provide /dev/snd; set before SetupMounts
-	Video  bool      // provide the codec devices; set before SetupMounts
-	Android bool     // provide what Android expects: binder, selinuxfs; set before SetupMounts
-	Limits Limits    // set before SetupMounts
-	Conf   HostConf  // likewise
+	Audio   AudioMode // provide /dev/snd; set before SetupMounts
+	Video   bool      // provide the codec devices; set before SetupMounts
+	Android bool      // provide what Android expects: binder, selinuxfs; set before SetupMounts
+	// Screen is the display (/dev/dri/card0) and its input devices
+	// (/dev/input); nil: none. Set before SetupMounts.
+	Screen *screen.Server
+	Limits Limits   // set before SetupMounts
+	Conf   HostConf // likewise
 	Boot   time.Time
 	bootID string // /proc/sys/kernel/random/boot_id, fixed for this kernel
 
@@ -109,10 +113,12 @@ type Kernel struct {
 	fz          freezer
 	paused      atomic.Bool // see Pause
 	killed      atomic.Bool
-	snd         *sndCard              // nil without audio
+	snd         *sndCard                        // nil without audio
 	binders     [len(binderNames)]*binderDevice // nil without Android
 	selinux     *selinuxFS                      // nil without Android
-	video       map[*vidFile]struct{} // open codec devices; nil without video
+	kms         *kmsDevice                      // nil without Screen
+	inputs      []*inputDev                     // likewise
+	video       map[*vidFile]struct{}           // open codec devices; nil without video
 }
 
 // NewKernel creates a kernel for a container whose root is root.
@@ -180,8 +186,8 @@ type Creds struct {
 	// SELinux labels (selinux.go): of the process, the one before exec,
 	// and those asked for the next program and new objects.
 	seLabel, seLabelPrev, seExec, seFSCreate, seKeyCreate, seSockCreate string
-	GID, EGID, SGID, FSGID uint32
-	Groups                 []uint32
+	GID, EGID, SGID, FSGID                                              uint32
+	Groups                                                              []uint32
 
 	permitted, effective, inheritable, bounding, ambient CapSet
 
@@ -239,37 +245,37 @@ type Process struct {
 	sharedPending sigQueue
 	// sigQ is notified when a signal is queued for the process or one of
 	// its threads, for signalfd.
-	sigQ WaitQueue
-	vforkDone     chan struct{}
-	rlimits       map[int][2]uint64
-	itimer        *time.Timer
-	itimerGen     uint64        // identifies the current itimer
-	itimerNext    time.Duration // when it fires next
-	itimerIval    time.Duration // its interval
-	cpuItimers    [2]*cpuAlarm  // ITIMER_VIRTUAL, ITIMER_PROF; under mu
-	cpuLimit      *cpuAlarm     // RLIMIT_CPU; under mu
-	start         time.Time
-	ctty          atomic.Pointer[TTY] // controlling terminal
-	cpuGone       cpuTimes            // of ended threads
-	cpuKids       cpuTimes            // of children waited for
-	faults        atomic.Uint64       // page faults handled
-	io            ioCount
-	Done          chan struct{} // closed when the process exits
-	shmAtt        map[uint64]*shmSeg
-	timers        *timerTable
-	mmShared      bool // vfork child borrowing the parent's address space
-	exitSignal    int
-	exitQ         WaitQueue              // notified when Done is closed (pidfd)
-	maker         atomic.Pointer[Thread] // thread of the parent that made it; nil if gone
-	deathSig      atomic.Int32           // PR_SET_PDEATHSIG
-	subreaper     bool                   // PR_SET_CHILD_SUBREAPER, under mu
-	undumpable    atomic.Bool            // PR_SET_DUMPABLE 0
-	auxv          []byte
-	tracees       map[int]*tracee // threads that threads of this one trace; under k.traceMu
-	leadTrace     *tracee         // of the first thread, which ended before the others; likewise
-	held          bool            // a zombie that the tracer has to wait for first; under mu
-	personality   uint32          // only ADDR_NO_RANDOMIZE has an effect, at exec
-	initFor       *Process        // in process 1 of docker run --init, see init.go
+	sigQ        WaitQueue
+	vforkDone   chan struct{}
+	rlimits     map[int][2]uint64
+	itimer      *time.Timer
+	itimerGen   uint64        // identifies the current itimer
+	itimerNext  time.Duration // when it fires next
+	itimerIval  time.Duration // its interval
+	cpuItimers  [2]*cpuAlarm  // ITIMER_VIRTUAL, ITIMER_PROF; under mu
+	cpuLimit    *cpuAlarm     // RLIMIT_CPU; under mu
+	start       time.Time
+	ctty        atomic.Pointer[TTY] // controlling terminal
+	cpuGone     cpuTimes            // of ended threads
+	cpuKids     cpuTimes            // of children waited for
+	faults      atomic.Uint64       // page faults handled
+	io          ioCount
+	Done        chan struct{} // closed when the process exits
+	shmAtt      map[uint64]*shmSeg
+	timers      *timerTable
+	mmShared    bool // vfork child borrowing the parent's address space
+	exitSignal  int
+	exitQ       WaitQueue              // notified when Done is closed (pidfd)
+	maker       atomic.Pointer[Thread] // thread of the parent that made it; nil if gone
+	deathSig    atomic.Int32           // PR_SET_PDEATHSIG
+	subreaper   bool                   // PR_SET_CHILD_SUBREAPER, under mu
+	undumpable  atomic.Bool            // PR_SET_DUMPABLE 0
+	auxv        []byte
+	tracees     map[int]*tracee // threads that threads of this one trace; under k.traceMu
+	leadTrace   *tracee         // of the first thread, which ended before the others; likewise
+	held        bool            // a zombie that the tracer has to wait for first; under mu
+	personality uint32          // only ADDR_NO_RANDOMIZE has an effect, at exec
+	initFor     *Process        // in process 1 of docker run --init, see init.go
 
 	// Job control (see jobctl.go), under mu except stoppedFlag.
 	stoppedFlag atomic.Bool   // group stop in effect
