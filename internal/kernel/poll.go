@@ -1,8 +1,12 @@
 package kernel
 
 import (
+	"cmp"
 	"encoding/binary"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
@@ -265,6 +269,15 @@ type epollItem struct {
 	lastRev  uint32 // for edge-triggered emulation
 	ch       chan struct{}
 	done     chan struct{} // closed when the item is removed
+	relay    chan struct{} // forward's subscription to the file's queue
+	// seq orders the ready items: one reported goes to the end, so that
+	// epoll_wait with fewer events than are ready takes them in turn.
+	seq uint64
+}
+
+// mask is the events whose wakeups concern the item.
+func (it *epollItem) mask() uint32 {
+	return it.events&^(EPOLLET|EPOLLONESHOT|EPOLLWAKEUP|EPOLLEXCLUSIVE) | EPOLLERR | EPOLLHUP
 }
 
 // remove detaches an item that was deleted from its epoll. Called with the
@@ -273,6 +286,9 @@ func (it *epollItem) remove() {
 	it.disabled = true
 	if q := it.f.Ops.Queue(); q != nil {
 		q.Unsubscribe(it.ch)
+		if it.relay != nil {
+			q.Unsubscribe(it.relay)
+		}
 	}
 	close(it.done)
 }
@@ -283,9 +299,94 @@ type epollFile struct {
 	items map[*File]map[int]*epollItem
 	q     WaitQueue
 	kick  chan struct{} // fires when any watched file changes
+	// self is the file of the instance, set by epoll_ctl on it: to find the
+	// instances that watch this one (File.watchers) for the nesting limit.
+	self *File
+	// waiters counts the threads in epoll_wait on it, for EPOLLEXCLUSIVE.
+	waiters atomic.Int32
+	seq     uint64 // the last epollItem.seq; under mu
 }
 
+func (e *epollFile) waiting() bool { return e.waiters.Load() > 0 }
+
 func (e *epollFile) Queue() *WaitQueue { return &e.q }
+
+// epollMaxNests is how many instances may be nested below the outermost, as
+// EP_MAX_NESTS in Linux: a chain of 5.
+const epollMaxNests = 4
+
+// epollChildren returns the instances that e watches.
+func (e *epollFile) epollChildren() []*epollFile {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []*epollFile
+	for f := range e.items {
+		if c, ok := f.Ops.(*epollFile); ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// epollDepthDown is the longest chain of instances from e down, e included;
+// found is set if target is in it. Each lock is taken alone, as epoll_ctl on
+// other instances may run at the same time: a race only blurs the count.
+func epollDepthDown(e, target *epollFile, level int, found *bool) int {
+	if e == target {
+		*found = true
+	}
+	if level > epollMaxNests+1 {
+		return level
+	}
+	d := 1
+	for _, c := range e.epollChildren() {
+		d = max(d, 1+epollDepthDown(c, target, level+1, found))
+	}
+	return d
+}
+
+// epollDepthUp is the longest chain of instances that watch e, e included.
+func epollDepthUp(e *epollFile, level int) int {
+	if e.self == nil || level > epollMaxNests+1 {
+		return 1
+	}
+	e.self.watchMu.Lock()
+	var ws []*epollFile
+	for w := range e.self.watchers {
+		ws = append(ws, w)
+	}
+	e.self.watchMu.Unlock()
+	d := 1
+	for _, w := range ws {
+		d = max(d, 1+epollDepthUp(w, level+1))
+	}
+	return d
+}
+
+// noPoll reports files that Linux has no poll for, which epoll_ctl refuses
+// with EPERM: regular files, directories, /dev/null, /dev/zero and the files
+// of /proc but the mount tables (systemd watches mountinfo) and /proc/sys.
+// Those of /sys and cgroups have poll in Linux (kernfs), as /proc/sys.
+func noPoll(f *File) bool {
+	ops := f.Ops
+	if d, ok := ops.(devFile); ok {
+		ops = d.FileOps
+	}
+	switch ops.(type) {
+	case *regFile, *dirFile, devNull, *devNull, devZero, *devZero, devFull, *devFull:
+		return true
+	case *genFile:
+		if !strings.HasPrefix(f.Path, "/proc/") || strings.HasPrefix(f.Path, "/proc/sys/") {
+			return false
+		}
+		switch f.Path[strings.LastIndexByte(f.Path, '/')+1:] {
+		case "mounts", "mountinfo", "mountstats":
+			return false
+		}
+		return true
+	}
+	return false
+}
 
 func (e *epollFile) Readiness(mask uint32) uint32 {
 	if len(e.collect(1, false)) > 0 {
@@ -316,11 +417,18 @@ func (e *epollFile) forget(f *File) {
 	delete(e.items, f)
 }
 
-// collect returns up to max ready events.
+// collect returns up to max ready events. To consume them, it takes the
+// ready items in the order of their seq and sends those it reports to the
+// end, as Linux rotates its ready list.
 func (e *epollFile) collect(max int, consume bool) []epollEvent {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var out []epollEvent
+	type ready struct {
+		it  *epollItem
+		rev uint32
+	}
+	var rs []ready
+scan:
 	for f, m := range e.items {
 		for _, it := range m {
 			if it.disabled {
@@ -334,16 +442,26 @@ func (e *epollFile) collect(max int, consume bool) []epollEvent {
 			if it.events&EPOLLET != 0 && rev == it.lastRev && !it.edgePending() {
 				continue
 			}
-			if len(out) >= max {
-				return out
+			rs = append(rs, ready{it, rev})
+			if !consume && len(rs) >= max {
+				break scan
 			}
-			out = append(out, epollEvent{rev, it.data})
-			if consume {
-				it.lastRev = rev
-				it.clearEdge()
-				if it.events&EPOLLONESHOT != 0 {
-					it.disabled = true
-				}
+		}
+	}
+	if len(rs) > max {
+		slices.SortFunc(rs, func(a, b ready) int { return cmp.Compare(a.it.seq, b.it.seq) })
+		rs = rs[:max]
+	}
+	out := make([]epollEvent, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, epollEvent{r.rev, r.it.data})
+		if consume {
+			e.seq++
+			r.it.seq = e.seq
+			r.it.lastRev = r.rev
+			r.it.clearEdge()
+			if r.it.events&EPOLLONESHOT != 0 {
+				r.it.disabled = true
 			}
 		}
 	}
@@ -377,6 +495,9 @@ type epollEvent struct {
 }
 
 func (t *Thread) sysEpollCreate(flags int) uint64 {
+	if flags&^O_CLOEXEC != 0 {
+		return errno(EINVAL)
+	}
 	e := &epollFile{items: map[*File]map[int]*epollItem{}, kick: make(chan struct{}, 1)}
 	f := NewFile(e, nil, O_RDWR, "anon_inode:[eventpoll]")
 	return t.newFD(f, flags&O_CLOEXEC != 0)
@@ -392,7 +513,8 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 	if !ok {
 		return errno(EINVAL)
 	}
-	f, err := t.getFile(fd)
+	e.self = ef
+	f, err := t.getIOFile(fd) // O_PATH: EBADF
 	if err != nil {
 		return errno(err)
 	}
@@ -401,8 +523,20 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 	if f == ef {
 		return errno(EINVAL)
 	}
-	if _, ok := f.Ops.(*regFile); ok {
+	if noPoll(f) {
 		return errno(EPERM)
+	}
+	if c, ok := f.Ops.(*epollFile); ok && op == EPOLL_CTL_ADD {
+		// A loop of instances is ELOOP; a chain longer than Linux allows,
+		// EINVAL.
+		var loop bool
+		down := epollDepthDown(c, e, 1, &loop)
+		if loop {
+			return errno(ELOOP)
+		}
+		if epollDepthUp(e, 1)+down > epollMaxNests+1 {
+			return errno(EINVAL)
+		}
 	}
 	var events uint32
 	var data uint64
@@ -413,6 +547,14 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 		}
 		events = binary.LittleEndian.Uint32(b[0:])
 		data = binary.LittleEndian.Uint64(b[epollDataOff:])
+	}
+	if op != EPOLL_CTL_DEL && events&EPOLLEXCLUSIVE != 0 {
+		// As Linux: only with EPOLL_CTL_ADD, not on an epoll instance, and
+		// with no flags but these.
+		const allowed = EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLHUP | EPOLLWAKEUP | EPOLLET | EPOLLEXCLUSIVE | 0x40 | 0x100 // RDNORM, WRNORM
+		if _, ok := f.Ops.(*epollFile); ok || op == EPOLL_CTL_MOD || events&^allowed != 0 {
+			return errno(EINVAL)
+		}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -437,7 +579,14 @@ func (t *Thread) sysEpollCtl(epfd, op, fd int, evAddr uint64) uint64 {
 		if it == nil {
 			return errno(ENOENT)
 		}
+		if it.events&EPOLLEXCLUSIVE != 0 {
+			return errno(EINVAL)
+		}
 		it.events, it.data, it.disabled, it.lastRev = events, data, false, 0
+		if q := f.Ops.Queue(); q != nil {
+			q.SubscribeMask(it.ch, it.mask())
+			q.SubscribeMask(it.relay, it.mask())
+		}
 		e.q.Notify()
 	case EPOLL_CTL_DEL:
 		if it == nil {
@@ -461,13 +610,20 @@ func (e *epollFile) watch(it *epollItem) {
 	if q == nil {
 		return
 	}
-	q.Subscribe(it.ch)
 	// Forward per-item notifications to the epoll's own queue. The relay is
 	// subscribed before epoll_ctl returns: a program that adds a socket and
 	// waits at once (nginx after accept) would otherwise miss what arrives
 	// before the goroutine runs, and sleep until epoll_wait polls again.
 	relay := make(chan struct{}, 1)
-	q.Subscribe(relay)
+	it.relay = relay
+	if it.events&EPOLLEXCLUSIVE != 0 {
+		// One wakeup for one of the instances that have it, through the
+		// relay alone: forward sets the edge of the one woken.
+		q.SubscribeExclusive(relay, it.mask(), e.waiting)
+	} else {
+		q.SubscribeMask(it.ch, it.mask())
+		q.SubscribeMask(relay, it.mask())
+	}
 	go e.forward(it, q, relay)
 }
 
@@ -518,6 +674,8 @@ func (t *Thread) sysEpollWait(epfd int, evAddr uint64, maxev int, timeoutMs int,
 		evs = e.collect(maxev, true)
 		return len(evs) > 0
 	}
+	e.waiters.Add(1)
+	defer e.waiters.Add(-1)
 	ch := make(chan struct{}, 1)
 	e.q.Subscribe(ch)
 	defer e.q.Unsubscribe(ch)
@@ -567,7 +725,24 @@ func (e *eventFD) Readiness(mask uint32) uint32 {
 	if e.count < ^uint64(0)-1 {
 		r |= POLLOUT
 	}
-	return r & mask
+	if e.count == ^uint64(0) {
+		// Overflowed by signal: Linux reports POLLERR, whatever was asked.
+		r |= POLLERR
+	}
+	return r & (mask | POLLERR)
+}
+
+// signal adds n from the kernel side (AIO), which cannot wait: as in Linux, the
+// count stops at UINT64_MAX, which write cannot reach and poll reports as
+// POLLERR.
+func (e *eventFD) signal(n uint64) {
+	e.mu.Lock()
+	if ^uint64(0)-e.count < n {
+		n = ^uint64(0) - e.count
+	}
+	e.count += n
+	e.mu.Unlock()
+	e.q.Notify()
 }
 
 func (e *eventFD) Read(t *Thread, f *File, p []byte) (int, error) {
@@ -616,11 +791,35 @@ func (e *eventFD) Write(t *Thread, f *File, p []byte) (int, error) {
 	if v == ^uint64(0) {
 		return 0, EINVAL
 	}
-	e.mu.Lock()
-	e.count += v
-	e.mu.Unlock()
-	e.q.Notify()
-	return 8, nil
+	var ch chan struct{} // subscribed before the first wait
+	defer func() {
+		if ch != nil {
+			e.q.Unsubscribe(ch)
+		}
+	}()
+	for {
+		// The count stays below UINT64_MAX: a write that would reach it waits
+		// for a read, as in Linux.
+		e.mu.Lock()
+		if ^uint64(0)-e.count > v {
+			e.count += v
+			e.mu.Unlock()
+			e.q.Notify()
+			return 8, nil
+		}
+		e.mu.Unlock()
+		if f.NonBlock() {
+			return 0, EAGAIN
+		}
+		if ch == nil {
+			ch = make(chan struct{}, 1)
+			e.q.Subscribe(ch)
+			continue
+		}
+		if err := t.Block(ch, -1); err == EINTR {
+			return 0, ERESTARTSYS
+		}
+	}
 }
 
 func (t *Thread) sysEventfd(initval uint32, flags int) uint64 {

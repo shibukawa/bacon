@@ -30,7 +30,13 @@ func errno(err error) uint64 {
 		case mm.ErrExist:
 			e = EEXIST
 		default:
-			e = EIO
+			// A host error with a meaning of its own (the disk full, the
+			// host's descriptors used up) is not an I/O error.
+			if h, ok := vfs.HostErrno(err).(Errno); ok {
+				e = h
+			} else {
+				e = EIO
+			}
 		}
 	}
 	return uint64(-int64(e))
@@ -907,7 +913,9 @@ func (t *Thread) sleep(d time.Duration, rem uint64) uint64 {
 			var b [16]byte
 			binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
 			binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
-			t.P.MM.CopyOut(rem, b[:])
+			if t.P.MM.CopyOut(rem, b[:]) != nil {
+				return errno(EFAULT)
+			}
 		}
 		return errno(ERESTARTNOHAND)
 	}
@@ -923,6 +931,10 @@ func (t *Thread) sysNanosleep(req, rem uint64) uint64 {
 }
 
 func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
+	switch clock {
+	case 3, 4, 5, 6: // THREAD_CPUTIME_ID, MONOTONIC_RAW and the COARSE ones
+		return errno(EOPNOTSUPP) // clocks that Linux cannot sleep on
+	}
 	d, err := t.readTimeout(req)
 	if err != nil {
 		return errno(err)

@@ -162,9 +162,14 @@ func (k *Kernel) procSys() *vfs.Inode {
 			}),
 			"fs": dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{
-					"file-max":         val("9223372036854775807"),
-					"nr_open":          val("1048576"),
-					"pipe-max-size":    val(itoa(pipeMax)),
+					"file-max": val("9223372036854775807"),
+					"nr_open":  val("1048576"),
+					"pipe-max-size": func() *vfs.Inode {
+						n := genText(func() string { return itoa(k.pipeMaxSize()) + "\n" })
+						n.Mode = S_IFREG | 0o644
+						n.Put = k.setPipeMaxSize
+						return n
+					}(),
 					"aio-max-nr":       val(itoa(aioMaxNr)),
 					"aio-nr":           genText(func() string { return strconv.FormatInt(aioNr.Load(), 10) + "\n" }),
 					"lease-break-time": val("45"),

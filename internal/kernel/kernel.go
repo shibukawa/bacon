@@ -26,6 +26,8 @@ import (
 
 // Kernel is one container's kernel instance.
 type Kernel struct {
+	// pipeMax is /proc/sys/fs/pipe-max-size as written; 0: pipeMaxDefault.
+	pipeMax     atomic.Int64
 	M           *vm.Machine
 	Root        *vfs.Inode
 	Hostname    string
@@ -223,6 +225,8 @@ func (c *FSContext) clone() *FSContext {
 }
 
 type Process struct {
+	// exeIno is the program that it runs, denied writing (ETXTBSY).
+	exeIno    atomic.Pointer[vfs.Inode]
 	k         *Kernel
 	builtin   func(*Thread) int // runs in place of the program; see builtinFor
 	PID       int
@@ -909,6 +913,7 @@ func (p *Process) exit() {
 	p.stopTimers()
 	p.dropAIO()
 	k.alarms.drop(p, nil)
+	p.setExeIno(nil)
 	if !p.mmShared {
 		p.MM.Release()
 	}

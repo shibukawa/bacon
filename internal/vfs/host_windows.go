@@ -6,6 +6,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/windows"
+
+	. "github.com/shibukawa/bacon/internal/linux"
 )
 
 // openHost opens a regular host file. Unlike os.OpenFile it shares delete
@@ -40,6 +42,29 @@ func openHost(path string, flag int) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(h), path), nil
+}
+
+// HostErrno is the Linux errno for a Windows error that has one, else nil.
+func HostErrno(err error) error {
+	var e syscall.Errno
+	if !errors.As(err, &e) {
+		return nil
+	}
+	switch e {
+	case 39, 112: // ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
+		return ENOSPC
+	case 4: // ERROR_TOO_MANY_OPEN_FILES
+		return ENFILE
+	case 19: // ERROR_WRITE_PROTECT
+		return EROFS
+	case 206: // ERROR_FILENAME_EXCED_RANGE
+		return ENAMETOOLONG
+	case 145: // ERROR_DIR_NOT_EMPTY
+		return ENOTEMPTY
+	case 267: // ERROR_DIRECTORY
+		return ENOTDIR
+	}
+	return nil
 }
 
 // isSharingViolation reports that another program has the file open without

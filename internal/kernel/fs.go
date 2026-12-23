@@ -146,6 +146,10 @@ func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
 		write := flags&O_ACCMODE != O_RDONLY
 		var w vfs.WritableData
 		if write {
+			// Not a program that runs (ETXTBSY), before it is emptied.
+			if err := n.GetWrite(); err != nil {
+				return nil, err
+			}
 			var err error
 			if flags&O_TRUNC != 0 {
 				w, err = n.WritableEmpty()
@@ -153,12 +157,34 @@ func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
 				w, err = n.Writable()
 			}
 			if err != nil {
+				n.PutWrite()
 				return nil, err
 			}
 		}
 		release, err := n.Open(write)
 		if err != nil {
+			if write {
+				n.PutWrite()
+			}
 			return nil, err
+		}
+		if write {
+			hostRelease := release
+			release = func() {
+				hostRelease()
+				n.PutWrite()
+			}
+		}
+		// An open conflicts with a write lease, one to write with any.
+		if err := t.breakLeases(n, write, flags&O_NONBLOCK != 0); err != nil {
+			release()
+			return nil, err
+		}
+		unopen := n.NoteOpen()
+		hostRelease := release
+		release = func() {
+			hostRelease()
+			unopen()
 		}
 		if write && flags&O_TRUNC != 0 {
 			w.Truncate(0)
@@ -357,6 +383,9 @@ func (t *Thread) sysOpenat(dirfd int, pathname uint64, flags int, mode uint32) u
 // openAt opens or creates a file.
 func (t *Thread) openAt(dirfd int, p string, flags int, mode uint32) (*File, error) {
 	f, created, err := t.openPath(dirfd, p, flags, mode)
+	if err == nil && created {
+		f.created = true
+	}
 	if err != nil || flags&O_PATH != 0 || f.Inode == nil || f.k != nil {
 		return f, err
 	}
@@ -1428,6 +1457,9 @@ func (t *Thread) sysReadlinkat(dirfd int, pathname, buf, size uint64) uint64 {
 }
 
 func (t *Thread) sysFaccessat(dirfd int, pathname uint64, mode int, flags int) uint64 {
+	if mode&^7 != 0 || flags&^(AT_EACCESS|AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH) != 0 {
+		return errno(EINVAL)
+	}
 	p, err := t.str(pathname)
 	if err != nil {
 		return errno(err)
@@ -1598,7 +1630,7 @@ func (t *Thread) truncate(n *vfs.Inode, size int64) uint64 {
 }
 
 func (t *Thread) sysDup3(oldfd, newfd int, flags int) uint64 {
-	if oldfd == newfd {
+	if flags&^O_CLOEXEC != 0 || oldfd == newfd {
 		return errno(EINVAL)
 	}
 	f, err := t.getFile(oldfd)
@@ -1629,6 +1661,7 @@ const (
 	F_OFD_GETLK     = 36
 	F_OFD_SETLK     = 37
 	F_OFD_SETLKW    = 38
+	F_CREATED_QUERY = 1028
 	F_DUPFD_CLOEXEC = 1030
 	F_SETPIPE_SZ    = 1031
 	F_GETPIPE_SZ    = 1032
@@ -1674,17 +1707,38 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 			return errno(err)
 		}
 		defer f.DecRef()
-		const settable = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME | 0o20000 /*O_ASYNC*/
+		const settable = O_APPEND | O_NONBLOCK | O_DIRECT | O_NOATIME | O_ASYNC
 		f.SetFlags(f.Flags()&^settable | int(arg)&settable)
+		f.setAsync(p.k, fd, int(arg)&O_ASYNC != 0)
 		if s, ok := f.Ops.(interface{ SetNonblock(bool) }); ok {
 			s.SetNonblock(int(arg)&O_NONBLOCK != 0)
 		}
 		return 0
 	case F_GETLK, F_SETLK, F_SETLKW, F_OFD_GETLK, F_OFD_SETLK, F_OFD_SETLKW:
 		return t.sysFcntlLock(fd, cmd, arg)
-	case F_SETOWN, F_SETSIG:
-		return 0
-	case F_GETOWN, F_GETSIG:
+	case F_SETOWN, F_GETOWN, F_SETOWN_EX, F_GETOWN_EX, F_SETSIG, F_GETSIG:
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		return t.fcntlOwner(f, cmd, arg)
+	case F_SETLEASE, F_GETLEASE:
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		return t.fcntlLease(f, fd, cmd, arg)
+	case F_CREATED_QUERY:
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		if f.created {
+			return 1
+		}
 		return 0
 	case F_GETPIPE_SZ:
 		f, err := t.getFile(fd)
@@ -1749,6 +1803,17 @@ func (t *Thread) sysIoctl(fd int, cmd, arg uint64) uint64 {
 	case FIONCLEX:
 		return errno(t.FDs().SetCloExec(fd, false))
 	case FIOASYNC:
+		var b [4]byte
+		if err := t.P.MM.CopyIn(arg, b[:]); err != nil {
+			return errno(EFAULT)
+		}
+		on := binary.LittleEndian.Uint32(b[:]) != 0
+		if on {
+			f.SetFlags(f.Flags() | O_ASYNC)
+		} else {
+			f.SetFlags(f.Flags() &^ O_ASYNC)
+		}
+		f.setAsync(t.P.k, fd, on)
 		return 0
 	}
 	r, err := f.Ops.Ioctl(t, f, cmd, arg)
@@ -1766,6 +1831,11 @@ func (t *Thread) sysPipe2(fds uint64, flags int) uint64 {
 		return errno(EINVAL)
 	}
 	r, w := newPipeFiles()
+	if max := t.P.k.pipeMaxSize(); max < pipeBuf && !t.capable(capSysResource) {
+		// pipe-max-size caps a new pipe too, for those who may not go
+		// above it (Linux 4.9).
+		r.Ops.(*pipeEnd).p.limit = max
+	}
 	if flags&O_NONBLOCK != 0 {
 		r.SetFlags(r.Flags() | O_NONBLOCK)
 		w.SetFlags(w.Flags() | O_NONBLOCK)
@@ -2151,11 +2221,20 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_CLOSE:
 		return t.sysClose(i(a0)), true
 	case SYS_CLOSE_RANGE:
-		hi := a1
+		const CLOSE_RANGE_UNSHARE, CLOSE_RANGE_CLOEXEC = 2, 4
+		if a2&^(CLOSE_RANGE_UNSHARE|CLOSE_RANGE_CLOEXEC) != 0 || uint32(a0) > uint32(a1) {
+			return errno(EINVAL), true
+		}
+		if a2&CLOSE_RANGE_UNSHARE != 0 {
+			t.unshareFiles() // the range goes from a table of its own
+		}
+		lo, hi := uint64(uint32(a0)), uint64(uint32(a1))
 		if hi > 1<<20 {
 			hi = 1 << 20
 		}
-		t.FDs().CloseRange(int(a0), int(hi), a2&4 != 0)
+		if lo <= hi {
+			t.FDs().CloseRange(int(lo), int(hi), a2&CLOSE_RANGE_CLOEXEC != 0)
+		}
 		return 0, true
 	case SYS_READ:
 		return t.sysRead(i(a0), a1, a2), true
@@ -2288,6 +2367,15 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		}
 		if n.IsReg() {
 			if err := t.access(n, 2); err != nil {
+				return errno(err), true
+			}
+			// As vfs_truncate: write access (ETXTBSY for a program that
+			// runs), held while the leases break.
+			if err := n.GetWrite(); err != nil {
+				return errno(err), true
+			}
+			defer n.PutWrite()
+			if err := t.breakLeases(n, true, false); err != nil {
 				return errno(err), true
 			}
 		}

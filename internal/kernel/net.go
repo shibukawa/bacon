@@ -383,8 +383,8 @@ func (s *socket) Readiness(mask uint32) uint32 {
 		if len(s.rx.data) > 0 || len(s.rx.sizes) > 0 || s.rx.eof || s.shutRd {
 			r |= POLLIN
 		}
-		if s.rx.eof {
-			r |= POLLRDHUP
+		if s.rx.eof || s.shutRd {
+			r |= POLLRDHUP // as tcp_poll: the peer's shutdown or our own SHUT_RD
 		}
 		hup := s.rx.hup
 		s.rx.mu.Unlock()
@@ -799,10 +799,15 @@ func (t *Thread) sysSocketpair(family, typ, proto int, sv uint64) uint64 {
 }
 
 func (t *Thread) sockFile(fd int) (*socket, *File, error) {
-	f, err := t.getFile(fd)
+	f, err := t.getIOFile(fd) // O_PATH: EBADF, as Linux's sockfd_lookup
 	if err != nil {
 		return nil, nil, err
 	}
+	return sockOf(f)
+}
+
+// sockOf is the socket of f, which it releases if it is none.
+func sockOf(f *File) (*socket, *File, error) {
 	s, ok := f.Ops.(*socket)
 	if !ok {
 		f.DecRef()
@@ -898,6 +903,9 @@ func (t *Thread) sysBind(fd int, addr, alen uint64) uint64 {
 	case AF_INET, AF_INET6:
 		if sa.family != s.family && !(s.family == AF_INET6 && sa.family == AF_INET) {
 			return errno(EAFNOSUPPORT)
+		}
+		if !s.mayBindAddr(n, sa.ap.Addr()) {
+			return errno(EADDRNOTAVAIL)
 		}
 		port := sa.ap.Port()
 		n.mu.Lock()
@@ -1074,6 +1082,9 @@ func (t *Thread) sysAccept(fd int, addr, lenp uint64, flags int) uint64 {
 		return errno(err)
 	}
 	defer f.DecRef()
+	if !s.stream() {
+		return errno(EOPNOTSUPP)
+	}
 	ch := make(chan struct{}, 1)
 	s.q.Subscribe(ch)
 	defer s.q.Unsubscribe(ch)
@@ -1170,6 +1181,9 @@ func (t *Thread) connectUnix(s *socket, sa sockAddr) uint64 {
 	if target == nil {
 		return errno(ECONNREFUSED)
 	}
+	if target.typ != s.typ {
+		return errno(EPROTOTYPE) // a datagram socket to a stream one, or the other way
+	}
 	if !s.stream() {
 		s.mu.Lock()
 		s.remote = sa
@@ -1177,9 +1191,6 @@ func (t *Thread) connectUnix(s *socket, sa sockAddr) uint64 {
 		s.state = ssConnected
 		s.mu.Unlock()
 		return 0
-	}
-	if target.typ != s.typ {
-		return errno(EPROTOTYPE)
 	}
 	if target.hostServe != nil {
 		return s.connectHost(target, sa)
@@ -2570,4 +2581,27 @@ func (s *socket) wakeSenders() {
 		w.q.Notify()
 	}
 	s.waitSend = nil
+}
+
+// mayBindAddr reports whether bind may take address a: one of the container,
+// unless the socket has IP_FREEBIND or IP_TRANSPARENT, as Linux without
+// ip_nonlocal_bind. Multicast and broadcast addresses are for UDP to
+// receive on. With the host's network, the container has the addresses of
+// the host, which bacon does not know: any goes. With s.mu held.
+func (s *socket) mayBindAddr(n *NetConfig, a netip.Addr) bool {
+	a = a.Unmap()
+	if n.HostNetwork != "" || !n.IP.IsValid() || n.isLocal(a) || a.IsMulticast() {
+		return true
+	}
+	if a.Is4() && a.As4()[3] == 255 {
+		return true // broadcast of a /24 or all
+	}
+	const SOL_IP, IP_FREEBIND, IP_TRANSPARENT = 0, 15, 19
+	const SOL_IPV6, IPV6_TRANSPARENT, IPV6_FREEBIND = 41, 75, 78
+	for _, o := range [][2]int{{SOL_IP, IP_FREEBIND}, {SOL_IP, IP_TRANSPARENT}, {SOL_IPV6, IPV6_FREEBIND}, {SOL_IPV6, IPV6_TRANSPARENT}} {
+		if v := s.opts[o]; len(v) > 0 && v[0] != 0 {
+			return true
+		}
+	}
+	return false
 }

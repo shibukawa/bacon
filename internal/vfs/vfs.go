@@ -54,6 +54,13 @@ func nextIno() uint64 { return inoCounter.Add(1) }
 
 type Inode struct {
 	mu sync.Mutex
+	// writeCount is Linux's i_writecount: the files open to write it, or
+	// less than 0, the programs that run it, which may not be written.
+	writeCount atomic.Int32
+	// opens counts the open files of a regular file, for leases.
+	opens atomic.Int32
+	// Leases are the kernel's leases on the file (F_SETLEASE); nil: none.
+	Leases any
 	// nsMu is held while the entries of a directory in memory change
 	// (lockHost): a name looked up and then added or removed must be the
 	// same in between.
@@ -237,7 +244,7 @@ func (fs *FS) newData() (WritableData, error) {
 	p := filepath.Join(fs.Upper, "f"+strconv.FormatUint(id, 36))
 	f, err := openHost(p, os.O_RDWR|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return nil, EIO
+		return nil, hostErr(err) // the host out of descriptors: ENFILE
 	}
 	h := &HostData{f: f, Path: p, writable: true, private: true, fs: fs}
 	fs.track(h)
@@ -515,7 +522,7 @@ func (n *Inode) writable(keep bool) (WritableData, error) {
 				if e, ok := err.(Errno); ok {
 					return nil, e
 				}
-				return nil, EIO
+				return nil, hostErr(err)
 			}
 			off += int64(k)
 		}
@@ -793,6 +800,9 @@ func hostErr(err error) error {
 	case isSharingViolation(err):
 		return EBUSY
 	}
+	if e := HostErrno(err); e != nil {
+		return e // disk full, out of descriptors...: not an I/O error
+	}
 	return EIO
 }
 
@@ -977,3 +987,48 @@ func (b *BlobData) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func (b *BlobData) Size() int64 { return b.N }
+
+// GetWrite notes a file open to write n: ETXTBSY while a program runs it.
+func (n *Inode) GetWrite() error {
+	for {
+		v := n.writeCount.Load()
+		if v < 0 {
+			return ETXTBSY
+		}
+		if n.writeCount.CompareAndSwap(v, v+1) {
+			return nil
+		}
+	}
+}
+
+// PutWrite undoes GetWrite.
+func (n *Inode) PutWrite() { n.writeCount.Add(-1) }
+
+// DenyWrite notes a program that runs n: ETXTBSY while a file is open to
+// write it.
+func (n *Inode) DenyWrite() error {
+	for {
+		v := n.writeCount.Load()
+		if v > 0 {
+			return ETXTBSY
+		}
+		if n.writeCount.CompareAndSwap(v, v-1) {
+			return nil
+		}
+	}
+}
+
+// AllowWrite undoes DenyWrite.
+func (n *Inode) AllowWrite() { n.writeCount.Add(1) }
+
+// NoteOpen counts an open file of n; the release that it returns undoes it.
+func (n *Inode) NoteOpen() (release func()) {
+	n.opens.Add(1)
+	return func() { n.opens.Add(-1) }
+}
+
+// Opens is how many files are open on n (NoteOpen).
+func (n *Inode) Opens() int { return int(n.opens.Load()) }
+
+// Writers is how many files are open to write n (GetWrite), 0 while it runs.
+func (n *Inode) Writers() int { return max(0, int(n.writeCount.Load())) }

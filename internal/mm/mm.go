@@ -1588,7 +1588,8 @@ func (as *AddressSpace) CopyIn(va uint64, b []byte) error { return as.copy(va, b
 // CopyOut writes user memory (EFAULT on bad access).
 func (as *AddressSpace) CopyOut(va uint64, b []byte) error { return as.copy(va, b, true, true) }
 
-// CopyInString reads a NUL terminated string of at most max bytes.
+// CopyInString reads a NUL terminated string of at most max bytes, the NUL
+// included: as Linux's PATH_MAX, a longer one is ENAMETOOLONG.
 func (as *AddressSpace) CopyInString(va uint64, max int) (string, error) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
@@ -1598,6 +1599,8 @@ func (as *AddressSpace) CopyInString(va uint64, max int) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		// A page may hold more than is left: the NUL must come within max.
+		h = h[:min(len(h), max-len(out))]
 		for i, c := range h {
 			if c == 0 {
 				return string(append(out, h[:i]...)), nil

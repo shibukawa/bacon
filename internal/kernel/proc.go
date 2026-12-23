@@ -174,8 +174,13 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return err
 	}
+	// A program that runs may not be written, nor one open to write run.
+	if err := ino.DenyWrite(); err != nil {
+		return err
+	}
 	as, err := mm.New(p.k.M.Mem, asid)
 	if err != nil {
+		ino.AllowWrite()
 		return ENOMEM
 	}
 	if p.personality&ADDR_NO_RANDOMIZE == 0 {
@@ -183,6 +188,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	}
 	fail := func(e error) error {
 		as.Release()
+		ino.AllowWrite()
 		return e
 	}
 	open := func(path string) (io.ReaderAt, error) {
@@ -285,6 +291,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	t.altSP, t.altSize, t.altFlags = 0, 0, SS_DISABLE
 	t.clearTID = 0
 	p.Exe = exe
+	p.setExeIno(ino)
 	p.Argv = argv
 	p.builtin = t.builtinFor(exe, argv)
 	p.Envp = envp
@@ -426,9 +433,12 @@ func (t *Thread) sysExecve(pathname, argvp, envpp uint64) uint64 {
 }
 
 func (t *Thread) sysExecveat(dirfd int, pathname, argvp, envpp uint64, flags int) uint64 {
-	name, err := t.P.MM.CopyInString(pathname, 4096)
+	if flags&^(AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW) != 0 {
+		return errno(EINVAL)
+	}
+	name, err := t.str(pathname)
 	if err != nil {
-		return errno(EFAULT)
+		return errno(err)
 	}
 	if name == "" && flags&AT_EMPTY_PATH != 0 {
 		f, err := t.FDs().Get(dirfd)
@@ -445,9 +455,21 @@ func (t *Thread) sysExecveat(dirfd int, pathname, argvp, envpp uint64, flags int
 		name = path.Join(f.Path, name)
 		f.DecRef()
 	}
+	if flags&AT_SYMLINK_NOFOLLOW != 0 && name != "" {
+		// The last component may not be a symbolic link, wherever it
+		// would lead.
+		if n, err := t.lookupAt(AT_FDCWD, name, false, 0); err == nil && n.Mode&S_IFMT == S_IFLNK {
+			return errno(ELOOP)
+		}
+	}
 	argv, err := t.readStrings(argvp)
 	if err != nil {
 		return errno(err)
+	}
+	if len(argv) == 0 {
+		// As Linux 5.18: a program run without argv[0] gets an empty one,
+		// so that argv[1] is not the first of envp (CVE-2021-4034).
+		argv = []string{""}
 	}
 	envp, err := t.readStrings(envpp)
 	if err != nil {
@@ -593,6 +615,10 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		}
 		np.undumpable.Store(p.undumpable.Load())
 		np.oomScoreAdj.Store(p.oomScoreAdj.Load())
+		if ino := p.exeIno.Load(); ino != nil {
+			ino.DenyWrite() // the child runs the program too; it is denied already
+			np.exeIno.Store(ino)
+		}
 		np.mounts.Store(p.mounts.Load()) // the same namespace
 		np.startStack.Store(p.startStack.Load())
 		k.cgroupJoin(np, p)
@@ -958,4 +984,12 @@ func (t *Thread) unshareFiles() {
 		return
 	}
 	p.unshareFiles()
+}
+
+// setExeIno makes ino, denied writing by execve, the program that p runs, and
+// lets the one before be written again.
+func (p *Process) setExeIno(ino *vfs.Inode) {
+	if old := p.exeIno.Swap(ino); old != nil {
+		old.AllowWrite()
+	}
 }

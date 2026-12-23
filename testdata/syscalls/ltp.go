@@ -148,4 +148,96 @@ func checkLTP() {
 	unix.Close(tfd)
 	_, err = unix.TimerfdCreate(unix.CLOCK_MONOTONIC, -1)
 	check(err == unix.EINVAL, "timerfd_create with flags -1: %v", err)
+
+	checkLTPFiles()
+}
+
+// checkLTPFiles checks what the second round of LTP fixes changed: eventfd,
+// epoll, flags of dup3, close_range and faccessat2, ETXTBSY, F_CREATED_QUERY
+// and leases.
+func checkLTPFiles() {
+	// eventfd: a write that would reach UINT64_MAX waits (EAGAIN here).
+	efd, err := unix.Eventfd(0, unix.EFD_NONBLOCK)
+	must(err)
+	var b8 [8]byte
+	*(*uint64)(unsafe.Pointer(&b8[0])) = 1<<64 - 2
+	_, err = unix.Write(efd, b8[:])
+	check(err == nil, "eventfd write of UINT64_MAX-1: %v", err)
+	*(*uint64)(unsafe.Pointer(&b8[0])) = 1
+	_, err = unix.Write(efd, b8[:])
+	check(err == unix.EAGAIN, "eventfd write past UINT64_MAX-1: %v", err)
+	unix.Close(efd)
+
+	// epoll: flags, files without poll, O_PATH, loops.
+	_, err = unix.EpollCreate1(-1)
+	check(err == unix.EINVAL, "epoll_create1(-1): %v", err)
+	ep, err := unix.EpollCreate1(0)
+	must(err)
+	ev := unix.EpollEvent{Events: unix.EPOLLIN}
+	dir, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	must(err)
+	check(unix.EpollCtl(ep, unix.EPOLL_CTL_ADD, dir, &ev) == unix.EPERM, "epoll_ctl on a directory")
+	unix.Close(dir)
+	opath, err := unix.Open("/", unix.O_PATH, 0)
+	must(err)
+	check(unix.EpollCtl(ep, unix.EPOLL_CTL_ADD, opath, &ev) == unix.EBADF, "epoll_ctl on O_PATH")
+	unix.Close(opath)
+	ep2, err := unix.EpollCreate1(0)
+	must(err)
+	must(unix.EpollCtl(ep, unix.EPOLL_CTL_ADD, ep2, &ev))
+	check(unix.EpollCtl(ep2, unix.EPOLL_CTL_ADD, ep, &ev) == unix.ELOOP, "epoll_ctl closing a loop")
+	unix.Close(ep2)
+
+	// Edge-triggered: reading part of a pipe is no new edge for its read end.
+	var pfd [2]int
+	must(unix.Pipe2(pfd[:], unix.O_NONBLOCK))
+	ev = unix.EpollEvent{Events: unix.EPOLLIN | unix.EPOLLET, Fd: int32(pfd[0])}
+	must(unix.EpollCtl(ep, unix.EPOLL_CTL_ADD, pfd[0], &ev))
+	unix.Write(pfd[1], make([]byte, 100))
+	evs := make([]unix.EpollEvent, 2)
+	n, _ := unix.EpollWait(ep, evs, 0)
+	check(n == 1, "epoll_wait after a write: %d", n)
+	unix.Read(pfd[0], make([]byte, 50))
+	n, _ = unix.EpollWait(ep, evs, 0)
+	check(n == 0, "epoll_wait after reading half, edge-triggered: %d", n)
+	unix.Close(pfd[0])
+	unix.Close(pfd[1])
+	unix.Close(ep)
+
+	// Flags that do not exist.
+	check(unix.Dup3(0, 5, -1) == unix.EINVAL, "dup3 with flags -1")
+	check(unix.CloseRange(4, 3, 0) == unix.EINVAL, "close_range(4, 3)")
+	check(unix.Faccessat2(unix.AT_FDCWD, "/", unix.F_OK, -1) == unix.EINVAL, "faccessat2 with flags -1")
+
+	// The program that runs may not be opened to write.
+	_, err = unix.Open("/proc/self/exe", unix.O_WRONLY, 0)
+	check(err == unix.ETXTBSY, "open of the running program to write: %v", err)
+
+	// F_CREATED_QUERY: 1 for the open that made the file only.
+	const F_CREATED_QUERY = 1028
+	const cq = "/created"
+	unix.Unlink(cq)
+	fd, err := unix.Open(cq, unix.O_CREAT|unix.O_RDONLY|unix.O_CLOEXEC, 0o600)
+	must(err)
+	r, _ := unix.FcntlInt(uintptr(fd), F_CREATED_QUERY, 0)
+	check(r == 1, "F_CREATED_QUERY of a new file: %d", r)
+	unix.Close(fd)
+	fd, err = unix.Open(cq, unix.O_RDONLY, 0)
+	must(err)
+	r, _ = unix.FcntlInt(uintptr(fd), F_CREATED_QUERY, 0)
+	check(r == 0, "F_CREATED_QUERY of a file opened again: %d", r)
+
+	// Leases: a read lease on a file open to read alone.
+	_, err = unix.FcntlInt(uintptr(fd), unix.F_SETLEASE, unix.F_RDLCK)
+	check(err == nil, "F_SETLEASE F_RDLCK: %v", err)
+	r, _ = unix.FcntlInt(uintptr(fd), unix.F_GETLEASE, 0)
+	check(r == unix.F_RDLCK, "F_GETLEASE: %d", r)
+	_, err = unix.FcntlInt(uintptr(fd), unix.F_SETLEASE, unix.F_UNLCK)
+	check(err == nil, "F_SETLEASE F_UNLCK: %v", err)
+	unix.Close(fd)
+	fd, err = unix.Open(cq, unix.O_RDWR, 0)
+	must(err)
+	_, err = unix.FcntlInt(uintptr(fd), unix.F_SETLEASE, unix.F_RDLCK)
+	check(err == unix.EAGAIN, "F_SETLEASE F_RDLCK on a file open to write: %v", err)
+	unix.Close(fd)
 }

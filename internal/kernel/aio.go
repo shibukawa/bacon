@@ -299,10 +299,7 @@ func (t *Thread) aioDo(c *aioCtx, at uint64) error {
 	c.mu.Unlock()
 	c.q.Notify()
 	if notify != nil {
-		notify.mu.Lock()
-		notify.count++
-		notify.mu.Unlock()
-		notify.q.Notify()
+		notify.signal(1)
 	}
 	return nil
 }

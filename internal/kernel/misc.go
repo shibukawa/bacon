@@ -510,9 +510,10 @@ func (t *Thread) miscSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return 0, true
 	case SYS_MUNLOCKALL:
 		return 0, true
-	// add_key and request_key stay ENOSYS: with EPERM, LTP's key tests
-	// (keyctl07, add_key*, request_key*) break instead of skipping.
-	case SYS_CLOCK_SETTIME, SYS_SETDOMAINNAME, SYS_SYSLOG, SYS_PERF_EVENT_OPEN, SYS_KEYCTL:
+	// add_key, request_key and keyctl stay ENOSYS, a kernel without
+	// keyrings: with EPERM, LTP's key tests (keyctl07, add_key*,
+	// request_key*) break instead of skipping, as add_key04 did on keyctl's.
+	case SYS_CLOCK_SETTIME, SYS_SETDOMAINNAME, SYS_SYSLOG, SYS_PERF_EVENT_OPEN:
 		return errno(EPERM), true // like Docker's containers
 	case SYS_ADJTIMEX: // clock_adjtime of CLOCK_REALTIME
 		a0, a1 = 0, a0
