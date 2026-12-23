@@ -71,20 +71,25 @@ func (k *Kernel) gpuBootconfig(b []byte) []byte {
 	return withVulkan(b, "virtio")
 }
 
-// withVulkan sets androidboot.hardware.vulkan in a bootconfig (a line of
-// key=value each), adding it if it is not there.
+// withVulkan sets androidboot.hardware.vulkan in a bootconfig.
 func withVulkan(b []byte, driver string) []byte {
-	const key = "androidboot.hardware.vulkan="
+	return withBootParam(b, "androidboot.hardware.vulkan", driver)
+}
+
+// withBootParam sets key in a bootconfig (a line of key=value each), adding
+// it if it is not there.
+func withBootParam(b []byte, key, value string) []byte {
+	key += "="
 	lines := strings.Split(string(b), "\n")
 	found := false
 	for i, l := range lines {
 		if strings.HasPrefix(strings.TrimSpace(l), key) {
-			lines[i], found = key+driver, true
+			lines[i], found = key+value, true
 		}
 	}
 	if !found {
 		last := lines[len(lines)-1] // "" after the last newline
-		lines = append(lines[:len(lines)-1], key+driver, last)
+		lines = append(lines[:len(lines)-1], key+value, last)
 	}
 	return []byte(strings.Join(lines, "\n"))
 }

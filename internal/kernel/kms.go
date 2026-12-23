@@ -131,6 +131,7 @@ type kmsBuffer struct {
 	refs   int // guarded by kmsDevice.mu
 	pitch  uint32
 	height uint32
+	res    uint32 // what RESOURCE_INFO says (goldfish_media.go)
 }
 
 type kmsFB struct {
@@ -184,6 +185,7 @@ type kmsDevice struct {
 	blobs   map[uint32]*kmsBlob
 	nextID  uint32
 	nextOff uint64
+	nextRes uint32
 	state   kmsState
 	pending *kmsCommit
 }
@@ -500,6 +502,8 @@ func (d *kmsDevice) newBuffer(width, height, pitch uint32, size uint64) (*kmsBuf
 	d.mu.Lock()
 	d.nextOff++
 	b.off = d.nextOff << 32
+	d.nextRes++
+	b.res = d.nextRes
 	d.bufs[b.off] = b
 	d.mu.Unlock()
 	return b, nil
@@ -715,6 +719,20 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		defer d.mu.Unlock()
 		db.buf.refs++
 		le.PutUint32(b, f.addHandleLocked(db.buf))
+		return nil
+
+	case 0x45: // DRM_IOCTL_VIRTGPU_RESOURCE_INFO, which vkms has not: the
+		// goldfish decoders name the buffer to decode into by it
+		// (videoFrame).
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		buf := f.handles[le.Uint32(b)]
+		if buf == nil {
+			return ENOENT
+		}
+		le.PutUint32(b[4:], buf.res)
+		le.PutUint32(b[8:], uint32(buf.size))
+		le.PutUint32(b[12:], 0)
 		return nil
 
 	case 0x3a: // WAIT_VBLANK
@@ -1743,6 +1761,55 @@ func (f *kmsFile) waitVblank(t *Thread, b []byte) error {
 	le.PutUint64(b[8:], uint64(now/time.Second))
 	le.PutUint64(b[16:], uint64(now%time.Second/time.Microsecond))
 	return nil
+}
+
+// videoFrame writes a decoded picture (NV12, tightly packed) into the dumb
+// buffer that RESOURCE_INFO named res, as minigbm lays out NV12 in a dumb
+// buffer: rows of the buffer's pitch, the chroma after h of them. It
+// reports false if there is no such buffer or the picture does not fit.
+func (d *kmsDevice) videoFrame(res uint32, w, h int, nv12 []byte) bool {
+	d.mu.Lock()
+	var buf *kmsBuffer
+	for _, b := range d.bufs {
+		if b.res == res {
+			buf = b
+			break
+		}
+	}
+	if buf != nil {
+		buf.refs++
+	}
+	d.mu.Unlock()
+	if buf == nil {
+		return false
+	}
+	defer func() {
+		d.mu.Lock()
+		d.putLocked(buf)
+		d.mu.Unlock()
+	}()
+	pitch := int(buf.pitch)
+	if pitch < w || uint64(pitch)*uint64(h+h/2) > buf.size || len(nv12) < w*h*3/2 {
+		return false
+	}
+	if pitch == w {
+		return buf.obj.WriteAt(nv12[:w*h*3/2], 0) == nil
+	}
+	for r := 0; r < h+h/2; r++ {
+		if buf.obj.WriteAt(nv12[r*w:(r+1)*w], uint64(r*pitch)) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// gfMediaRender is how the goldfish decoders draw into the guest's buffers:
+// those of the screen's KMS device.
+func (k *Kernel) gfMediaRender() gfRender {
+	if k.kms == nil {
+		return nil
+	}
+	return k.kms.videoFrame
 }
 
 // kmsDmabuf is a dma-buf of a dumb buffer.

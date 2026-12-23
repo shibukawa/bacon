@@ -105,7 +105,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 			// image as vendor_boot would bring them.
 			m["bootconfig"] = genFileNode(func() []byte {
 				b, _ := k.readFile("/bootconfig")
-				return k.gpuBootconfig(b)
+				return mediaBootconfig(k.gpuBootconfig(b))
 			})
 			m["config.gz"] = genFileNode(k.kernelConfig)
 		}
@@ -692,6 +692,7 @@ func (k *Kernel) SetupMounts() {
 		k.setupBinder(dev)
 		k.setupAshmem(dev)
 		k.setupDmaHeaps(dev)
+		k.setupGoldfishAS(dev)
 		k.setupSELinux(sys)
 		sys.Child("class").SetChild("net", k.sysClassNet())
 	}

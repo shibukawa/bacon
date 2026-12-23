@@ -197,6 +197,9 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 	if major == 10 && minor == ashmemMinor && t.P.k.Android {
 		return devFile{t.P.k.openAshmem(), n}, nil
 	}
+	if major == 10 && minor == goldfishASMinor && t.P.k.Android {
+		return devFile{t.P.k.openGoldfishAS(), n}, nil
+	}
 	if major == dmaHeapMajor && int(minor) < len(dmaHeapNames) && t.P.k.Android {
 		return devFile{&dmaHeapFile{k: t.P.k}, n}, nil
 	}
