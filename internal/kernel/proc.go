@@ -74,7 +74,7 @@ func (r fileReader) ReadAt(p []byte, off int64) (int, error) {
 func (p *Process) walker() vfs.Walker {
 	p.FS.mu.Lock()
 	defer p.FS.mu.Unlock()
-	return vfs.Walker{Root: p.FS.Root}
+	return vfs.Walker{Root: p.FS.Root, Mounts: p.mounts.Load()}
 }
 
 func (p *Process) cwd() *vfs.Inode {
@@ -248,13 +248,22 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 		// Whoever shares these could still change them under the program.
 		p.FS = p.FS.clone()
 		p.Sig = p.Sig.clone()
-		if p.FDs.refs.Load() > 1 {
-			old := p.FDs
-			p.FDs = old.Fork()
-			old.Release()
-		}
+	}
+	// The table of the thread is the process's now that it is the only one.
+	if t.fds != nil {
+		old := p.FDs
+		p.FDs, t.fds = t.fds, nil
+		old.Release()
+	}
+	// Exec closes its close-on-exec descriptors in a table of its own, as
+	// Linux unshares it: not in those of the processes it shared it with.
+	p.unshareFiles()
+	if s := p.k.selinux; s != nil && creds.seExec == "" {
+		// The domain the program starts in, as SELinux would move it.
+		creds.seExec = s.execDomain(*creds.selinuxCurrent(), s.labelOf(exe, ino))
 	}
 	creds.selinuxExec()
+	p.startStack.Store(sp)
 	p.mu.Lock()
 	p.Creds = creds
 	p.mu.Unlock()
@@ -357,6 +366,11 @@ func (t *Thread) traceExec(was int) {
 // interpreter.
 func (t *Thread) exePath(name string, ino *vfs.Inode) string {
 	p, w := t.P, t.walker()
+	// By the way to it: a program in a bound directory (Android's APEXes)
+	// is named where it was run from, which its linker goes by.
+	if at, n, err := w.Canonical(p.cwd(), p.cwdPath(w), name); err == nil && n == ino {
+		return at
+	}
 	if n, dir, base, err := w.LookupEntry(p.cwd(), name, true); err == nil && n == ino && dir != nil {
 		return path.Join(w.Path(dir), base)
 	}
@@ -417,14 +431,14 @@ func (t *Thread) sysExecveat(dirfd int, pathname, argvp, envpp uint64, flags int
 		return errno(EFAULT)
 	}
 	if name == "" && flags&AT_EMPTY_PATH != 0 {
-		f, err := t.P.FDs.Get(dirfd)
+		f, err := t.FDs().Get(dirfd)
 		if err != nil {
 			return errno(err)
 		}
 		name = f.Path
 		f.DecRef()
 	} else if !strings.HasPrefix(name, "/") && dirfd != AT_FDCWD {
-		f, err := t.P.FDs.Get(dirfd)
+		f, err := t.FDs().Get(dirfd)
 		if err != nil {
 			return errno(err)
 		}
@@ -554,6 +568,12 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			return errno(EINVAL)
 		}
 		nt.P = p
+		if a.flags&CLONE_FILES == 0 {
+			nt.fds = t.FDs().Fork()
+		} else if t.fds != nil {
+			t.fds.refs.Add(1)
+			nt.fds = t.fds
+		}
 		p.mu.Lock()
 		nt.name = t.name
 		if p.exiting {
@@ -573,6 +593,9 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		}
 		np.undumpable.Store(p.undumpable.Load())
 		np.oomScoreAdj.Store(p.oomScoreAdj.Load())
+		np.mounts.Store(p.mounts.Load()) // the same namespace
+		np.startStack.Store(p.startStack.Load())
+		k.cgroupJoin(np, p)
 		np.maker.Store(t)
 		np.ctty.Store(p.ctty.Load())
 		for k, v := range p.rlimits {
@@ -593,11 +616,11 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			np.setMM(child)
 			p.forkShm(np)
 		}
-		if a.flags&CLONE_FILES != 0 {
-			p.FDs.refs.Add(1)
-			np.FDs = p.FDs
+		if fds := t.FDs(); a.flags&CLONE_FILES != 0 {
+			fds.refs.Add(1)
+			np.FDs = fds
 		} else {
-			np.FDs = p.FDs.Fork()
+			np.FDs = fds.Fork()
 		}
 		if a.flags&CLONE_FS != 0 {
 			np.FS = p.FS
@@ -903,4 +926,36 @@ func cstring(b []byte) string {
 		return string(b[:i])
 	}
 	return string(b)
+}
+
+// unshareFiles gives p a descriptor table of its own if it shares one
+// (CLONE_FILES) with other processes.
+func (p *Process) unshareFiles() {
+	if p.FDs.refs.Load() > 1 {
+		old := p.FDs
+		p.FDs = old.Fork()
+		old.Release()
+	}
+}
+
+// unshareFiles is unshare(CLONE_FILES): the thread gets a descriptor table
+// of its own if it shares one, with other threads or processes.
+func (t *Thread) unshareFiles() {
+	p := t.P
+	if t.fds != nil {
+		if t.fds.refs.Load() > 1 {
+			old := t.fds
+			t.fds = old.Fork()
+			old.Release()
+		}
+		return
+	}
+	p.mu.Lock()
+	threads := len(p.threads)
+	p.mu.Unlock()
+	if threads > 1 {
+		t.fds = p.FDs.Fork()
+		return
+	}
+	p.unshareFiles()
 }

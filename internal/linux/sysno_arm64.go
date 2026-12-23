@@ -112,6 +112,7 @@ const (
 	SYS_NEWFSTATAT             = 79
 	SYS_FSTAT                  = 80
 	SYS_SYNC                   = 81
+	SYS_REBOOT                 = 142
 	SYS_FSYNC                  = 82
 	SYS_FDATASYNC              = 83
 	SYS_TIMERFD_CREATE         = 85

@@ -23,8 +23,9 @@ bacon android adb NAME -- ARGS...
 ```
 
 - `run` starts the emulator as a container of `bacon serve` and opens the viewer, a process of its
-  own (`bacon android view`). In the foreground, closing the window or Ctrl-C stops the emulator.
-  With `-d` it runs on, and `view` opens the screen later. `--headless` opens none (CI).
+  own (`bacon android view`). Closing the window puts it to sleep (see Decisions); `run` of a
+  sleeping one wakes it. With `-d` it runs on, and `view` opens the screen later. `--headless`
+  opens none (CI).
 - `--browser` shows the screen in the browser instead of the viewer (see below).
 - `shell`, `install`, `push`, `pull` and `logcat` need neither adb nor adbd: bacon is the kernel.
   `shell` is `bacon exec NAME /system/bin/sh`, `install` runs `pm install -S SIZE` with the APK on
@@ -148,7 +149,12 @@ Input comes back over a data channel into the same evdev.
 - No Google Play at first. `google_apis_playstore` images are user builds, where SELinux presumably
   cannot be permissive: they would need SELinux in bacon (selinuxfs, labels in xattrs, enforcing).
   `default` and `google_apis` first.
-- The app only launches; closing the window of `run` in the foreground stops the emulator.
+- The app only launches.
+- Closing the window puts the emulator to sleep rather than stopping it, as Android takes long to
+  boot: the screen goes off (the power key, through evdev), then the container is paused
+  (`Kernel.Pause`: no CPU, memory kept). `run` or `view` wakes it (unpause, power key); `bacon
+  android stop` ends it. A sleeping emulator does not survive bacon serve or the host: a container
+  with a screen cannot be checkpointed.
 - The Docker API does not show Android containers: not in `docker ps`, not in compose. `bacon
   android` and the monitor (with the app's "Open screen") do.
 - Android 14 (API 34) and newer only. That settles ashmem or memfd, eBPF and ART's userfaultfd for
@@ -234,6 +240,84 @@ Android 14, `google_apis` arm64 (`arm64-v8a-34_r14.zip`), on an M3.
   to check the colors, which macOS only allows while the display is on and the session unlocked.
 - Debugging: `BACON_TRACE_KMS=1` prints the DRM ioctls. `/kms -demo` of `testdata/kms` (built for
   Linux) draws until it is stopped, for looking at the viewer.
+
+### Step 5 so far
+
+With `--device /dev/binder --privileged`, `init selinux_setup` as the command (after making
+`/dev/socket`), Android 14's init boots without rebooting: logd, servicemanager, hwservicemanager,
+vold, keystore2, apexd (flattened APEXes), bpfloader, credstore and the HALs start; `bacon exec NAME
+logcat` reads the log, tombstones included. What it took, besides binder and SELinux:
+
+- SELinux from the image's policy (CIL): classes, permissions, domain transitions at exec and for
+  `create` (typetransition, else `X_exec` to `X`); labels from the image (`tools/android/labels.py`
+  keeps them, layers store them as xattrs), else from file_contexts; `SO_PEERSEC`.
+- bpf(2) without running programs (`internal/kernel/bpf.go`): maps, pins in bpffs, programs and
+  BTF taken, attachments noted. bpfloader loads all of the system's objects.
+- `/dev/kmsg`, `/dev/ashmem`, `/proc/pressure`, reboot(2) ending the container, bind mounts and a
+  shared mount namespace, the sysctls init.rc writes, the uevent socket.
+- mremap of a range that mprotect had split into several VMAs (bionic's atexit array).
+
+It stops at graphics. SurfaceFlinger finds no GLES implementation: this image has only the
+emulator's (`libEGL_emulation`, over the goldfish pipe to gfxstream on the host) and ANGLE on
+`vulkan.ranchu` (gfxstream too); gralloc and the composer are ranchu's (goldfish address space and
+pipe). The sensors HAL wants the pipe as well. No SwiftShader, minigbm or drm_hwcomposer.
+
+### Step 5: SDK's system on Cuttlefish's vendor
+
+The SDK image's graphics need goldfish devices, so its system, system_ext and product (Google
+APIs) run on the vendor and odm of Cuttlefish's Android 14 build (`aosp-android14-gsi`,
+`aosp_cf_arm64_phone-userdebug`, from ci.android.com), whose graphics run in the guest: ANGLE on
+SwiftShader, minigbm, composer3 on DRM. `tools/android` takes Cuttlefish's partitions out of its
+sparse `super.img` (EROFS), makes them 64-bit only, adds `/bootconfig` (`androidboot.*`: graphics,
+`fstab_suffix=bacon`) and an fstab that mounts `/data` as tmpfs. From the two downloads to the image,
+in about 150 s:
+
+    tools/android/convert.sh arm64-v8a-34_r14.zip WORKDIR android:34-hybrid-arm64 \
+      aosp_cf_arm64_phone-img-17174556.zip
+    bacon run -d --name android --privileged --device /dev/binder --device /dev/dri/card0 \
+      --device /dev/snd android:34-hybrid-arm64 /system/bin/sh -c \
+      'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
+    bacon android view android
+
+With `--device /dev/binder --device /dev/dri/card0 --privileged`, the boot animation shows (Google's,
+from SDK's product), drawn by SwiftShader through bacon's KMS. What it took on top: the KMS driver
+named `vkms` (minigbm's dumb-buffer backend), `lseek` on dma-bufs, `/proc/bootconfig`, the names
+of programs and files as reached (bind mounts of APEXes: the linker picks namespaces by them),
+APEXes' shared libraries (`/apex/sharedlibs`) linked to where flattened apexd mounts them, and
+bpf(2) privileges as Linux 6 checks them (netd uses pins, attaches with CAP_NET_ADMIN).
+
+It boots to the home screen (Pixel launcher), `sys.boot_completed` about 50 s after init starts,
+on an M3. What it took on top:
+
+- netd's iptables rules: netfilter (`IPT_SO_*`), holding tables without filtering, as bpf(2) holds
+  maps without running programs; cgroups that hold processes (`cgroup.procs`, `cgroup.kill`);
+  `AF_KEY` sockets.
+- keystore2's KeyMint: Cuttlefish's (and its gatekeeper, oemlock) talk to its host through
+  `/dev/hvc*`, so the SDK vendor's software ones take their place, and its 64-bit audio HAL that of
+  Cuttlefish (32-bit). No boot HAL: there is no misc partition, and vold waited for it.
+- binder as Linux has it in what libbinder relies on: a thread decides once per read whether it
+  takes the process's work (else a call to the process follows the completion of a one-way call,
+  and libbinder runs it inside its next call); transactions in flight and unacknowledged
+  ACQUIRE/INCREFS keep nodes.
+- A descriptor table per thread made without `CLONE_FILES` (debuggerd's pseudothread closes all
+  of its own); `POLLHUP` from a Unix socket whose peer closed (lmkd); DMA-BUF heaps (Codec2).
+- Mount namespaces of their own for what unshares `CLONE_NEWNS` other than init (zygote's
+  children: `vfs.Mounts`, over the mounts of all), for what zygote mounts over `/data/data`,
+  `/data/user` and `/storage` for one app. Zygote's isolation of app data is still off (properties):
+  it would bind each app's own directory from `/data_mirror`.
+- No Wi-Fi chip and no Bluetooth: Cuttlefish's come from its host (virtual wlan0, `/dev/hvc5`,
+  nlinterceptor), so their HALs go, and the Bluetooth feature. Wi-Fi stays a feature (Google's apps
+  take `WifiManager` for granted); wificond runs on generic netlink (nlctrl), which has no nl80211.
+- Vendor APEXes keep their labels (erofs-utils 1.8 extracts xattrs; Cuttlefish's `restorecon` of
+  `/vendor` is dropped), else init starts none of their HALs (USB: system_server waited for it).
+- The kernel says it is 6.1 to Android, with the `/proc/config.gz` that the framework's
+  compatibility matrices ask of 6.1 (`internal/kernel/kconfig.go`); vendor's fingerprint is
+  system's. Else Android says at every boot that the device has "an internal problem".
+- `BACON_TRACE_SEGV=1` prints crashes and aborts (message and frames), failed binder
+  transactions, and who closed a descriptor that is closed twice.
+
+Left: a network for Android (Ethernet, so that apps and DNS have one); no external storage
+(FUSE); devicelockcontroller fails to start; then adbd and the `bacon android` commands.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

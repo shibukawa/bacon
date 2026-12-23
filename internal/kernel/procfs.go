@@ -89,9 +89,9 @@ func (k *Kernel) procDir() *vfs.Inode {
 			return fmt.Sprintf("%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], run, all, k.lastID())
 		})
 		m["version"] = genText(func() string {
-			return "Linux version 6.12.0-bacon (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
+			return "Linux version " + k.release() + " (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
 		})
-		m["config.gz"] = genFileNode(kconfigGz)
+		m["config.gz"] = genFileNode(kconfigGz) // Android's is below
 		m["cmdline"] = genText(func() string { return "console=hvc0 rw\n" })
 		m["filesystems"] = genText(func() string {
 			fs := "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\nnodev\tcgroup2\nnodev\tmqueue\n"
@@ -102,6 +102,16 @@ func (k *Kernel) procDir() *vfs.Inode {
 		})
 		m["mounts"] = symNode(func() string { return "self/mounts" })
 		m["sys"] = k.withSysctls(k.procSys(), "")
+		if k.Android {
+			m["pressure"] = pressureDir()
+			// The boot parameters of Android (androidboot.*), from the
+			// image as vendor_boot would bring them.
+			m["bootconfig"] = genFileNode(func() []byte {
+				b, _ := k.readFile("/bootconfig")
+				return b
+			})
+			m["config.gz"] = genFileNode(k.kernelConfig)
+		}
 		if k.snd != nil {
 			m["asound"] = dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{"cards": genText(func() string { return sndCards })}
@@ -120,7 +130,7 @@ func (k *Kernel) procSys() *vfs.Inode {
 			"kernel": dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{
 					"hostname":           genText(func() string { return k.Hostname + "\n" }),
-					"osrelease":          val("6.12.0-bacon"),
+					"osrelease":          val(k.release()),
 					"ostype":             val("Linux"),
 					"pid_max":            val("4194304"),
 					"tainted":            val("0"),
@@ -257,7 +267,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"net":           k.procNet(),
 			"mounts":        genText(k.mountsText),
 			"mountinfo":     genText(k.mountinfoText),
-			"cgroup":        genText(func() string { return "0::/\n" }),
+			"cgroup":        genText(func() string { return "0::" + k.cgroupPath(p) + "\n" }),
 			"limits":        genText(p.limitsText),
 			"oom_score_adj": p.oomScoreAdjNode(),
 			"timerslack_ns": genText(func() string {
@@ -448,10 +458,11 @@ func (p *Process) statLine(t *Thread) string {
 		prio = -1 - sc.priority
 	}
 	u := p.usage()
-	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194560 %d 0 0 0 %d %d %d %d %d %d %d 0 %d %d %d 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 %d %d 0 0 0 0 0 0 0 0 0 0 0\n",
+	// startstack: bionic finds the main thread's stack in maps by it.
+	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194560 %d 0 0 0 %d %d %d %d %d %d %d 0 %d %d %d 18446744073709551615 0 0 %d 0 0 0 0 0 0 0 0 0 17 0 %d %d 0 0 0 0 0 0 0 0 0 0 0\n",
 		id, name, p.state(t), ppid, p.PGID, p.SID, ttyNr, tpgid, p.faults.Load(),
 		ticks(cpu.user), ticks(cpu.sys), ticks(kids.user), ticks(kids.sys), prio, sc.nice,
-		nthreads, ticks(p.start.Sub(p.k.bootAt())), uint64(u.Size)*mm.PageSize, u.RSS, sc.priority, sc.policy)
+		nthreads, ticks(p.start.Sub(p.k.bootAt())), uint64(u.Size)*mm.PageSize, u.RSS, p.startStack.Load(), sc.priority, sc.policy)
 }
 
 // statmText is /proc/<pid>/statm, in pages.
@@ -685,7 +696,15 @@ func (k *Kernel) SetupMounts() {
 		k.setupDisplay(dev, sys)
 	}
 	if k.Android {
+		// Where init mounts file systems, as in Linux's sysfs.
+		for _, d := range [][2]string{{"fs", "bpf"}, {"fs", "pstore"}, {"fs", "fuse"}, {"kernel", "debug"}, {"kernel", "tracing"}, {"kernel", "config"}} {
+			sys.Child(d[0]).SetChild(d[1], vfs.NewInode(sys.FS, S_IFDIR|0o755))
+		}
+		k.sysctls = newSysctlStore(androidSysctls)
+		k.setupKmsg(dev)
 		k.setupBinder(dev)
+		k.setupAshmem(dev)
+		k.setupDmaHeaps(dev)
 		k.setupSELinux(sys)
 	}
 	vfs.Mount(sysMount, sys)

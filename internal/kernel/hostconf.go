@@ -89,7 +89,7 @@ func (k *Kernel) mountinfoText() string {
 // withSysctls puts HostConf.Sysctls over the directory base, whose names in
 // sysctl start with prefix.
 func (k *Kernel) withSysctls(base *vfs.Inode, prefix string) *vfs.Inode {
-	if len(k.Conf.Sysctls) == 0 {
+	if len(k.Conf.Sysctls) == 0 && k.sysctls == nil {
 		return base
 	}
 	return dirNode(func() map[string]*vfs.Inode {
@@ -103,6 +103,15 @@ func (k *Kernel) withSysctls(base *vfs.Inode, prefix string) *vfs.Inode {
 		for n := range k.Conf.Sysctls {
 			names = append(names, n)
 		}
+		if s := k.sysctls; s != nil {
+			s.mu.Lock()
+			for n := range s.vals {
+				if _, ok := k.Conf.Sysctls[n]; !ok {
+					names = append(names, n)
+				}
+			}
+			s.mu.Unlock()
+		}
 		sort.Strings(names)
 		done := map[string]bool{}
 		for _, n := range names {
@@ -112,6 +121,8 @@ func (k *Kernel) withSysctls(base *vfs.Inode, prefix string) *vfs.Inode {
 			}
 			first, _, dir := strings.Cut(rest, ".")
 			switch {
+			case !dir && k.sysctls.has(n):
+				m[first] = k.sysctls.node(n)
 			case !dir:
 				v := k.Conf.Sysctls[n]
 				m[first] = genText(func() string { return v + "\n" })

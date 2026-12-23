@@ -28,10 +28,14 @@ const (
 	capSetGID        = 6
 	capSetUID        = 7
 	capSetPCap       = 8
+	capNetAdmin      = 12
+	capNetRaw        = 13
 	capIPCOwner      = 15
 	capSysChroot     = 18
 	capSysPtrace     = 19
 	capSysAdmin      = 21
+	capSysBoot       = 22
+	capBPF           = 39
 	capSysNice       = 23
 	capSysResource   = 24
 	capMknod         = 27

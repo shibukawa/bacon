@@ -49,6 +49,17 @@ func Unmount(mountpoint *Inode) {
 	treeGen.Add(1)
 }
 
+// Crossed is n, or what is mounted on it.
+func Crossed(n *Inode) *Inode { return cross(n) }
+
+// cross is what is mounted on n as w sees it.
+func (w Walker) cross(n *Inode) *Inode {
+	if w.Mounts == nil {
+		return cross(n)
+	}
+	return w.Mounts.cross(n)
+}
+
 func cross(n *Inode) *Inode {
 	for n.Mounted != nil {
 		n = n.Mounted
@@ -59,7 +70,10 @@ func cross(n *Inode) *Inode {
 // Walker resolves paths relative to a root (chroot) directory.
 type Walker struct {
 	Root *Inode
-	Self int // pid of the caller, for /proc/self
+	// Mounts, if set, are those of the caller's own mount namespace: they
+	// come before the ones of all.
+	Mounts *Mounts
+	Self   int // pid of the caller, for /proc/self
 	// Thread is the caller's thread id, for /proc/thread-self.
 	Thread int
 	// Caller is asked for the permissions of a lookup; nil skips the checks.
@@ -125,7 +139,7 @@ func (w Walker) LookupParent(cwd *Inode, path string) (dir *Inode, name string, 
 	}
 	trimmed := strings.TrimRight(path, "/")
 	if trimmed == "" {
-		r := cross(w.Root)
+		r := w.cross(w.Root)
 		return r, ".", r, nil
 	}
 	i := strings.LastIndexByte(trimmed, '/')
@@ -134,7 +148,7 @@ func (w Walker) LookupParent(cwd *Inode, path string) (dir *Inode, name string, 
 		dirPath, name = trimmed[:i+1], trimmed[i+1:]
 	}
 	if dirPath == "" {
-		dir = cross(cwd)
+		dir = w.cross(cwd)
 	} else {
 		dir, err = w.Lookup(cwd, dirPath, true)
 		if err != nil {
@@ -158,29 +172,87 @@ func (w Walker) LookupParent(cwd *Inode, path string) (dir *Inode, name string, 
 		return nil, "", nil, ENAMETOOLONG
 	}
 	if c := dir.Child(name); c != nil {
-		return dir, name, cross(c), nil
+		return dir, name, w.cross(c), nil
 	}
 	return dir, name, nil, nil
 }
 
 func (w Walker) parent(n *Inode) *Inode {
-	root := cross(w.Root)
+	root := w.cross(w.Root)
 	if n == root || n == w.Root {
 		return root
 	}
 	if n.Parent == nil {
 		return root
 	}
-	return cross(n.Parent)
+	return w.cross(n.Parent)
+}
+
+// Canonical resolves path as Lookup does (following links) and names what
+// it finds by the way to it: as Linux names a file by the mounts it is
+// reached through, where Path, going up from the file, names a directory
+// bound in several places by its first. cwdPath is the name of cwd.
+func (w Walker) Canonical(cwd *Inode, cwdPath, path string) (string, *Inode, error) {
+	return w.canonical(cwd, cwdPath, path, 0)
+}
+
+func (w Walker) canonical(cwd *Inode, cwdPath, p string, depth int) (string, *Inode, error) {
+	if p == "" {
+		return "", nil, ENOENT
+	}
+	cur, at := w.cross(cwd), cwdPath
+	if p[0] == '/' {
+		cur, at = w.cross(w.Root), "/"
+	}
+	for _, c := range strings.Split(p, "/") {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			cur = w.parent(cur)
+			if i := strings.LastIndexByte(at, '/'); i > 0 {
+				at = at[:i]
+			} else {
+				at = "/"
+			}
+			continue
+		}
+		if !cur.IsDir() {
+			return "", nil, ENOTDIR
+		}
+		next := cur.Child(c)
+		if next == nil {
+			return "", nil, ENOENT
+		}
+		next = w.cross(next)
+		if next.IsSymlink() && next.Magic == nil {
+			if depth >= maxSymlinks {
+				return "", nil, ELOOP
+			}
+			np, n, err := w.canonical(cur, at, w.Readlink(next), depth+1)
+			if err != nil {
+				return "", nil, err
+			}
+			cur, at = n, np
+			continue
+		}
+		cur = next
+		if at == "/" {
+			at = "/" + c
+		} else {
+			at += "/" + c
+		}
+	}
+	return at, cur, nil
 }
 
 func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *Inode, string, error) {
 	if path == "" {
 		return nil, nil, "", ENOENT
 	}
-	cur := cross(cwd)
+	cur := w.cross(cwd)
 	if path[0] == '/' {
-		cur = cross(w.Root)
+		cur = w.cross(w.Root)
 	}
 	var dir *Inode // cur is the entry name in it
 	var name string
@@ -208,7 +280,7 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 			return nil, nil, "", err
 		}
 		if p == ".." {
-			if u, ok := up[cur]; ok && cur != cross(w.Root) && cur != w.Root {
+			if u, ok := up[cur]; ok && cur != w.cross(w.Root) && cur != w.Root {
 				cur, dir = u, nil
 				continue
 			}
@@ -222,15 +294,15 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 		if next == nil {
 			return nil, nil, "", ENOENT
 		}
-		if next.Mounted != nil {
-			if top := cross(next); top.Parent != cur && top.IsDir() {
+		if next.Mounted != nil || w.Mounts != nil {
+			if top := w.cross(next); top != next && top.Parent != cur && top.IsDir() {
 				if up == nil {
 					up = map[*Inode]*Inode{}
 				}
 				up[top] = cur
 			}
 		}
-		next = cross(next)
+		next = w.cross(next)
 		at, atName := cur, p
 		last := true
 		for _, q := range parts[i+1:] {
@@ -267,7 +339,7 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 
 // Path returns the absolute path of a directory relative to the walker root.
 func (w Walker) Path(n *Inode) string {
-	root := cross(w.Root)
+	root := w.cross(w.Root)
 	var parts []string
 	for i := 0; i < 256 && n != root && n != w.Root; i++ {
 		p := n.Parent
@@ -277,7 +349,7 @@ func (w Walker) Path(n *Inode) string {
 		// Mounted roots: find the mountpoint in the parent.
 		name := ""
 		for k, c := range p.Entries() {
-			if c == n || cross(c) == n {
+			if c == n || w.cross(c) == n {
 				name = k
 				break
 			}
@@ -286,7 +358,7 @@ func (w Walker) Path(n *Inode) string {
 			break
 		}
 		parts = append(parts, name)
-		n = cross(p)
+		n = w.cross(p)
 	}
 	if len(parts) == 0 {
 		return "/"

@@ -1851,6 +1851,24 @@ func (as *AddressSpace) MergeAdjacent(va uint64) {
 	}
 }
 
+// MergeRange merges the VMAs of [start, end) that Linux would have as one:
+// anonymous, private and alike in protection, flags and name. mprotect and
+// naming split them; mremap takes a range only within one.
+func (as *AddressSpace) MergeRange(start, end uint64) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	for i := 0; i+1 < len(as.vmas); {
+		a, b := as.vmas[i], as.vmas[i+1]
+		if b.Start >= end || a.End <= start || a.End != b.Start || a.Prot != b.Prot || a.Flags != b.Flags || a.Name != b.Name ||
+			a.File != nil || b.File != nil || a.Shared != nil || b.Shared != nil {
+			i++
+			continue
+		}
+		a.End = b.End
+		as.vmas = append(as.vmas[:i+1], as.vmas[i+2:]...)
+	}
+}
+
 // Mremap moves [old, old+oldSize) to a new location of newSize bytes.
 func (as *AddressSpace) Mremap(old, oldSize, newSize, newAddr uint64, flags int) (uint64, error) {
 	as.mu.Lock()

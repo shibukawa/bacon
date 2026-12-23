@@ -273,6 +273,9 @@ func (c *Container) boot() error {
 		}
 	}
 	vcpus := defaultVCPUs()
+	if spec.Android {
+		vcpus = max(vcpus, androidVCPUs)
+	}
 	if n, err := strconv.Atoi(os.Getenv("BACON_VCPUS")); err == nil && n > 0 {
 		vcpus = uint32(n) // for testing: few VPs force threads to share them
 	}

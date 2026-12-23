@@ -564,7 +564,10 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		le.PutUint32(b[0:], 1)
 		le.PutUint32(b[4:], 0)
 		le.PutUint32(b[8:], 0)
-		for i, s := range []string{"bacon", "20261222", "bacon display"} {
+		// The name of Linux's virtual KMS driver, which this is too:
+		// minigbm (Android's gralloc) takes dumb buffers from drivers it
+		// knows by name, vkms among them.
+		for i, s := range []string{"vkms", "20261222", "bacon display (virtual KMS)"} {
 			lenOff, ptrOff := 16+16*i, 24+16*i
 			if n := le.Uint64(b[lenOff:]); n > 0 && le.Uint64(b[ptrOff:]) != 0 {
 				c := []byte(s)
@@ -671,7 +674,7 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 			return ENOENT
 		}
 		file := NewFile(&kmsDmabuf{d: d, buf: buf}, nil, O_RDWR, "/dmabuf:")
-		fd, err := t.P.FDs.Install(file, 0, le.Uint32(b[4:])&O_CLOEXEC != 0, t.P.fdLimit())
+		fd, err := t.FDs().Install(file, 0, le.Uint32(b[4:])&O_CLOEXEC != 0, t.P.fdLimit())
 		if err != nil {
 			return err
 		}
@@ -679,7 +682,7 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		return nil
 
 	case 0x2e: // PRIME_FD_TO_HANDLE
-		file, err := t.P.FDs.Get(int(int32(le.Uint32(b[8:]))))
+		file, err := t.FDs().Get(int(int32(le.Uint32(b[8:]))))
 		if err != nil {
 			return err
 		}
@@ -1563,14 +1566,14 @@ func (f *kmsFile) atomicCommit(t *Thread, b []byte) error {
 	}
 	if outPtr != 0 {
 		c.outFence = &gpuFence{}
-		fd, err := t.P.FDs.Install(NewFile(c.outFence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
+		fd, err := t.FDs().Install(NewFile(c.outFence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
 		if err != nil {
 			return err
 		}
 		var fdb [4]byte
 		le.PutUint32(fdb[:], uint32(fd))
 		if err := t.P.MM.CopyOut(outPtr, fdb[:]); err != nil {
-			t.P.FDs.Close(fd)
+			t.FDs().Close(fd)
 			return EFAULT
 		}
 	}
@@ -1634,7 +1637,7 @@ func (d *kmsDevice) setAtomicLocked(t *Thread, st *kmsState, c *kmsCommit, outPt
 			c.inFence = nil
 			return nil
 		}
-		file, err := t.P.FDs.Get(int(fd))
+		file, err := t.FDs().Get(int(fd))
 		if err != nil {
 			return EINVAL
 		}
@@ -1735,6 +1738,9 @@ func (x *kmsDmabuf) Queue() *WaitQueue            { return &x.q }
 func (x *kmsDmabuf) Readiness(mask uint32) uint32 { return (POLLIN | POLLOUT) & mask }
 func (x *kmsDmabuf) Stat(*File) (Stat, error) {
 	return Stat{Mode: S_IFREG | 0o600, Size: int64(x.buf.size)}, nil
+}
+func (x *kmsDmabuf) Seek(_ *File, off int64, whence int) (int64, error) {
+	return dmabufSeek(off, whence, x.buf.size)
 }
 func (x *kmsDmabuf) Release() {
 	x.d.mu.Lock()

@@ -63,6 +63,8 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	}
 	entry := t.entry()
 	switch {
+	case flags&msRemount != 0 && flags&msBind != 0 && k.Android:
+		return 0 // the flags of a bind mount
 	case flags&msRemount != 0 && flags&msBind != 0:
 		// remount,bind changes the flags of one mount, not of its file
 		// system. There are no mounts apart from their file systems here,
@@ -96,9 +98,14 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	case "proc":
 		root = k.procDir()
 	case "cgroup2":
-		root = k.cgroupDir()
+		// One hierarchy, wherever it is mounted again (Android's init does).
+		if root = k.cgRoot; root == nil {
+			root = k.cgroupDir()
+		}
 		root.FS.ReadOnly = flags&msRdonly != 0
-	case "securityfs", "debugfs", "tracefs", "bpf", "mqueue", "hugetlbfs", "configfs":
+	case "bpf":
+		root = k.newBpfFS()
+	case "securityfs", "debugfs", "tracefs", "mqueue", "hugetlbfs", "configfs":
 		root = vfs.NewDir(vfs.NewFS(""), 0o755)
 	default:
 		k.Unsupported("mount -t " + typ)
@@ -111,8 +118,20 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	if m.source == "" {
 		m.source = "none"
 	}
+	if ms := t.P.mounts.Load(); ms != nil {
+		if n != root {
+			ms.Mount(n, root) // seen by its namespace alone
+		}
+		return 0
+	}
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
+	if n == root {
+		// The one cgroup hierarchy mounted again where it is: nothing to
+		// mount, or it would be mounted on itself.
+		k.mounts = append(k.mounts, m)
+		return 0
+	}
 	if n.Mounted != nil {
 		return errno(EBUSY) // another thread was faster
 	}
@@ -142,6 +161,12 @@ func (t *Thread) bindMount(source string, n, entry *vfs.Inode) uint64 {
 	if src.IsDir() != n.IsDir() {
 		return errno(ENOTDIR)
 	}
+	if ms := t.P.mounts.Load(); ms != nil {
+		if src != n {
+			ms.Bind(n, src) // seen by its namespace alone
+		}
+		return 0
+	}
 	if n == k.Root || n == n.Parent || entry == nil {
 		return errno(EBUSY)
 	}
@@ -166,6 +191,10 @@ func (t *Thread) bindMount(source string, n, entry *vfs.Inode) uint64 {
 // moveMount moves the mount at source to n (MS_MOVE).
 func (t *Thread) moveMount(source string, n *vfs.Inode) uint64 {
 	k := t.P.k
+	if t.P.mounts.Load() != nil {
+		k.Unsupported("mount --move in a mount namespace of its own")
+		return errno(EPERM)
+	}
 	root, err := t.lookupAt(AT_FDCWD, source, true, 0)
 	if err != nil {
 		return errno(err)
@@ -346,6 +375,20 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 	entry := t.entry()
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
+	if ms := t.P.mounts.Load(); ms != nil {
+		// Its own namespace: what it mounted, or one of all it hides.
+		if !ms.Unmount(n, func(root *vfs.Inode) *vfs.Inode {
+			for _, m := range k.mounts {
+				if m.root == root {
+					return m.on
+				}
+			}
+			return nil
+		}) {
+			return errno(EINVAL)
+		}
+		return 0
+	}
 	i := k.findMount(entry, n)
 	if i < 0 {
 		return errno(EINVAL)
@@ -387,12 +430,23 @@ func (t *Thread) cgroupMkdir(dir *vfs.Inode, name string) (err error, ok bool) {
 	if !ok {
 		return nil, false
 	}
-	if dir.ReadOnly() || !t.capable(capSysAdmin) {
+	if dir.ReadOnly() {
 		return EROFS, true
 	}
-	n := k.cgroupNode(dir.FS, false)
+	if err := t.access(dir, 3); err != nil {
+		return err, true // write and search, as for any directory
+	}
+	if kids[name] != nil {
+		return EEXIST, true
+	}
+	c := t.fsCreds()
+	n := k.cgroupNode(dir.FS, false, c.FSUID, c.FSGID)
 	n.Parent = dir
 	kids[name] = n
+	if k.cgParent == nil {
+		k.cgParent = map[*vfs.Inode]*vfs.Inode{}
+	}
+	k.cgParent[n] = dir
 	return nil, true
 }
 
@@ -405,13 +459,22 @@ func (t *Thread) cgroupRmdir(dir *vfs.Inode, name string) (err error, ok bool) {
 	if n == nil {
 		return nil, false
 	}
-	if !t.capable(capSysAdmin) {
+	if dir.ReadOnly() {
 		return EROFS, true
 	}
-	if len(k.cgroups[n]) > 0 {
+	if err := t.access(dir, 3); err != nil {
+		return err, true
+	}
+	if len(k.cgroups[n]) > 0 || len(k.cgroupMembers(n, false)) > 0 {
 		return EBUSY, true
 	}
 	delete(k.cgroups[dir], name)
 	delete(k.cgroups, n)
+	delete(k.cgParent, n)
+	for p, g := range k.cgMember {
+		if g == n { // ended processes
+			delete(k.cgMember, p)
+		}
+	}
 	return nil, true
 }

@@ -3,6 +3,7 @@ package kernel
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -142,3 +143,84 @@ const syscallLen = 4
 // syscallRollback is what the register of the result holds if a system call
 // is undone: a call leaves x0, its first argument.
 func syscallRollback(nr uint64, args [6]uint64) uint64 { return args[0] }
+
+// traceSegv prints the fault, the PC and the link register of t, each as
+// file+offset where a file is mapped there.
+func (t *Thread) traceSegv(addr uint64) {
+	if !segvTrace {
+		return
+	}
+	var r vm.Regs
+	if t.vcpu.GetRegs(&r) != nil {
+		return
+	}
+	at := func(va uint64) string {
+		if v, ok := t.P.MM.FindVMA(va); ok && v.Name != "" {
+			return fmt.Sprintf("%#x (%s+%#x)", va, v.Name, va-v.Start+v.Off)
+		}
+		return fmt.Sprintf("%#x", va)
+	}
+	fmt.Fprintf(os.Stderr, "bacon: SIGSEGV in %d/%d (%s) at %#x: pc %s lr %s sp %#x\n",
+		t.P.PID, t.TID, t.comm(), addr, at(r.PC), at(r.X[30]), r.SP)
+}
+
+// traceAbort prints the abort message and the frames of a program that
+// sends itself SIGABRT (bionic's abort), with BACON_TRACE_SEGV: what
+// crash_dump would report, where it does not run. bionic keeps the message
+// in a mapping of its own, which begins with two magic numbers.
+func (t *Thread) traceAbort() {
+	if !segvTrace {
+		return
+	}
+	le := binary.LittleEndian
+	msg := ""
+	for _, v := range t.P.MM.VMAs() {
+		if v.File != nil || v.Shared != nil || v.End-v.Start > 64<<10 {
+			continue
+		}
+		b := make([]byte, min(v.End-v.Start, 4096))
+		if t.P.MM.Peek(v.Start, b) != nil || le.Uint64(b) != 0xb18e40886ac388f0 || le.Uint64(b[8:]) != 0xc6dfba755a1de0b5 {
+			continue
+		}
+		if n := le.Uint64(b[16:]); n > 0 && 24+n <= uint64(len(b)) {
+			msg = strings.TrimRight(string(b[24:24+n]), "\x00")
+		}
+		break
+	}
+	fmt.Fprintf(os.Stderr, "bacon: SIGABRT in %d/%d (%s %s): %q\n", t.P.PID, t.TID, t.comm(), t.P.Exe, msg)
+	for i, f := range t.backtrace(12) {
+		fmt.Fprintf(os.Stderr, "bacon:   #%02d %s\n", i, f)
+	}
+}
+
+// backtrace is where t is, as file+offset: the PC, then the return
+// addresses of up to n frame records (x29 points at the caller's x29 and the
+// return address).
+func (t *Thread) backtrace(n int) []string {
+	le := binary.LittleEndian
+	var r vm.Regs
+	if t.vcpu.GetRegs(&r) != nil {
+		return nil
+	}
+	at := func(va uint64) string {
+		if v, ok := t.P.MM.FindVMA(va); ok && v.Name != "" {
+			return fmt.Sprintf("%s+%#x", v.Name, va-v.Start+v.Off)
+		}
+		return fmt.Sprintf("%#x", va)
+	}
+	out := []string{at(r.PC)}
+	fp := r.X[29]
+	for i := 0; i < n && fp != 0; i++ {
+		var rec [16]byte
+		if t.P.MM.Peek(fp, rec[:]) != nil {
+			break
+		}
+		out = append(out, at(le.Uint64(rec[8:])&^(0xff<<56)))
+		if next := le.Uint64(rec[:]); next > fp {
+			fp = next
+		} else {
+			break
+		}
+	}
+	return out
+}
