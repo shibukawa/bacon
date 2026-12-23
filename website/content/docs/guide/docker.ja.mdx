@@ -125,7 +125,7 @@ Windows の NRPT) そこへ、なければ一般のサーバーへ回す。設�
 
 ## 資源の制限
 
-コンテナのメモリは 2 GiB か、`--memory` (`mem_limit`) で指定した量 (最小 256 MB) である。ホストからは、
+コンテナのメモリはホストのメモリの半分 (最大 8 GiB) か、`--memory` (`mem_limit`) で指定した量 (最小 256 MB) である。ホストからは、
 プログラムが使う分だけを取る。`--cpus`、`--cpu-quota`、`--cpuset-cpus` は同時に使うプロセッサーの数を、
 `--pids-limit` はプロセスとスレッドの数を制限する。`--cpuset-cpus` は cpuset でもあり、`sched_getaffinity`
 (つまり `nproc`) はその CPU を返し、コンテナの仮想プロセッサーもその数までになる。`docker update` で変えられ、

@@ -315,7 +315,7 @@ as it is: to use the new places, stop `bacon serve` and move its contents to the
 
 ### Container options
 
-Each container has a VM of its own with 2 GiB of memory, or what `--memory` (`mem_limit`) gives (at
+Each container has a VM of its own with half of the host's memory (at most 8 GiB), or what `--memory` (`mem_limit`) gives (at
 least 256 MB); it takes from the host only what its programs use. `docker stats` shows that size as
 the limit; `docker inspect` shows `Memory` as it was given (0 without `-m`, as in Docker), and
 `docker info` the memory of the host, which the VMs of all containers share. `--cpus` and

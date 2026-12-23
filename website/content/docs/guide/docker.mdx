@@ -128,7 +128,7 @@ servers are in `/etc/resolv.conf` themselves unless the container has links.
 
 ## Limits
 
-A container has 2 GiB of memory, or what `--memory` (`mem_limit`) gives, at least 256 MB; it takes from
+A container has half of the host's memory, at most 8 GiB, or what `--memory` (`mem_limit`) gives, at least 256 MB; it takes from
 the host only what its programs use. `--cpus`, `--cpu-quota` and `--cpuset-cpus` limit how many
 processors it keeps busy, and `--pids-limit` its processes and threads. `--cpuset-cpus` is also a
 cpuset: `sched_getaffinity` (and so `nproc`) reports those CPUs, and the container has no more virtual
