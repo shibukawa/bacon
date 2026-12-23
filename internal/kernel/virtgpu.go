@@ -169,15 +169,25 @@ func (b *gpuBO) object(length uint64) (*mm.SharedObject, error) {
 	return b.obj, nil
 }
 
-// gpuFence is a sync file: readable once the GPU has passed it.
+// gpuFence is a sync file: readable once the GPU has passed it. The
+// ioctls of sync files are in syncfile.go.
 type gpuFence struct {
 	fileBase
 	id       uint64
 	signaled atomic.Bool
 	q        WaitQueue
+
+	k     *Kernel      // for the time it signaled; nil: none is kept
+	kind  fenceKind    // whose it is, for SYNC_IOC_FILE_INFO
+	at    atomic.Int64 // CLOCK_MONOTONIC when it signaled, in ns
+	parts []*gpuFence  // of a merged fence (SYNC_IOC_MERGE): the fences it waits for
+	name  [32]byte     // the sync file's, from SYNC_IOC_MERGE
 }
 
 func (f *gpuFence) signal() {
+	if f.k != nil && f.at.Load() == 0 {
+		f.at.CompareAndSwap(0, int64(f.k.monoNow()))
+	}
 	f.signaled.Store(true)
 	f.q.Notify()
 }
@@ -694,7 +704,7 @@ func (g *virtgpuFile) execbuffer(t *Thread, b []byte) error {
 	}
 	g.fenceMu.Lock()
 	g.fenceSeq++
-	fence := &gpuFence{id: g.fenceSeq}
+	fence := &gpuFence{id: g.fenceSeq, k: g.k, kind: fenceGPU}
 	g.pending[ring] = append(g.pending[ring], fence)
 	g.fenceMu.Unlock()
 	if err := virgl.CreateFence(ctx, ring, fence.id); err != nil {

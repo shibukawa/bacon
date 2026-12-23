@@ -1317,15 +1317,7 @@ func (d *kmsDevice) applyLocked(st kmsState, c *kmsCommit) {
 // flip shows c's frame and completes c at the next vblank.
 func (d *kmsDevice) flip(c *kmsCommit, fb *kmsFB) {
 	if c.inFence != nil {
-		ch := make(chan struct{}, 1)
-		c.inFence.q.Subscribe(ch)
-		for !c.inFence.signaled.Load() {
-			select {
-			case <-ch:
-			case <-time.After(time.Second):
-			}
-		}
-		c.inFence.q.Unsubscribe(ch)
+		c.inFence.wait()
 	}
 	<-d.scr.Show(c.frame)
 	now := time.Now()
@@ -1565,7 +1557,7 @@ func (f *kmsFile) atomicCommit(t *Thread, b []byte) error {
 		return d.checkLocked(&st)
 	}
 	if outPtr != 0 {
-		c.outFence = &gpuFence{}
+		c.outFence = &gpuFence{k: d.k, kind: fenceKMS}
 		fd, err := t.FDs().Install(NewFile(c.outFence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
 		if err != nil {
 			return err
