@@ -2,6 +2,8 @@ package kernel
 
 import (
 	"encoding/binary"
+	"fmt"
+	"os"
 	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
@@ -129,6 +131,9 @@ func (f *gpuFence) merge(t *Thread, arg uint64) error {
 		return EINVAL
 	}
 	m := mergeFences(t.P.k, f, g)
+	if gpuDebug {
+		fmt.Fprintf(os.Stderr, "sync_file: %s merges fences %d (signaled %v) and %d (signaled %v)\n", t.comm(), f.id, f.signaled.Load(), g.id, g.signaled.Load())
+	}
 	copy(m.name[:], b[:32])
 	m.name[31] = 0
 	fd, err := t.FDs().Install(NewFile(m, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())

@@ -359,6 +359,9 @@ func (g *virtgpuFile) Release() {
 
 // fenceDone signals the fences of a ring up to id (they signal in order).
 func (g *virtgpuFile) fenceDone(ring uint32, id uint64) {
+	if gpuDebug {
+		fmt.Fprintf(os.Stderr, "virtgpu: ctx %d: ring %d passed fence %d\n", g.ctx, ring, id)
+	}
 	g.fenceMu.Lock()
 	l := g.pending[ring]
 	i := 0
@@ -798,6 +801,9 @@ func (g *virtgpuFile) execbuffer(t *Thread, b []byte) error {
 		}
 	}
 	if flags&fenceOut == 0 {
+		if gpuDebug {
+			fmt.Fprintf(os.Stderr, "virtgpu: ctx %d: submit %d bytes on ring %d (flags %#x), no fence\n", ctx, size, ring, flags)
+		}
 		return nil
 	}
 	g.fenceMu.Lock()
@@ -805,7 +811,13 @@ func (g *virtgpuFile) execbuffer(t *Thread, b []byte) error {
 	fence := &gpuFence{id: g.fenceSeq, k: g.k, kind: fenceGPU}
 	g.pending[ring] = append(g.pending[ring], fence)
 	g.fenceMu.Unlock()
+	if gpuDebug {
+		fmt.Fprintf(os.Stderr, "virtgpu: ctx %d: submit %d bytes on ring %d (flags %#x), fence %d\n", ctx, size, ring, flags, fence.id)
+	}
 	if err := virgl.CreateFence(ctx, ring, fence.id); err != nil {
+		if gpuDebug {
+			fmt.Fprintf(os.Stderr, "virtgpu: ctx %d: fence %d: %v\n", ctx, fence.id, err)
+		}
 		fence.signal() // the work was submitted; do not block forever
 	}
 	fd, err := t.FDs().Install(NewFile(fence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
