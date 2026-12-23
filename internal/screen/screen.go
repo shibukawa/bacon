@@ -239,6 +239,9 @@ func NewServer(m Mode) *Server { return &Server{Mode: m} }
 // Show puts f on the screen (nil: black). The channel is closed when every
 // viewer has it on its window, or has had ackTimeout for it.
 func (s *Server) Show(f *Frame) <-chan struct{} {
+	if f != nil && f.Buffer != nil {
+		f.Buffer.publish()
+	}
 	if s.OnShow != nil {
 		s.OnShow(f)
 	}
@@ -525,10 +528,11 @@ type Buffer struct {
 	// (a memfd on Linux, which stub processes map too); else nil.
 	File *os.File
 
-	id   uint32
-	surf uintptr // IOSurfaceRef
-	mem  []byte  // the mapping of File
-	port uint32  // its Mach port, for viewers
+	id     uint32
+	surf   uintptr // IOSurfaceRef
+	mem    []byte  // the mapping of File
+	port   uint32  // its Mach port, for viewers
+	shadow uintptr // macOS, NewShmBuffer: the IOSurface's memory, a copy of Host's
 }
 
 var nextBuffer struct {

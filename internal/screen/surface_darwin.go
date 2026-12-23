@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+
+	"github.com/shibukawa/bacon/internal/cfunc"
 )
 
 // Buffers are IOSurfaces, locked for as long as they live so that their
@@ -147,6 +150,11 @@ func NewBuffer(width, height, pitch uint32, size uint64) (*Buffer, error) {
 
 // Free releases b: its memory goes once viewers have dropped it too.
 func (b *Buffer) Free() {
+	if b.shadow != 0 {
+		syscall.Munmap(b.mem)
+		b.File.Close()
+		b.shadow, b.mem, b.File = 0, nil, nil
+	}
 	if b.surf == 0 {
 		return
 	}
@@ -201,3 +209,63 @@ func Memory(surface uintptr) (uintptr, uint64) {
 
 // ptrOf is an address that is not in Go's memory, as a pointer.
 func ptrOf(a uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&a)) }
+
+var (
+	shmOpen   = cfunc.New("", "shm_open") // int shm_open(const char *, int, ...)
+	shmUnlink = cfunc.New("", "shm_unlink")
+)
+
+// NewShmBuffer is NewBuffer for a screen whose frames the GPU draws: the
+// memory is a POSIX shared memory object (File), which the render server
+// maps too, and the IOSurface that viewers show is a copy of it, made at
+// each Show. IOSurfaces cannot be handed to the render server, nor made of
+// memory that exists already.
+func NewShmBuffer(width, height, pitch uint32, size uint64) (*Buffer, error) {
+	b, err := NewBuffer(width, height, pitch, size)
+	if err != nil {
+		return nil, err
+	}
+	name, err := syscall.BytePtrFromString(fmt.Sprintf("/bacon-%d-%d", os.Getpid(), b.id)) // 31 bytes at most
+	if err != nil {
+		b.Free()
+		return nil, err
+	}
+	r, errno := shmOpen.CallVariadic(uintptr(unsafe.Pointer(name)), syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL, 0o600)
+	fd := int(int32(r))
+	if fd < 0 {
+		b.Free()
+		return nil, fmt.Errorf("screen: shm_open: %w", errno)
+	}
+	shmUnlink.Call(uintptr(unsafe.Pointer(name))) // only the descriptors keep it
+	f := os.NewFile(uintptr(fd), "shm")
+	if err := f.Truncate(int64(b.Size)); err != nil {
+		f.Close()
+		b.Free()
+		return nil, fmt.Errorf("screen: shm: %w", err)
+	}
+	mem, err := syscall.Mmap(fd, 0, int(b.Size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	if err != nil {
+		f.Close()
+		b.Free()
+		return nil, fmt.Errorf("screen: shm: mmap: %w", err)
+	}
+	b.shadow, b.Host, b.File, b.mem = b.Host, uintptr(unsafe.Pointer(&mem[0])), f, mem
+	return b, nil
+}
+
+// publish copies the frame into the IOSurface that viewers show, for a
+// buffer of NewShmBuffer.
+func (b *Buffer) publish() {
+	if b.shadow == 0 {
+		return
+	}
+	n := min(uint64(b.Pitch)*uint64(b.Height), b.Size)
+	copy(bytesAt(b.shadow, int(n)), b.mem[:n])
+}
+
+// bytesAt returns the n bytes at addr: memory that is not Go's.
+func bytesAt(addr uintptr, n int) []byte {
+	var p *byte
+	*(*uintptr)(unsafe.Pointer(&p)) = addr
+	return unsafe.Slice(p, n)
+}

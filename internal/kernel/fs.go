@@ -213,7 +213,7 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		return devFile{devRandom{}, n}, nil
 	case major == 10 && minor == dxgMinor && t.P.k.GPU && dxgSupported:
 		return devFile{newDxgFile(), n}, nil
-	case major == drmMajor && minor == cardMinor && t.P.k.kms != nil:
+	case major == drmMajor && (minor == cardMinor || minor == renderMinor && t.P.k.GPU && t.P.k.gpuMinor() != renderMinor) && t.P.k.kms != nil:
 		ops, err := t.P.k.openCard()
 		if err != nil {
 			return nil, err
@@ -225,7 +225,7 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 			return nil, err
 		}
 		return devFile{ops, n}, nil
-	case major == drmMajor && minor == renderMinor && t.P.k.GPU:
+	case major == drmMajor && minor == t.P.k.gpuMinor() && t.P.k.GPU:
 		ops, err := t.P.k.openRenderNode()
 		if err != nil {
 			return nil, err

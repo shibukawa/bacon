@@ -38,8 +38,21 @@ var (
 	gpuNextRes atomic.Uint32
 )
 
-// setupRenderNode creates /dev/dri/renderD128 and the sysfs entries libdrm
-// reads to enumerate it as a platform device.
+// gpuMinor is the minor number of the Venus render node: renderD128, or
+// renderD129 where the screen has renderD128 (Android). Android's gralloc
+// (minigbm) takes the first render node whose driver it knows, and its
+// backend for virtio_gpu wants virgl's OpenGL; on vkms it makes dumb
+// buffers, which Venus imports and the screen shows. Venus looks at every
+// render node for virtio_gpu.
+func (k *Kernel) gpuMinor() uint32 {
+	if k.Screen != nil {
+		return renderMinor + 1
+	}
+	return renderMinor
+}
+
+// setupRenderNode creates the Venus render node (gpuMinor) and the sysfs
+// entries libdrm reads to enumerate it as a platform device.
 func (k *Kernel) setupRenderNode(dev, sys *vfs.Inode) {
 	dir := func(parent *vfs.Inode, name string) *vfs.Inode {
 		if c := parent.Child(name); c != nil {
@@ -57,13 +70,15 @@ func (k *Kernel) setupRenderNode(dev, sys *vfs.Inode) {
 	text := func(parent *vfs.Inode, name, s string) {
 		parent.SetChild(name, genText(func() string { return s }))
 	}
+	minor := k.gpuMinor()
+	name := "renderD" + itoa(int(minor))
 
-	dri := vfs.NewInode(dev.FS, S_IFDIR|0o755)
-	dev.SetChild("dri", dri)
+	dri := dir(dev, "dri")
+	dri.Mode = S_IFDIR | 0o755
 	n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
-	n.Rdev = vfs.Mkdev(drmMajor, renderMinor)
+	n.Rdev = vfs.Mkdev(drmMajor, minor)
 	n.GID = 993 // "render" in Debian's /etc/group; the mode lets anyone in
-	dri.SetChild("renderD128", n)
+	dri.SetChild(name, n)
 
 	// /sys/devices/platform/bacon-gpu is the device; its drm/renderD128 is the
 	// node, which /sys/dev/char/226:128 and /sys/class/drm/renderD128 point to.
@@ -72,14 +87,14 @@ func (k *Kernel) setupRenderNode(dev, sys *vfs.Inode) {
 	link(gpu, "subsystem", "/sys/bus/platform")
 	link(gpu, "driver", "/sys/bus/platform/drivers/virtio_gpu")
 	text(gpu, "uevent", "DRIVER=virtio_gpu\nOF_FULLNAME=/bacon-gpu\nOF_COMPATIBLE_0=bacon,virtio-gpu\nOF_COMPATIBLE_N=1\nMODALIAS=platform:bacon-gpu\n")
-	node := dir(dir(gpu, "drm"), "renderD128")
+	node := dir(dir(gpu, "drm"), name)
 	link(node, "device", gpuSysDevice)
 	link(node, "subsystem", "/sys/class/drm")
-	text(node, "dev", itoa(drmMajor)+":"+itoa(renderMinor)+"\n")
-	text(node, "uevent", "MAJOR="+itoa(drmMajor)+"\nMINOR="+itoa(renderMinor)+"\nDEVNAME=dri/renderD128\nDEVTYPE=drm_minor\n")
+	text(node, "dev", itoa(drmMajor)+":"+itoa(int(minor))+"\n")
+	text(node, "uevent", "MAJOR="+itoa(drmMajor)+"\nMINOR="+itoa(int(minor))+"\nDEVNAME=dri/"+name+"\nDEVTYPE=drm_minor\n")
 	dir(dir(dir(dir(sys, "bus"), "platform"), "drivers"), "virtio_gpu")
-	link(dir(dir(sys, "class"), "drm"), "renderD128", gpuSysDevice+"/drm/renderD128")
-	link(dir(dir(sys, "dev"), "char"), itoa(drmMajor)+":"+itoa(renderMinor), gpuSysDevice+"/drm/renderD128")
+	link(dir(dir(sys, "class"), "drm"), name, gpuSysDevice+"/drm/"+name)
+	link(dir(dir(sys, "dev"), "char"), itoa(drmMajor)+":"+itoa(int(minor)), gpuSysDevice+"/drm/"+name)
 }
 
 // gpuBO is a blob resource. GEM handles and dma-bufs hold references; the
@@ -94,6 +109,10 @@ type gpuBO struct {
 	refs int
 	obj  *mm.SharedObject // the guest's view, once mapped
 	w    *vm.Window
+
+	// kms is the dumb buffer that an imported resource is (PRIME of a
+	// screen's buffer), which it keeps; nil for the render node's own.
+	kms *kmsDmabuf
 }
 
 func (b *gpuBO) get() {
@@ -111,6 +130,11 @@ func (b *gpuBO) put() {
 	if !last {
 		return
 	}
+	if b.kms != nil {
+		virgl.Unref(b.res)
+		b.kms.Release()
+		return
+	}
 	if obj == nil {
 		virgl.Unref(b.res)
 		return
@@ -124,6 +148,12 @@ func (b *gpuBO) put() {
 // object returns the shared object that maps the resource, mapping it into
 // bacon and the guest physical address space the first time.
 func (b *gpuBO) object(length uint64) (*mm.SharedObject, error) {
+	if b.kms != nil { // the screen's memory, mapped already
+		if length > b.kms.buf.w.Size {
+			return nil, EINVAL
+		}
+		return b.kms.buf.obj, nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.obj == nil {
@@ -467,17 +497,24 @@ func (g *virtgpuFile) ioctl(t *Thread, nr uint32, b []byte) error {
 			return err
 		}
 		defer file.DecRef()
-		d, ok := file.Ops.(*gpuDmabuf)
-		if !ok {
+		var bo *gpuBO
+		switch d := file.Ops.(type) {
+		case *gpuDmabuf:
+			d.bo.get()
+			bo = d.bo
+		case *kmsDmabuf: // a buffer of the screen, which gralloc made
+			if bo, err = importScreenBuffer(t, d); err != nil {
+				return err
+			}
+		default:
 			return EINVAL
 		}
-		d.bo.get()
-		h := g.addHandle(d.bo)
+		h := g.addHandle(bo)
 		g.mu.Lock()
 		ctx := g.ctx
 		g.mu.Unlock()
 		if ctx != 0 {
-			virgl.Attach(ctx, d.bo.res)
+			virgl.Attach(ctx, bo.res)
 		}
 		le.PutUint32(b[0:], h)
 		return nil
@@ -623,6 +660,29 @@ func (g *virtgpuFile) context() (uint32, error) {
 		return 0, EINVAL
 	}
 	return g.ctx, nil
+}
+
+// importScreenBuffer makes a resource of a dumb buffer, which Venus imports
+// (a window's buffer from gralloc, which it draws into): its memory, a
+// POSIX shared memory object (screen.NewShmBuffer), goes to the render
+// server, which imports it into Vulkan as host memory.
+func importScreenBuffer(t *Thread, d *kmsDmabuf) (*gpuBO, error) {
+	f := d.buf.sb.File
+	if f == nil {
+		return nil, EINVAL // memory of bacon's own, which the GPU cannot reach
+	}
+	res := gpuNextRes.Add(1)
+	if err := virgl.ImportShm(res, f, d.buf.size); err != nil {
+		if gpuDebug {
+			fmt.Fprintf(os.Stderr, "virtgpu: %v\n", err)
+		}
+		return nil, EINVAL
+	}
+	d.d.mu.Lock()
+	d.buf.refs++ // the resource's, given back with it
+	d.d.mu.Unlock()
+	keep := &kmsDmabuf{d: d.d, buf: d.buf}
+	return &gpuBO{res: res, size: d.buf.size, blobMem: virgl.BlobMemHost3D, mem: t.P.k.M.Mem, refs: 1, kms: keep}, nil
 }
 
 func (g *virtgpuFile) createBlob(t *Thread, b []byte) error {

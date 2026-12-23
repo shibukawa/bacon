@@ -48,3 +48,11 @@ func (b *Buffer) Free() {
 
 // inUse: nothing shows the buffer but the viewers, who said so.
 func (b *Buffer) inUse() bool { return false }
+
+// NewShmBuffer is NewBuffer: its memory is a memfd already, which others
+// can map.
+func NewShmBuffer(width, height, pitch uint32, size uint64) (*Buffer, error) {
+	return NewBuffer(width, height, pitch, size)
+}
+
+func (b *Buffer) publish() {}

@@ -274,6 +274,20 @@ func (k *Kernel) setupDisplay(dev, sys *vfs.Inode) {
 	text(card, "uevent", "MAJOR="+itoa(drmMajor)+"\nMINOR="+itoa(cardMinor)+"\nDEVNAME=dri/card0\nDEVTYPE=drm_minor\n")
 	link(dir(dir(sys, "class"), "drm"), "card0", devPath+"/drm/card0")
 	link(dir(dir(sys, "dev"), "char"), itoa(drmMajor)+":"+itoa(cardMinor), devPath+"/drm/card0")
+	if k.GPU {
+		// renderD128 is the screen's too (gpuMinor): gralloc's buffers.
+		r := vfs.NewInode(dev.FS, S_IFCHR|0o666)
+		r.Rdev = vfs.Mkdev(drmMajor, renderMinor)
+		r.GID = 993 // "render"
+		dri.SetChild("renderD128", r)
+		node := dir(dir(disp, "drm"), "renderD128")
+		link(node, "device", devPath)
+		link(node, "subsystem", "/sys/class/drm")
+		text(node, "dev", itoa(drmMajor)+":"+itoa(renderMinor)+"\n")
+		text(node, "uevent", "MAJOR="+itoa(drmMajor)+"\nMINOR="+itoa(renderMinor)+"\nDEVNAME=dri/renderD128\nDEVTYPE=drm_minor\n")
+		link(dir(dir(sys, "class"), "drm"), "renderD128", devPath+"/drm/renderD128")
+		link(dir(dir(sys, "dev"), "char"), itoa(drmMajor)+":"+itoa(renderMinor), devPath+"/drm/renderD128")
+	}
 
 	k.setupInput(dev, sys)
 	k.Screen.OnInput = k.screenInput
@@ -453,7 +467,13 @@ func (d *kmsDevice) newBuffer(width, height, pitch uint32, size uint64) (*kmsBuf
 	hp := uint64(os.Getpagesize())
 	size = (size + hp - 1) &^ (hp - 1)
 	var w *vm.Window
-	sb, err := screen.NewBuffer(width, height, pitch, size)
+	newBuffer := screen.NewBuffer
+	if d.k.GPU {
+		// The render node imports them (PRIME), for Venus to draw into:
+		// their memory must be what the render server can map.
+		newBuffer = screen.NewShmBuffer
+	}
+	sb, err := newBuffer(width, height, pitch, size)
 	if err == nil {
 		if w, err = mem.AddFileWindow(sb.File, 0, sb.Host, sb.Size, true, sb.Free); err != nil {
 			sb.Free()
@@ -918,7 +938,14 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		if w == 0 || h == 0 || w > 8192 || h > 8192 || bpp == 0 || bpp > 32 || bpp%8 != 0 || le.Uint32(b[12:]) != 0 {
 			return EINVAL
 		}
-		pitch := (w*bpp/8 + 255) &^ 255
+		// Rows of 256 bytes; of 16 where the GPU draws into the buffers
+		// (Venus on MoltenVK), whose linear images have rows of that
+		// alignment: an imported buffer must have the rows of the image.
+		align := uint32(256)
+		if d.k.GPU {
+			align = 16
+		}
+		pitch := (w*bpp/8 + align - 1) &^ (align - 1)
 		buf, err := d.newBuffer(pitch/4, h, pitch, uint64(pitch)*uint64(h)) // rows of 4-byte pixels for the IOSurface
 		if err != nil {
 			return err

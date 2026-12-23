@@ -497,3 +497,7 @@ func Unref(res uint32) {
 }
 
 func addr(b []byte) uintptr { return uintptr(unsafe.Pointer(unsafe.SliceData(b))) }
+
+// ImportShm is for macOS, where the render server imports a screen's shared
+// memory as host memory.
+func ImportShm(uint32, *os.File, uint64) error { return ErrUnavailable }

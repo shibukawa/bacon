@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -43,6 +44,13 @@ type callbacks struct {
 	getEGLDisplay     uintptr
 }
 
+// importArgs is struct virgl_renderer_resource_import_blob_args.
+type importArgs struct {
+	res, mem, fdType uint32
+	fd               int32
+	size             uint64
+}
+
 // blobArgs is struct virgl_renderer_resource_create_blob_args.
 type blobArgs struct {
 	res, ctx, mem, flags uint32
@@ -63,6 +71,7 @@ var (
 		getCapSet  func(set uint32, ver, size *uint32)
 		fillCaps   func(set, ver uint32, caps unsafe.Pointer)
 		blob       func(*blobArgs) int32
+		importBlob func(*importArgs) int32
 		mapRes     func(res uint32, p *uintptr, size *uint64) int32
 		unmapRes   func(res uint32) int32
 		unref      func(res uint32)
@@ -112,7 +121,7 @@ func load(path string) error {
 	}{
 		{&vr.init, "init"}, {&vr.ctxCreate, "context_create_with_flags"}, {&vr.ctxDestroy, "context_destroy"},
 		{&vr.submit, "submit_cmd"}, {&vr.getCapSet, "get_cap_set"}, {&vr.fillCaps, "fill_caps"},
-		{&vr.blob, "resource_create_blob"}, {&vr.mapRes, "resource_map"}, {&vr.unmapRes, "resource_unmap"},
+		{&vr.blob, "resource_create_blob"}, {&vr.importBlob, "resource_import_blob"}, {&vr.mapRes, "resource_map"}, {&vr.unmapRes, "resource_unmap"},
 		{&vr.unref, "resource_unref"}, {&vr.attach, "ctx_attach_resource"}, {&vr.detach, "ctx_detach_resource"},
 		{&vr.ctxFence, "context_create_fence"},
 	} {
@@ -256,6 +265,26 @@ func CreateBlob(res, ctx, mem, flags uint32, id, size uint64) error {
 	vr.attach(int32(ctx), int32(res))
 	return nil
 }
+
+// ImportShm makes resource res of the size bytes of a POSIX shared memory
+// object, f: what the render server maps, so that Venus imports it as host
+// memory (a buffer that the guest shares with others, such as a screen's).
+// virglrenderer keeps a descriptor of its own; f stays the caller's.
+func ImportShm(res uint32, f *os.File, size uint64) error {
+	fd, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		return fmt.Errorf("virgl: import: %w", err)
+	}
+	syscall.CloseOnExec(fd)
+	if r := vr.importBlob(&importArgs{res: res, mem: BlobMemHost3D, fdType: fdTypeShm, fd: int32(fd), size: size}); r != 0 {
+		syscall.Close(fd)
+		return fmt.Errorf("virgl: import blob: %d", r)
+	}
+	return nil
+}
+
+// fdTypeShm is VIRGL_RENDERER_BLOB_FD_TYPE_SHM.
+const fdTypeShm = 3
 
 // Attach makes a resource usable in a context.
 func Attach(ctx, res uint32) { vr.attach(int32(ctx), int32(res)) }
