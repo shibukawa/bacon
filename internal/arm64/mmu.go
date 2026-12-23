@@ -272,11 +272,9 @@ func (t *Tables) Range(start, end uint64, fn func(va uint64, d uint64)) {
 
 func (t *Tables) rangeLevel(table uint64, level int, base, start, end uint64, fn func(uint64, uint64)) {
 	span := uint64(1) << (39 - 9*uint(level))
-	for i := uint64(0); i < 512; i++ {
+	lo, hi := slots(base, span, start, end)
+	for i := lo; i < hi; i++ {
 		va := base + i*span
-		if va+span <= start || va >= end {
-			continue
-		}
 		d := get(t.entry(table, i))
 		if level == 3 {
 			if Present(d) {
@@ -302,11 +300,9 @@ func (t *Tables) updateLevel(table uint64, level int, base, start, end uint64, f
 	span := uint64(1) << (39 - 9*uint(level))
 	if level == 3 {
 		tab := t.mem.Bytes(table, PageSize)
-		for i := uint64(0); i < 512; i++ {
+		lo, hi := slots(base, span, start, end)
+		for i := lo; i < hi; i++ {
 			va := base + i*span
-			if va+span <= start || va >= end {
-				continue
-			}
 			if d := get(tab[i*8:]); Present(d) {
 				if nd := fn(va, d); nd != d {
 					put(tab[i*8:], nd)
@@ -315,11 +311,9 @@ func (t *Tables) updateLevel(table uint64, level int, base, start, end uint64, f
 		}
 		return
 	}
-	for i := uint64(0); i < 512; i++ {
+	lo, hi := slots(base, span, start, end)
+	for i := lo; i < hi; i++ {
 		va := base + i*span
-		if va+span <= start || va >= end {
-			continue
-		}
 		if d := get(t.entry(table, i)); d&descValid != 0 {
 			t.updateLevel(d&oaMask, level+1, va, start, end, fn)
 		}
@@ -339,11 +333,9 @@ func (t *Tables) copyLevel(to *Tables, table uint64, level int, base, start, end
 	if level == 3 {
 		tab := t.mem.Bytes(table, PageSize)
 		var dst []byte
-		for i := uint64(0); i < 512; i++ {
+		lo, hi := slots(base, span, start, end)
+		for i := lo; i < hi; i++ {
 			va := base + i*span
-			if va+span <= start || va >= end {
-				continue
-			}
 			d := get(tab[i*8:])
 			if !Present(d) {
 				continue
@@ -363,11 +355,9 @@ func (t *Tables) copyLevel(to *Tables, table uint64, level int, base, start, end
 		}
 		return nil
 	}
-	for i := uint64(0); i < 512; i++ {
+	lo, hi := slots(base, span, start, end)
+	for i := lo; i < hi; i++ {
 		va := base + i*span
-		if va+span <= start || va >= end {
-			continue
-		}
 		if d := get(t.entry(table, i)); d&descValid != 0 {
 			if err := t.copyLevel(to, d&oaMask, level+1, va, start, end, fn); err != nil {
 				return err
@@ -393,4 +383,22 @@ func (t *Tables) freeLevel(table uint64, level int) {
 		}
 	}
 	t.mem.FreePage(table)
+}
+
+// slots returns the entries [lo, hi) of a table at base, of entries of span
+// bytes each, that [start, end) touches: tables are walked from there, not
+// through all 512 entries, since an address space has thousands of small
+// mappings (Android apps: 5000) and each is walked on its own.
+func slots(base, span, start, end uint64) (lo, hi uint64) {
+	hi = 512
+	if start > base {
+		lo = min((start-base)/span, 512)
+	}
+	if end <= base {
+		return lo, lo
+	}
+	if end-base < 512*span {
+		hi = (end - base + span - 1) / span
+	}
+	return lo, max(hi, lo)
 }
