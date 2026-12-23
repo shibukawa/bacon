@@ -7,6 +7,7 @@ import (
 	"math"
 	"runtime"
 	"strconv"
+	"strings"
 	"structs"
 	"sync"
 	"time"
@@ -71,7 +72,8 @@ type view struct {
 	app   objc.ID
 	win   objc.ID
 	nv    objc.ID
-	cur   uint32 // the buffer's ID, or 0
+	tools objc.ID // the toolbar: a window beside it, its child
+	cur   uint32  // the buffer's ID, or 0
 
 	mu       sync.Mutex
 	surfaces map[uint32]Added
@@ -340,6 +342,9 @@ func (v *view) setup(title string) error {
 	win.Send(objc.RegisterName("center"))
 	win.Send(objc.RegisterName("makeKeyAndOrderFront:"), objc.ID(0))
 	win.Send(objc.RegisterName("makeFirstResponder:"), nv)
+	v.tools = makeToolbar(d)
+	win.Send(objc.RegisterName("addChildWindow:ordered:"), v.tools, 1) // NSWindowAbove
+	v.placeToolbar()
 	app.Send(objc.RegisterName("activateIgnoringOtherApps:"), true)
 	return nil
 }
@@ -380,7 +385,7 @@ func registerClasses() {
 		}
 		defs := []objc.MethodDef{
 			{Cmd: objc.RegisterName("applicationShouldTerminateAfterLastWindowClosed:"), Fn: func(objc.ID, objc.SEL, objc.ID) bool { return true }},
-			{Cmd: objc.RegisterName("windowDidResize:"), Fn: func(objc.ID, objc.SEL, objc.ID) { theView.layout() }},
+			{Cmd: objc.RegisterName("windowDidResize:"), Fn: func(objc.ID, objc.SEL, objc.ID) { theView.layout(); theView.placeToolbar() }},
 		}
 		for _, a := range deviceActions {
 			if a.title != "" {
@@ -490,6 +495,121 @@ func (v *view) rotate(by int) {
 		go v.o.OnRotate(r)
 	}
 	v.c.Rotate(r) // the screen tells the viewers, this one too (turn)
+}
+
+// The toolbar beside the window, as the SDK's emulator has: a button for
+// each hardware key and for turning the device (deviceActions, by title),
+// with the SF Symbol it shows (a title where the symbol is missing).
+var toolbarItems = []struct{ action, symbol, short string }{
+	{"Power", "power", "Pwr"},
+	{"Volume Up", "speaker.plus.fill", "Vol+"},
+	{"Volume Down", "speaker.minus.fill", "Vol-"},
+	{"Rotate Left", "rotate.left", "RotL"},
+	{"Rotate Right", "rotate.right", "RotR"},
+	{"Back", "arrowtriangle.backward.fill", "Back"},
+	{"Home", "circle.fill", "Home"},
+	{"Overview", "square.fill", "Apps"},
+}
+
+const (
+	toolButton = 36.0 // points
+	toolPad    = 6.0
+	toolGap    = 8.0 // from the window
+)
+
+// makeToolbar makes the toolbar's window: borderless, rounded, that does
+// not take the keyboard from the screen's window when clicked.
+func makeToolbar(target objc.ID) objc.ID {
+	n := float64(len(toolbarItems))
+	w, h := toolButton+2*toolPad, n*(toolButton+toolPad)+toolPad
+	const borderless, nonactivating = 0, 1 << 7
+	p := objc.ID(objc.GetClass("NSPanel")).Send(selAlloc).Send(objc.RegisterName("initWithContentRect:styleMask:backing:defer:"),
+		nsRect{Size: nsSize{W: w, H: h}}, borderless|nonactivating, 2, false)
+	p.Send(objc.RegisterName("setReleasedWhenClosed:"), false)
+	p.Send(objc.RegisterName("setBecomesKeyOnlyIfNeeded:"), true)
+	p.Send(objc.RegisterName("setOpaque:"), false)
+	p.Send(objc.RegisterName("setHasShadow:"), true)
+	clear := objc.ID(objc.GetClass("NSColor")).Send(objc.RegisterName("clearColor"))
+	p.Send(objc.RegisterName("setBackgroundColor:"), clear)
+	content := p.Send(objc.RegisterName("contentView"))
+	content.Send(objc.RegisterName("setWantsLayer:"), true)
+	bg := objc.ID(objc.GetClass("NSColor")).Send(objc.RegisterName("windowBackgroundColor"))
+	content.Send(objc.RegisterName("layer")).Send(objc.RegisterName("setBackgroundColor:"), bg.Send(objc.RegisterName("CGColor")))
+	content.Send(objc.RegisterName("layer")).Send(objc.RegisterName("setCornerRadius:"), 10.0)
+	for i, it := range toolbarItems {
+		var act *deviceAction
+		for j := range deviceActions {
+			if deviceActions[j].title == it.action {
+				act = &deviceActions[j]
+			}
+		}
+		if act == nil {
+			continue
+		}
+		img := objc.ID(objc.GetClass("NSImage")).Send(objc.RegisterName("imageWithSystemSymbolName:accessibilityDescription:"),
+			nsString(it.symbol), nsString(it.action))
+		if img != 0 {
+			// Larger than the default, for buttons of a toolbar.
+			cfg := objc.ID(objc.GetClass("NSImageSymbolConfiguration")).Send(objc.RegisterName("configurationWithPointSize:weight:"), 18.0, 0.0)
+			if cfg != 0 {
+				if big := img.Send(objc.RegisterName("imageWithSymbolConfiguration:"), cfg); big != 0 {
+					img = big
+				}
+			}
+		}
+		var b objc.ID
+		if img != 0 {
+			b = objc.ID(objc.GetClass("NSButton")).Send(objc.RegisterName("buttonWithImage:target:action:"), img, target, act.sel)
+		} else {
+			b = objc.ID(objc.GetClass("NSButton")).Send(objc.RegisterName("buttonWithTitle:target:action:"), nsString(it.short), target, act.sel)
+		}
+		b.Send(objc.RegisterName("setBordered:"), false)
+		b.Send(objc.RegisterName("setToolTip:"), nsString(act.title+shortcutText(act)))
+		y := h - toolPad - float64(i+1)*(toolButton+toolPad) + toolPad // from the top (the view is not flipped)
+		b.Send(objc.RegisterName("setFrame:"), nsRect{Origin: nsPoint{X: toolPad, Y: y}, Size: nsSize{W: toolButton, H: toolButton}})
+		content.Send(objc.RegisterName("addSubview:"), b)
+	}
+	return p
+}
+
+// shortcutText is the key equivalent of an action as a tooltip says it.
+func shortcutText(a *deviceAction) string {
+	if a.key == "" {
+		return ""
+	}
+	s := " ("
+	if a.mods&(1<<17) != 0 {
+		s += "⇧"
+	}
+	s += "⌘"
+	switch a.key {
+	case "\uf700":
+		s += "↑"
+	case "\uf701":
+		s += "↓"
+	case "\uf702":
+		s += "←"
+	case "\uf703":
+		s += "→"
+	case "\x08":
+		s += "⌫"
+	default:
+		s += strings.ToUpper(a.key)
+	}
+	return s + ")"
+}
+
+// placeToolbar puts the toolbar to the right of the window, its top at
+// the top of the screen's view.
+func (v *view) placeToolbar() {
+	if v == nil || v.tools == 0 || v.win == 0 {
+		return
+	}
+	f := objc.Send[nsRect](v.win, objc.RegisterName("frame"))
+	c := objc.Send[nsRect](v.win, objc.RegisterName("contentRectForFrameRect:"), f)
+	tf := objc.Send[nsRect](v.tools, objc.RegisterName("frame"))
+	top := c.Origin.Y + c.Size.H
+	v.tools.Send(objc.RegisterName("setFrameOrigin:"), nsPoint{X: f.Origin.X + f.Size.W + toolGap, Y: top - tf.Size.H})
 }
 
 // deviceActions are the Device menu's items: title, key equivalent with

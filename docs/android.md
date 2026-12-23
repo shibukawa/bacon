@@ -323,7 +323,8 @@ on an M3. What it took on top:
 - `BACON_TRACE_SEGV=1` prints crashes and aborts (message and frames), failed binder
   transactions, and who closed a descriptor that is closed twice.
 
-- The hardware buttons and rotation: the viewer's Device menu presses power (Cmd-P, and a long
+- The hardware buttons and rotation: a toolbar beside the viewer's window (a child window, as the
+  SDK emulator's) and the viewer's Device menu press power (Cmd-P, and a long
   press), volume (Cmd-Up, Cmd-Down), back (Cmd-Delete), home (Cmd-Shift-H) and overview (Cmd-O) on
   the keyboard device, and turns the device (Cmd-Left, Cmd-Right), as the SDK's emulator does;
   `bacon android key NAME power` and `bacon android rotate NAME left` do the same. The screen keeps
