@@ -291,18 +291,21 @@ type socket struct {
 	proto  int
 	errq   []sockErr // ICMP errors (IP_RECVERR, sockerr.go); under mu
 
-	mu             sync.Mutex
-	state          sockState
-	local          sockAddr
-	remote         sockAddr
-	q              WaitQueue
-	rx             *streamBuf // incoming stream data
-	peer           *socket    // in-kernel peer
-	conn           net.Conn   // host connection
-	tx             chan []byte
-	txLen          int
-	lingered       bool // close has waited for SO_LINGER, or was not to (lingerClose)
-	connErr        Errno
+	mu       sync.Mutex
+	state    sockState
+	local    sockAddr
+	remote   sockAddr
+	q        WaitQueue
+	rx       *streamBuf // incoming stream data
+	peer     *socket    // in-kernel peer
+	conn     net.Conn   // host connection
+	tx       chan []byte
+	txLen    int
+	lingered bool // close has waited for SO_LINGER, or was not to (lingerClose)
+	connErr  Errno
+	// connFailed is that the last connect failed: the socket is closed,
+	// as Linux's (TCP_CLOSE, shut both ways), until it connects again.
+	connFailed     bool
 	dialing        chan struct{} // a connect that a signal interrupted; closed when it is through
 	shutRd, shutWr bool
 	allSent        bool // writeLoop ended, and conn is a duplex.Conn
@@ -418,6 +421,8 @@ func (s *socket) Readiness(mask uint32) uint32 {
 			if len(s.dgrams) > 0 {
 				r |= POLLIN
 			}
+		} else if s.connFailed {
+			r |= POLLIN | POLLRDHUP | POLLHUP // closed both ways: no POLLOUT
 		} else {
 			r |= POLLOUT | POLLHUP
 		}
@@ -1331,6 +1336,7 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	}
 	s.mu.Lock()
 	s.state = ssConnecting
+	s.connFailed = false
 	s.remote = sa
 	if port := s.local.ap.Port(); port == 0 || s.local.ap.Addr().IsUnspecified() {
 		if port == 0 {
@@ -1378,6 +1384,7 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			s.connErr = hostErrno(err)
 			s.soErr = s.connErr
 			s.state = ssBound
+			s.connFailed = true
 		} else {
 			if tc, ok := c.(*net.TCPConn); ok {
 				tc.SetNoDelay(true)
@@ -1540,9 +1547,24 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 	}
 	s.mu.Lock()
 	if s.state != ssConnected {
-		st := s.state
+		st, failed := s.state, s.connFailed
+		var e Errno
+		if failed {
+			// The error of the connect once (ECONNREFUSED...), then
+			// EPIPE, as on a closed socket. Not ENOTCONN, which TLS
+			// libraries take for a connect still going and try again.
+			e, s.soErr, s.connErr = s.soErr, 0, 0
+		}
 		s.mu.Unlock()
-		if st == ssConnecting {
+		switch {
+		case failed && e != 0:
+			return 0, e
+		case failed:
+			if flags&MSG_NOSIGNAL == 0 {
+				t.signalThread(SigInfo{Signo: SIGPIPE})
+			}
+			return 0, EPIPE
+		case st == ssConnecting:
 			return 0, EAGAIN
 		}
 		return 0, ENOTCONN
