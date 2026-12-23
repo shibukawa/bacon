@@ -45,6 +45,16 @@ if [ -n "$SDK_VENDOR" ]; then
   tar $X -xpf $SDK_VENDOR -C $R/vendor ./bin/hw/android.hardware.audio.service
   # Their libraries: those of the image's vendor that the other has not.
   tar $X --skip-old-files -xpf $SDK_VENDOR -C $R/vendor ./lib64
+  # The emulator's video decoders (c2.goldfish.*), which bacon serves on
+  # the host's hardware (/dev/goldfish_address_space), with their codec
+  # lists; and minigbm lets NV12 be scanned out, as Chrome asks for video.
+  tar $X -xpf $SDK_VENDOR -C $R/vendor ./bin/hw/android.hardware.media.c2@1.0-service-goldfish \
+    ./etc/init/android.hardware.media.c2@1.0-service-goldfish.rc \
+    ./etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml \
+    ./etc/seccomp_policy/android.hardware.media.c2@1.2-default-seccomp_policy \
+    ./etc/media_codecs.xml ./etc/media_codecs_google_video.xml
+  python3 /s/codecs.py $R/vendor/etc
+  python3 /s/minigbm.py $R/vendor/lib64/libminigbm_gralloc.so
 fi
 if [ -n "$ODM" ]; then
   rm -rf $R/odm && mkdir $R/odm && tar $X -xpf $ODM -C $R/odm

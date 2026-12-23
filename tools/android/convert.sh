@@ -74,8 +74,8 @@ ln -f "$work/tar/rootfs.tar" "$work/ctx/rootfs.tar"
 # Mesa's Venus for Cuttlefish's graphics, from bacon-contrib (mesa-android):
 # Vulkan on the host's GPU, which bacon chooses for containers with the GPU
 # (ro.hardware.vulkan=virtio; SwiftShader stays for the others).
-venus=mesa-android-26.3.3-3cb1ab56880a14f0
-venus_sha256=d52f94019f0dc4ffa8e23d38e9b6e134e46189170f35f05b6cdfec03013eef0b
+venus=mesa-android-26.3.3-f9af7f6db7a8b587
+venus_sha256=d94516ca17417878b2ad2aaf7789f179992876a350da51d5da82ce5660d5f2ef
 if [ -n "$cf" ]; then
 	curl -fsSL --retry 3 -o "$work/venus.tar.gz" "https://github.com/shibukawa/bacon-contrib/releases/download/$venus/$venus-arm64.tar.gz"
 	echo "$venus_sha256  $work/venus.tar.gz" | shasum -a 256 -c - >/dev/null
