@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -49,6 +50,43 @@ func (k *Kernel) gpuMinor() uint32 {
 		return renderMinor + 1
 	}
 	return renderMinor
+}
+
+// venusDriver is where Android's Vulkan loader finds Venus
+// (ro.hardware.vulkan=virtio), in images that have it.
+const venusDriver = "/vendor/lib64/hw/vulkan.virtio.so"
+
+// gpuBootconfig is Android's bootconfig as the container has it: with the
+// GPU, and Venus in the image, Vulkan is Venus on the host's GPU instead of
+// what the image names (SwiftShader on the CPU, pastel); ANGLE draws OpenGL
+// ES with it. The same image serves containers without the GPU.
+func (k *Kernel) gpuBootconfig(b []byte) []byte {
+	if !k.GPU {
+		return b
+	}
+	w := vfs.Walker{Root: k.Root}
+	if n, err := w.Lookup(k.Root, venusDriver, true); err != nil || !n.IsReg() {
+		return b
+	}
+	return withVulkan(b, "virtio")
+}
+
+// withVulkan sets androidboot.hardware.vulkan in a bootconfig (a line of
+// key=value each), adding it if it is not there.
+func withVulkan(b []byte, driver string) []byte {
+	const key = "androidboot.hardware.vulkan="
+	lines := strings.Split(string(b), "\n")
+	found := false
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), key) {
+			lines[i], found = key+driver, true
+		}
+	}
+	if !found {
+		last := lines[len(lines)-1] // "" after the last newline
+		lines = append(lines[:len(lines)-1], key+driver, last)
+	}
+	return []byte(strings.Join(lines, "\n"))
 }
 
 // setupRenderNode creates the Venus render node (gpuMinor) and the sysfs

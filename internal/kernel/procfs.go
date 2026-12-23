@@ -105,7 +105,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 			// image as vendor_boot would bring them.
 			m["bootconfig"] = genFileNode(func() []byte {
 				b, _ := k.readFile("/bootconfig")
-				return b
+				return k.gpuBootconfig(b)
 			})
 			m["config.gz"] = genFileNode(k.kernelConfig)
 		}
