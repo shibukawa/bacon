@@ -264,13 +264,17 @@ func (t *Thread) cgroupMkdir(dir *vfs.Inode, name string) (err error, ok bool) {
 	if !ok {
 		return nil, false
 	}
-	if dir.ReadOnly() || !t.capable(capSysAdmin) {
+	if dir.ReadOnly() {
 		return EROFS, true
+	}
+	if err := t.access(dir, 3); err != nil {
+		return err, true // write and search, as for any directory
 	}
 	if kids[name] != nil {
 		return EEXIST, true
 	}
-	n := k.cgroupNode(dir.FS, false)
+	c := t.fsCreds()
+	n := k.cgroupNode(dir.FS, false, c.FSUID, c.FSGID)
 	n.Parent = dir
 	kids[name] = n
 	if k.cgParent == nil {
@@ -289,8 +293,11 @@ func (t *Thread) cgroupRmdir(dir *vfs.Inode, name string) (err error, ok bool) {
 	if n == nil {
 		return nil, false
 	}
-	if !t.capable(capSysAdmin) {
+	if dir.ReadOnly() {
 		return EROFS, true
+	}
+	if err := t.access(dir, 3); err != nil {
+		return err, true
 	}
 	if len(k.cgroups[n]) > 0 || len(k.cgroupMembers(n, false)) > 0 {
 		return EBUSY, true

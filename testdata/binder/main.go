@@ -501,6 +501,8 @@ func main() {
 		checkBpf()
 	case len(os.Args) > 1 && os.Args[1] == "-sleep":
 		time.Sleep(time.Minute)
+	case len(os.Args) > 1 && os.Args[1] == "-cgmaker":
+		cgMaker()
 	case len(os.Args) > 1 && os.Args[1] == "-label":
 		label()
 	default:
@@ -669,6 +671,16 @@ func checkAndroid() {
 	}
 	must(unix.Rmdir(g))
 
+	// A cgroup is made by whoever may write its parent, and is its maker's
+	// (system_server makes those of apps below the cgroup init gave it).
+	must(os.Mkdir("/sys/fs/cgroup/sys0", 0o755))
+	must(os.Chown("/sys/fs/cgroup/sys0", 1000, 1000))
+	maker := exec.Command("/proc/self/exe", "-cgmaker")
+	maker.Stderr = os.Stderr
+	maker.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1000, Gid: 1000}}
+	must(maker.Run())
+	must(unix.Rmdir("/sys/fs/cgroup/sys0"))
+
 	// iptables' tables (held, not applied).
 	nf, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW, unix.IPPROTO_RAW)
 	must(err)
@@ -827,4 +839,22 @@ func checkBpf() {
 		fail("query: %d programs, %v", n, ids)
 	}
 	fmt.Println("ok")
+}
+
+// cgMaker, as uid 1000, makes a cgroup below one it owns, not below the
+// root's.
+func cgMaker() {
+	if err := unix.Mkdir("/sys/fs/cgroup/uid_1", 0o755); err != unix.EACCES {
+		fail("cgroup below root's: %v", err)
+	}
+	g := "/sys/fs/cgroup/sys0/uid_90000"
+	must(unix.Mkdir(g, 0o755))
+	for _, f := range []string{g, g + "/cgroup.procs"} {
+		var st unix.Stat_t
+		must(unix.Stat(f, &st))
+		if st.Uid != 1000 || st.Gid != 1000 {
+			fail("%s is %d:%d", f, st.Uid, st.Gid)
+		}
+	}
+	must(unix.Rmdir(g))
 }

@@ -23,7 +23,7 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 	defer k.cgroupMu.Unlock()
 	fs := vfs.NewFS("")
 	fs.ReadOnly = !k.Privileged
-	d := k.cgroupNode(fs, true)
+	d := k.cgroupNode(fs, true, 0, 0)
 	d.Parent = d
 	return d
 }
@@ -31,9 +31,18 @@ func (k *Kernel) cgroupDir() *vfs.Inode {
 // cgroupNode makes the directory of a cgroup: of the root, which has all
 // processes, or of one that a program made below it (cgroupMkdir). The caller
 // holds k.cgroupMu.
-func (k *Kernel) cgroupNode(fs *vfs.FS, root bool) *vfs.Inode {
-	d := vfs.NewInode(fs, S_IFDIR|0o555)
+// A cgroup made by mkdir is its maker's, its files too (Linux:
+// cgroup_kn_set_ugid): Android's system_server makes those of apps.
+func (k *Kernel) cgroupNode(fs *vfs.FS, root bool, uid, gid uint32) *vfs.Inode {
+	d := vfs.NewInode(fs, S_IFDIR|0o755)
+	if root {
+		d.Mode = S_IFDIR | 0o555
+	}
 	files := k.cgroupFiles(fs, root, d)
+	d.UID, d.GID = uid, gid
+	for _, f := range files {
+		f.UID, f.GID = uid, gid
+	}
 	d.GenDir = func() map[string]*vfs.Inode {
 		k.cgroupMu.Lock()
 		defer k.cgroupMu.Unlock()
