@@ -443,7 +443,7 @@ func (t *Thread) getPeer(s *socket, name, max int, val, lenp uint64) uint64 {
 	}
 	if t.P.MM.CopyOut(val, out) != nil || setLen(len(out)) != nil {
 		if fd >= 0 {
-			t.P.FDs.Close(fd)
+			t.FDs().Close(fd)
 		}
 		return errno(EFAULT)
 	}

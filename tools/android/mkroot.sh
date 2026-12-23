@@ -17,7 +17,8 @@ for p in system_ext product; do tar $X -xpf /in/$p.tar -C $R/$p; done
 tar $X -xpf ${VENDOR:-/in/vendor.tar} -C $R/vendor
 # On another device's vendor, the HALs that talk to its host (Cuttlefish's
 # KeyMint, gatekeeper and oemlock, over /dev/hvc*) give way to the software
-# ones of the image's own vendor (SDK_VENDOR: its tar).
+# ones of the image's own vendor (SDK_VENDOR: its tar). Its boot HAL goes
+# too: there are no A/B slots (no misc partition), and vold waits for it.
 if [ -n "$SDK_VENDOR" ]; then
   for f in bin/hw/android.hardware.security.keymint-service.rust bin/hw/android.hardware.gatekeeper-service.remote \
       bin/hw/android.hardware.oemlock-service.remote etc/init/android.hardware.security.keymint-service.rust.rc \
@@ -27,7 +28,9 @@ if [ -n "$SDK_VENDOR" ]; then
       etc/vintf/manifest/android.hardware.security.sharedsecret-service.rust.xml \
       etc/vintf/manifest/android.hardware.gatekeeper-service.remote.xml \
       etc/vintf/manifest/android.hardware.oemlock-service.remote.xml \
-      etc/permissions/android.hardware.hardware_keystore.rust-keymint.xml; do
+      etc/permissions/android.hardware.hardware_keystore.rust-keymint.xml \
+      bin/hw/android.hardware.boot-service.default etc/init/android.hardware.boot-service.default.rc \
+      etc/vintf/manifest/android.hardware.boot-service.default.xml; do
     rm -f $R/vendor/$f
   done
   tar $X -xpf $SDK_VENDOR -C $R/vendor ./bin/hw/android.hardware.security.keymint-service \
@@ -37,12 +40,19 @@ if [ -n "$SDK_VENDOR" ]; then
     ./etc/vintf/manifest/android.hardware.security.secureclock-service.xml \
     ./etc/vintf/manifest/android.hardware.security.sharedsecret-service.xml \
     ./etc/vintf/manifest/android.hardware.gatekeeper@1.0-service.software.xml
+  # Its 64-bit audio HAL in place of a 32-bit build of the same (bacon
+  # runs no 32-bit code).
+  tar $X -xpf $SDK_VENDOR -C $R/vendor ./bin/hw/android.hardware.audio.service
   # Their libraries: those of the image's vendor that the other has not.
   tar $X --skip-old-files -xpf $SDK_VENDOR -C $R/vendor ./lib64
 fi
 if [ -n "$ODM" ]; then
   rm -rf $R/odm && mkdir $R/odm && tar $X -xpf $ODM -C $R/odm
 fi
+# Cuttlefish relabels /vendor at boot, which a device's read-only vendor
+# shrugs off; here it would give the flattened APEXes in /vendor/apex the
+# label of the rest of vendor, and init would start none of their HALs.
+for f in $R/vendor/etc/init/*.rc; do sed -i '/^ *restorecon_recursive \/vendor$/d' $f; done
 if [ -n "$BOOTCONFIG" ]; then cp $BOOTCONFIG $R/bootconfig; fi
 # There are no block devices: /data is a tmpfs that mount_all mounts
 # (androidboot.fstab_suffix=bacon), unencrypted, which lets zygote start.
@@ -59,7 +69,9 @@ for a in $(find $R/system/apex $R/system_ext/apex $R/product/apex $R/vendor/apex
   mkdir -p $dir
   magic=$(dd if=/w/apex_payload.img bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' ')
   if [ "$magic" = e2e1f5e0 ]; then
-    rmdir $dir; fsck.erofs --extract=$dir /w/apex_payload.img >/dev/null
+    # With their SELinux labels: those of an APEX's files are in the APEX
+    # (its file_contexts labels them when it is built), not on the device.
+    rmdir $dir; fsck.erofs --extract=$dir --xattrs /w/apex_payload.img >/dev/null
     fmt=erofs
   else
     debugfs -R "rdump / $dir" /w/apex_payload.img >/dev/null 2>&1
@@ -94,4 +106,15 @@ for f in $R/vendor/build.prop $R/odm/etc/build.prop; do
     -e 's/^ro.zygote=zygote64_32$/ro.zygote=zygote64/' $f
 done
 echo 'dalvik.vm.dex2oat64.enabled=true' >> $R/vendor/build.prop # not dex2oat32
+# There is one mount namespace: zygote cannot hide other apps' data from
+# an app (it would mount over /data/data for all).
+printf '%s\n' persist.zygote.app_data_isolation=false persist.zygote.vol_data_isolation=false >> $R/product/etc/build.prop
+# Another device's vendor has a fingerprint of its own: Android takes the
+# difference from system's for a broken build and says so at every boot.
+fp=$(sed -n 's/^ro.system.build.fingerprint=//p' $R/system/build.prop)
+if [ -n "$fp" ]; then
+  for f in $R/vendor/build.prop $R/odm/etc/build.prop; do
+    [ -f $f ] && sed -i "s|^\(ro\.[a-z]*\.build\.fingerprint\)=.*|\1=$fp|" $f
+  done
+fi
 tar $X --numeric-owner -cf /out/rootfs.tar -C $R .

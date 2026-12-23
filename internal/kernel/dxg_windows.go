@@ -762,7 +762,7 @@ func (c *dxgCall) waitFromCPU() (int32, error) {
 	}
 	var ev *File
 	if fd := c.u64(24); fd != 0 {
-		if ev, err = c.t.P.FDs.Get(int(fd)); err != nil {
+		if ev, err = c.t.FDs().Get(int(fd)); err != nil {
 			return 0, err
 		}
 	}
@@ -837,7 +837,7 @@ func (c *dxgCall) signalFromGPU2() (int32, error) {
 	var h syscall.Handle
 	var ev *File
 	if c.u32(16)&enqueueCPUEvent != 0 {
-		if ev, err = c.t.P.FDs.Get(int(c.u64(32))); err != nil {
+		if ev, err = c.t.FDs().Get(int(c.u64(32))); err != nil {
 			return 0, err
 		}
 		if h, err = newHostEvent(); err != nil {
@@ -875,7 +875,7 @@ func (s *dxgShared) Release() { syscall.CloseHandle(s.h) }
 
 // shared replaces the descriptor at off by its NT handle until done runs.
 func (c *dxgCall) shared(off int) (done func(), err error) {
-	f, err := c.t.P.FDs.Get(int(c.u64(off)))
+	f, err := c.t.FDs().Get(int(c.u64(off)))
 	if err != nil {
 		return nil, err
 	}
@@ -913,7 +913,7 @@ func (c *dxgCall) shareObjects() (int32, error) {
 		return int32(r), nil
 	}
 	f := NewFile(&dxgShared{h: h}, nil, O_RDWR, "anon_inode:[dxg]")
-	fd, err := c.t.P.FDs.Install(f, 0, true, c.t.P.fdLimit())
+	fd, err := c.t.FDs().Install(f, 0, true, c.t.P.fdLimit())
 	if err != nil {
 		f.DecRef()
 		return 0, err
@@ -921,7 +921,7 @@ func (c *dxgCall) shareObjects() (int32, error) {
 	var out [8]byte
 	binary.LittleEndian.PutUint64(out[:], uint64(fd))
 	if err := c.t.P.MM.CopyOut(c.u64(32), out[:]); err != nil {
-		c.t.P.FDs.Close(fd)
+		c.t.FDs().Close(fd)
 		return 0, EFAULT
 	}
 	return int32(r), nil

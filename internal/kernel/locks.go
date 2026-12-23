@@ -413,7 +413,7 @@ func (t *Thread) sysFcntlLock(fd, cmd int, arg uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
-	n := fileLock{kind: lkPOSIX, owner: any(t.P.FDs), write: typ == F_WRLCK, start: start, end: end, pid: t.P.PID}
+	n := fileLock{kind: lkPOSIX, owner: any(t.FDs()), write: typ == F_WRLCK, start: start, end: end, pid: t.P.PID}
 	if ofd {
 		n.kind, n.owner, n.pid = lkOFD, f, -1
 	}

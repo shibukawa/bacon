@@ -304,3 +304,12 @@ const syscallLen = 2
 // syscallRollback is what the register of the result holds if a system call
 // is undone: a call leaves the number in rax.
 func syscallRollback(nr uint64, args [6]uint64) uint64 { return nr }
+
+// traceSegv is for arm64 only.
+func (t *Thread) traceSegv(addr uint64) {}
+
+// traceAbort is for arm64 only.
+func (t *Thread) traceAbort() {}
+
+// backtrace is for arm64 only.
+func (t *Thread) backtrace(int) []string { return nil }

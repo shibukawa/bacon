@@ -25,14 +25,14 @@ python3 -I "$here/gpt.py" "$img/vendor.img" | while read -r name first last size
 	[ "$name" = vendor ] && dd if="$img/vendor.img" of="$work/parts/vendor.img" bs=512 skip="$first" count=$((last - first + 1)) 2>/dev/null
 done
 # Privileged: the files get their SELinux labels back (labels.py).
-$bacon run --rm --privileged -v "$work/parts:/in:ro" -v "$here:/s:ro" -v "$work/tar:/out" alpine:3.20 sh -c '
+$bacon run --rm --privileged -v "$work/parts:/in:ro" -v "$here:/s:ro" -v "$work/tar:/out" alpine:3.21 sh -c '
 apk add -q e2fsprogs-extra python3 tar >/dev/null
 for p in system system_ext product vendor; do
 	mkdir -p /x/$p && debugfs -R "rdump / /x/$p" /in/$p.img >/dev/null 2>&1
 	python3 /s/labels.py /in/$p.img /x/$p
 	tar --xattrs --xattrs-include=security.selinux --numeric-owner -cf /out/$p.tar -C /x/$p . && rm -rf /x/$p
 done'
-$bacon run --rm --privileged -v "$work/tar:/in:ro" -v "$here:/s:ro" -v "$work/tar:/out" alpine:3.20 sh /s/mkroot.sh
+$bacon run --rm --privileged -v "$work/tar:/in:ro" -v "$here:/s:ro" -v "$work/tar:/out" alpine:3.21 sh /s/mkroot.sh
 ln -f "$work/tar/rootfs.tar" "$work/ctx/rootfs.tar"
 cat > "$work/ctx/Dockerfile" <<'D'
 FROM scratch

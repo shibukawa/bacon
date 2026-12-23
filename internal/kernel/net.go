@@ -244,7 +244,10 @@ type streamBuf struct {
 	mu   sync.Mutex
 	data []byte
 	eof  bool
-	anc  []rights
+	// hup is that the peer, a Unix socket, is closed: Linux shuts both
+	// directions of the socket then, and poll says POLLHUP.
+	hup bool
+	anc []rights
 	// sizes are the lengths of the messages in data, for SOCK_SEQPACKET.
 	sizes []int
 	q     *WaitQueue
@@ -383,7 +386,11 @@ func (s *socket) Readiness(mask uint32) uint32 {
 		if s.rx.eof {
 			r |= POLLRDHUP
 		}
+		hup := s.rx.hup
 		s.rx.mu.Unlock()
+		if hup {
+			r |= POLLHUP
+		}
 		if !s.shutWr {
 			if s.peer != nil {
 				if s.peer.rx.space() > 0 {
@@ -477,6 +484,7 @@ func (s *socket) Release() {
 		}
 		peer.rx.mu.Lock()
 		peer.rx.eof = true
+		peer.rx.hup = s.family == AF_UNIX
 		peer.rx.mu.Unlock()
 		peer.q.Notify()
 	}
@@ -744,6 +752,15 @@ func (t *Thread) sysSocket(family, typ, proto int) uint64 {
 		}
 	case AF_NETLINK:
 		return t.newNetlink(typ, proto, flags)
+	case 15: // AF_KEY
+		// netd opens and closes one to wait for an RCU grace period of the
+		// kernel (synchronizeKernelRCU); nothing is done with it.
+		if t.P.k.Android && typ == SOCK_RAW {
+			f := NewFile(&nfSock{family: family}, nil, O_RDWR|flags&O_NONBLOCK, "socket:[key]")
+			return t.newFD(f, flags&O_CLOEXEC != 0)
+		}
+		t.P.k.Unsupported("socket family " + itoa(family))
+		return errno(EAFNOSUPPORT)
 	default:
 		t.P.k.Unsupported("socket family " + itoa(family))
 		return errno(EAFNOSUPPORT)
@@ -769,7 +786,7 @@ func (t *Thread) sysSocketpair(family, typ, proto int, sv uint64) uint64 {
 	}
 	fb := t.installSocket(b, flags)
 	if int64(fb) < 0 {
-		t.P.FDs.Close(int(fa))
+		t.FDs().Close(int(fa))
 		return fb
 	}
 	var buf [8]byte
@@ -2175,7 +2192,7 @@ func (t *Thread) sysRecvmsg(fd int, msg uint64, flags int) uint64 {
 		if len(r.files) > 0 {
 			var fds []byte
 			for _, af := range r.files {
-				nfd, err := t.P.FDs.Install(af, 0, cloexec, t.P.fdLimit())
+				nfd, err := t.FDs().Install(af, 0, cloexec, t.P.fdLimit())
 				if err != nil {
 					continue
 				}

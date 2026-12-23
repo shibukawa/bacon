@@ -441,7 +441,7 @@ func (g *virtgpuFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		flags := le.Uint32(b[4:])
 		bo.get()
 		file := NewFile(&gpuDmabuf{bo: bo}, nil, O_RDWR, "/dmabuf:")
-		fd, err := t.P.FDs.Install(file, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
+		fd, err := t.FDs().Install(file, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
 		if err != nil {
 			return err
 		}
@@ -452,7 +452,7 @@ func (g *virtgpuFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		if err := need(12); err != nil {
 			return err
 		}
-		file, err := t.P.FDs.Get(int(int32(le.Uint32(b[8:]))))
+		file, err := t.FDs().Get(int(int32(le.Uint32(b[8:]))))
 		if err != nil {
 			return err
 		}
@@ -700,7 +700,7 @@ func (g *virtgpuFile) execbuffer(t *Thread, b []byte) error {
 	if err := virgl.CreateFence(ctx, ring, fence.id); err != nil {
 		fence.signal() // the work was submitted; do not block forever
 	}
-	fd, err := t.P.FDs.Install(NewFile(fence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
+	fd, err := t.FDs().Install(NewFile(fence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
 	if err != nil {
 		return err
 	}
@@ -710,7 +710,7 @@ func (g *virtgpuFile) execbuffer(t *Thread, b []byte) error {
 
 // waitFence blocks until a sync file from EXECBUFFER signals.
 func waitFence(t *Thread, fd int) error {
-	file, err := t.P.FDs.Get(fd)
+	file, err := t.FDs().Get(fd)
 	if err != nil {
 		return err
 	}

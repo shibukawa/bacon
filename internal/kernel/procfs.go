@@ -681,6 +681,7 @@ func (k *Kernel) SetupMounts() {
 		k.setupKmsg(dev)
 		k.setupBinder(dev)
 		k.setupAshmem(dev)
+		k.setupDmaHeaps(dev)
 		k.setupSELinux(sys)
 	}
 	vfs.Mount(sysMount, sys)

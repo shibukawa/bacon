@@ -68,6 +68,7 @@ const (
 	codeOneway              // server: note the data
 	codeOrder               // server: the notes so far
 	codeIsMine              // server: whether the object sent is its own
+	codePing                // server: a one-way call to the object sent, then reply
 )
 
 var le = binary.LittleEndian
@@ -329,6 +330,10 @@ func server() {
 			return nil
 		case codeOrder:
 			return (&payload{}).add([]byte(strings.Join(order, ",")))
+		case codePing:
+			h := le.Uint32(t.data[t.objs[0]+8:])
+			c.talk(txnCmd(bcTransaction, h, codeEcho, tfOneWay, (&payload{}).add([]byte("ping"))), false)
+			return &payload{}
 		case codeIsMine:
 			o := t.data[t.objs[0]:]
 			mine := le.Uint32(o) == typeBinder && le.Uint64(o[8:]) == serverPtr && le.Uint64(o[16:]) == serverCookie
@@ -418,6 +423,49 @@ func client() {
 	}
 	if e != brReply || string(r.data) != "0,1,2,3,4" {
 		fail("one-way order: %#x %q", e, r.data)
+	}
+
+	// A looper thread that reads the completion of its one-way call reads
+	// only that; a call to its process waits for the next read, as in Linux.
+	// libbinder leaves what follows the completion unread, and would run the
+	// call inside the next call it makes.
+	c.talk(le.AppendUint32(nil, bcEnterLooper), false)
+	r, e = c.call(h, codePing, (&payload{}).obj(obj(typeBinder, clientPtr, clientCookie)), noCalls)
+	if e != brReply {
+		fail("ping: %#x", e)
+	}
+	c.talk(le.AppendUint64(le.AppendUint32(nil, bcFreeBuffer), r.buf), false)
+	in := c.talk(txnCmd(bcTransaction, h, codeOneway, tfOneWay, (&payload{}).add([]byte("x"))), true)
+	pinned = nil
+	var got []uint32
+	for len(in) > 0 {
+		cmd := le.Uint32(in)
+		got = append(got, cmd)
+		in = in[4+int(cmd>>16&0x3fff):]
+	}
+	if len(got) != 2 || got[0] != brNoop || got[1] != brTransactionComplete {
+		fail("read after a one-way call: %#x", got)
+	}
+	for ping := false; !ping; {
+		in = c.talk(nil, true)
+		for len(in) > 0 {
+			cmd := le.Uint32(in)
+			arg := in[4 : 4+int(cmd>>16&0x3fff)]
+			in = in[len(arg)+4:]
+			switch cmd {
+			case brIncrefs:
+				c.talk(append(le.AppendUint32(nil, bcIncrefsDone), arg...), false)
+			case brAcquire:
+				c.talk(append(le.AppendUint32(nil, bcAcquireDone), arg...), false)
+			case brTransaction:
+				t := c.parse(arg)
+				if t.code != codeEcho || string(t.data) != "ping" {
+					fail("ping: code %d %q", t.code, t.data)
+				}
+				c.talk(le.AppendUint64(le.AppendUint32(nil, bcFreeBuffer), t.buf), false)
+				ping = true
+			}
+		}
 	}
 
 	// The server dies: the death notification comes to a looper thread,

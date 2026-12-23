@@ -47,6 +47,13 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
+	if t.P.ownMounts.Load() {
+		// Zygote's children mount over /data/data, /data/user and /storage
+		// what only the app is to see there, in a namespace of its own.
+		// Shared, it would hide the apps' data from all the others: the
+		// mount is the app's, and the app sees what all see.
+		return 0
+	}
 	opt := func(addr uint64) string {
 		if addr == 0 {
 			return ""
@@ -182,6 +189,9 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 	k := t.P.k
 	if !t.capable(capSysAdmin) {
 		return errno(EPERM)
+	}
+	if t.P.ownMounts.Load() {
+		return 0 // in its own namespace: see sysMount
 	}
 	p, err := t.str(target)
 	if err != nil {

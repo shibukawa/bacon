@@ -674,7 +674,7 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 			return ENOENT
 		}
 		file := NewFile(&kmsDmabuf{d: d, buf: buf}, nil, O_RDWR, "/dmabuf:")
-		fd, err := t.P.FDs.Install(file, 0, le.Uint32(b[4:])&O_CLOEXEC != 0, t.P.fdLimit())
+		fd, err := t.FDs().Install(file, 0, le.Uint32(b[4:])&O_CLOEXEC != 0, t.P.fdLimit())
 		if err != nil {
 			return err
 		}
@@ -682,7 +682,7 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		return nil
 
 	case 0x2e: // PRIME_FD_TO_HANDLE
-		file, err := t.P.FDs.Get(int(int32(le.Uint32(b[8:]))))
+		file, err := t.FDs().Get(int(int32(le.Uint32(b[8:]))))
 		if err != nil {
 			return err
 		}
@@ -1566,14 +1566,14 @@ func (f *kmsFile) atomicCommit(t *Thread, b []byte) error {
 	}
 	if outPtr != 0 {
 		c.outFence = &gpuFence{}
-		fd, err := t.P.FDs.Install(NewFile(c.outFence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
+		fd, err := t.FDs().Install(NewFile(c.outFence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
 		if err != nil {
 			return err
 		}
 		var fdb [4]byte
 		le.PutUint32(fdb[:], uint32(fd))
 		if err := t.P.MM.CopyOut(outPtr, fdb[:]); err != nil {
-			t.P.FDs.Close(fd)
+			t.FDs().Close(fd)
 			return EFAULT
 		}
 	}
@@ -1637,7 +1637,7 @@ func (d *kmsDevice) setAtomicLocked(t *Thread, st *kmsState, c *kmsCommit, outPt
 			c.inFence = nil
 			return nil
 		}
-		file, err := t.P.FDs.Get(int(fd))
+		file, err := t.FDs().Get(int(fd))
 		if err != nil {
 			return EINVAL
 		}

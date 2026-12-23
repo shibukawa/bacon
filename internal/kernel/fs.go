@@ -2,8 +2,11 @@ package kernel
 
 import (
 	"encoding/binary"
+	"fmt"
+	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
@@ -36,7 +39,7 @@ func (t *Thread) startDir(dirfd int, p string) (*vfs.Inode, error) {
 	if strings.HasPrefix(p, "/") || dirfd == AT_FDCWD {
 		return t.P.cwd(), nil
 	}
-	f, err := t.P.FDs.Get(dirfd)
+	f, err := t.FDs().Get(dirfd)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +59,7 @@ func (t *Thread) lookupAt(dirfd int, p string, follow bool, flags int) (*vfs.Ino
 		if dirfd == AT_FDCWD {
 			return t.P.cwd(), nil
 		}
-		f, err := t.P.FDs.Get(dirfd)
+		f, err := t.FDs().Get(dirfd)
 		if err != nil {
 			return nil, err
 		}
@@ -95,7 +98,7 @@ func (t *Thread) absPath(dirfd int, p string) string {
 	base := ""
 	if dirfd == AT_FDCWD {
 		base = t.P.cwdPath(t.walker())
-	} else if f, err := t.P.FDs.Get(dirfd); err == nil {
+	} else if f, err := t.FDs().Get(dirfd); err == nil {
 		base = f.Path
 		f.DecRef()
 	}
@@ -193,6 +196,9 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 	}
 	if major == 10 && minor == ashmemMinor && t.P.k.Android {
 		return devFile{t.P.k.openAshmem(), n}, nil
+	}
+	if major == dmaHeapMajor && int(minor) < len(dmaHeapNames) && t.P.k.Android {
+		return devFile{&dmaHeapFile{k: t.P.k}, n}, nil
 	}
 	switch {
 	case major == 1 && minor == kmsgMinor && t.P.k.kmsg != nil:
@@ -524,12 +530,31 @@ func (t *Thread) checkOpenPerm(n *vfs.Inode, flags int) error {
 	return t.access(n, want)
 }
 
+// segvTrace prints where guest code got SIGSEGV or aborted, with
+// BACON_TRACE_SEGV (arm64): for programs whose own crash reports do not come
+// (Android's crash_dump). It also tells failed binder transactions and
+// descriptors closed twice.
+var segvTrace = os.Getenv("BACON_TRACE_SEGV") != ""
+
+// closers are, with BACON_TRACE_SEGV, where each descriptor was last
+// closed: for programs that find theirs closed under them (fdsan).
+var closers sync.Map // [2]any{*FDTable, fd} -> []string
+
 func (t *Thread) sysClose(fd int) uint64 {
 	f, err := t.getFile(fd)
 	if err != nil {
+		if segvTrace && err == EBADF {
+			fmt.Fprintf(os.Stderr, "bacon: EBADF close(%d) in %d/%d (%s): %v\n", fd, t.P.PID, t.TID, t.comm(), t.backtrace(8))
+			if c, ok := closers.Load([2]any{t.FDs(), fd}); ok {
+				fmt.Fprintf(os.Stderr, "bacon:   last closed by %v\n", c)
+			}
+		}
 		return errno(err)
 	}
-	err = t.P.FDs.Close(fd)
+	if segvTrace {
+		closers.Store([2]any{t.FDs(), fd}, append([]string{fmt.Sprintf("%d/%d %s", t.P.PID, t.TID, t.comm())}, t.backtrace(8)...))
+	}
+	err = t.FDs().Close(fd)
 	if s, ok := f.Ops.(*socket); ok && err == nil && f.refs.Load() == 1 {
 		t.lingerClose(s, f.NonBlock()) // the last descriptor
 	}
@@ -537,7 +562,7 @@ func (t *Thread) sysClose(fd int) uint64 {
 	return errno(err)
 }
 
-func (t *Thread) getFile(fd int) (*File, error) { return t.P.FDs.Get(fd) }
+func (t *Thread) getFile(fd int) (*File, error) { return t.FDs().Get(fd) }
 
 const maxIO = 1 << 30
 
@@ -1562,7 +1587,7 @@ func (t *Thread) sysDup3(oldfd, newfd int, flags int) uint64 {
 		f.DecRef()
 		return errno(EBADF)
 	}
-	t.P.FDs.InstallAt(newfd, f, flags&O_CLOEXEC != 0)
+	t.FDs().InstallAt(newfd, f, flags&O_CLOEXEC != 0)
 	return uint64(newfd)
 }
 
@@ -1598,13 +1623,13 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 		if err != nil {
 			return errno(err)
 		}
-		nfd, err := p.FDs.Install(f, int(arg), cmd == F_DUPFD_CLOEXEC, p.fdLimit())
+		nfd, err := t.FDs().Install(f, int(arg), cmd == F_DUPFD_CLOEXEC, p.fdLimit())
 		if err != nil {
 			return errno(err)
 		}
 		return uint64(nfd)
 	case F_GETFD:
-		c, err := p.FDs.CloExec(fd)
+		c, err := t.FDs().CloExec(fd)
 		if err != nil {
 			return errno(err)
 		}
@@ -1613,7 +1638,7 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 		}
 		return 0
 	case F_SETFD:
-		return errno(p.FDs.SetCloExec(fd, arg&FD_CLOEXEC != 0))
+		return errno(t.FDs().SetCloExec(fd, arg&FD_CLOEXEC != 0))
 	case F_GETFL:
 		f, err := t.getFile(fd)
 		if err != nil {
@@ -1698,9 +1723,9 @@ func (t *Thread) sysIoctl(fd int, cmd, arg uint64) uint64 {
 		}
 		return 0
 	case FIOCLEX:
-		return errno(t.P.FDs.SetCloExec(fd, true))
+		return errno(t.FDs().SetCloExec(fd, true))
 	case FIONCLEX:
-		return errno(t.P.FDs.SetCloExec(fd, false))
+		return errno(t.FDs().SetCloExec(fd, false))
 	case FIOASYNC:
 		return 0
 	}
@@ -1724,22 +1749,22 @@ func (t *Thread) sysPipe2(fds uint64, flags int) uint64 {
 		w.SetFlags(w.Flags() | O_NONBLOCK)
 	}
 	cloexec := flags&O_CLOEXEC != 0
-	rfd, err := t.P.FDs.Install(r, 0, cloexec, t.P.fdLimit())
+	rfd, err := t.FDs().Install(r, 0, cloexec, t.P.fdLimit())
 	if err != nil {
 		w.DecRef()
 		return errno(err)
 	}
-	wfd, err := t.P.FDs.Install(w, 0, cloexec, t.P.fdLimit())
+	wfd, err := t.FDs().Install(w, 0, cloexec, t.P.fdLimit())
 	if err != nil {
-		t.P.FDs.Close(rfd)
+		t.FDs().Close(rfd)
 		return errno(err)
 	}
 	var b [8]byte
 	binary.LittleEndian.PutUint32(b[0:], uint32(rfd))
 	binary.LittleEndian.PutUint32(b[4:], uint32(wfd))
 	if err := t.P.MM.CopyOut(fds, b[:]); err != nil {
-		t.P.FDs.Close(rfd)
-		t.P.FDs.Close(wfd)
+		t.FDs().Close(rfd)
+		t.FDs().Close(wfd)
 		return errno(EFAULT)
 	}
 	return 0
@@ -2108,7 +2133,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if hi > 1<<20 {
 			hi = 1 << 20
 		}
-		t.P.FDs.CloseRange(int(a0), int(hi), a2&4 != 0)
+		t.FDs().CloseRange(int(a0), int(hi), a2&4 != 0)
 		return 0, true
 	case SYS_READ:
 		return t.sysRead(i(a0), a1, a2), true

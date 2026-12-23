@@ -124,7 +124,7 @@ type Kernel struct {
 	sysctls     *sysctlStore                    // writable sysctls; nil without Android
 	bpfOnce     sync.Once
 	nfOnce      sync.Once
-	nf          *netfilter // iptables' tables: see netfilter()
+	nf          *netfilter            // iptables' tables: see netfilter()
 	bpfs        *bpfState             // bpf(2): see bpf()
 	video       map[*vidFile]struct{} // open codec devices; nil without video
 }
@@ -247,8 +247,8 @@ type Process struct {
 	// Exit state.
 	exiting       bool
 	zombie        bool
-	status        int // wait status
-	rebootSig     atomic.Int32 // the signal its end by reboot shows as (sysReboot)
+	status        int           // wait status
+	rebootSig     atomic.Int32  // the signal its end by reboot shows as (sysReboot)
 	startStack    atomic.Uint64 // where argc is on the stack of its program (/proc/pid/stat)
 	reaped        bool
 	childEv       WaitQueue // children changed state
@@ -280,6 +280,7 @@ type Process struct {
 	deathSig    atomic.Int32           // PR_SET_PDEATHSIG
 	subreaper   bool                   // PR_SET_CHILD_SUBREAPER, under mu
 	undumpable  atomic.Bool            // PR_SET_DUMPABLE 0
+	ownMounts   atomic.Bool            // asked for a mount namespace of its own: see sysMount
 	auxv        []byte
 	tracees     map[int]*tracee // threads that threads of this one trace; under k.traceMu
 	leadTrace   *tracee         // of the first thread, which ended before the others; likewise
@@ -307,6 +308,10 @@ type Thread struct {
 	at dirEntry // where lookupAt or fileInode last found its result
 
 	scratch []byte // see ioBuf
+
+	// fds, if set, is the thread's own descriptor table: of a thread made
+	// without CLONE_FILES (debuggerd's pseudothread, which closes them all).
+	fds *FDTable
 
 	// as, if set, replaces the credentials in checks of files (access(2)).
 	as *Creds
@@ -767,6 +772,7 @@ func (t *Thread) handleException() bool {
 			t.P.k.oomKills.Add(1)
 			t.forceSignal(SigInfo{Signo: SIGKILL})
 		default:
+			t.traceSegv(e.Addr)
 			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: trapCode(e, 1), Addr: e.Addr, Sync: true})
 		}
 		return t.resume()
@@ -836,6 +842,9 @@ func (t *Thread) exitThread(code int) {
 	p.status = status
 	p.mu.Unlock()
 	k.alarms.drop(p, t)
+	if t.fds != nil {
+		t.fds.Release()
+	}
 	t.traceEnd(status)
 	p.exitQ.Notify() // pidfds of the thread (PIDFD_THREAD)
 	if last {
