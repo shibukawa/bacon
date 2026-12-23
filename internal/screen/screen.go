@@ -15,7 +15,10 @@ package screen
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -31,6 +34,31 @@ type Mode struct {
 
 // DefaultMode is a phone's screen.
 var DefaultMode = Mode{Width: 1080, Height: 2400, DPI: 420, Refresh: 60}
+
+// ParseMode reads a screen's size as WIDTHxHEIGHT, with @DPI after it if
+// the density changes too (the label bacon.screen: 720x1600@320). What it
+// leaves out is base's.
+func ParseMode(s string, base Mode) (Mode, error) {
+	m := base
+	size, dpi, hasDPI := strings.Cut(s, "@")
+	w, h, ok := strings.Cut(size, "x")
+	var err error
+	if m.Width, err = strconv.Atoi(w); !ok || err != nil {
+		return base, fmt.Errorf("screen %q: not WIDTHxHEIGHT[@DPI]", s)
+	}
+	if m.Height, err = strconv.Atoi(h); err != nil {
+		return base, fmt.Errorf("screen %q: not WIDTHxHEIGHT[@DPI]", s)
+	}
+	if hasDPI {
+		if m.DPI, err = strconv.Atoi(dpi); err != nil || m.DPI < 72 || m.DPI > 1000 {
+			return base, fmt.Errorf("screen %q: the density is from 72 to 1000 dpi", s)
+		}
+	}
+	if m.Width < 240 || m.Height < 240 || m.Width > 8192 || m.Height > 8192 || m.Width%2 != 0 || m.Height%2 != 0 {
+		return base, fmt.Errorf("screen %q: width and height are even, from 240 to 8192", s)
+	}
+	return m, nil
+}
 
 // Pixel formats (DRM fourccs) that viewers show.
 const (

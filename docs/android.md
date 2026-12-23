@@ -225,7 +225,11 @@ Android 14, `google_apis` arm64 (`arm64-v8a-34_r14.zip`), on an M3.
   NONBLOCK, ALLOW_MODESET, flip events, IN_FENCE_FD and OUT_FENCE_PTR as sync files), WAIT_VBLANK
   and vblank events, PRIME export and import of dumb buffers. The driver calls itself `bacon`; if
   gralloc (minigbm) wants a name it knows for dumb buffers (`vkms`?), that is for step 5. The
-  default screen is 1080x2400 at 420 dpi, 60 Hz; the size is fixed until `bacon android run --size`.
+  default screen is 1080x2400 at 420 dpi, 60 Hz. The label `bacon.screen` sets another when the
+  container is created (`-l bacon.screen=720x1600`, or `720x1600@320` with the density of the
+  panel too); `bacon android run --size` will set it. Under SwiftShader the cost goes with the
+  pixels: 720x1600 is 44% of them. Android's density (`ro.sf.lcd_density`, 320 in the image)
+  stays, so 720 pixels are 360 dp, a phone's width.
 - Dumb buffers need host windows: not with the stub backend (no hypervisor). Elsewhere than
   macOS they are bacon's own memory, which no viewer shows yet. A container with a screen cannot be
   checkpointed or forked, as with the GPU.

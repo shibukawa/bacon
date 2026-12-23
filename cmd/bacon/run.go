@@ -720,6 +720,14 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 			return 125
 		}
 	}
+	for _, l := range o.label {
+		if k, v, _ := strings.Cut(l, "="); k == "bacon.screen" {
+			if err := spec.SetScreen(v); err != nil {
+				fmt.Fprintln(os.Stderr, "bacon:", err)
+				return 125
+			}
+		}
+	}
 	if o.strace {
 		spec.Trace = os.Stderr
 	}

@@ -467,6 +467,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 			return spec, badRequest(err.Error())
 		}
 	}
+	if err := spec.SetScreen(cfg.Labels["bacon.screen"]); err != nil {
+		return spec, badRequest(err.Error())
+	}
 	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")
 		publish := spec.Publish
