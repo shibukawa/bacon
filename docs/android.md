@@ -323,8 +323,17 @@ on an M3. What it took on top:
 - `BACON_TRACE_SEGV=1` prints crashes and aborts (message and frames), failed binder
   transactions, and who closed a descriptor that is closed twice.
 
-Left: no external storage (FUSE); devicelockcontroller fails to start; then adbd and the `bacon
-android` commands, and the emulator's buttons (power, volume) and rotation.
+- The hardware buttons and rotation: the viewer's Device menu presses power (Cmd-P, and a long
+  press), volume (Cmd-Up, Cmd-Down), back (Cmd-Delete), home (Cmd-Shift-H) and overview (Cmd-O) on
+  the keyboard device, and turns the device (Cmd-Left, Cmd-Right), as the SDK's emulator does;
+  `bacon android key NAME power` and `bacon android rotate NAME left` do the same. The screen keeps
+  the rotation (`screen.Server.Rotation`) and tells every viewer, which shows the panel turned in a
+  window of the other aspect and turns touches back; Android hears of it as its user rotation
+  (`settings put system user_rotation`, with the accelerometer's off), so that apps that ask for an
+  orientation (the launcher's portrait) keep it, as on a turned phone.
+
+Left: no external storage (FUSE); devicelockcontroller fails to start; then adbd and the other
+`bacon android` commands.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

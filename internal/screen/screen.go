@@ -93,19 +93,38 @@ var le = binary.LittleEndian
 // Message IDs.
 const (
 	// viewer -> screen
-	msgHello = 1 // Reply: the viewer's port. Data: version.
-	msgShown = 2 // Data: u64 sequence number of the frame now on the window
-	msgInput = 3 // Data: events
-	msgBye   = 4 // also screen -> viewer: the screen goes
+	msgHello  = 1 // Reply: the viewer's port. Data: version.
+	msgShown  = 2 // Data: u64 sequence number of the frame now on the window
+	msgInput  = 3 // Data: events
+	msgBye    = 4 // also screen -> viewer: the screen goes
+	msgRotate = 5 // Data: u32 rotation that the viewer asks for (also screen -> viewer: it is now)
 
 	// screen -> viewer
-	msgMode   = 10 // Data: width, height, DPI, refresh. Ports: where the viewer sends to.
+	msgMode   = 10 // Data: width, height, DPI, refresh, rotation. Ports: where the viewer sends to.
 	msgBuffer = 11 // Data: id, width, height, pitch. Ports: the buffer (IOSurface).
 	msgShow   = 12 // Data: u64 seq, id (0: none), format, width, height, pitch, offset
 	msgFree   = 13 // Data: id, which the viewer forgets
 )
 
 const protocolVersion = 1
+
+// Options of a viewer (View).
+type Options struct {
+	// OnRotate is called when the user turns the device in the viewer,
+	// with its new rotation, as the screen is told: for the guest to draw
+	// for it (Android's user_rotation).
+	OnRotate func(rotation int)
+}
+
+// Hardware keys of the device that viewers press, as Linux's codes.
+const (
+	KeyVolumeDown = 114
+	KeyVolumeUp   = 115
+	KeyPower      = 116
+	KeyBack       = 158
+	KeyHome       = 172 // KEY_HOMEPAGE
+	KeyAppSelect  = 580 // recent apps
+)
 
 // ErrNoScreen: nothing has the screen of that name.
 var ErrNoScreen = errors.New("screen: no such screen")
@@ -117,11 +136,25 @@ var ErrUnsupported = errors.New("screen: no viewers on this system")
 // showed it: the guest is not held up by a viewer that hangs.
 const ackTimeout = 100 * time.Millisecond
 
+// Rotations of the device, as Android's Surface.ROTATION_*: the number of
+// quarter turns counterclockwise from its natural orientation (portrait).
+// The screen stays as it is (its buffers have its mode's size); viewers
+// show it turned, and the guest draws for it.
+const (
+	Rotation0   = 0
+	Rotation90  = 1 // turned left: landscape
+	Rotation180 = 2
+	Rotation270 = 3 // turned right
+)
+
 // Server is a screen.
 type Server struct {
 	Mode Mode
 	// OnInput gets the viewers' input. Set before Listen.
 	OnInput func(Event)
+	// OnRotate sees each rotation that a viewer asks for, after the viewers
+	// were told. Set before Listen.
+	OnRotate func(rotation int)
 	// OnShow sees each frame as it is shown (for tests).
 	OnShow func(*Frame)
 
@@ -132,6 +165,19 @@ type Server struct {
 	waits   []*frameWait
 	closed  bool
 	stop    func()
+	rot     int
+}
+
+// Rotation is how the device is turned (Rotation0...).
+func (s *Server) Rotation() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rot
+}
+
+// modeData is the mode message: the mode and the rotation.
+func (s *Server) modeData() []byte {
+	return append(putMode(s.Mode), le.AppendUint32(nil, uint32(s.Rotation()))...)
 }
 
 type frameWait struct {
@@ -301,6 +347,20 @@ func (s *Server) received(v *viewer, id int32, data []byte) {
 				f(e)
 			}
 		}
+	case msgRotate:
+		if len(data) < 4 {
+			return
+		}
+		r := int(le.Uint32(data)) & 3
+		s.mu.Lock()
+		s.rot = r
+		for _, x := range s.viewers {
+			x.sendLocked(msgRotate, le.AppendUint32(nil, uint32(r)), nil)
+		}
+		s.mu.Unlock()
+		if f := s.OnRotate; f != nil {
+			f(r)
+		}
 	case msgBye:
 		s.removeViewer(v)
 	}
@@ -384,6 +444,8 @@ type (
 	}
 	// Forget says that a buffer goes.
 	Forget struct{ ID uint32 }
+	// Rotated says how the device is turned now (Rotation0...).
+	Rotated struct{ Rotation int }
 	// Closed says that the screen went (the container stopped).
 	Closed struct{}
 )

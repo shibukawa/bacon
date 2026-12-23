@@ -92,6 +92,7 @@ func (k *Kernel) setupInput(dev, sys *vfs.Inode) {
 	for c := 1; c < 0x100; c++ { // KEY_ESC .. KEY_MICMUTE and so on, which includes KEY_BACK, KEY_HOMEPAGE
 		keys = append(keys, c)
 	}
+	keys = append(keys, screen.KeyAppSelect) // recent apps (Android's APP_SWITCH)
 	kbd := &inputDev{
 		k: k, name: "bacon keyboard", product: 2,
 		props:   bitmap(32),

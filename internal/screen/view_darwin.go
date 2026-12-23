@@ -4,9 +4,12 @@ package screen
 
 import (
 	"errors"
+	"math"
 	"runtime"
+	"strconv"
 	"structs"
 	"sync"
+	"time"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -16,7 +19,11 @@ import (
 // IOSurface as its contents, so that nothing is copied. A Core Image color
 // matrix on the layer puts R and B in their place for RGBA buffers and
 // makes the screen opaque (the X of XRGB is anything). The mouse is a
-// finger on the touch panel; keys go to the keyboard.
+// finger on the touch panel; keys go to the keyboard, but for those with
+// Command, which are the viewer's: the Device menu presses the hardware
+// buttons and turns the device, as the SDK's emulator does (Cmd-P, Cmd-Up,
+// Cmd-Left...). A turned device shows its screen turned in a window of the
+// other aspect, and touches go where they are on the turned screen.
 
 type nsPoint struct {
 	_    structs.HostLayout
@@ -57,8 +64,10 @@ func nsString(s string) objc.ID {
 
 type view struct {
 	c     *Client
+	o     Options
 	mode  Mode
-	layer objc.ID
+	rot   int     // how the device is turned (Rotation0...)
+	layer objc.ID // the screen's: the view's layer has it, turned
 	app   objc.ID
 	win   objc.ID
 	nv    objc.ID
@@ -91,7 +100,7 @@ func (v *view) onMain(f func()) {
 // View shows the screen of name in a window until the window is closed or
 // the screen goes. It must run on the main thread (runtime.LockOSThread in
 // an init function) and does not return before the end.
-func View(name, title string) error {
+func View(name, title string, o Options) error {
 	c, err := Dial(name)
 	if err != nil {
 		return err
@@ -115,7 +124,7 @@ func View(name, title string) error {
 	mainQueue = q
 	mainCallback = purego.NewCallback(func(uintptr) { theView.runTodo() })
 
-	v := &view{c: c, mode: c.Mode, surfaces: map[uint32]Added{}, swapped: -1}
+	v := &view{c: c, o: o, mode: c.Mode, rot: c.Rotation, surfaces: map[uint32]Added{}, swapped: -1}
 	theView = v
 	if err := v.setup(title); err != nil {
 		return err
@@ -166,6 +175,8 @@ func (v *view) runTodo() {
 			last = &m // only the newest frame matters
 		case func():
 			m()
+		case Rotated:
+			v.turn(m.Rotation)
 		case Closed:
 			v.app.Send(selTerminate, objc.ID(0))
 			return
@@ -253,7 +264,28 @@ func (v *view) setup(title string) error {
 	if err != nil {
 		return err
 	}
-	app.Send(objc.RegisterName("setDelegate:"), objc.ID(delegate).Send(selAlloc).Send(selInit))
+	d := objc.ID(delegate).Send(selAlloc).Send(selInit)
+	app.Send(objc.RegisterName("setDelegate:"), d)
+
+	// The Device menu: the hardware buttons and turning the device.
+	devItem := objc.ID(objc.GetClass("NSMenuItem")).Send(selAlloc).Send(selInit)
+	menubar.Send(objc.RegisterName("addItem:"), devItem)
+	devMenu := objc.ID(objc.GetClass("NSMenu")).Send(selAlloc).Send(objc.RegisterName("initWithTitle:"), nsString("Device"))
+	devMenu.Send(objc.RegisterName("setAutoenablesItems:"), false)
+	for _, a := range deviceActions {
+		if a.title == "" {
+			devMenu.Send(objc.RegisterName("addItem:"), objc.ID(objc.GetClass("NSMenuItem")).Send(objc.RegisterName("separatorItem")))
+			continue
+		}
+		it := objc.ID(objc.GetClass("NSMenuItem")).Send(selAlloc).Send(objc.RegisterName("initWithTitle:action:keyEquivalent:"),
+			nsString(a.title), a.sel, nsString(a.key))
+		if a.key != "" {
+			it.Send(objc.RegisterName("setKeyEquivalentModifierMask:"), a.mods)
+		}
+		it.Send(objc.RegisterName("setTarget:"), d)
+		devMenu.Send(objc.RegisterName("addItem:"), it)
+	}
+	devItem.Send(objc.RegisterName("setSubmenu:"), devMenu)
 
 	// The window: the screen's aspect, as large as fits (pixels at most
 	// 1:1 on the display).
@@ -270,12 +302,16 @@ func (v *view) setup(title string) error {
 		w = vis.Size.W * 0.9
 		h = w * float64(m.Height) / float64(m.Width)
 	}
+	if v.rot%2 == 1 {
+		w, h = h, w
+	}
 	const style = 1 | 2 | 4 | 8 // titled, closable, miniaturizable, resizable
 	win := objc.ID(objc.GetClass("NSWindow")).Send(selAlloc).Send(objc.RegisterName("initWithContentRect:styleMask:backing:defer:"),
 		nsRect{Size: nsSize{W: w, H: h}}, style, 2, false)
 	win.Send(objc.RegisterName("setTitle:"), nsString(title))
-	win.Send(objc.RegisterName("setContentAspectRatio:"), nsSize{W: float64(m.Width), H: float64(m.Height)})
+	win.Send(objc.RegisterName("setContentAspectRatio:"), v.aspect())
 	win.Send(objc.RegisterName("setReleasedWhenClosed:"), false)
+	win.Send(objc.RegisterName("setDelegate:"), d) // windowDidResize:
 
 	vc, err := viewClass()
 	if err != nil {
@@ -286,15 +322,20 @@ func (v *view) setup(title string) error {
 	nv.Send(objc.RegisterName("setLayerUsesCoreImageFilters:"), true)
 	win.Send(objc.RegisterName("setContentView:"), nv)
 	v.win, v.nv = win, nv
-	layer := nv.Send(objc.RegisterName("layer"))
+	// The screen is a layer of the view's layer, which it turns.
+	back := nv.Send(objc.RegisterName("layer"))
+	black := objc.ID(objc.GetClass("NSColor")).Send(objc.RegisterName("blackColor"))
+	back.Send(objc.RegisterName("setBackgroundColor:"), black.Send(objc.RegisterName("CGColor")))
+	layer := objc.ID(objc.GetClass("CALayer")).Send(objc.RegisterName("layer"))
+	back.Send(objc.RegisterName("addSublayer:"), layer)
 	v.layer = layer
 	if g, err := purego.Dlsym(purego.RTLD_DEFAULT, "kCAGravityResize"); err == nil {
 		layer.Send(objc.RegisterName("setContentsGravity:"), *(*objc.ID)(ptrOf(g)))
 	}
-	black := objc.ID(objc.GetClass("NSColor")).Send(objc.RegisterName("blackColor"))
 	layer.Send(objc.RegisterName("setBackgroundColor:"), black.Send(objc.RegisterName("CGColor")))
 	v.setFilter(false)
 	v.swapped = 0
+	v.layout()
 
 	win.Send(objc.RegisterName("center"))
 	win.Send(objc.RegisterName("makeKeyAndOrderFront:"), objc.ID(0))
@@ -337,13 +378,22 @@ func registerClasses() {
 		if classErr != nil {
 			return
 		}
-		theDelegateClass, classErr = objc.RegisterClass("BaconScreenDelegate", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
+		defs := []objc.MethodDef{
 			{Cmd: objc.RegisterName("applicationShouldTerminateAfterLastWindowClosed:"), Fn: func(objc.ID, objc.SEL, objc.ID) bool { return true }},
-		})
+			{Cmd: objc.RegisterName("windowDidResize:"), Fn: func(objc.ID, objc.SEL, objc.ID) { theView.layout() }},
+		}
+		for _, a := range deviceActions {
+			if a.title != "" {
+				a := a
+				defs = append(defs, objc.MethodDef{Cmd: a.sel, Fn: func(objc.ID, objc.SEL, objc.ID) { a.do(theView) }})
+			}
+		}
+		theDelegateClass, classErr = objc.RegisterClass("BaconScreenDelegate", objc.GetClass("NSObject"), nil, nil, defs)
 	})
 }
 
-// mouse sends a touch where the mouse is, in pixels of the screen.
+// mouse sends a touch where the mouse is, in pixels of the screen: of the
+// turned screen if the device is turned.
 func (v *view) mouse(self, e objc.ID, kind uint8) {
 	p := objc.Send[nsPoint](e, selLocation)
 	p = objc.Send[nsPoint](self, selConvertPoint, p, objc.ID(0))
@@ -351,14 +401,138 @@ func (v *view) mouse(self, e objc.ID, kind uint8) {
 	if b.Size.W <= 0 || b.Size.H <= 0 {
 		return
 	}
-	x := int32(p.X * float64(v.mode.Width) / b.Size.W)
-	y := int32(p.Y * float64(v.mode.Height) / b.Size.H)
-	v.c.Input(Event{Kind: kind, X: x, Y: y})
+	x, y := screenPoint(v.rot, p.X/b.Size.W, p.Y/b.Size.H)
+	v.c.Input(Event{Kind: kind, X: int32(x * float64(v.mode.Width)), Y: int32(y * float64(v.mode.Height))})
+}
+
+// screenPoint is where a point of the window (u, v from its top left,
+// 0 to 1) is on the screen (0 to 1 from its top left) when the device is
+// turned rot quarter turns counterclockwise: then the top of the screen is
+// on the left of the window.
+func screenPoint(rot int, u, v float64) (x, y float64) {
+	switch rot & 3 {
+	case Rotation90:
+		return 1 - v, u
+	case Rotation180:
+		return 1 - u, 1 - v
+	case Rotation270:
+		return v, 1 - u
+	}
+	return u, v
+}
+
+// aspect is the window's: the screen's, turned.
+func (v *view) aspect() nsSize {
+	w, h := float64(v.mode.Width), float64(v.mode.Height)
+	if v.rot%2 == 1 {
+		w, h = h, w
+	}
+	return nsSize{W: w, H: h}
+}
+
+// layout puts the screen's layer in the middle of the view, turned.
+func (v *view) layout() {
+	if v == nil || v.nv == 0 || v.layer == 0 {
+		return
+	}
+	b := objc.Send[nsRect](v.nv, selBounds)
+	w, h := b.Size.W, b.Size.H
+	if v.rot%2 == 1 {
+		w, h = h, w
+	}
+	ca := objc.ID(objc.GetClass("CATransaction"))
+	ca.Send(objc.RegisterName("begin"))
+	ca.Send(objc.RegisterName("setDisableActions:"), true)
+	v.layer.Send(objc.RegisterName("setBounds:"), nsRect{Size: nsSize{W: w, H: h}})
+	v.layer.Send(objc.RegisterName("setPosition:"), nsPoint{X: b.Size.W / 2, Y: b.Size.H / 2})
+	// A quarter turn counterclockwise is +pi/2 where y goes up, -pi/2 in
+	// a flipped layer (y down, as the view is).
+	angle := float64(v.rot) * math.Pi / 2
+	if objc.Send[bool](v.layer.Send(objc.RegisterName("superlayer")), objc.RegisterName("isGeometryFlipped")) {
+		angle = -angle
+	}
+	num := objc.ID(objc.GetClass("NSNumber")).Send(objc.RegisterName("numberWithDouble:"), angle)
+	v.layer.Send(objc.RegisterName("setValue:forKeyPath:"), num, nsString("transform.rotation.z"))
+	ca.Send(objc.RegisterName("commit"))
+}
+
+// turn shows the device turned so: the window takes the other aspect if
+// that changes, keeping its size.
+func (v *view) turn(rot int) {
+	rot &= 3
+	if rot == v.rot {
+		return
+	}
+	swap := (rot-v.rot)%2 != 0
+	v.rot = rot
+	v.win.Send(objc.RegisterName("setContentAspectRatio:"), v.aspect())
+	if swap {
+		b := objc.Send[nsRect](v.nv, selBounds)
+		v.win.Send(objc.RegisterName("setContentSize:"), nsSize{W: b.Size.H, H: b.Size.W})
+	}
+	v.layout()
+}
+
+// press presses a hardware key and lets it go, after hold.
+func (v *view) press(code uint16, hold time.Duration) {
+	v.c.Input(Event{Kind: KeyDown, Code: code})
+	if hold == 0 {
+		v.c.Input(Event{Kind: KeyUp, Code: code})
+		return
+	}
+	time.AfterFunc(hold, func() { v.c.Input(Event{Kind: KeyUp, Code: code}) })
+}
+
+// rotate turns the device a quarter left (+1) or right (-1).
+func (v *view) rotate(by int) {
+	r := (v.rot + by + 4) % 4
+	if v.o.OnRotate != nil {
+		go v.o.OnRotate(r)
+	}
+	v.c.Rotate(r) // the screen tells the viewers, this one too (turn)
+}
+
+// deviceActions are the Device menu's items: title, key equivalent with
+// its modifiers, and what they do (none: a separator).
+var deviceActions = func() []deviceAction {
+	const cmd, shift = 1 << 20, 1 << 17
+	key := func(code uint16, hold time.Duration) func(*view) {
+		return func(v *view) { v.press(code, hold) }
+	}
+	acts := []deviceAction{
+		{title: "Power", key: "p", mods: cmd, do: key(KeyPower, 0)},
+		{title: "Power (Long Press)", do: key(KeyPower, 1500*time.Millisecond)},
+		{title: "Volume Up", key: "\uf700", mods: cmd, do: key(KeyVolumeUp, 0)},
+		{title: "Volume Down", key: "\uf701", mods: cmd, do: key(KeyVolumeDown, 0)},
+		{},
+		{title: "Back", key: "\x08", mods: cmd, do: key(KeyBack, 0)},
+		{title: "Home", key: "h", mods: cmd | shift, do: key(KeyHome, 0)},
+		{title: "Overview", key: "o", mods: cmd, do: key(KeyAppSelect, 0)},
+		{},
+		{title: "Rotate Left", key: "\uf702", mods: cmd, do: func(v *view) { v.rotate(1) }},
+		{title: "Rotate Right", key: "\uf703", mods: cmd, do: func(v *view) { v.rotate(-1) }},
+	}
+	for i := range acts {
+		if acts[i].title != "" {
+			acts[i].sel = objc.RegisterName("baconDevice" + strconv.Itoa(i) + ":")
+		}
+	}
+	return acts
+}()
+
+type deviceAction struct {
+	title, key string
+	mods       uint64
+	do         func(*view)
+	sel        objc.SEL
 }
 
 func (v *view) key(e objc.ID, down bool) {
 	if down && objc.Send[bool](e, selIsARepeat) {
 		return // the guest repeats keys itself
+	}
+	if objc.Send[uint64](e, selModifierFlags)&(1<<20) != 0 {
+		return // with Command: the viewer's, not the guest's
 	}
 	code := uint16(objc.Send[uint64](e, selKeyCode))
 	if lk := macKeys[code]; lk != 0 {
@@ -405,9 +579,9 @@ var macKeys = map[uint16]uint16{
 	0x15: 5, 0x16: 7, 0x17: 6, 0x18: 13, 0x19: 10, 0x1a: 8, 0x1b: 12, 0x1c: 9, 0x1d: 11, 0x1e: 27,
 	0x1f: 24, 0x20: 22, 0x21: 26, 0x22: 23, 0x23: 25, 0x24: 28, 0x25: 38, 0x26: 36, 0x27: 40, 0x28: 37,
 	0x29: 39, 0x2a: 43, 0x2b: 51, 0x2c: 53, 0x2d: 49, 0x2e: 50, 0x2f: 52, 0x30: 15, 0x31: 57, 0x32: 41,
-	0x33: 14, // delete: backspace
-	0x35: 1,  // escape
-	0x37: 125, 0x36: 126, 0x38: 42, 0x3c: 54, 0x39: 58, 0x3a: 56, 0x3d: 100, 0x3b: 29, 0x3e: 97,
+	0x33: 14,                                                              // delete: backspace
+	0x35: 1,                                                               // escape
+	0x38: 42, 0x3c: 54, 0x39: 58, 0x3a: 56, 0x3d: 100, 0x3b: 29, 0x3e: 97, // not Command: the viewer's
 	0x7a: 59, 0x78: 60, 0x63: 61, 0x76: 62, 0x60: 63, 0x61: 64, 0x62: 65, 0x64: 66, 0x65: 67, 0x6d: 68,
 	0x67: 87, 0x6f: 88,
 	0x75: 111, 0x73: 102, 0x77: 107, 0x74: 104, 0x79: 109, // forward delete, home, end, page up, page down
