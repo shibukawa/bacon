@@ -68,6 +68,7 @@ const (
 	MSG_CTRUNC       = 0x8
 	MSG_TRUNC        = 0x20
 	MSG_DONTWAIT     = 0x40
+	MSG_ERRQUEUE     = 0x2000
 	MSG_EOR          = 0x80
 	MSG_WAITALL      = 0x100
 	MSG_NOSIGNAL     = 0x4000
@@ -288,6 +289,7 @@ type socket struct {
 	family int
 	typ    int
 	proto  int
+	errq   []sockErr // ICMP errors (IP_RECVERR, sockerr.go); under mu
 
 	mu             sync.Mutex
 	state          sockState
@@ -431,7 +433,7 @@ func (s *socket) Readiness(mask uint32) uint32 {
 			r |= POLLIN
 		}
 	}
-	if s.soErr != 0 || s.connErr != 0 {
+	if s.soErr != 0 || s.connErr != 0 || len(s.errq) > 0 {
 		r |= POLLERR
 	}
 	return r & (mask | POLLERR | POLLHUP)
@@ -740,6 +742,11 @@ func (t *Thread) sysSocket(family, typ, proto int) uint64 {
 			return errno(EPROTONOSUPPORT)
 		}
 	case AF_INET, AF_INET6:
+		if icmp := ipprotoICMP; family == AF_INET6 && proto == ipprotoICMPv6 || family == AF_INET && proto == icmp {
+			if typ == SOCK_DGRAM || typ == SOCK_RAW {
+				return t.newICMPSock(family, typ, flags) // ping
+			}
+		}
 		if typ == SOCK_RAW {
 			// IPPROTO_RAW is how iptables reaches its tables (netfilter.go).
 			const IPPROTO_RAW = 255
@@ -1120,6 +1127,9 @@ func (t *Thread) sysConnect(fd int, addr, alen uint64) uint64 {
 	if err != nil {
 		if _, ok := t.netlinkFile(fd); ok {
 			return 0 // to the kernel: where its messages go anyway
+		}
+		if m, ok := t.msgFile(fd); ok {
+			return m.connect(t, addr, alen)
 		}
 		return errno(err)
 	}
@@ -1792,11 +1802,23 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File, no
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), hostDst.Port())
 	}
 	hostDst = netip.AddrPortFrom(hostDst.Addr().Unmap(), hostDst.Port())
+	s.mu.Lock()
+	tooBig := s.pmtuError(dst.ap, len(data))
+	s.mu.Unlock()
+	if tooBig {
+		return 0, EMSGSIZE
+	}
 	k, err := s.udp.WriteToUDPAddrPort(data, hostDst)
 	if err != nil {
 		return 0, hostErrno(err)
 	}
 	s.k.traffic.tx(k)
+	s.mu.Lock()
+	ttl := s.probeTTL(dst.ap.Addr())
+	s.mu.Unlock()
+	if ttl > 0 {
+		go s.probeUDP(dst.ap, data, ttl) // a traceroute's: what it meets on the way
+	}
 	return k, nil
 }
 
@@ -2056,6 +2078,22 @@ func (t *Thread) sysRecvfrom(fd int, buf, length uint64, flags int, addr, lenp u
 		return errno(err)
 	}
 	defer f.DecRef()
+	if flags&MSG_ERRQUEUE != 0 {
+		// The data of the first error, without its address (sockerr.go).
+		s.mu.Lock()
+		if len(s.errq) == 0 {
+			s.mu.Unlock()
+			return errno(EAGAIN)
+		}
+		e := s.errq[0]
+		s.errq = s.errq[1:]
+		s.mu.Unlock()
+		n := min(uint64(len(e.data)), length)
+		if t.P.MM.CopyOut(buf, e.data[:n]) != nil {
+			return errno(EFAULT)
+		}
+		return n
+	}
 	p := make([]byte, min(length, 1<<20))
 	r, err := t.sockRecv(s, f, p, flags)
 	dropRights(r.anc)
@@ -2150,6 +2188,9 @@ func (t *Thread) sysRecvmsg(fd int, msg uint64, flags int) uint64 {
 		return errno(err)
 	}
 	defer f.DecRef()
+	if flags&MSG_ERRQUEUE != 0 {
+		return t.recvErr(&s.errq, s.mu.Lock, s.mu.Unlock, msg)
+	}
 	var h [56]byte
 	if err := t.P.MM.CopyIn(msg, h[:]); err != nil {
 		return errno(EFAULT)
@@ -2373,7 +2414,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.bind(t, a1, a2), true
 		}
-		if p, ok := t.packetFile(i(a0)); ok {
+		if p, ok := t.msgFile(i(a0)); ok {
 			return p.bind(t, a1, a2), true
 		}
 		return t.sysBind(i(a0), a1, a2), true
@@ -2389,7 +2430,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.getsockname(t, a1, a2), true
 		}
-		if p, ok := t.packetFile(i(a0)); ok {
+		if p, ok := t.msgFile(i(a0)); ok {
 			return p.getsockname(t, a1, a2), true
 		}
 		return t.sysGetsockname(i(a0), a1, a2, false), true
@@ -2399,7 +2440,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.sendto(t, a1, a2), true
 		}
-		if p, ok := t.packetFile(i(a0)); ok {
+		if p, ok := t.msgFile(i(a0)); ok {
 			return p.sendto(t, a1, a2, a4, a5), true
 		}
 		return t.sysSendto(i(a0), a1, a2, i(a3), a4, a5), true
@@ -2407,7 +2448,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.recvfrom(t, a1, a2, a4, a5, i(a3), t.fdNonBlock(i(a0))), true
 		}
-		if p, ok := t.packetFile(i(a0)); ok {
+		if p, ok := t.msgFile(i(a0)); ok {
 			return p.recvfrom(t, a1, a2, a4, a5, i(a3), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvfrom(i(a0), a1, a2, i(a3), a4, a5), true
@@ -2415,7 +2456,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.sendmsg(t, a1), true
 		}
-		if p, ok := t.packetFile(i(a0)); ok {
+		if p, ok := t.msgFile(i(a0)); ok {
 			return p.sendmsg(t, a1), true
 		}
 		return t.sysSendmsg(i(a0), a1, i(a2)), true
@@ -2423,7 +2464,7 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.recvmsg(t, a1, i(a2), t.fdNonBlock(i(a0))), true
 		}
-		if p, ok := t.packetFile(i(a0)); ok {
+		if p, ok := t.msgFile(i(a0)); ok {
 			return p.recvmsg(t, a1, i(a2), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvmsg(i(a0), a1, i(a2)), true

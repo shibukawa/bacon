@@ -179,8 +179,15 @@ func (t *Thread) sysSetsockopt(fd, level, name int, val, vlen uint64) uint64 {
 		if nf, ok := t.nfFile(fd); ok {
 			return nf.setsockopt(t, level, name, val, vlen)
 		}
-		if _, ok := t.packetFile(fd); ok {
-			return 0 // filters, rings, memberships: frames are few
+		if m, ok := t.msgFile(fd); ok {
+			if s, ok := m.(*icmpSock); ok {
+				b := make([]byte, min(vlen, 16))
+				if t.P.MM.CopyIn(val, b) != nil {
+					return errno(EFAULT)
+				}
+				s.setsockopt(level, name, b)
+			}
+			return 0 // filters, rings, TTLs, timestamps: taken
 		}
 		if nl, ok := t.netlinkFile(fd); ok {
 			b := make([]byte, min(vlen, 256))
@@ -306,12 +313,13 @@ func (t *Thread) sysGetsockopt(fd, level, name int, val, lenp uint64) uint64 {
 		if nl, ok := t.netlinkFile(fd); ok {
 			return t.netlinkGetsockopt(nl, level, name, val, lenp)
 		}
-		if p, ok := t.packetFile(fd); ok {
+		if m, ok := t.msgFile(fd); ok {
 			// Answered as a netlink socket answers what was not set.
-			nl := &netlinkSock{typ: p.typ, proto: int(p.proto)}
+			family, typ, proto := m.sockInfo()
+			nl := &netlinkSock{typ: typ, proto: proto}
 			v := t.netlinkGetsockopt(nl, level, name, val, lenp)
 			if level == SOL_SOCKET && name == SO_DOMAIN {
-				t.P.MM.CopyOut(val, binary.LittleEndian.AppendUint32(nil, afPacket))
+				t.P.MM.CopyOut(val, binary.LittleEndian.AppendUint32(nil, uint32(family)))
 			}
 			return v
 		}

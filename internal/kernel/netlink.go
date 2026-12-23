@@ -194,20 +194,32 @@ func (nl *netlinkSock) handle(t *Thread, req []byte) {
 		const multi = 0x2
 		switch typ {
 		case 18: // RTM_GETLINK
-			for _, ifc := range t.P.k.interfaces() {
-				p := make([]byte, 16)
-				binary.LittleEndian.PutUint16(p[2:], 1) // ARPHRD_ETHER
-				if ifc.name == "lo" {
-					binary.LittleEndian.PutUint16(p[2:], 772)
+			ifs := t.P.k.interfaces()
+			if flags := binary.LittleEndian.Uint16(req[6:]); flags&nlmFDump != nlmFDump {
+				// One link, by index or name.
+				var idx uint32
+				if l >= 24 {
+					idx = binary.LittleEndian.Uint32(req[20:])
 				}
-				binary.LittleEndian.PutUint32(p[4:], ifc.index)
-				binary.LittleEndian.PutUint32(p[8:], ifc.flags)
-				p = append(p, rtattr(3, append([]byte(ifc.name), 0))...)
-				var mtu [4]byte
-				binary.LittleEndian.PutUint32(mtu[:], ifc.mtu)
-				p = append(p, rtattr(4, mtu[:])...)
-				p = append(p, rtattr(1, ifc.mac[:])...)
-				out = append(out, nlmsg(16, multi, seq, nl.pid, p)...)
+				name := cstr(rtAttrs(req[16:l], 16)[3])
+				var one *iface
+				for i := range ifs {
+					if idx != 0 && ifs[i].index == idx || idx == 0 && name != "" && ifs[i].name == name {
+						one = &ifs[i]
+					}
+				}
+				nl.mu.Lock()
+				if one == nil {
+					nl.resp = append(nl.resp, nl.nlError(req[:l], ENODEV))
+				} else {
+					nl.resp = append(nl.resp, linkMsg(rtmNewLink, one, seq, nl.pid, 0))
+				}
+				nl.mu.Unlock()
+				req = req[min((l+3)&^3, len(req)):]
+				continue
+			}
+			for i := range ifs {
+				out = append(out, linkMsg(rtmNewLink, &ifs[i], seq, nl.pid, multi)...)
 			}
 		case 22: // RTM_GETADDR
 			for _, ifc := range t.P.k.interfaces() {
@@ -224,6 +236,22 @@ func (nl *netlinkSock) handle(t *Thread, req []byte) {
 				p = append(p, rtattr(3, append([]byte(ifc.name), 0))...)
 				out = append(out, nlmsg(20, multi, seq, nl.pid, p)...)
 			}
+		case rtmGetRoute:
+			if len(req) >= 17 && req[16] == AF_INET6 {
+				break // no IPv6 routes
+			}
+			for _, r := range t.P.k.netRoutes() {
+				out = append(out, nlmsg(rtmNewRoute, multi, seq, nl.pid, r)...)
+			}
+		case rtmGetRule:
+			if len(req) >= 17 && req[16] == AF_INET6 {
+				break
+			}
+			for _, r := range defaultRules() {
+				out = append(out, nlmsg(rtmNewRule, multi, seq, nl.pid, r)...)
+			}
+		case rtmGetNeigh:
+			// None known.
 		default:
 			// Acknowledge with an error EOPNOTSUPP.
 			p := make([]byte, 4, 20)
@@ -317,7 +345,7 @@ func (t *Thread) fdNonBlock(fd int) bool {
 }
 
 func (nl *netlinkSock) recvfrom(t *Thread, buf, length, addr, lenp uint64, flags int, nonblock bool) uint64 {
-	r, err := nl.next(t, false, nonblock || flags&MSG_DONTWAIT != 0)
+	r, err := nl.next(t, flags&MSG_PEEK != 0, nonblock || flags&MSG_DONTWAIT != 0)
 	if err != nil {
 		return errno(err)
 	}
@@ -330,6 +358,9 @@ func (nl *netlinkSock) recvfrom(t *Thread, buf, length, addr, lenp uint64, flags
 		binary.LittleEndian.PutUint16(sa, AF_NETLINK)
 		t.writeSockaddr(addr, lenp, sa)
 	}
+	if flags&MSG_TRUNC != 0 {
+		return uint64(len(r))
+	}
 	return n
 }
 
@@ -339,16 +370,23 @@ func (nl *netlinkSock) recvmsg(t *Thread, msg uint64, flags int, nonblock bool) 
 		return errno(EFAULT)
 	}
 	vec, err := t.readIovec(binary.LittleEndian.Uint64(h[16:]), int(binary.LittleEndian.Uint64(h[24:])))
-	if err != nil || len(vec) == 0 {
+	if err != nil {
 		return errno(EINVAL)
 	}
-	// MSG_PEEK|MSG_TRUNC probing (glibc): report full length.
-	r, err := nl.next(t, false, nonblock || flags&MSG_DONTWAIT != 0)
+	// MSG_PEEK|MSG_TRUNC asks for the length of the next message, as
+	// iproute2 does before it reads it.
+	r, err := nl.next(t, flags&MSG_PEEK != 0, nonblock || flags&MSG_DONTWAIT != 0)
 	if err != nil {
 		return errno(err)
 	}
-	n := min(uint64(len(r)), vec[0][1])
-	t.P.MM.CopyOut(vec[0][0], r[:n])
+	rest, n := r, uint64(0)
+	for _, v := range vec {
+		k := min(uint64(len(rest)), v[1])
+		if t.P.MM.CopyOut(v[0], rest[:k]) != nil {
+			return errno(EFAULT)
+		}
+		rest, n = rest[k:], n+k
+	}
 	if name := binary.LittleEndian.Uint64(h[0:]); name != 0 {
 		sa := make([]byte, 12)
 		binary.LittleEndian.PutUint16(sa, AF_NETLINK)
@@ -356,8 +394,15 @@ func (nl *netlinkSock) recvmsg(t *Thread, msg uint64, flags int, nonblock bool) 
 		binary.LittleEndian.PutUint32(h[8:], 12)
 	}
 	binary.LittleEndian.PutUint64(h[40:], 0)
-	binary.LittleEndian.PutUint32(h[48:], 0)
+	mflags := uint32(0)
+	if len(rest) > 0 {
+		mflags = MSG_TRUNC
+	}
+	binary.LittleEndian.PutUint32(h[48:], mflags)
 	t.P.MM.CopyOut(msg, h[:])
+	if flags&MSG_TRUNC != 0 {
+		return uint64(len(r))
+	}
 	return n
 }
 
@@ -611,4 +656,62 @@ func (nl *netlinkSock) genl(req []byte) {
 		nl.mu.Unlock()
 	}
 	nl.q.Notify()
+}
+
+// netRoutes are the IPv4 routes of a container's network, as rtmsg and
+// attributes: to each subnet through its interface, and the default one
+// through the gateway (as /proc/net/route shows them).
+func (k *Kernel) netRoutes() [][]byte {
+	le := binary.LittleEndian
+	n := k.net()
+	var out [][]byte
+	route := func(dst netip.Prefix, gw netip.Addr, index uint32, scope byte, src netip.Addr) []byte {
+		proto := byte(3) // RTPROT_BOOT
+		if !gw.IsValid() {
+			proto = 2 // RTPROT_KERNEL
+		}
+		h := []byte{AF_INET, uint8(dst.Bits()), 0, 0, rtTableMain, proto, scope, 1, 0, 0, 0, 0}
+		if dst.Bits() > 0 {
+			a := dst.Addr().As4()
+			h = append(h, rtattr(1, a[:])...) // RTA_DST
+		}
+		if gw.IsValid() {
+			a := gw.As4()
+			h = append(h, rtattr(5, a[:])...) // RTA_GATEWAY
+		}
+		if src.IsValid() {
+			a := src.As4()
+			h = append(h, rtattr(7, a[:])...) // RTA_PREFSRC
+		}
+		h = append(h, rtattr(4, le.AppendUint32(nil, index))...)
+		return append(h, rtattr(15, le.AppendUint32(nil, rtTableMain))...)
+	}
+	for _, i := range k.interfaces() {
+		if i.name == "lo" || !i.addr.Is4() {
+			continue
+		}
+		gw := n.Gateway
+		if i.gateway.IsValid() {
+			gw = i.gateway
+		}
+		if i.name == "eth0" && !n.Isolated && gw.Unmap().Is4() {
+			out = append(out, route(netip.PrefixFrom(netip.IPv4Unspecified(), 0), gw.Unmap(), i.index, rtScopeUniverse, netip.Addr{}))
+		}
+		out = append(out, route(netip.PrefixFrom(i.addr, int(i.prefix)).Masked(), netip.Addr{}, i.index, rtScopeLink, i.addr))
+	}
+	return out
+}
+
+// defaultRules are Linux's rules of a network namespace: local, main,
+// default.
+func defaultRules() [][]byte {
+	le := binary.LittleEndian
+	var out [][]byte
+	for _, r := range [][2]uint32{{0, 255}, {32766, rtTableMain}, {32767, 253}} {
+		h := []byte{AF_INET, 0, 0, 0, byte(r[1]), 0, 0, 1 /* FR_ACT_TO_TBL */, 0, 0, 0, 0}
+		h = append(h, rtattr(6, le.AppendUint32(nil, r[0]))...)  // FRA_PRIORITY
+		h = append(h, rtattr(15, le.AppendUint32(nil, r[1]))...) // FRA_TABLE
+		out = append(out, h)
+	}
+	return out
 }

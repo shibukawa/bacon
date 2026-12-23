@@ -125,11 +125,13 @@ type Kernel struct {
 	bpfOnce     sync.Once
 	nfOnce      sync.Once
 	rtOnce      sync.Once
-	packets     packetSocks           // Android's packet sockets (packet.go)
-	rt          *rtnlState            // Android's interfaces, addresses and routes: see rtnl()
-	nf          *netfilter            // iptables' tables: see netfilter()
-	bpfs        *bpfState             // bpf(2): see bpf()
-	video       map[*vidFile]struct{} // open codec devices; nil without video
+	packets     packetSocks // Android's packet sockets (packet.go)
+	icmpRawMu   sync.Mutex
+	icmpRaw     map[*icmpSock]struct{} // raw ICMP sockets, which ICMP errors go to
+	rt          *rtnlState             // Android's interfaces, addresses and routes: see rtnl()
+	nf          *netfilter             // iptables' tables: see netfilter()
+	bpfs        *bpfState              // bpf(2): see bpf()
+	video       map[*vidFile]struct{}  // open codec devices; nil without video
 }
 
 // NewKernel creates a kernel for a container whose root is root.

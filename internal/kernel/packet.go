@@ -85,15 +85,32 @@ func (p *packetSock) Stat(*File) (Stat, error) {
 	return Stat{Mode: S_IFSOCK | 0o777, Nlink: 1, Blksize: 4096}, nil
 }
 
-func (t *Thread) packetFile(fd int) (*packetSock, bool) {
+// msgSock is a socket that the kernel answers itself, without a socket of
+// the host: packet sockets and ICMP sockets.
+type msgSock interface {
+	bind(t *Thread, addr, alen uint64) uint64
+	connect(t *Thread, addr, alen uint64) uint64
+	getsockname(t *Thread, addr, lenp uint64) uint64
+	sendto(t *Thread, buf, length, addr, alen uint64) uint64
+	recvfrom(t *Thread, buf, length, addr, lenp uint64, flags int, nonblock bool) uint64
+	sendmsg(t *Thread, msg uint64) uint64
+	recvmsg(t *Thread, msg uint64, flags int, nonblock bool) uint64
+	sockInfo() (family, typ, proto int)
+}
+
+func (t *Thread) msgFile(fd int) (msgSock, bool) {
 	f, err := t.getFile(fd)
 	if err != nil {
 		return nil, false
 	}
 	defer f.DecRef()
-	p, ok := f.Ops.(*packetSock)
-	return p, ok
+	s, ok := f.Ops.(msgSock)
+	return s, ok
 }
+
+func (p *packetSock) sockInfo() (int, int, int) { return afPacket, p.typ, int(ntohs(p.proto)) }
+
+func (p *packetSock) connect(*Thread, uint64, uint64) uint64 { return errno(EOPNOTSUPP) }
 
 // bind takes sockaddr_ll: the protocol to receive and the interface.
 func (p *packetSock) bind(t *Thread, addr, alen uint64) uint64 {
