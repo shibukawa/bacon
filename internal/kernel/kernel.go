@@ -722,6 +722,21 @@ func (t *Thread) run() {
 	}
 }
 
+// oomKill counts and reports the process killed because the container's
+// memory ran out, as Linux's OOM killer does in the kernel's log (Android's
+// logcat -b kernel), and on bacon's standard error: else the program just
+// vanishes.
+func (t *Thread) oomKill() {
+	k := t.P.k
+	k.oomKills.Add(1)
+	rss := uint64(t.P.MM.RSS()) * mm.PageSize / 1024
+	msg := fmt.Sprintf("Out of memory: Killed process %d (%s) anon-rss:%dkB; the container has %d MiB (-m)", t.P.PID, t.comm(), rss, k.M.Mem.Size>>20)
+	if k.kmsg != nil {
+		k.kmsg.add([]byte("<3>" + msg + "\n"))
+	}
+	fmt.Fprintln(os.Stderr, "bacon: "+msg)
+}
+
 func (t *Thread) fatal(err error) {
 	fmt.Fprintf(os.Stderr, "bacon: pid %d tid %d: %v\n", t.P.PID, t.TID, err)
 	t.P.exitGroup(128+SIGKILL, true)
@@ -782,7 +797,7 @@ func (t *Thread) handleException() bool {
 		case mm.FaultAccess:
 			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 2, Addr: e.Addr, Sync: true})
 		case mm.FaultOOM:
-			t.P.k.oomKills.Add(1)
+			t.oomKill()
 			t.forceSignal(SigInfo{Signo: SIGKILL})
 		default:
 			t.traceSegv(e.Addr)
