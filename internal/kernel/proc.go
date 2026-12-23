@@ -524,6 +524,10 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	}
 	tid := k.allocID()
 	nt := &Thread{TID: tid, wake: make(chan struct{}, 1), start: regs}
+	// Runnable from the start, as on Linux: until it first runs, /proc
+	// would say it sleeps, and a parent that waits for its children to
+	// sleep (in a futex, say) would go on before they are there.
+	nt.cpu.enter(cpuReady)
 	nt.sigmask.Store(t.sigmask.Load())
 	nt.seccomp.Store(t.seccomp.Load())
 	nt.sched = t.getSched()
