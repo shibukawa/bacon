@@ -152,7 +152,7 @@ func main() {
 	le.PutUint64(v[16:], uint64(len(name)))
 	le.PutUint64(v[24:], slicePtr(name))
 	must("VERSION", ioctl(drm(0x00, 64), v))
-	check(string(name[:le.Uint64(v[16:])]) == "bacon", "driver %q", name)
+	check(string(name[:le.Uint64(v[16:])]) == "vkms", "driver %q", name)
 
 	c := make([]byte, 16)
 	le.PutUint64(c, 1) // DRM_CAP_DUMB_BUFFER

@@ -93,6 +93,8 @@ type Kernel struct {
 	mounts      []dynMount // under mountMu
 	cgroupMu    sync.Mutex
 	cgroups     map[*vfs.Inode]map[string]*vfs.Inode // the groups in each; under cgroupMu
+	cgParent    map[*vfs.Inode]*vfs.Inode            // the group each is in; under cgroupMu
+	cgMember    map[*Process]*vfs.Inode              // where processes are, if not in the root; likewise
 	dockerds    atomic.Int32                         // see dockerd.go
 	unsupported sync.Map
 	Net         *NetConfig
@@ -118,7 +120,13 @@ type Kernel struct {
 	selinux     *selinuxFS                      // nil without Android
 	kms         *kmsDevice                      // nil without Screen
 	inputs      []*inputDev                     // likewise
-	video       map[*vidFile]struct{}           // open codec devices; nil without video
+	kmsg        *kmsgLog                        // /dev/kmsg; nil without Android
+	sysctls     *sysctlStore                    // writable sysctls; nil without Android
+	bpfOnce     sync.Once
+	nfOnce      sync.Once
+	nf          *netfilter            // iptables' tables: see netfilter()
+	bpfs        *bpfState             // bpf(2): see bpf()
+	video       map[*vidFile]struct{} // open codec devices; nil without video
 }
 
 // NewKernel creates a kernel for a container whose root is root.
@@ -239,7 +247,9 @@ type Process struct {
 	// Exit state.
 	exiting       bool
 	zombie        bool
-	status        int // wait status
+	status        int           // wait status
+	rebootSig     atomic.Int32  // the signal its end by reboot shows as (sysReboot)
+	startStack    atomic.Uint64 // where argc is on the stack of its program (/proc/pid/stat)
 	reaped        bool
 	childEv       WaitQueue // children changed state
 	sharedPending sigQueue
@@ -265,11 +275,12 @@ type Process struct {
 	timers      *timerTable
 	mmShared    bool // vfork child borrowing the parent's address space
 	exitSignal  int
-	exitQ       WaitQueue              // notified when Done is closed (pidfd)
-	maker       atomic.Pointer[Thread] // thread of the parent that made it; nil if gone
-	deathSig    atomic.Int32           // PR_SET_PDEATHSIG
-	subreaper   bool                   // PR_SET_CHILD_SUBREAPER, under mu
-	undumpable  atomic.Bool            // PR_SET_DUMPABLE 0
+	exitQ       WaitQueue                  // notified when Done is closed (pidfd)
+	maker       atomic.Pointer[Thread]     // thread of the parent that made it; nil if gone
+	deathSig    atomic.Int32               // PR_SET_PDEATHSIG
+	subreaper   bool                       // PR_SET_CHILD_SUBREAPER, under mu
+	undumpable  atomic.Bool                // PR_SET_DUMPABLE 0
+	mounts      atomic.Pointer[vfs.Mounts] // of a mount namespace of its own; nil: all share one
 	auxv        []byte
 	tracees     map[int]*tracee // threads that threads of this one trace; under k.traceMu
 	leadTrace   *tracee         // of the first thread, which ended before the others; likewise
@@ -297,6 +308,12 @@ type Thread struct {
 	at dirEntry // where lookupAt or fileInode last found its result
 
 	scratch []byte // see ioBuf
+
+	sem osSem // osSelect's; 0 until it is used
+
+	// fds, if set, is the thread's own descriptor table: of a thread made
+	// without CLONE_FILES (debuggerd's pseudothread, which closes them all).
+	fds *FDTable
 
 	// as, if set, replaces the credentials in checks of files (access(2)).
 	as *Creds
@@ -534,9 +551,15 @@ func (k *Kernel) startThread(t *Thread) {
 }
 
 // run is the thread's main loop on a locked OS thread with its own vCPU.
+// Where the vCPU locks the thread itself while the thread has it
+// (Hypervisor.framework's), a thread that has given its VP up is not
+// locked: thousands of threads that wait and wake (Android's) would each
+// make the Go runtime hand Ps between OS threads.
 func (t *Thread) run() {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	if !t.P.k.M.LocksThreads() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+	}
 	defer t.P.k.running.Done()
 	defer t.P.k.leave()
 	t.cpu.enter(cpuReady)
@@ -757,6 +780,7 @@ func (t *Thread) handleException() bool {
 			t.P.k.oomKills.Add(1)
 			t.forceSignal(SigInfo{Signo: SIGKILL})
 		default:
+			t.traceSegv(e.Addr)
 			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: trapCode(e, 1), Addr: e.Addr, Sync: true})
 		}
 		return t.resume()
@@ -826,6 +850,12 @@ func (t *Thread) exitThread(code int) {
 	p.status = status
 	p.mu.Unlock()
 	k.alarms.drop(p, t)
+	if t.fds != nil {
+		t.fds.Release()
+	}
+	if t.sem != 0 {
+		t.sem.release()
+	}
 	t.traceEnd(status)
 	p.exitQ.Notify() // pidfds of the thread (PIDFD_THREAD)
 	if last {
@@ -844,6 +874,9 @@ func (p *Process) exitGroup(status int, signaled bool) {
 	}
 	p.exiting = true
 	if signaled {
+		if sig := p.rebootSig.Load(); sig != 0 && status == SIGKILL {
+			status = int(sig) // reboot: the signal it stands for (sysReboot)
+		}
 		p.status = status
 	} else {
 		p.status = status << 8
@@ -997,10 +1030,16 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 	want := t.P.k.M.VPWanted()
 	defer t.cpu.enter(t.cpu.enter(cpuIdle))
 	for {
-		select {
-		case <-ch:
+		var got int
+		if haveOSSem && t.vcpu != nil && t.vcpu.OnLockedThread() {
+			got = t.osSelect(ch, tc, want)
+		} else {
+			got = t.chanSelect(ch, tc, want)
+		}
+		switch got {
+		case 0:
 			return t.unpark(nil)
-		case <-t.wake:
+		case 1:
 			if t.P.k.fz.requested() && !t.Interrupted() {
 				// A fork: stop here, then keep waiting. The copy of this
 				// thread runs the system call again.
@@ -1011,7 +1050,7 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 				return t.unpark(EINTR)
 			}
 			return t.unpark(nil)
-		case <-tc:
+		case 2:
 			// Go's timers go by a coarse clock and may be early by a step
 			// of it. The guest can see that.
 			if left := end - monotonicNow(); left > 0 {
@@ -1019,7 +1058,7 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 				continue
 			}
 			return t.unpark(ETIMEDOUT)
-		case <-want:
+		case 3:
 			// Another thread needs a VP; ours is idle.
 			want = nil
 			if err := t.vcpu.Park(); err != nil {
@@ -1028,6 +1067,41 @@ func (t *Thread) Block(ch <-chan struct{}, timeout time.Duration) error {
 			}
 		}
 	}
+}
+
+// chanSelect waits for ch (0), a wake (1), tc (2) or want (3), and says
+// which came.
+func (t *Thread) chanSelect(ch <-chan struct{}, tc <-chan time.Time, want <-chan struct{}) int {
+	select {
+	case <-ch:
+		return 0
+	case <-t.wake:
+		return 1
+	case <-tc:
+		return 2
+	case <-want:
+		return 3
+	}
+}
+
+// osSelect is chanSelect for a thread locked to its OS thread (its vCPU's).
+// Such a goroutine that sleeps in Go makes the runtime hand its P to another
+// OS thread, and take it back from that one when the goroutine is woken: two
+// switches of OS threads each way, which took most of the CPU of an Android
+// that waits and wakes all the time. Here a goroutine of its own waits on
+// the channels and the thread sleeps on a semaphore, which wakes it
+// directly.
+func (t *Thread) osSelect(ch <-chan struct{}, tc <-chan time.Time, want <-chan struct{}) int {
+	if t.sem == 0 {
+		t.sem = newOSSem()
+	}
+	got := make(chan int, 1)
+	go func() {
+		got <- t.chanSelect(ch, tc, want)
+		t.sem.signal()
+	}()
+	t.sem.wait()
+	return <-got
 }
 
 // setFast tells the guest's fast path of system calls (vm.Fast) what it

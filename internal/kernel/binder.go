@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"runtime"
 	"sync"
 
 	. "github.com/shibukawa/bacon/internal/linux"
@@ -150,9 +151,17 @@ type binderNode struct {
 	strongRefs, nrefs      int // refs with strong counts, all refs
 	localStrong, localWeak int // held by buffers in flight, or forever (manager)
 	hasStrong, hasWeak     bool
-	refs                   map[*binderRef]struct{}
-	asyncBusy              bool
-	asyncTodo              []*binderWork
+	// BR_ACQUIRE or BR_INCREFS was sent and its _DONE has not come: no
+	// BR_RELEASE or BR_DECREFS until it does, or another thread of the
+	// owner could take the object's last count before it got the first.
+	pendingStrong, pendingWeak bool
+	// Transactions in flight to the node: they keep its owner from being
+	// told to let go of it (as Linux's local strong ref of the buffer),
+	// without making it acquire it.
+	txnRefs   int
+	refs      map[*binderRef]struct{}
+	asyncBusy bool
+	asyncTodo []*binderWork
 }
 
 type binderRef struct {
@@ -177,11 +186,13 @@ type binderBuffer struct {
 	async, delivered     bool
 }
 
-// binderHold is a count that a buffer in flight holds on a ref or a node.
+// binderHold is a count that a buffer in flight holds on a ref or a node
+// (or, with txn, the node it is sent to).
 type binderHold struct {
 	ref    *binderRef
 	node   *binderNode
 	strong bool
+	txn    bool
 }
 
 type binderTxn struct {
@@ -454,6 +465,7 @@ func (pr *binderProc) writeRead(t *Thread, f *File, arg uint64) error {
 	}
 	wsize, wdone, wbuf := ble.Uint64(b[0:]), ble.Uint64(b[8:]), ble.Uint64(b[16:])
 	rsize, rdone, rbuf := ble.Uint64(b[24:]), ble.Uint64(b[32:]), ble.Uint64(b[40:])
+	binderTrace(pr, t.TID, "IO", 0, wdone, wsize, rdone, rsize)
 	var err error
 	if wsize > 0 {
 		err = pr.write(t, wbuf, wsize, &wdone)
@@ -465,6 +477,9 @@ func (pr *binderProc) writeRead(t *Thread, f *File, arg uint64) error {
 	ble.PutUint64(b[32:], rdone)
 	if as.CopyOut(arg, b[:]) != nil {
 		return EFAULT
+	}
+	if err != nil {
+		binderTrace(pr, t.TID, "ERR", 0, err, wdone, wsize, rdone, rsize)
 	}
 	return err
 }
@@ -506,8 +521,17 @@ func (pr *binderProc) write(t *Thread, buf, size uint64, done *uint64) error {
 			pr.freeBuffer(th, ble.Uint64(arg[:]))
 		case bcIncrefs, bcAcquire, bcRelease, bcDecrefs:
 			pr.refCmd(th, cmd, ble.Uint32(arg[:]))
-		case bcIncrefsDone, bcAcquireDone, bcAcquireResult, bcDeadBinderDone:
-			// The counts were taken when the returns were queued.
+		case bcIncrefsDone, bcAcquireDone:
+			// The owner has taken the count: its release may follow.
+			if n := pr.nodes[ble.Uint64(arg[:])]; n != nil && n.cookie == ble.Uint64(arg[8:]) {
+				if cmd == bcAcquireDone {
+					n.pendingStrong = false
+				} else {
+					n.pendingWeak = false
+				}
+				d.update(n, nil)
+			}
+		case bcAcquireResult, bcDeadBinderDone:
 		case bcAttemptAcquire:
 			err = EINVAL
 		case bcRegisterLooper:
@@ -641,22 +665,22 @@ func (d *binderDevice) update(n *binderNode, th *binderThread) {
 		}
 	}
 	if weak && !n.hasWeak {
-		n.hasWeak = true
+		n.hasWeak, n.pendingWeak = true, true
 		queue(brIncrefs)
 	}
 	if strong && !n.hasStrong {
-		n.hasStrong = true
+		n.hasStrong, n.pendingStrong = true, true
 		queue(brAcquire)
 	}
-	if !strong && n.hasStrong {
+	if !strong && n.hasStrong && !n.pendingStrong && n.txnRefs == 0 {
 		n.hasStrong = false
 		queue(brRelease)
 	}
-	if !weak && n.hasWeak {
+	if !weak && n.hasWeak && !n.pendingWeak && !n.hasStrong && n.txnRefs == 0 {
 		n.hasWeak = false
 		queue(brDecrefs)
 	}
-	if !weak && pr.nodes[n.ptr] == n {
+	if !weak && !n.hasWeak && !n.hasStrong && n.txnRefs == 0 && pr.nodes[n.ptr] == n {
 		delete(pr.nodes, n.ptr)
 	}
 }
@@ -724,6 +748,11 @@ func (d *binderDevice) release(b *binderBuffer, th *binderThread) {
 			d.decRef(h.ref, h.strong, th)
 			continue
 		}
+		if h.txn {
+			h.node.txnRefs--
+			d.update(h.node, th)
+			continue
+		}
 		if h.strong {
 			h.node.localStrong--
 		} else {
@@ -772,6 +801,10 @@ func (pr *binderProc) transact(t *Thread, th *binderThread, td []byte, sgSize ui
 	d := pr.dev
 	var inReply *binderTxn
 	fail := func(cmd uint32, files []*File) ([]*File, bool) {
+		if binderDebug || segvTrace {
+			_, _, line, _ := runtime.Caller(1)
+			fmt.Fprintf(os.Stderr, "bacon: binder %d/%d transaction failed %#x at binder.go:%d (reply %v)\n", pr.pid, t.TID, cmd, line, reply)
+		}
 		th.enqueue(&binderWork{cmd: cmd})
 		// The caller of a reply that failed learns it too.
 		if inReply != nil && cmd == brFailedReply {
@@ -807,6 +840,9 @@ func (pr *binderProc) transact(t *Thread, th *binderThread, td []byte, sgSize ui
 			n = r.node
 		}
 		if n == nil || n.proc == nil || n.proc.dead {
+			if binderDebug || segvTrace {
+				fmt.Fprintf(os.Stderr, "bacon: binder %d/%d to handle %d code %d: %v\n", pr.pid, t.TID, ble.Uint32(td[0:]), ble.Uint32(td[16:]), n != nil)
+			}
 			return fail(brDeadReply, nil)
 		}
 		txn.node, target = n, n.proc
@@ -831,6 +867,10 @@ func (pr *binderProc) transact(t *Thread, th *binderThread, td []byte, sgSize ui
 	}
 	b.dataSize, b.offsetSize = dataSize, offSize
 	txn.buf = b
+	if !reply {
+		txn.node.txnRefs++
+		b.holds = append(b.holds, binderHold{node: txn.node, txn: true})
+	}
 	data := make([]byte, b.size)
 	as := t.P.MM
 	if as.CopyIn(dataPtr, data[:dataSize]) != nil || as.CopyIn(offPtr, data[offStart:offStart+offSize]) != nil {
@@ -838,10 +878,26 @@ func (pr *binderProc) transact(t *Thread, th *binderThread, td []byte, sgSize ui
 		return fail(brFailedReply, nil)
 	}
 	base := target.va() + b.off
+	if binderDebug && !reply {
+		// The interface the call is to: the token after strict mode, work
+		// source and header, in UTF-16.
+		var tok []byte
+		if dataSize >= 16 {
+			n := uint64(ble.Uint32(data[12:]))
+			for i := uint64(0); i < n && 16+2*i+1 < dataSize; i++ {
+				tok = append(tok, data[16+2*i])
+			}
+		}
+		binderTrace(pr, t.TID, "TX", txn.code, target.pid, string(tok))
+	}
 
 	// Translate the objects.
 	var files []*File
 	bad := func() ([]*File, bool) {
+		if binderDebug || segvTrace {
+			_, _, line, _ := runtime.Caller(1)
+			fmt.Fprintf(os.Stderr, "bacon: binder %d/%d bad object at binder.go:%d\n", pr.pid, t.TID, line)
+		}
 		d.release(b, th)
 		target.dropBuffer(b)
 		for _, x := range txn.fds {
@@ -919,7 +975,7 @@ func (pr *binderProc) transact(t *Thread, th *binderThread, td []byte, sgSize ui
 				ble.PutUint64(o[16:], 0)
 			}
 		case binderTypeFD:
-			f, err := t.P.FDs.Get(int(ble.Uint32(o[8:])))
+			f, err := t.FDs().Get(int(ble.Uint32(o[8:])))
 			if err != nil {
 				return bad()
 			}
@@ -948,7 +1004,7 @@ func (pr *binderProc) transact(t *Thread, th *binderThread, td []byte, sgSize ui
 			}
 			for j := uint64(0); j < num; j++ {
 				where := p.at + at + 4*j
-				f, err := t.P.FDs.Get(int(ble.Uint32(data[where:])))
+				f, err := t.FDs().Get(int(ble.Uint32(data[where:])))
 				if err != nil {
 					return bad()
 				}
@@ -1017,9 +1073,14 @@ func (pr *binderProc) read(t *Thread, f *File, buf, size uint64, done *uint64) e
 	}
 	d.mu.Lock()
 	th := pr.thread(t)
+	// Whether the thread takes the process's work is decided before it reads,
+	// as Linux decides it: a thread with its own work (the completion of a
+	// one-way call it made) reads only that, and a call to the process waits
+	// for another read. libbinder leaves what follows the completion unread,
+	// and would run the call inside the next call it makes.
+	forProc := th.stack == nil && len(th.todo) == 0 && th.looper&(looperRegistered|looperEntered) != 0
 loop:
 	for {
-		forProc := th.stack == nil && len(th.todo) == 0 && th.looper&(looperRegistered|looperEntered) != 0
 		var w *binderWork
 		mine := len(th.todo) > 0
 		switch {
@@ -1051,6 +1112,9 @@ loop:
 			if err == EINTR {
 				d.mu.Unlock()
 				return ERESTARTSYS
+			}
+			if len(out) <= 4 {
+				forProc = th.stack == nil && len(th.todo) == 0 && th.looper&(looperRegistered|looperEntered) != 0
 			}
 			continue
 		}
@@ -1112,7 +1176,7 @@ loop:
 func (pr *binderProc) deliver(t *Thread, th *binderThread, txn *binderTxn, out []byte) []byte {
 	b := txn.buf
 	for _, x := range txn.fds {
-		fd, err := t.P.FDs.Install(x.f, 0, true, t.P.fdLimit())
+		fd, err := t.FDs().Install(x.f, 0, true, t.P.fdLimit())
 		if err != nil {
 			fd = -1
 		}

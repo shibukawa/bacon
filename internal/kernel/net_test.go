@@ -54,3 +54,25 @@ func TestCloseSendsRest(t *testing.T) {
 		}
 	}
 }
+
+// TestUnixPeerClosedHangsUp closes one end of Unix socket pairs: the other
+// polls POLLHUP besides POLLIN, as Linux shuts it in both directions. lmkd
+// closes the socket of a client that went only on POLLHUP, and reads EOF
+// for ever otherwise.
+func TestUnixPeerClosedHangsUp(t *testing.T) {
+	k := &Kernel{procs: map[int]*Process{}}
+	th := &Thread{P: &Process{k: k, FDs: NewFDTable()}}
+	for _, typ := range []int{SOCK_STREAM, SOCK_SEQPACKET} {
+		a, b := th.newSocket(AF_UNIX, typ, 0), th.newSocket(AF_UNIX, typ, 0)
+		a.peer, b.peer = b, a
+		a.state, b.state = ssConnected, ssConnected
+		if r := a.Readiness(POLLIN | POLLOUT); r != POLLOUT {
+			t.Fatalf("type %d, open: %#x", typ, r)
+		}
+		fd := int(th.installSocket(b, 0))
+		th.FDs().Close(fd)
+		if r := a.Readiness(POLLIN); r&(POLLIN|POLLHUP) != POLLIN|POLLHUP {
+			t.Errorf("type %d, peer closed: %#x, want POLLIN|POLLHUP", typ, r)
+		}
+	}
+}

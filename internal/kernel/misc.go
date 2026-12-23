@@ -470,6 +470,10 @@ func cpuList(mask uint64) string {
 func (t *Thread) miscSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	i := func(v uint64) int { return int(int32(v)) }
 	switch nr {
+	case SYS_REBOOT:
+		return t.sysReboot(uint32(a0), uint32(a1), uint32(a2)), true
+	case SYS_BPF:
+		return t.sysBpf(int(int32(a0)), a1, a2), true
 	case SYS_SPLICE:
 		return t.sysSplice(i(a0), a1, i(a2), a3, a4, i(a5)), true
 	case SYS_TEE:
@@ -494,7 +498,7 @@ func (t *Thread) miscSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return 0, true
 	case SYS_MLOCKALL, SYS_MUNLOCKALL, SYS_MLOCK2: // no page is ever swapped out
 		return 0, true
-	case SYS_CLOCK_SETTIME, SYS_SETDOMAINNAME, SYS_SYSLOG, SYS_PERF_EVENT_OPEN, SYS_BPF, SYS_KEYCTL:
+	case SYS_CLOCK_SETTIME, SYS_SETDOMAINNAME, SYS_SYSLOG, SYS_PERF_EVENT_OPEN, SYS_KEYCTL:
 		return errno(EPERM), true // like Docker's containers
 	case SYS_CLOCK_ADJTIME:
 		var b [208]byte
@@ -517,4 +521,43 @@ func (t *Thread) miscSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return 5, true // TIME_ERROR: not synchronized
 	}
 	return 0, false
+}
+
+// sysReboot is reboot as in a PID namespace: the container is the machine.
+// Restarting ends its init as if by SIGHUP, halting or powering off as if by
+// SIGINT (the status Linux gives the namespace's parent), and the caller
+// with it; Ctrl-Alt-Del has no keys to come from.
+func (t *Thread) sysReboot(magic1, magic2, cmd uint32) uint64 {
+	const (
+		cmdRestart  = 0x01234567
+		cmdRestart2 = 0xA1B2C3D4
+		cmdHalt     = 0xCDEF0123
+		cmdPowerOff = 0x4321FEDC
+		cmdCADOn    = 0x89ABCDEF
+		cmdCADOff   = 0
+	)
+	if magic1 != 0xfee1dead || magic2 != 672274793 && magic2 != 85072278 && magic2 != 369367448 && magic2 != 537993216 {
+		return errno(EINVAL)
+	}
+	if !t.capable(capSysBoot) {
+		return errno(EPERM)
+	}
+	sig := SIGINT
+	switch cmd {
+	case cmdCADOn, cmdCADOff:
+		return 0
+	case cmdRestart, cmdRestart2:
+		sig = SIGHUP
+	case cmdHalt, cmdPowerOff:
+	default:
+		return errno(EINVAL)
+	}
+	k := t.P.k
+	k.syncAll()
+	if init := k.init; init != nil {
+		init.rebootSig.Store(int32(sig))
+		t.killProcess(init, SigInfo{Signo: SIGKILL})
+	}
+	t.sysExitGroup(128 + sig)
+	return 0
 }

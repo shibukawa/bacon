@@ -390,7 +390,7 @@ func (f *ptmxFile) Ioctl(th *Thread, file *File, cmd, arg uint64) (uint64, error
 			return 0, err
 		}
 		pf := NewFile(devFile{ops, t.ino}, t.ino, flags, "/dev/pts/"+strconv.Itoa(t.index))
-		fd, err := th.P.FDs.Install(pf, 0, flags&O_CLOEXEC != 0, th.P.fdLimit())
+		fd, err := th.FDs().Install(pf, 0, flags&O_CLOEXEC != 0, th.P.fdLimit())
 		return uint64(fd), err
 	case TIOCSIG:
 		if arg < 1 || arg > 64 {

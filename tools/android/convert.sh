@@ -4,15 +4,22 @@
 # bacon on PATH (or BACON). Example:
 #
 #   curl -O https://dl.google.com/android/repository/sys-img/google_apis/arm64-v8a-34_r14.zip
-#   tools/android/convert.sh arm64-v8a-34_r14.zip /tmp/work android:34-google_apis-arm64
+#   curl -O https://ci.android.com/builds/submitted/17174556/aosp_cf_arm64_phone-userdebug/latest/raw/aosp_cf_arm64_phone-img-17174556.zip
+#   tools/android/convert.sh arm64-v8a-34_r14.zip /tmp/work android:34-hybrid-arm64 \
+#     aosp_cf_arm64_phone-img-17174556.zip
 #
 # system.img is a GPT disk whose partition super holds system, system_ext and
 # product (dynamic partitions, lp.py); vendor.img holds vendor. They are ext4
 # and are unpacked by debugfs in an alpine container, then assembled with
 # their APEXes by mkroot.sh.
+#
+# With a Cuttlefish image (CF.zip, from ci.android.com), its vendor and odm
+# take the place of the SDK's, whose graphics need the emulator's goldfish
+# devices: Cuttlefish's run in the guest. They come from its sparse
+# super.img (EROFS), its boot parameters from vendor_boot.img.
 set -e
-zip=$1 work=$2 tag=$3
-[ -n "$tag" ] || { echo "usage: $0 SYSIMG.zip WORKDIR TAG" >&2; exit 2; }
+zip=$1 work=$2 tag=$3 cf=$4
+[ -n "$tag" ] || { echo "usage: $0 SYSIMG.zip WORKDIR TAG [CF.zip]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 bacon=${BACON:-bacon}
 mkdir -p "$work/img" "$work/parts" "$work/tar" "$work/ctx"
@@ -24,13 +31,45 @@ done
 python3 -I "$here/gpt.py" "$img/vendor.img" | while read -r name first last size fs; do
 	[ "$name" = vendor ] && dd if="$img/vendor.img" of="$work/parts/vendor.img" bs=512 skip="$first" count=$((last - first + 1)) 2>/dev/null
 done
-$bacon run --rm -v "$work/parts:/in:ro" -v "$work/tar:/out" alpine:3.20 sh -c '
-apk add -q e2fsprogs-extra >/dev/null
+# Privileged: the files get their SELinux labels back (labels.py).
+$bacon run --rm --privileged -v "$work/parts:/in:ro" -v "$here:/s:ro" -v "$work/tar:/out" alpine:3.21 sh -c '
+apk add -q e2fsprogs-extra python3 tar >/dev/null
 for p in system system_ext product vendor; do
 	mkdir -p /x/$p && debugfs -R "rdump / /x/$p" /in/$p.img >/dev/null 2>&1
-	tar --numeric-owner -cf /out/$p.tar -C /x/$p . && rm -rf /x/$p
+	python3 /s/labels.py /in/$p.img /x/$p
+	tar --xattrs --xattrs-include=security.selinux --numeric-owner -cf /out/$p.tar -C /x/$p . && rm -rf /x/$p
 done'
-$bacon run --rm -v "$work/tar:/in:ro" -v "$here:/s:ro" -v "$work/tar:/out" alpine:3.20 sh /s/mkroot.sh
+env=
+if [ -n "$cf" ]; then
+	mkdir -p "$work/cf/parts"
+	unzip -q -o "$cf" super.img vendor_boot.img -d "$work/cf"
+	python3 -I "$here/simg2img.py" "$work/cf/super.img" "$work/cf/super.raw"
+	python3 -I "$here/lp.py" "$work/cf/super.raw" 0 "$work/cf/parts"
+	rm -f "$work/cf/super.img" "$work/cf/super.raw"
+	$bacon run --rm --privileged -v "$work/cf/parts:/in:ro" -v "$work/tar:/out" alpine:3.21 sh -c '
+apk add -q erofs-utils tar >/dev/null
+for p in vendor odm; do
+	mkdir -p /x/$p && fsck.erofs --extract=/x/$p --xattrs /in/${p}_a.img >/dev/null
+	tar --xattrs --xattrs-include=security.selinux --numeric-owner -cf /out/cf-$p.tar -C /x/$p . && rm -rf /x/$p
+done'
+	rm -rf "$work/cf/parts"
+	# Its boot parameters, without A/B slots (no misc partition), and those
+	# that Cuttlefish's launcher adds for graphics in the guest (ANGLE on
+	# SwiftShader, minigbm, the composer on DRM), with the fstab of
+	# mkroot.sh (/data on tmpfs).
+	python3 -I "$here/vendorboot.py" "$work/cf/vendor_boot.img" "$work/cf"
+	{
+		tr '\0' '\n' < "$work/cf/bootconfig" | grep -v -e '^$' -e slot_suffix -e fstab_suffix
+		printf '%s\n' androidboot.fstab_suffix=bacon androidboot.lcd_density=320 \
+			androidboot.hardware.egl=angle androidboot.hardware.vulkan=pastel \
+			androidboot.hardware.gralloc=minigbm androidboot.hardware.hwcomposer=ranchu \
+			androidboot.hardware.hwcomposer.mode=client androidboot.hardware.hwcomposer.display_finder_mode=drm \
+			androidboot.cpuvulkan.version=4202496 androidboot.opengles.version=196609 \
+			androidboot.serialno=BACON0001 androidboot.verifiedbootstate=orange
+	} > "$work/tar/cf-bootconfig"
+	env="-e VENDOR=/in/cf-vendor.tar -e ODM=/in/cf-odm.tar -e BOOTCONFIG=/in/cf-bootconfig -e SDK_VENDOR=/in/vendor.tar"
+fi
+$bacon run --rm --privileged $env -v "$work/tar:/in:ro" -v "$here:/s:ro" -v "$work/tar:/out" alpine:3.21 sh /s/mkroot.sh
 ln -f "$work/tar/rootfs.tar" "$work/ctx/rootfs.tar"
 cat > "$work/ctx/Dockerfile" <<'D'
 FROM scratch

@@ -205,6 +205,23 @@ func (d *gpuDmabuf) Stat(*File) (Stat, error) {
 	return Stat{Mode: S_IFREG | 0o600, Size: int64(d.bo.size)}, nil
 }
 func (d *gpuDmabuf) Release() { d.bo.put() }
+func (d *gpuDmabuf) Seek(_ *File, off int64, whence int) (int64, error) {
+	return dmabufSeek(off, whence, d.bo.size)
+}
+
+// dmabufSeek is lseek of a dma-buf as Linux has it: to its start or its
+// end, which tells its size (minigbm asks so), and nowhere else.
+func dmabufSeek(off int64, whence int, size uint64) (int64, error) {
+	switch {
+	case off != 0:
+		return 0, EINVAL
+	case whence == 0:
+		return 0, nil
+	case whence == 2:
+		return int64(size), nil
+	}
+	return 0, EINVAL
+}
 func (d *gpuDmabuf) Mmap(off, length uint64) (*mm.SharedObject, uint64, error) {
 	obj, err := d.bo.object(off + length)
 	return obj, off, err
@@ -424,7 +441,7 @@ func (g *virtgpuFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		flags := le.Uint32(b[4:])
 		bo.get()
 		file := NewFile(&gpuDmabuf{bo: bo}, nil, O_RDWR, "/dmabuf:")
-		fd, err := t.P.FDs.Install(file, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
+		fd, err := t.FDs().Install(file, 0, flags&O_CLOEXEC != 0, t.P.fdLimit())
 		if err != nil {
 			return err
 		}
@@ -435,7 +452,7 @@ func (g *virtgpuFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		if err := need(12); err != nil {
 			return err
 		}
-		file, err := t.P.FDs.Get(int(int32(le.Uint32(b[8:]))))
+		file, err := t.FDs().Get(int(int32(le.Uint32(b[8:]))))
 		if err != nil {
 			return err
 		}
@@ -683,7 +700,7 @@ func (g *virtgpuFile) execbuffer(t *Thread, b []byte) error {
 	if err := virgl.CreateFence(ctx, ring, fence.id); err != nil {
 		fence.signal() // the work was submitted; do not block forever
 	}
-	fd, err := t.P.FDs.Install(NewFile(fence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
+	fd, err := t.FDs().Install(NewFile(fence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
 	if err != nil {
 		return err
 	}
@@ -693,7 +710,7 @@ func (g *virtgpuFile) execbuffer(t *Thread, b []byte) error {
 
 // waitFence blocks until a sync file from EXECBUFFER signals.
 func waitFence(t *Thread, fd int) error {
-	file, err := t.P.FDs.Get(fd)
+	file, err := t.FDs().Get(fd)
 	if err != nil {
 		return err
 	}

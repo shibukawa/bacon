@@ -303,3 +303,13 @@ func (v *VCPU) hvRun(e *vpExit) error {
 	}
 	return nil
 }
+
+// OnLockedThread reports that v's vCPU is on the OS thread of its goroutine,
+// which stays locked to it (Hypervisor.framework's vCPUs belong to the
+// thread that made them).
+func (v *VCPU) OnLockedThread() bool { return v.ip == nil && v.c != nil && !v.parked }
+
+// LocksThreads reports that a thread is locked to its OS thread while it
+// has a VP, and only then (bindVP): its threads need no lock of their own.
+// The interpreter and the stub backend run guest code elsewhere.
+func (m *Machine) LocksThreads() bool { return m.ip == nil }

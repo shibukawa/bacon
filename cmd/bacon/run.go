@@ -24,6 +24,7 @@ import (
 	"github.com/shibukawa/bacon/internal/api"
 	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/image"
+	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/procname"
 )
 
@@ -706,6 +707,13 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 	if o.gpus != "" {
 		spec.AddGPU()
 	}
+	// Capabilities as bacon serve gives them (internal/api/daemon.go).
+	caps, err := kernel.ContainerCaps(o.privileged, o.capAdd, o.capDrop)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bacon:", err)
+		return 125
+	}
+	spec.Caps, spec.Privileged = &caps, o.privileged
 	for _, d := range o.device {
 		if err := spec.AddDevice(d); err != nil {
 			fmt.Fprintln(os.Stderr, "bacon:", err)

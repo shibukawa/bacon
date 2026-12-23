@@ -10,6 +10,7 @@ import (
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // errno converts an error to a negative syscall return value.
@@ -202,6 +203,9 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_RT_SIGQUEUEINFO, SYS_RT_TGSIGQUEUEINFO:
 		k := p.k
 		pid := i(a0)
+		if nr == SYS_RT_TGSIGQUEUEINFO && a2 == SIGABRT && pid == p.PID {
+			t.traceAbort() // bionic's abort
+		}
 		sig := i(a1)
 		info := a2
 		if nr == SYS_RT_TGSIGQUEUEINFO {
@@ -472,6 +476,29 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_SECCOMP:
 		return t.sysSeccomp(i(a0), i(a1), a2)
 	case SYS_UNSHARE:
+		// Android's init and zygote ask for mount namespaces of their own;
+		// there is one, which they then share.
+		const CLONE_FS, CLONE_FILES, CLONE_NEWNS, CLONE_SYSVSEM = 0x200, 0x400, 0x20000, 0x40000
+		if a0 == CLONE_FILES {
+			t.unshareFiles()
+			return 0
+		}
+		if p.k.Android && a0&^(CLONE_FS|CLONE_FILES|CLONE_NEWNS|CLONE_SYSVSEM) == 0 && t.capable(capSysAdmin) {
+			if a0&CLONE_FILES != 0 {
+				t.unshareFiles()
+			}
+			if a0&CLONE_NEWNS != 0 && p.PID != 1 {
+				// Zygote's children: a namespace of their own, for what
+				// they mount over /data/data, /data/user and /storage
+				// for the app alone. init's stays the one of all.
+				ms := vfs.NewMounts()
+				if old := p.mounts.Load(); old != nil {
+					ms = old.Fork()
+				}
+				p.mounts.Store(ms)
+			}
+			return 0
+		}
 		p.k.Unsupported("unshare")
 		return errno(EPERM)
 	case SYS_IO_URING_SETUP:
@@ -629,7 +656,7 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 	var shared *mm.SharedObject
 	var unused func() // forgets a file's shared object that nothing maps
 	if flags&mm.MAP_ANONYMOUS == 0 {
-		f, err := p.FDs.Get(fd)
+		f, err := t.FDs().Get(fd)
 		if err != nil {
 			return errno(err)
 		}
@@ -694,6 +721,7 @@ func (t *Thread) sysMremap(old, oldSize, newSize uint64, flags int, newAddr uint
 	}
 	oldSize = (oldSize + 4095) &^ 4095
 	newSize = (newSize + 4095) &^ 4095
+	p.MM.MergeRange(old, old+oldSize)
 	v, ok := p.MM.FindVMA(old)
 	if !ok {
 		return errno(EFAULT)
@@ -885,7 +913,7 @@ func (t *Thread) sysUname(addr uint64) uint64 {
 	put := func(i int, s string) { copy(b[65*i:65*i+64], s) }
 	put(0, "Linux")
 	put(1, t.P.k.Hostname)
-	put(2, "6.12.0-bacon")
+	put(2, t.P.k.release())
 	put(3, "#1 SMP PREEMPT_DYNAMIC")
 	put(4, unameMachine)
 	put(5, "(none)")

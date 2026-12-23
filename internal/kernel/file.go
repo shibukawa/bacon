@@ -225,10 +225,19 @@ func (t *FDTable) Install(f *File, min int, cloexec bool, limit int) (int, error
 	return -1, EMFILE
 }
 
+// FDs is the descriptor table of the thread: the process's, unless the
+// thread has one of its own.
+func (t *Thread) FDs() *FDTable {
+	if t.fds != nil {
+		return t.fds
+	}
+	return t.P.FDs
+}
+
 // newFD gives f the lowest free descriptor of the process and returns it as
 // the system calls that make a file do.
 func (t *Thread) newFD(f *File, cloexec bool) uint64 {
-	fd, err := t.P.FDs.Install(f, 0, cloexec, t.P.fdLimit())
+	fd, err := t.FDs().Install(f, 0, cloexec, t.P.fdLimit())
 	if err != nil {
 		return errno(err)
 	}
