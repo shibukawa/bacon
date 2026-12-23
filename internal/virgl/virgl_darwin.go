@@ -26,6 +26,7 @@ const Supported = true
 
 // Flags of virgl_renderer_init.
 const (
+	initThreadSync   = 1 << 1
 	initVenus        = 1 << 6
 	initNoVirgl      = 1 << 7
 	initAsyncFenceCB = 1 << 8
@@ -167,7 +168,12 @@ func Init() error {
 				}
 			}),
 		}
-		if r := vr.init(0, initVenus|initNoVirgl|initRenderServer|initAsyncFenceCB, &cbs); r != 0 {
+		// THREAD_SYNC with ASYNC_FENCE_CB: the proxy's sync thread, woken
+		// by the render server, retires fences and calls back. Without it
+		// nothing retires them but virgl_renderer_poll, which nothing calls:
+		// fences never signal (Vulkan's queue submissions and waits, Android
+		// waiting for frames).
+		if r := vr.init(0, initVenus|initNoVirgl|initRenderServer|initThreadSync|initAsyncFenceCB, &cbs); r != 0 {
 			initErr = fmt.Errorf("%w: virgl_renderer_init: %d", ErrUnavailable, r)
 			return
 		}
