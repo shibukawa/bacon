@@ -486,3 +486,32 @@ func TestForkAcrossTables(t *testing.T) {
 		t.Errorf("%d pages left", n)
 	}
 }
+
+// TestUsageCached checks that what Usage keeps between calls (the walk of
+// the page tables) never hides a change of the mappings or pages.
+func TestUsageCached(t *testing.T) {
+	_, as := newAS(t)
+	defer as.Release()
+	rw, anon := mm.PROT_READ|mm.PROT_WRITE, mm.MAP_PRIVATE|mm.MAP_ANONYMOUS
+	a, err := as.Mmap(0, 4*4096, rw, anon, nil, 0, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := as.Usage(); u.Size != 4 || u.RSS != 0 {
+		t.Fatalf("mapped: %+v", u)
+	}
+	as.Usage() // cached now
+	if err := as.CopyOut(a, make([]byte, 2*4096)); err != nil {
+		t.Fatal(err)
+	}
+	if u := as.Usage(); u.RSS != 2 || u.Anon != 2 {
+		t.Fatalf("written: %+v, want rss 2 anon 2", u)
+	}
+	// A mapping next to it may merge with it: one VMA still, larger.
+	if _, err := as.Mmap(a+4*4096, 4*4096, rw, anon|mm.MAP_FIXED, nil, 0, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if u := as.Usage(); u.Size != 8 || u.RSS != 2 {
+		t.Fatalf("grown: %+v, want size 8 rss 2", u)
+	}
+}
