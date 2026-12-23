@@ -80,6 +80,17 @@ type view struct {
 	todo     []any // for the main thread
 	swapped  int   // -1 unknown, 0 BGRA, 1 RGBA: the filter on the layer
 	flags    uint64
+
+	dragging bool // the mouse's button is down: finger 0 is the mouse's
+	pinch    struct {
+		on    bool
+		at    nsPoint // the pointer when it began
+		scale float64
+	}
+	drag struct { // two fingers on the trackpad
+		on bool
+		at nsPoint
+	}
 }
 
 var (
@@ -376,6 +387,10 @@ func registerClasses() {
 			{Cmd: objc.RegisterName("mouseDown:"), Fn: func(self objc.ID, _ objc.SEL, e objc.ID) { theView.mouse(self, e, TouchDown) }},
 			{Cmd: objc.RegisterName("mouseDragged:"), Fn: func(self objc.ID, _ objc.SEL, e objc.ID) { theView.mouse(self, e, TouchMove) }},
 			{Cmd: objc.RegisterName("mouseUp:"), Fn: func(self objc.ID, _ objc.SEL, e objc.ID) { theView.mouse(self, e, TouchUp) }},
+			{Cmd: objc.RegisterName("magnifyWithEvent:"), Fn: func(self objc.ID, _ objc.SEL, e objc.ID) { theView.magnify(self, e) }},
+			{Cmd: objc.RegisterName("scrollWheel:"), Fn: func(self objc.ID, _ objc.SEL, e objc.ID) { theView.scroll(self, e) }},
+			{Cmd: objc.RegisterName("swipeWithEvent:"), Fn: func(_ objc.ID, _ objc.SEL, e objc.ID) { theView.swipe(e) }},
+			{Cmd: objc.RegisterName("otherMouseDown:"), Fn: func(_ objc.ID, _ objc.SEL, e objc.ID) { theView.otherMouse(e) }},
 			{Cmd: objc.RegisterName("keyDown:"), Fn: func(_ objc.ID, _ objc.SEL, e objc.ID) { theView.key(e, true) }},
 			{Cmd: objc.RegisterName("keyUp:"), Fn: func(_ objc.ID, _ objc.SEL, e objc.ID) { theView.key(e, false) }},
 			{Cmd: objc.RegisterName("flagsChanged:"), Fn: func(_ objc.ID, _ objc.SEL, e objc.ID) { theView.flagsChanged(e) }},
@@ -400,14 +415,123 @@ func registerClasses() {
 // mouse sends a touch where the mouse is, in pixels of the screen: of the
 // turned screen if the device is turned.
 func (v *view) mouse(self, e objc.ID, kind uint8) {
-	p := objc.Send[nsPoint](e, selLocation)
-	p = objc.Send[nsPoint](self, selConvertPoint, p, objc.ID(0))
+	v.touch(self, kind, 0, v.at(self, e))
+	v.dragging = kind != TouchUp
+}
+
+// at is where an event is in the view.
+func (v *view) at(self, e objc.ID) nsPoint {
+	return objc.Send[nsPoint](self, selConvertPoint, objc.Send[nsPoint](e, selLocation), objc.ID(0))
+}
+
+// touch sends a finger's touch at p, a point of the view (kept inside it).
+func (v *view) touch(self objc.ID, kind, slot uint8, p nsPoint) {
 	b := objc.Send[nsRect](self, selBounds)
 	if b.Size.W <= 0 || b.Size.H <= 0 {
 		return
 	}
-	x, y := screenPoint(v.rot, p.X/b.Size.W, p.Y/b.Size.H)
-	v.c.Input(Event{Kind: kind, X: int32(x * float64(v.mode.Width)), Y: int32(y * float64(v.mode.Height))})
+	u := min(max(p.X/b.Size.W, 0), 1)
+	w := min(max(p.Y/b.Size.H, 0), 1)
+	x, y := screenPoint(v.rot, u, w)
+	v.c.Input(Event{Kind: kind, Slot: slot, X: int32(x * float64(v.mode.Width-1)), Y: int32(y * float64(v.mode.Height-1))})
+}
+
+// NSEvent's phases.
+const (
+	phaseBegan     = 1
+	phaseChanged   = 4
+	phaseEnded     = 8
+	phaseCancelled = 16
+)
+
+var (
+	selPhase         = objc.RegisterName("phase")
+	selMomentumPhase = objc.RegisterName("momentumPhase")
+)
+
+// magnify turns a pinch of the trackpad into two fingers on the screen,
+// on either side of the pointer, as far apart as the pinch says.
+func (v *view) magnify(self, e objc.ID) {
+	if v.dragging {
+		return
+	}
+	const start = 120.0 // points between the fingers when a pinch begins
+	phase := objc.Send[uint64](e, selPhase)
+	m := objc.Send[float64](e, objc.RegisterName("magnification"))
+	fingers := func(kind uint8) {
+		d := start * v.pinch.scale / 2
+		v.touch(self, kind, 0, nsPoint{X: v.pinch.at.X - d, Y: v.pinch.at.Y})
+		v.touch(self, kind, 1, nsPoint{X: v.pinch.at.X + d, Y: v.pinch.at.Y})
+	}
+	switch {
+	case phase&phaseBegan != 0:
+		v.pinch.on, v.pinch.at, v.pinch.scale = true, v.at(self, e), 1
+		fingers(TouchDown)
+	case phase&phaseChanged != 0 && v.pinch.on:
+		v.pinch.scale = min(max(v.pinch.scale*(1+m), 0.1), 8)
+		fingers(TouchMove)
+	case phase&(phaseEnded|phaseCancelled) != 0 && v.pinch.on:
+		v.pinch.on = false
+		fingers(TouchUp)
+	}
+}
+
+// scroll turns two fingers on the trackpad into one on the screen that
+// drags as they move (a fling when they leave fast; the trackpad's own
+// momentum is left out), and a mouse's wheel into short swipes.
+func (v *view) scroll(self, e objc.ID) {
+	if v.dragging || v.pinch.on {
+		return
+	}
+	dx := objc.Send[float64](e, objc.RegisterName("scrollingDeltaX"))
+	dy := objc.Send[float64](e, objc.RegisterName("scrollingDeltaY"))
+	if !objc.Send[bool](e, objc.RegisterName("hasPreciseScrollingDeltas")) {
+		// A wheel's notch: a swipe of some 40 points per line.
+		p := v.at(self, e)
+		v.touch(self, TouchDown, 0, p)
+		for i := 1; i <= 4; i++ {
+			f := float64(i) / 4
+			v.touch(self, TouchMove, 0, nsPoint{X: p.X + dx*40*f, Y: p.Y + dy*40*f})
+		}
+		v.touch(self, TouchUp, 0, nsPoint{X: p.X + dx*40, Y: p.Y + dy*40})
+		return
+	}
+	if objc.Send[uint64](e, selMomentumPhase) != 0 {
+		return
+	}
+	switch phase := objc.Send[uint64](e, selPhase); {
+	case phase&phaseBegan != 0:
+		v.drag.on, v.drag.at = true, v.at(self, e)
+		v.touch(self, TouchDown, 0, v.drag.at)
+	case phase&phaseChanged != 0 && v.drag.on:
+		v.drag.at.X += dx
+		v.drag.at.Y += dy
+		v.touch(self, TouchMove, 0, v.drag.at)
+	case phase&(phaseEnded|phaseCancelled) != 0 && v.drag.on:
+		v.drag.on = false
+		v.touch(self, TouchUp, 0, v.drag.at)
+	}
+}
+
+// swipe is a swipe of three fingers (where the trackpad is set so): back
+// or forward, as in a browser.
+func (v *view) swipe(e objc.ID) {
+	switch dx := objc.Send[float64](e, objc.RegisterName("deltaX")); {
+	case dx > 0:
+		v.press(KeyBack, 0)
+	case dx < 0:
+		v.press(KeyForward, 0)
+	}
+}
+
+// otherMouse is a mouse's side buttons: back and forward.
+func (v *view) otherMouse(e objc.ID) {
+	switch objc.Send[int64](e, objc.RegisterName("buttonNumber")) {
+	case 3:
+		v.press(KeyBack, 0)
+	case 4:
+		v.press(KeyForward, 0)
+	}
 }
 
 // screenPoint is where a point of the window (u, v from its top left,
@@ -488,6 +612,23 @@ func (v *view) press(code uint16, hold time.Duration) {
 	time.AfterFunc(hold, func() { v.c.Input(Event{Kind: KeyUp, Code: code}) })
 }
 
+// shutdown ends the device at once, as pulling its battery, if the user
+// says so.
+func (v *view) shutdown() {
+	if v.o.OnShutdown == nil {
+		return
+	}
+	a := objc.ID(objc.GetClass("NSAlert")).Send(selAlloc).Send(selInit)
+	a.Send(objc.RegisterName("setMessageText:"), nsString("Shut down the device now?"))
+	a.Send(objc.RegisterName("setInformativeText:"), nsString("It stops at once, as when its battery is pulled: what its apps have not saved is lost."))
+	a.Send(objc.RegisterName("setAlertStyle:"), 2) // critical
+	a.Send(objc.RegisterName("addButtonWithTitle:"), nsString("Shut Down"))
+	a.Send(objc.RegisterName("addButtonWithTitle:"), nsString("Cancel"))
+	if objc.Send[int64](a, objc.RegisterName("runModal")) == 1000 { // the first button
+		go v.o.OnShutdown()
+	}
+}
+
 // rotate turns the device a quarter left (+1) or right (-1).
 func (v *view) rotate(by int) {
 	r := (v.rot + by + 4) % 4
@@ -509,6 +650,7 @@ var toolbarItems = []struct{ action, symbol, short string }{
 	{"Back", "arrowtriangle.backward.fill", "Back"},
 	{"Home", "circle.fill", "Home"},
 	{"Overview", "square.fill", "Apps"},
+	{"Shut Down…", "xmark.octagon.fill", "Off"},
 }
 
 const (
@@ -631,6 +773,8 @@ var deviceActions = func() []deviceAction {
 		{},
 		{title: "Rotate Left", key: "\uf702", mods: cmd, do: func(v *view) { v.rotate(1) }},
 		{title: "Rotate Right", key: "\uf703", mods: cmd, do: func(v *view) { v.rotate(-1) }},
+		{},
+		{title: "Shut Down…", do: func(v *view) { v.shutdown() }},
 	}
 	for i := range acts {
 		if acts[i].title != "" {

@@ -67,7 +67,14 @@ func androidView(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	o := screen.Options{OnRotate: func(r int) { setAndroidRotation(name, r) }}
+	o := screen.Options{
+		OnRotate: func(r int) { setAndroidRotation(name, r) },
+		OnShutdown: func() {
+			if err := mustEngine().do("POST", "/containers/"+url.PathEscape(name)+"/kill", nil, nil); err != nil {
+				fmt.Fprintf(os.Stderr, "%s: %v\n", prog(), err)
+			}
+		},
+	}
 	if err := screen.View(svc, "bacon: "+name, o); err != nil {
 		return screenErr(name, err)
 	}

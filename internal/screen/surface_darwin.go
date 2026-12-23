@@ -39,6 +39,7 @@ var (
 	ioSurfaceBytesPerRow    func(s uintptr) uint64
 	ioSurfaceCreateMachPort func(s uintptr) uint32
 	ioSurfaceLookupPort     func(port uint32) uintptr
+	ioSurfaceIsInUse        func(s uintptr) bool
 
 	keyWidth, keyHeight, keyBytesPerElement, keyBytesPerRow, keyAllocSize, keyPixelFormat uintptr
 	dictKeyCallBacks, dictValueCallBacks                                                  uintptr
@@ -69,6 +70,7 @@ func loadSurfaces() error {
 		purego.RegisterLibFunc(&ioSurfaceBytesPerRow, ios, "IOSurfaceGetBytesPerRow")
 		purego.RegisterLibFunc(&ioSurfaceCreateMachPort, ios, "IOSurfaceCreateMachPort")
 		purego.RegisterLibFunc(&ioSurfaceLookupPort, ios, "IOSurfaceLookupFromMachPort")
+		purego.RegisterLibFunc(&ioSurfaceIsInUse, ios, "IOSurfaceIsInUse")
 		sym := func(lib uintptr, name string) uintptr {
 			a, err := purego.Dlsym(lib, name)
 			if err != nil {
@@ -163,6 +165,12 @@ func (b *Buffer) machPort() uint32 {
 		b.port = ioSurfaceCreateMachPort(b.surf)
 	}
 	return b.port
+}
+
+// inUse reports that the window server may still be showing the buffer
+// (its use count), after the viewers took the next frame.
+func (b *Buffer) inUse() bool {
+	return b.surf != 0 && ioSurfaceIsInUse != nil && ioSurfaceIsInUse(b.surf)
 }
 
 // lookUpSurface returns the IOSurface of a port received.

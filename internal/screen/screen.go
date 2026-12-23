@@ -57,13 +57,18 @@ const (
 	KeyUp
 )
 
-// Event is input: a touch at X, Y in pixels of the screen, or a key (Code is
-// Linux's, such as KEY_A).
+// Event is input: a touch at X, Y in pixels of the screen, of the finger
+// Slot (0 to 9: a pinch has two), or a key (Code is Linux's, such as
+// KEY_A).
 type Event struct {
 	Kind uint8
+	Slot uint8
 	Code uint16
 	X, Y int32
 }
+
+// Fingers is how many touches there may be at once.
+const Fingers = 10
 
 const eventSize = 12
 
@@ -71,7 +76,7 @@ func putEvents(evs []Event) []byte {
 	b := make([]byte, eventSize*len(evs))
 	for i, e := range evs {
 		p := b[eventSize*i:]
-		p[0] = e.Kind
+		p[0], p[1] = e.Kind, e.Slot
 		le.PutUint16(p[2:], e.Code)
 		le.PutUint32(p[4:], uint32(e.X))
 		le.PutUint32(p[8:], uint32(e.Y))
@@ -82,7 +87,7 @@ func putEvents(evs []Event) []byte {
 func getEvents(b []byte) []Event {
 	evs := make([]Event, 0, len(b)/eventSize)
 	for len(b) >= eventSize {
-		evs = append(evs, Event{Kind: b[0], Code: le.Uint16(b[2:]), X: int32(le.Uint32(b[4:])), Y: int32(le.Uint32(b[8:]))})
+		evs = append(evs, Event{Kind: b[0], Slot: b[1], Code: le.Uint16(b[2:]), X: int32(le.Uint32(b[4:])), Y: int32(le.Uint32(b[8:]))})
 		b = b[eventSize:]
 	}
 	return evs
@@ -114,6 +119,9 @@ type Options struct {
 	// with its new rotation, as the screen is told: for the guest to draw
 	// for it (Android's user_rotation).
 	OnRotate func(rotation int)
+	// OnShutdown ends the device at once, after the user said so (the
+	// viewer's Shut Down): the screen then goes, and the viewer with it.
+	OnShutdown func()
 }
 
 // Hardware keys of the device that viewers press, as Linux's codes.
@@ -122,6 +130,7 @@ const (
 	KeyVolumeUp   = 115
 	KeyPower      = 116
 	KeyBack       = 158
+	KeyForward    = 159
 	KeyHome       = 172 // KEY_HOMEPAGE
 	KeyAppSelect  = 580 // recent apps
 )
@@ -208,6 +217,7 @@ func (s *Server) Show(f *Frame) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seq++
+	prev := s.cur
 	s.cur = f
 	w := &frameWait{seq: s.seq, pending: map[*viewer]bool{}, done: make(chan struct{})}
 	for _, v := range s.viewers {
@@ -225,8 +235,27 @@ func (s *Server) Show(f *Frame) <-chan struct{} {
 		defer s.mu.Unlock()
 		s.finishLocked(w)
 	})
-	return w.done
+	if prev == nil || prev.Buffer == nil || f != nil && f.Buffer == prev.Buffer {
+		return w.done
+	}
+	// The flip completes, and the guest draws into the frame before, once
+	// the window server no longer shows that: a viewer has the new frame on
+	// its window before the screen does, and the guest drawing into what
+	// is still on the screen flickers.
+	out := make(chan struct{})
+	go func() {
+		<-w.done
+		for end := time.Now().Add(releaseWait); prev.Buffer.inUse() && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+		close(out)
+	}()
+	return out
 }
+
+// releaseWait is how long a flip waits for the frame before to leave the
+// display: a refresh or two.
+const releaseWait = 25 * time.Millisecond
 
 func (s *Server) finishLocked(w *frameWait) {
 	for i, x := range s.waits {

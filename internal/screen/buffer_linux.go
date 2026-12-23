@@ -45,3 +45,6 @@ func (b *Buffer) Free() {
 		b.File = nil
 	}
 }
+
+// inUse: nothing shows the buffer but the viewers, who said so.
+func (b *Buffer) inUse() bool { return false }
