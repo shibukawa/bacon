@@ -88,7 +88,7 @@ func (t *Thread) newNetlink(typ, proto, flags int) uint64 {
 	// Wi-Fi).
 	const netlinkUevent = 15
 	android := t.P.k.Android && (proto == netlinkUevent || proto == netlinkGeneric)
-	if proto != 0 && !(proto == 12 && t.P.k.Privileged) && !android {
+	if proto != 0 && proto != netlinkSockDiag && !(proto == 12 && t.P.k.Privileged) && !android {
 		t.P.k.Unsupported("netlink protocol " + itoa(proto))
 		return errno(EPROTONOSUPPORT)
 	}
@@ -168,6 +168,17 @@ func (nl *netlinkSock) handle(t *Thread, req []byte) {
 	}
 	if nl.proto == netlinkGeneric {
 		nl.genl(req)
+		return
+	}
+	if nl.proto == netlinkSockDiag {
+		for len(req) >= 16 {
+			l := int(binary.LittleEndian.Uint32(req[0:]))
+			if l < 16 || l > len(req) {
+				break
+			}
+			nl.push(nl.sockDiag(t, req[:l]))
+			req = req[min((l+3)&^3, len(req)):]
+		}
 		return
 	}
 	if nl.proto == 0 && t.P.k.Android {

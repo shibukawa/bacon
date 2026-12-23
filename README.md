@@ -345,6 +345,15 @@ the host (on `127.0.0.1`, or on all addresses with "Ports on all addresses" of t
 takes go to the host's. As in Docker, `-p` and `-P` are discarded with a warning there, as with
 `--network none`.
 
+`ping` (raw ICMP sockets and Linux's ping sockets, IPv4 and IPv6) and `traceroute`, `tracepath` and
+`ping -t` work: each echo request is sent again from the host, and what comes back, the reply or a
+router's time exceeded, goes to the container's socket as Linux would give it (with `IP_RECVERR`,
+in the error queue). A traceroute's UDP datagrams are followed by echo requests of the same TTL.
+macOS needs no privilege for that; Linux needs the user's group in `net.ipv4.ping_group_range`, and
+Windows does it for IPv4 only. The container itself, its loopback and the gateway answer pings in
+the container. `ip` (link, addr, route, rule, neigh), `ss` and `/proc/net` show the container's
+network; other ICMP messages, and tools that capture packets, see nothing.
+
 The DNS server of a container (`127.0.0.11`) forwards names that it does not know to `--dns`, or else
 to the DNS servers of the host, as programs on the host would ask: for a domain that has servers of
 its own (a VPN, Tailscale's MagicDNS, `/etc/resolver/*` on macOS, the NRPT on Windows) to those,

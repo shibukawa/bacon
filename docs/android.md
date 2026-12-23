@@ -311,7 +311,7 @@ on an M3. What it took on top:
   with it. IpClient asks DHCP over a packet socket, and the kernel answers (`dhcp.go`) with the
   container's address for ever, the gateway as router and as DNS server, whose queries it forwards
   as those to 127.0.0.11. NetworkMonitor validates the network; apps reach the host's network
-  through their sockets as other containers do. No ICMP (ping) yet.
+  through their sockets as other containers do; `ping` goes through the host as theirs.
 - No Wi-Fi chip and no Bluetooth: Cuttlefish's come from its host (virtual wlan0, `/dev/hvc5`,
   nlinterceptor), so their HALs go, and the Bluetooth feature. Wi-Fi stays a feature (Google's apps
   take `WifiManager` for granted); wificond runs on generic netlink (nlctrl), which has no nl80211.
