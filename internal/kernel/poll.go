@@ -45,6 +45,12 @@ func (t *Thread) waitReady(files []*File, timeout time.Duration, check func() bo
 			rem = pollBackstop
 		}
 		if err := t.Block(ch, rem); err == EINTR {
+			// As Linux's do_poll: a file that became ready with the
+			// signal (a pidfd and the SIGCHLD of the same exit) is
+			// reported, the signal waits.
+			if check() {
+				return nil
+			}
 			return EINTR
 		}
 	}
@@ -624,12 +630,18 @@ func (e *epollFile) watch(it *epollItem) {
 		q.SubscribeMask(it.ch, it.mask())
 		q.SubscribeMask(relay, it.mask())
 	}
-	go e.forward(it, q, relay)
+	go e.forward(it, q, relay, it.events&EPOLLEXCLUSIVE != 0)
 }
 
 // forward relays a watched file's readiness changes to the epoll queue.
 // It exits once the item is removed.
-func (e *epollFile) forward(it *epollItem, q *WaitQueue, relay chan struct{}) {
+//
+// The edge (it.ch) is the file's to set, at the wakeup itself: set here as
+// well, after epoll_wait may have taken it, it would be a second edge for
+// one change (the read end of a pipe reported again after a read of part).
+// Only an EPOLLEXCLUSIVE item, whose wakeup comes through the relay alone,
+// gets it here.
+func (e *epollFile) forward(it *epollItem, q *WaitQueue, relay chan struct{}, exclusive bool) {
 	defer q.Unsubscribe(relay)
 	for {
 		select {
@@ -637,9 +649,11 @@ func (e *epollFile) forward(it *epollItem, q *WaitQueue, relay chan struct{}) {
 			return
 		case <-relay:
 		}
-		select {
-		case it.ch <- struct{}{}:
-		default:
+		if exclusive {
+			select {
+			case it.ch <- struct{}{}:
+			default:
+			}
 		}
 		e.q.Notify()
 	}
@@ -689,6 +703,9 @@ func (t *Thread) sysEpollWait(epfd int, evAddr uint64, maxev int, timeoutMs int,
 			rem = pollBackstop
 		}
 		if err := t.Block(ch, rem); err == EINTR {
+			if check() { // as ep_poll: events before the signal
+				break
+			}
 			return errno(EINTR)
 		}
 	}
