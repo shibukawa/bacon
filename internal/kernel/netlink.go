@@ -70,8 +70,12 @@ func (t *Thread) newNetlink(typ, proto, flags int) uint64 {
 	// NETLINK_ROUTE. Privileged containers also get NETLINK_NETFILTER, which
 	// refuses all requests: iptables --version needs the socket. Android's
 	// get NETLINK_KOBJECT_UEVENT for ueventd, on which no device comes.
+	// And NETLINK_GENERIC, with nlctrl and no other family: a kernel
+	// without cfg80211 (wificond asks for nl80211, which says there is no
+	// Wi-Fi).
 	const netlinkUevent = 15
-	if proto != 0 && !(proto == 12 && t.P.k.Privileged) && !(proto == netlinkUevent && t.P.k.Android) {
+	android := t.P.k.Android && (proto == netlinkUevent || proto == netlinkGeneric)
+	if proto != 0 && !(proto == 12 && t.P.k.Privileged) && !android {
 		t.P.k.Unsupported("netlink protocol " + itoa(proto))
 		return errno(EPROTONOSUPPORT)
 	}
@@ -127,6 +131,10 @@ func rtattr(typ uint16, data []byte) []byte {
 func (nl *netlinkSock) handle(t *Thread, req []byte) {
 	if nl.proto == 15 {
 		return // uevents go from the kernel only
+	}
+	if nl.proto == netlinkGeneric {
+		nl.genl(req)
+		return
 	}
 	for len(req) >= 16 {
 		l := int(binary.LittleEndian.Uint32(req[0:]))
@@ -431,4 +439,78 @@ func (nl *netlinkSock) getsockopt(level, name int) []byte {
 		return v
 	}
 	return i32(0)
+}
+
+const (
+	netlinkGeneric = 16
+	genlIDCtrl     = 16 // GENL_ID_CTRL, nlctrl's family
+	nlmsgError     = 2
+	nlmsgDone      = 3
+	nlmFDump       = 0x300
+)
+
+// nlError is the NLMSG_ERROR that answers the request of header h.
+func (nl *netlinkSock) nlError(h []byte, err Errno) []byte {
+	p := binary.LittleEndian.AppendUint32(nil, uint32(-int32(err)))
+	p = append(p, h[:16]...)
+	return nlmsg(nlmsgError, 0, binary.LittleEndian.Uint32(h[8:]), nl.pid, p)
+}
+
+// genl answers generic netlink requests. nlctrl is the only family: it
+// tells about itself, and that the others (nl80211...) are not there.
+func (nl *netlinkSock) genl(req []byte) {
+	le := binary.LittleEndian
+	for len(req) >= 16 {
+		l := int(le.Uint32(req[0:]))
+		if l < 16 || l > len(req) {
+			break
+		}
+		m := req[:l]
+		req = req[min((l+3)&^3, len(req)):]
+		typ, flags, seq := le.Uint16(m[4:]), le.Uint16(m[6:]), le.Uint32(m[8:])
+		var out []byte
+		const ctrlCmdGetFamily, ctrlCmdNewFamily = 3, 1
+		if typ != genlIDCtrl || len(m) < 20 || m[16] != ctrlCmdGetFamily {
+			out = nl.nlError(m, ENOENT)
+		} else {
+			// The family asked for, by CTRL_ATTR_FAMILY_ID (1) or _NAME (2).
+			ours := flags&nlmFDump == nlmFDump
+			for a := m[20:]; len(a) >= 4; {
+				n := int(le.Uint16(a))
+				if n < 4 || n > len(a) {
+					break
+				}
+				switch v := a[4:n]; le.Uint16(a[2:]) {
+				case 1:
+					ours = len(v) >= 2 && le.Uint16(v) == genlIDCtrl
+				case 2:
+					ours = cstr(v) == "nlctrl"
+				}
+				a = a[min((n+3)&^3, len(a)):]
+			}
+			if !ours {
+				out = nl.nlError(m, ENOENT)
+			} else {
+				p := []byte{ctrlCmdNewFamily, 2, 0, 0}
+				p = append(p, rtattr(1, le.AppendUint16(nil, genlIDCtrl))...)
+				p = append(p, rtattr(2, []byte("nlctrl\x00"))...)
+				p = append(p, rtattr(3, le.AppendUint32(nil, 2))...)  // version
+				p = append(p, rtattr(4, le.AppendUint32(nil, 0))...)  // header size
+				p = append(p, rtattr(5, le.AppendUint32(nil, 10))...) // max attribute
+				// CTRL_ATTR_MCAST_GROUPS: "notify".
+				grp := append(rtattr(2, le.AppendUint32(nil, genlIDCtrl)), rtattr(1, []byte("notify\x00"))...)
+				p = append(p, rtattr(7, rtattr(1, grp))...)
+				if flags&nlmFDump == nlmFDump {
+					out = nlmsg(genlIDCtrl, 0x2, seq, nl.pid, p)
+					out = append(out, nlmsg(nlmsgDone, 0x2, seq, nl.pid, make([]byte, 4))...)
+				} else {
+					out = nlmsg(genlIDCtrl, 0, seq, nl.pid, p)
+				}
+			}
+		}
+		nl.mu.Lock()
+		nl.resp = append(nl.resp, out)
+		nl.mu.Unlock()
+	}
+	nl.q.Notify()
 }

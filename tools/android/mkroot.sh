@@ -49,6 +49,26 @@ fi
 if [ -n "$ODM" ]; then
   rm -rf $R/odm && mkdir $R/odm && tar $X -xpf $ODM -C $R/odm
 fi
+# No Wi-Fi and no Bluetooth: Cuttlefish's come from its host (a virtual
+# wlan0 over cfg80211, Bluetooth over /dev/hvc5, nlinterceptor between
+# wificond and the host), which bacon has none of. Without their HALs
+# Android runs as a device whose Wi-Fi finds no chip (wificond no nl80211),
+# instead of restarting them for ever. Wi-Fi stays a feature: Google's apps
+# take WifiManager for granted. Bluetooth does not.
+for f in bin/hw/android.hardware.bluetooth-service.default etc/init/bluetooth-service-default.rc \
+    etc/vintf/manifest/bluetooth-service-default.xml etc/vintf/manifest/bluetooth_audio.xml \
+    etc/permissions/android.hardware.bluetooth.xml etc/permissions/android.hardware.bluetooth_le.xml \
+    bin/hw/android.hardware.net.nlinterceptor-service.default etc/init/nlinterceptor-default.rc \
+    etc/vintf/manifest/nlinterceptor-default.xml \
+    bin/hw/android.hardware.wifi-service bin/hw/hostapd bin/hw/wpa_supplicant bin/init.wifi bin/setup_wifi \
+    etc/init/android.hardware.wifi-service.rc etc/init/hostapd.android.rc etc/init/init.wifi.sh.rc \
+    etc/init/setup_wifi.rc etc/init/wpa_supplicant.rc etc/vintf/manifest/android.hardware.wifi-service.xml \
+    etc/vintf/manifest/android.hardware.wifi.hostapd.xml etc/vintf/manifest/android.hardware.wifi.supplicant.xml \
+    etc/permissions/android.hardware.wifi.direct.xml \
+    etc/permissions/android.hardware.wifi.passpoint.xml bin/bt_vhci_forwarder etc/init/bt_vhci_forwarder.rc; do
+  rm -f $R/vendor/$f
+done
+sed -i '/<feature name="android.hardware.bluetooth" \/>/d' $R/vendor/etc/permissions/handheld_core_hardware.xml
 # Cuttlefish relabels /vendor at boot, which a device's read-only vendor
 # shrugs off; here it would give the flattened APEXes in /vendor/apex the
 # label of the rest of vendor, and init would start none of their HALs.

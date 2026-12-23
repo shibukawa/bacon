@@ -10,6 +10,7 @@ import (
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/mm"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 // errno converts an error to a negative syscall return value.
@@ -487,7 +488,14 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 				t.unshareFiles()
 			}
 			if a0&CLONE_NEWNS != 0 && p.PID != 1 {
-				p.ownMounts.Store(true)
+				// Zygote's children: a namespace of their own, for what
+				// they mount over /data/data, /data/user and /storage
+				// for the app alone. init's stays the one of all.
+				ms := vfs.NewMounts()
+				if old := p.mounts.Load(); old != nil {
+					ms = old.Fork()
+				}
+				p.mounts.Store(ms)
 			}
 			return 0
 		}

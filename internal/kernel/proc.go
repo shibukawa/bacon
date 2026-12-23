@@ -74,7 +74,7 @@ func (r fileReader) ReadAt(p []byte, off int64) (int, error) {
 func (p *Process) walker() vfs.Walker {
 	p.FS.mu.Lock()
 	defer p.FS.mu.Unlock()
-	return vfs.Walker{Root: p.FS.Root}
+	return vfs.Walker{Root: p.FS.Root, Mounts: p.mounts.Load()}
 }
 
 func (p *Process) cwd() *vfs.Inode {
@@ -560,7 +560,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			personality: p.personality, auxv: p.auxv,
 		}
 		np.undumpable.Store(p.undumpable.Load())
-		np.ownMounts.Store(p.ownMounts.Load())
+		np.mounts.Store(p.mounts.Load()) // the same namespace
 		np.startStack.Store(p.startStack.Load())
 		k.cgroupJoin(np, p)
 		np.maker.Store(t)

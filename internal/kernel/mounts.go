@@ -47,13 +47,6 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
-	if t.P.ownMounts.Load() {
-		// Zygote's children mount over /data/data, /data/user and /storage
-		// what only the app is to see there, in a namespace of its own.
-		// Shared, it would hide the apps' data from all the others: the
-		// mount is the app's, and the app sees what all see.
-		return 0
-	}
 	opt := func(addr uint64) string {
 		if addr == 0 {
 			return ""
@@ -122,6 +115,12 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	if m.source == "" {
 		m.source = "none"
 	}
+	if ms := t.P.mounts.Load(); ms != nil {
+		if n != root {
+			ms.Mount(n, root) // seen by its namespace alone
+		}
+		return 0
+	}
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
 	if n == root {
@@ -175,6 +174,12 @@ func (t *Thread) bindMount(src string, n *vfs.Inode) uint64 {
 	if from.IsDir() != n.IsDir() {
 		return errno(ENOTDIR)
 	}
+	if ms := t.P.mounts.Load(); ms != nil {
+		if from != n {
+			ms.Bind(n, from)
+		}
+		return 0
+	}
 	m := dynMount{source: src, target: t.walker().Path(n), typ: "none", opts: "rw,relatime", on: n, root: from}
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
@@ -190,9 +195,6 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 	if !t.capable(capSysAdmin) {
 		return errno(EPERM)
 	}
-	if t.P.ownMounts.Load() {
-		return 0 // in its own namespace: see sysMount
-	}
 	p, err := t.str(target)
 	if err != nil {
 		return errno(err)
@@ -203,6 +205,20 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 	}
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
+	if ms := t.P.mounts.Load(); ms != nil {
+		// Its own namespace: what it mounted, or one of all it hides.
+		if !ms.Unmount(n, func(root *vfs.Inode) *vfs.Inode {
+			for _, m := range k.mounts {
+				if m.root == root {
+					return m.on
+				}
+			}
+			return nil
+		}) {
+			return errno(EINVAL)
+		}
+		return 0
+	}
 	at := path.Clean(p) // n is what is mounted, which may be bound in several places
 	match := -1
 	for i, m := range k.mounts {

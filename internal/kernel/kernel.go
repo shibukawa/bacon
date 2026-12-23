@@ -275,12 +275,12 @@ type Process struct {
 	timers      *timerTable
 	mmShared    bool // vfork child borrowing the parent's address space
 	exitSignal  int
-	exitQ       WaitQueue              // notified when Done is closed (pidfd)
-	maker       atomic.Pointer[Thread] // thread of the parent that made it; nil if gone
-	deathSig    atomic.Int32           // PR_SET_PDEATHSIG
-	subreaper   bool                   // PR_SET_CHILD_SUBREAPER, under mu
-	undumpable  atomic.Bool            // PR_SET_DUMPABLE 0
-	ownMounts   atomic.Bool            // asked for a mount namespace of its own: see sysMount
+	exitQ       WaitQueue                  // notified when Done is closed (pidfd)
+	maker       atomic.Pointer[Thread]     // thread of the parent that made it; nil if gone
+	deathSig    atomic.Int32               // PR_SET_PDEATHSIG
+	subreaper   bool                       // PR_SET_CHILD_SUBREAPER, under mu
+	undumpable  atomic.Bool                // PR_SET_DUMPABLE 0
+	mounts      atomic.Pointer[vfs.Mounts] // of a mount namespace of its own; nil: all share one
 	auxv        []byte
 	tracees     map[int]*tracee // threads that threads of this one trace; under k.traceMu
 	leadTrace   *tracee         // of the first thread, which ended before the others; likewise

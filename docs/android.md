@@ -293,8 +293,13 @@ on an M3. What it took on top:
   ACQUIRE/INCREFS keep nodes.
 - A descriptor table per thread made without `CLONE_FILES` (debuggerd's pseudothread closes all
   of its own); `POLLHUP` from a Unix socket whose peer closed (lmkd); DMA-BUF heaps (Codec2).
-- One mount namespace: zygote's isolation of app data is off (properties), and what zygote's
-  children mount in "their own" namespace stays out of the shared one.
+- Mount namespaces of their own for what unshares `CLONE_NEWNS` other than init (zygote's
+  children: `vfs.Mounts`, over the mounts of all), for what zygote mounts over `/data/data`,
+  `/data/user` and `/storage` for one app. Zygote's isolation of app data is still off (properties):
+  it would bind each app's own directory from `/data_mirror`.
+- No Wi-Fi chip and no Bluetooth: Cuttlefish's come from its host (virtual wlan0, `/dev/hvc5`,
+  nlinterceptor), so their HALs go, and the Bluetooth feature. Wi-Fi stays a feature (Google's apps
+  take `WifiManager` for granted); wificond runs on generic netlink (nlctrl), which has no nl80211.
 - Vendor APEXes keep their labels (erofs-utils 1.8 extracts xattrs; Cuttlefish's `restorecon` of
   `/vendor` is dropped), else init starts none of their HALs (USB: system_server waited for it).
 - The kernel says it is 6.1 to Android, with the `/proc/config.gz` that the framework's
@@ -303,8 +308,8 @@ on an M3. What it took on top:
 - `BACON_TRACE_SEGV=1` prints crashes and aborts (message and frames), failed binder
   transactions, and who closed a descriptor that is closed twice.
 
-Left: wificond (nlinterceptor) and Bluetooth restart over and over; no external storage (FUSE);
-then adbd and the `bacon android` commands.
+Left: a network for Android (Ethernet, so that apps and DNS have one); no external storage
+(FUSE); devicelockcontroller fails to start; then adbd and the `bacon android` commands.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).
