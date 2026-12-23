@@ -269,7 +269,15 @@ APIs) run on the vendor and odm of Cuttlefish's Android 14 build (`aosp-android1
 `aosp_cf_arm64_phone-userdebug`, from ci.android.com), whose graphics run in the guest: ANGLE on
 SwiftShader, minigbm, composer3 on DRM. `tools/android` takes Cuttlefish's partitions out of its
 sparse `super.img` (EROFS), makes them 64-bit only, adds `/bootconfig` (`androidboot.*`: graphics,
-`fstab_suffix=bacon`) and an fstab that mounts `/data` as tmpfs.
+`fstab_suffix=bacon`) and an fstab that mounts `/data` as tmpfs. From the two downloads to the image,
+in about 150 s:
+
+    tools/android/convert.sh arm64-v8a-34_r14.zip WORKDIR android:34-hybrid-arm64 \
+      aosp_cf_arm64_phone-img-17174556.zip
+    bacon run -d --name android --privileged --device /dev/binder --device /dev/dri/card0 \
+      --device /dev/snd android:34-hybrid-arm64 /system/bin/sh -c \
+      'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
+    bacon android view android
 
 With `--device /dev/binder --device /dev/dri/card0 --privileged`, the boot animation shows (Google's,
 from SDK's product), drawn by SwiftShader through bacon's KMS. What it took on top: the KMS driver
