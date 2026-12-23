@@ -340,6 +340,9 @@ func (l *restorer) proc(id int) *Process {
 		p.rlimits = map[int][2]uint64{}
 	}
 	l.procs[id-1] = p
+	if p.mmShared && !p.zombie { // a zombie has given it back (exit)
+		l.k.mmBorrowers.Add(1)
+	}
 	p.cpuGone, p.cpuKids = loadTimes(r.CPU), loadTimes(r.KidsCPU)
 	p.deathSig.Store(r.DeathSig)
 	p.stopSig.Store(r.StopSig)

@@ -72,9 +72,14 @@ type Kernel struct {
 	procs   map[int]*Process
 	threads map[int]*Thread
 	nextID  int
-	init    *Process
-	done    chan struct{}
-	exit    int
+
+	// mmBorrowers counts the processes that run in another's address space
+	// (CLONE_VM without CLONE_THREAD: vfork). While there are none, the
+	// threads of an address space are those of its process (kickOthers).
+	mmBorrowers atomic.Int64
+	init        *Process
+	done        chan struct{}
+	exit        int
 
 	futex       futexTable
 	alarms      cpuAlarms
@@ -924,6 +929,8 @@ func (p *Process) exit() {
 	k.alarms.drop(p, nil)
 	if !p.mmShared {
 		p.MM.Release()
+	} else {
+		k.mmBorrowers.Add(-1)
 	}
 	if p.itimer != nil {
 		p.itimer.Stop()
@@ -1232,22 +1239,33 @@ const NL = "\n"
 // invalidate their TLBs before resuming.
 func (p *Process) kickOthers(self *Thread, as *mm.AddressSpace) {
 	k := p.k
-	k.mu.Lock()
 	type target struct {
 		t     *Thread
 		exits uint64
 	}
 	var ts []target
-	for _, t := range k.threads {
-		if t == self || t.P.MM != as {
-			continue
-		}
-		// Sample exits first: if it is stale, the thread has left since.
-		if n := t.exits.Load(); t.inGuest.Load() {
-			ts = append(ts, target{t, n})
+	add := func(threads map[int]*Thread) {
+		for _, t := range threads {
+			if t == self || t.P.MM != as {
+				continue
+			}
+			// Sample exits first: if it is stale, the thread has left since.
+			if n := t.exits.Load(); t.inGuest.Load() {
+				ts = append(ts, target{t, n})
+			}
 		}
 	}
-	k.mu.Unlock()
+	if as == p.MM && k.mmBorrowers.Load() == 0 {
+		// Only p's threads can run in it: not all of the container's
+		// (thousands under Android) for each munmap.
+		p.mu.Lock()
+		add(p.threads)
+		p.mu.Unlock()
+	} else {
+		k.mu.Lock()
+		add(k.threads)
+		k.mu.Unlock()
+	}
 	// Wait until each one has really left the guest once; cancel is retried
 	// because a cancel issued just before WHvRunVirtualProcessor may be lost.
 	// Having left once is enough: the caller bumped TLBGen already, so the

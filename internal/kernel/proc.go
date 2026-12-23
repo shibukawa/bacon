@@ -243,6 +243,9 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if old != nil && !sharedOld {
 		old.Release()
 	}
+	if sharedOld {
+		p.k.mmBorrowers.Add(-1)
+	}
 	if secure {
 		p.deathSig.Store(0)
 		// Whoever shares these could still change them under the program.
@@ -575,6 +578,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 		if a.flags&CLONE_VM != 0 {
 			np.MM = p.MM
 			np.mmShared = true
+			k.mmBorrowers.Add(1)
 		} else {
 			child, err := p.MM.Fork(asid)
 			if err != nil {
