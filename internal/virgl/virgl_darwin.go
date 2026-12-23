@@ -82,6 +82,13 @@ var (
 	}
 
 	fenceMu sync.Mutex
+
+	// callMu serializes the calls into virglrenderer, which is not safe to
+	// call from several threads: an unref walks every context while
+	// another thread destroys one (processes of a guest ending together
+	// crashed bacon in virgl_renderer_resource_unref). The fence callback
+	// comes from virglrenderer's own thread and does not take it.
+	callMu  sync.Mutex
 	fenceCB = map[uint32]func(ring uint32, id uint64){}
 )
 
@@ -205,6 +212,8 @@ func serverEnv(lib string) {
 
 // Capset returns the capability set id (version 0).
 func Capset(id uint32) []byte {
+	callMu.Lock()
+	defer callMu.Unlock()
 	var ver, size uint32
 	vr.getCapSet(id, &ver, &size)
 	if size == 0 || size > 1<<20 {
@@ -218,6 +227,8 @@ func Capset(id uint32) []byte {
 // CreateContext creates a rendering context. fence runs, on a renderer
 // thread, as each fence of the context signals.
 func CreateContext(id, capset uint32, name string, fence func(ring uint32, fenceID uint64)) error {
+	callMu.Lock()
+	defer callMu.Unlock()
 	fenceMu.Lock()
 	fenceCB[id] = fence
 	fenceMu.Unlock()
@@ -233,6 +244,8 @@ func CreateContext(id, capset uint32, name string, fence func(ring uint32, fence
 
 // DestroyContext destroys a context; its fence callback is not called again.
 func DestroyContext(id uint32) {
+	callMu.Lock()
+	defer callMu.Unlock()
 	vr.ctxDestroy(id)
 	fenceMu.Lock()
 	delete(fenceCB, id)
@@ -242,6 +255,8 @@ func DestroyContext(id uint32) {
 // Submit runs a command stream in a context. Its length must be a multiple
 // of 4.
 func Submit(ctx uint32, cmd []byte) error {
+	callMu.Lock()
+	defer callMu.Unlock()
 	if len(cmd) == 0 {
 		return nil
 	}
@@ -257,6 +272,8 @@ func Submit(ctx uint32, cmd []byte) error {
 // CreateFence creates a fence on a ring of a context; it signals once the
 // commands submitted before it are done.
 func CreateFence(ctx, ring uint32, id uint64) error {
+	callMu.Lock()
+	defer callMu.Unlock()
 	if r := vr.ctxFence(ctx, 0, ring, id); r != 0 {
 		return fmt.Errorf("virgl: create fence: %d", r)
 	}
@@ -265,6 +282,8 @@ func CreateFence(ctx, ring uint32, id uint64) error {
 
 // CreateBlob creates resource res from blob id of a context.
 func CreateBlob(res, ctx, mem, flags uint32, id, size uint64) error {
+	callMu.Lock()
+	defer callMu.Unlock()
 	if r := vr.blob(&blobArgs{res: res, ctx: ctx, mem: mem, flags: flags, id: id, size: size}); r != 0 {
 		return fmt.Errorf("virgl: create blob: %d", r)
 	}
@@ -277,6 +296,8 @@ func CreateBlob(res, ctx, mem, flags uint32, id, size uint64) error {
 // memory (a buffer that the guest shares with others, such as a screen's).
 // virglrenderer keeps a descriptor of its own; f stays the caller's.
 func ImportShm(res uint32, f *os.File, size uint64) error {
+	callMu.Lock()
+	defer callMu.Unlock()
 	fd, err := syscall.Dup(int(f.Fd()))
 	if err != nil {
 		return fmt.Errorf("virgl: import: %w", err)
@@ -293,13 +314,23 @@ func ImportShm(res uint32, f *os.File, size uint64) error {
 const fdTypeShm = 3
 
 // Attach makes a resource usable in a context.
-func Attach(ctx, res uint32) { vr.attach(int32(ctx), int32(res)) }
+func Attach(ctx, res uint32) {
+	callMu.Lock()
+	defer callMu.Unlock()
+	vr.attach(int32(ctx), int32(res))
+}
 
 // Detach undoes Attach.
-func Detach(ctx, res uint32) { vr.detach(int32(ctx), int32(res)) }
+func Detach(ctx, res uint32) {
+	callMu.Lock()
+	defer callMu.Unlock()
+	vr.detach(int32(ctx), int32(res))
+}
 
 // Map maps a resource into this process.
 func Map(res uint32) (uintptr, uint64, error) {
+	callMu.Lock()
+	defer callMu.Unlock()
 	var p uintptr
 	var size uint64
 	if r := vr.mapRes(res, &p, &size); r != 0 {
@@ -317,7 +348,15 @@ func File(res uint32) (*os.File, int64) { return nil, 0 }
 func Cache(res uint32) uint32 { return CacheCached }
 
 // Unmap undoes Map.
-func Unmap(res uint32) { vr.unmapRes(res) }
+func Unmap(res uint32) {
+	callMu.Lock()
+	defer callMu.Unlock()
+	vr.unmapRes(res)
+}
 
 // Unref destroys a resource.
-func Unref(res uint32) { vr.unref(res) }
+func Unref(res uint32) {
+	callMu.Lock()
+	defer callMu.Unlock()
+	vr.unref(res)
+}
