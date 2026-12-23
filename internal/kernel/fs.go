@@ -2239,6 +2239,18 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.chmod(n, uint32(a2)), true
 	case SYS_FCHOWN:
 		n, err := t.fileInode(i(a0))
+		if err == EINVAL {
+			if _, f, e := t.sockFile(i(a0)); e == nil {
+				// A socket's owner, which Linux's sockfs keeps (Android
+				// counts traffic by it); bionic's getaddrinfo looks for
+				// the networks it may reach so.
+				f.DecRef()
+				if uid := uint32(a1); uid != ^uint32(0) && uid != t.P.Creds.EUID && !t.capable(capChown) {
+					return errno(EPERM), true
+				}
+				return 0, true
+			}
+		}
 		if err != nil {
 			return errno(err), true
 		}

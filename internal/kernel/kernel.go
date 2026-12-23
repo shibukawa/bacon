@@ -124,6 +124,9 @@ type Kernel struct {
 	sysctls     *sysctlStore                    // writable sysctls; nil without Android
 	bpfOnce     sync.Once
 	nfOnce      sync.Once
+	rtOnce      sync.Once
+	packets     packetSocks           // Android's packet sockets (packet.go)
+	rt          *rtnlState            // Android's interfaces, addresses and routes: see rtnl()
 	nf          *netfilter            // iptables' tables: see netfilter()
 	bpfs        *bpfState             // bpf(2): see bpf()
 	video       map[*vidFile]struct{} // open codec devices; nil without video

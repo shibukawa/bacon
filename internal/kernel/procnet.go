@@ -254,7 +254,7 @@ func (k *Kernel) routeText() string {
 	}
 	n := k.net()
 	for _, i := range k.interfaces() {
-		if i.name == "lo" {
+		if i.name == "lo" || !i.addr.Is4() {
 			continue
 		}
 		gw := n.Gateway

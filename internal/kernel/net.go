@@ -102,14 +102,17 @@ type NetConfig struct {
 	// process starts.
 	HostNetwork string
 	DNS         []netip.Addr // servers for other names instead of DNSServers
-	mu          sync.Mutex
-	listeners   map[uint16][]*socket // TCP listeners by port
-	bound       map[uint16]string    // published port -> host address listened on
-	boundUDP    map[uint16]string    // the same for UDP
-	udp         map[uint16][]*socket // bound UDP sockets
-	unixAbs     map[string]*socket   // abstract unix namespace
-	nextPort    uint16
-	turn        uint32 // see turnLocked
+	// LinkDNS is a DNS server on the link (Android's, from DHCP: see
+	// dhcp.go), which forwards as the one of a network does.
+	LinkDNS   netip.Addr
+	mu        sync.Mutex
+	listeners map[uint16][]*socket // TCP listeners by port
+	bound     map[uint16]string    // published port -> host address listened on
+	boundUDP  map[uint16]string    // the same for UDP
+	udp       map[uint16][]*socket // bound UDP sockets
+	unixAbs   map[string]*socket   // abstract unix namespace
+	nextPort  uint16
+	turn      uint32 // see turnLocked
 
 	// See JoinNetwork.
 	joined bool
@@ -752,6 +755,8 @@ func (t *Thread) sysSocket(family, typ, proto int) uint64 {
 		}
 	case AF_NETLINK:
 		return t.newNetlink(typ, proto, flags)
+	case afPacket:
+		return t.newPacketSock(typ, proto, flags)
 	case 15: // AF_KEY
 		// netd opens and closes one to wait for an RCU grace period of the
 		// kernel (synchronizeKernelRCU); nothing is done with it.
@@ -1113,6 +1118,9 @@ func (t *Thread) sysAccept(fd int, addr, lenp uint64, flags int) uint64 {
 func (t *Thread) sysConnect(fd int, addr, alen uint64) uint64 {
 	s, f, err := t.sockFile(fd)
 	if err != nil {
+		if _, ok := t.netlinkFile(fd); ok {
+			return 0 // to the kernel: where its messages go anyway
+		}
 		return errno(err)
 	}
 	defer f.DecRef()
@@ -1730,7 +1738,7 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File, no
 	}
 	if n.isDNS(dst.ap) {
 		t.ensureUDP(s) // gives it a port
-		n.queryDNS(s, append([]byte(nil), data...))
+		n.queryDNS(s, dst.ap, append([]byte(nil), data...))
 		return len(data), nil
 	}
 	if a := dst.ap.Addr().Unmap(); a.IsMulticast() || n.broadcast(a) {
@@ -1989,7 +1997,9 @@ func (s *socket) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 		var b [4]byte
 		binary.LittleEndian.PutUint32(b[:], uint32(s.unsent()))
 		return 0, t.P.MM.CopyOut(arg, b[:])
-	case 0x8912, 0x8915, 0x8913, 0x8927, 0x8921, 0x8933, 0x8942, 0x891b, 0x8919: // SIOCGIFCONF/ADDR/FLAGS/HWADDR/MTU/INDEX
+	case 0x8912, 0x8915, 0x8913, 0x8927, 0x8921, 0x8933, 0x8942, 0x891b, 0x8919, // SIOCGIFCONF/ADDR/FLAGS/HWADDR/MTU/INDEX
+		0x8910,                                         // SIOCGIFNAME
+		0x8914, 0x8916, 0x891c, 0x8922, 0x8924, 0x8943: // SIOCSIF*
 		return t.ifIoctl(cmd, arg)
 	}
 	return 0, ENOTTY
@@ -2363,6 +2373,9 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.bind(t, a1, a2), true
 		}
+		if p, ok := t.packetFile(i(a0)); ok {
+			return p.bind(t, a1, a2), true
+		}
 		return t.sysBind(i(a0), a1, a2), true
 	case SYS_LISTEN:
 		return t.sysListen(i(a0), i(a1)), true
@@ -2376,6 +2389,9 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.getsockname(t, a1, a2), true
 		}
+		if p, ok := t.packetFile(i(a0)); ok {
+			return p.getsockname(t, a1, a2), true
+		}
 		return t.sysGetsockname(i(a0), a1, a2, false), true
 	case SYS_GETPEERNAME:
 		return t.sysGetsockname(i(a0), a1, a2, true), true
@@ -2383,20 +2399,32 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.sendto(t, a1, a2), true
 		}
+		if p, ok := t.packetFile(i(a0)); ok {
+			return p.sendto(t, a1, a2, a4, a5), true
+		}
 		return t.sysSendto(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_RECVFROM:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.recvfrom(t, a1, a2, a4, a5, i(a3), t.fdNonBlock(i(a0))), true
+		}
+		if p, ok := t.packetFile(i(a0)); ok {
+			return p.recvfrom(t, a1, a2, a4, a5, i(a3), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvfrom(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_SENDMSG:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.sendmsg(t, a1), true
 		}
+		if p, ok := t.packetFile(i(a0)); ok {
+			return p.sendmsg(t, a1), true
+		}
 		return t.sysSendmsg(i(a0), a1, i(a2)), true
 	case SYS_RECVMSG:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.recvmsg(t, a1, i(a2), t.fdNonBlock(i(a0))), true
+		}
+		if p, ok := t.packetFile(i(a0)); ok {
+			return p.recvmsg(t, a1, i(a2), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvmsg(i(a0), a1, i(a2)), true
 	case SYS_SENDMMSG:

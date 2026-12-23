@@ -59,6 +59,64 @@ var androidSysctls = map[string]string{
 	"vm.watermark_boost_factor":          "15000",
 }
 
+// Per interface (net.ipv4.conf.IF, net.ipv6.conf.IF and their neigh), with
+// Linux's defaults: netd and IpClient set them for each interface they
+// bring up, and give it up if they cannot.
+var ipv4Conf = map[string]string{
+	"accept_local": "0", "accept_redirects": "1", "arp_accept": "0", "arp_announce": "0",
+	"arp_ignore": "0", "arp_notify": "0", "bootp_relay": "0", "disable_policy": "0",
+	"disable_xfrm": "0", "drop_gratuitous_arp": "0", "drop_unicast_in_l2_multicast": "0",
+	"forwarding": "0", "ignore_routes_with_linkdown": "0", "log_martians": "0",
+	"mc_forwarding": "0", "promote_secondaries": "0", "proxy_arp": "0", "route_localnet": "0",
+	"rp_filter": "0", "secure_redirects": "1", "send_redirects": "1", "shared_media": "1",
+	"src_valid_mark": "0",
+}
+
+var ipv6Conf = map[string]string{
+	"accept_dad": "1", "accept_ra": "1", "accept_ra_defrtr": "1", "accept_ra_min_hop_limit": "1",
+	"accept_ra_mtu": "1", "accept_ra_pinfo": "1", "accept_ra_rt_info_max_plen": "0",
+	"accept_ra_rt_info_min_plen": "0", "accept_redirects": "1", "accept_source_route": "0",
+	"addr_gen_mode": "0", "autoconf": "1", "dad_transmits": "1", "disable_ipv6": "0",
+	"enhanced_dad": "1", "forwarding": "0", "hop_limit": "64", "keep_addr_on_down": "0",
+	"max_addresses": "16", "max_desync_factor": "600", "mtu": "1500", "ndisc_notify": "0",
+	"optimistic_dad": "0", "proxy_ndp": "0", "regen_max_retry": "3",
+	"router_solicitation_delay": "1", "router_solicitation_interval": "4",
+	"router_solicitation_max_interval": "3600", "router_solicitations": "-1",
+	"stable_secret": "", "temp_prefered_lft": "86400", "temp_valid_lft": "604800",
+	"use_oif_addrs_only": "0", "use_optimistic": "0", "use_tempaddr": "0",
+}
+
+var neighConf = map[string]string{
+	"anycast_delay": "100", "app_solicit": "0", "base_reachable_time_ms": "30000",
+	"delay_first_probe_time": "5", "gc_stale_time": "60", "locktime": "100",
+	"mcast_resolicit": "0", "mcast_solicit": "3", "proxy_delay": "80", "proxy_qlen": "64",
+	"retrans_time_ms": "1000", "ucast_solicit": "3", "unres_qlen": "101",
+	"unres_qlen_bytes": "212992",
+}
+
+// netSysctls are the sysctls of the interfaces ifs (and all, default).
+func netSysctls(ifs []string) map[string]string {
+	m := map[string]string{}
+	for _, i := range append([]string{"all", "default"}, ifs...) {
+		for k, v := range ipv4Conf {
+			m["net.ipv4.conf."+i+"."+k] = v
+		}
+		for k, v := range ipv6Conf {
+			m["net.ipv6.conf."+i+"."+k] = v
+		}
+		if i != "all" {
+			for k, v := range neighConf {
+				m["net.ipv4.neigh."+i+"."+k] = v
+				m["net.ipv6.neigh."+i+"."+k] = v
+			}
+		}
+	}
+	m["net.ipv4.ip_forward"] = "0"
+	m["net.ipv4.ip_local_port_range"] = "32768\t60999"
+	m["net.ipv6.ip6frag_time"] = "60"
+	return m
+}
+
 // sysctlStore holds sysctls that may be written, by name.
 type sysctlStore struct {
 	mu   sync.Mutex

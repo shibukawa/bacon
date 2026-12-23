@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 
 	. "github.com/shibukawa/bacon/internal/linux"
 )
@@ -19,7 +20,17 @@ type iface struct {
 	gateway netip.Addr // if not NetConfig.Gateway
 }
 
+// interfaces are the container's network interfaces: for Android, as its
+// programs set them up (rtnl.go).
 func (k *Kernel) interfaces() []iface {
+	if k.Android {
+		return k.rtnl().interfaces()
+	}
+	return k.netInterfaces()
+}
+
+// netInterfaces are those of the container's network.
+func (k *Kernel) netInterfaces() []iface {
 	n := k.net()
 	n.mu.Lock()
 	own := n.own
@@ -41,13 +52,15 @@ func (k *Kernel) interfaces() []iface {
 
 type netlinkSock struct {
 	fileBase
-	mu    sync.Mutex
-	typ   int
-	proto int
-	opts  map[[2]int][]byte // set by setsockopt, for getsockopt
-	resp  [][]byte
-	q     WaitQueue
-	pid   uint32
+	k      *Kernel
+	groups atomic.Uint64 // multicast groups it listens to: bit n-1 for group n
+	mu     sync.Mutex
+	typ    int
+	proto  int
+	opts   map[[2]int][]byte // set by setsockopt, for getsockopt
+	resp   [][]byte
+	q      WaitQueue
+	pid    uint32
 }
 
 func (nl *netlinkSock) Queue() *WaitQueue { return &nl.q }
@@ -79,7 +92,10 @@ func (t *Thread) newNetlink(typ, proto, flags int) uint64 {
 		t.P.k.Unsupported("netlink protocol " + itoa(proto))
 		return errno(EPROTONOSUPPORT)
 	}
-	nl := &netlinkSock{typ: typ & 0xf, proto: proto, pid: uint32(t.P.PID)}
+	nl := &netlinkSock{k: t.P.k, typ: typ & 0xf, proto: proto, pid: uint32(t.P.PID)}
+	if t.P.k.Android && proto == 0 {
+		t.P.k.rtnl().subscribe(nl)
+	}
 	f := NewFile(nl, nil, O_RDWR|flags&O_NONBLOCK, "socket:[netlink]")
 	return t.newFD(f, flags&O_CLOEXEC != 0)
 }
@@ -94,7 +110,25 @@ func (t *Thread) netlinkFile(fd int) (*netlinkSock, bool) {
 	return nl, ok
 }
 
-func (nl *netlinkSock) bind(t *Thread, addr, alen uint64) uint64 { return 0 }
+// bind takes the multicast groups of sockaddr_nl (nl_groups, a mask of the
+// first 32).
+func (nl *netlinkSock) bind(t *Thread, addr, alen uint64) uint64 {
+	if alen >= 12 {
+		var sa [12]byte
+		if t.P.MM.CopyIn(addr, sa[:]) != nil {
+			return errno(EFAULT)
+		}
+		nl.groups.Store(uint64(binary.LittleEndian.Uint32(sa[8:])))
+	}
+	return 0
+}
+
+// Release forgets the socket's groups.
+func (nl *netlinkSock) Release() {
+	if nl.k != nil && nl.k.Android && nl.proto == 0 {
+		nl.k.rtnl().unsubscribe(nl)
+	}
+}
 
 func (nl *netlinkSock) getsockname(t *Thread, addr, lenp uint64) uint64 {
 	b := make([]byte, 12)
@@ -134,6 +168,19 @@ func (nl *netlinkSock) handle(t *Thread, req []byte) {
 	}
 	if nl.proto == netlinkGeneric {
 		nl.genl(req)
+		return
+	}
+	if nl.proto == 0 && t.P.k.Android {
+		for len(req) >= 16 {
+			l := int(binary.LittleEndian.Uint32(req[0:]))
+			if l < 16 || l > len(req) {
+				break
+			}
+			if out := nl.rtnlRequest(t, req[:l]); out != nil {
+				nl.push(out)
+			}
+			req = req[min((l+3)&^3, len(req)):]
+		}
 		return
 	}
 	for len(req) >= 16 {
@@ -341,6 +388,9 @@ func (t *Thread) ifIoctl(cmd, arg uint64) (uint64, error) {
 		ptr := le.Uint64(ifc[8:])
 		var out []byte
 		for _, i := range ifs {
+			if !i.addr.Is4() {
+				continue // SIOCGIFCONF lists the interfaces with an IPv4 address
+			}
 			r := make([]byte, 40)
 			copy(r, i.name)
 			le.PutUint16(r[16:], AF_INET)
@@ -361,6 +411,16 @@ func (t *Thread) ifIoctl(cmd, arg uint64) (uint64, error) {
 	if err := mm.CopyIn(arg, req); err != nil {
 		return 0, EFAULT
 	}
+	if cmd == 0x8910 { // SIOCGIFNAME: the name of ifr_ifindex
+		for _, i := range ifs {
+			if i.index == le.Uint32(req[16:]) {
+				clear(req[:16])
+				copy(req[:15], i.name)
+				return 0, mm.CopyOut(arg, req)
+			}
+		}
+		return 0, ENODEV
+	}
 	name := cstring(req[:16])
 	var ifc *iface
 	for i := range ifs {
@@ -371,7 +431,34 @@ func (t *Thread) ifIoctl(cmd, arg uint64) (uint64, error) {
 	if ifc == nil {
 		return 0, ENODEV
 	}
+	switch cmd {
+	case 0x8914, 0x8916, 0x891c, 0x8922, 0x8924, 0x8943: // SIOCSIF*: FLAGS, ADDR, NETMASK, MTU, HWADDR, TXQLEN
+		if !t.P.k.Android {
+			return 0, EPERM
+		}
+		if !t.capable(capNetAdmin) {
+			return 0, EPERM
+		}
+		r := t.P.k.rtnl()
+		switch cmd {
+		case 0x8914:
+			r.setFlags(ifc.index, uint32(le.Uint16(req[16:])))
+		case 0x8916:
+			r.setIPv4(ifc.index, netip.AddrFrom4([4]byte(req[20:24])), -1)
+		case 0x891c:
+			mask := binary.BigEndian.Uint32(req[20:24])
+			bits := 0
+			for mask&0x80000000 != 0 {
+				bits, mask = bits+1, mask<<1
+			}
+			r.setIPv4(ifc.index, netip.Addr{}, bits)
+		}
+		return 0, nil
+	}
 	clear(req[16:])
+	if (cmd == 0x8915 || cmd == 0x891b || cmd == 0x8919) && !ifc.addr.Is4() {
+		return 0, EADDRNOTAVAIL
+	}
 	switch cmd {
 	case 0x8913: // SIOCGIFFLAGS
 		le.PutUint16(req[16:], uint16(ifc.flags))
@@ -404,6 +491,17 @@ func (t *Thread) ifIoctl(cmd, arg uint64) (uint64, error) {
 
 // setsockopt keeps what is set; nothing else changes.
 func (nl *netlinkSock) setsockopt(level, name int, v []byte) {
+	const solNetlink, addMembership, dropMembership = 270, 1, 2
+	if level == solNetlink && (name == addMembership || name == dropMembership) && len(v) >= 4 {
+		if g := binary.LittleEndian.Uint32(v); g >= 1 && g <= 64 {
+			if name == addMembership {
+				nl.groups.Or(1 << (g - 1))
+			} else {
+				nl.groups.And(^uint64(1 << (g - 1)))
+			}
+		}
+		return
+	}
 	nl.mu.Lock()
 	defer nl.mu.Unlock()
 	if nl.opts == nil {

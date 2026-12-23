@@ -305,6 +305,13 @@ on an M3. What it took on top:
   children: `vfs.Mounts`, over the mounts of all), for what zygote mounts over `/data/data`,
   `/data/user` and `/storage` for one app. Zygote's isolation of app data is still off (properties):
   it would bind each app's own directory from `/data_mirror`.
+- A network: Ethernet on eth0, as Android's EthernetService finds it. rtnetlink keeps interfaces,
+  addresses, routes and rules as netd and IpClient set them, and tells the sockets that listen
+  (`internal/kernel/rtnl.go`); `/sys/class/net`, the interfaces' sysctls and the `SIOCSIF*` ioctls go
+  with it. IpClient asks DHCP over a packet socket, and the kernel answers (`dhcp.go`) with the
+  container's address for ever, the gateway as router and as DNS server, whose queries it forwards
+  as those to 127.0.0.11. NetworkMonitor validates the network; apps reach the host's network
+  through their sockets as other containers do. No ICMP (ping) yet.
 - No Wi-Fi chip and no Bluetooth: Cuttlefish's come from its host (virtual wlan0, `/dev/hvc5`,
   nlinterceptor), so their HALs go, and the Bluetooth feature. Wi-Fi stays a feature (Google's apps
   take `WifiManager` for granted); wificond runs on generic netlink (nlctrl), which has no nl80211.
@@ -316,8 +323,8 @@ on an M3. What it took on top:
 - `BACON_TRACE_SEGV=1` prints crashes and aborts (message and frames), failed binder
   transactions, and who closed a descriptor that is closed twice.
 
-Left: a network for Android (Ethernet, so that apps and DNS have one); no external storage
-(FUSE); devicelockcontroller fails to start; then adbd and the `bacon android` commands.
+Left: no external storage (FUSE); devicelockcontroller fails to start; then adbd and the `bacon
+android` commands, and the emulator's buttons (power, volume) and rotation.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

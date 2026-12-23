@@ -679,11 +679,21 @@ func (k *Kernel) SetupMounts() {
 			sys.Child(d[0]).SetChild(d[1], vfs.NewInode(sys.FS, S_IFDIR|0o755))
 		}
 		k.sysctls = newSysctlStore(androidSysctls)
+		var ifs []string
+		for _, i := range k.netInterfaces() {
+			ifs = append(ifs, i.name)
+		}
+		for n, v := range netSysctls(ifs) {
+			if _, ok := k.sysctls.vals[n]; !ok {
+				k.sysctls.vals[n] = v
+			}
+		}
 		k.setupKmsg(dev)
 		k.setupBinder(dev)
 		k.setupAshmem(dev)
 		k.setupDmaHeaps(dev)
 		k.setupSELinux(sys)
+		sys.Child("class").SetChild("net", k.sysClassNet())
 	}
 	vfs.Mount(sysMount, sys)
 
