@@ -91,6 +91,7 @@ var baconCommands = map[string]func([]string) int{
 }
 
 func main() {
+	cpuProfile()
 	if asDocker() {
 		forwardAlias() // returns if this is bacon itself
 	}
