@@ -905,7 +905,7 @@ func (t *Thread) sysUname(addr uint64) uint64 {
 	put := func(i int, s string) { copy(b[65*i:65*i+64], s) }
 	put(0, "Linux")
 	put(1, t.P.k.Hostname)
-	put(2, "6.12.0-bacon")
+	put(2, t.P.k.release())
 	put(3, "#1 SMP PREEMPT_DYNAMIC")
 	put(4, unameMachine)
 	put(5, "(none)")

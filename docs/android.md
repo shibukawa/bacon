@@ -278,14 +278,33 @@ of programs and files as reached (bind mounts of APEXes: the linker picks namesp
 APEXes' shared libraries (`/apex/sharedlibs`) linked to where flattened apexd mounts them, and
 bpf(2) privileges as Linux 6 checks them (netd uses pins, attaches with CAP_NET_ADMIN).
 
-Next, before zygote and system_server:
+It boots to the home screen (Pixel launcher), `sys.boot_completed` about 50 s after init starts,
+on an M3. What it took on top:
 
-- netd lists and loads iptables rules: netfilter (`IPT_SO_*`), holding tables without filtering, as
-  bpf(2) holds maps without running programs.
-- keystore2 needs KeyMint; Cuttlefish's (and its gatekeeper, oemlock) talk to its host through
-  `/dev/hvc*`. The SDK vendor's software KeyMint and gatekeeper could take their place.
-- The boot HAL wants a misc partition; wificond wants nlinterceptor (both restart without ending
-  the boot).
+- netd's iptables rules: netfilter (`IPT_SO_*`), holding tables without filtering, as bpf(2) holds
+  maps without running programs; cgroups that hold processes (`cgroup.procs`, `cgroup.kill`);
+  `AF_KEY` sockets.
+- keystore2's KeyMint: Cuttlefish's (and its gatekeeper, oemlock) talk to its host through
+  `/dev/hvc*`, so the SDK vendor's software ones take their place, and its 64-bit audio HAL that of
+  Cuttlefish (32-bit). No boot HAL: there is no misc partition, and vold waited for it.
+- binder as Linux has it in what libbinder relies on: a thread decides once per read whether it
+  takes the process's work (else a call to the process follows the completion of a one-way call,
+  and libbinder runs it inside its next call); transactions in flight and unacknowledged
+  ACQUIRE/INCREFS keep nodes.
+- A descriptor table per thread made without `CLONE_FILES` (debuggerd's pseudothread closes all
+  of its own); `POLLHUP` from a Unix socket whose peer closed (lmkd); DMA-BUF heaps (Codec2).
+- One mount namespace: zygote's isolation of app data is off (properties), and what zygote's
+  children mount in "their own" namespace stays out of the shared one.
+- Vendor APEXes keep their labels (erofs-utils 1.8 extracts xattrs; Cuttlefish's `restorecon` of
+  `/vendor` is dropped), else init starts none of their HALs (USB: system_server waited for it).
+- The kernel says it is 6.1 to Android, with the `/proc/config.gz` that the framework's
+  compatibility matrices ask of 6.1 (`internal/kernel/kconfig.go`); vendor's fingerprint is
+  system's. Else Android says at every boot that the device has "an internal problem".
+- `BACON_TRACE_SEGV=1` prints crashes and aborts (message and frames), failed binder
+  transactions, and who closed a descriptor that is closed twice.
+
+Left: wificond (nlinterceptor) and Bluetooth restart over and over; no external storage (FUSE);
+then adbd and the `bacon android` commands.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

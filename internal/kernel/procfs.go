@@ -88,7 +88,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 			return fmt.Sprintf("%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], run, all, k.lastID())
 		})
 		m["version"] = genText(func() string {
-			return "Linux version 6.12.0-bacon (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
+			return "Linux version " + k.release() + " (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
 		})
 		m["filesystems"] = genText(func() string {
 			fs := "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\nnodev\tcgroup2\nnodev\tmqueue\n"
@@ -107,6 +107,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 				b, _ := k.readFile("/bootconfig")
 				return b
 			})
+			m["config.gz"] = genFileNode(k.kernelConfig)
 		}
 		m["cmdline"] = genText(func() string { return "console=hvc0\n" })
 		if k.snd != nil {
@@ -127,7 +128,7 @@ func (k *Kernel) procSys() *vfs.Inode {
 			"kernel": dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{
 					"hostname":           genText(func() string { return k.Hostname + "\n" }),
-					"osrelease":          val("6.12.0-bacon"),
+					"osrelease":          val(k.release()),
 					"ostype":             val("Linux"),
 					"pid_max":            val("4194304"),
 					"threads-max":        val("63508"),
