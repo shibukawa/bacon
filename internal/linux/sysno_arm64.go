@@ -25,6 +25,7 @@ const (
 	SYS_MSGRCV                 = 188
 	SYS_MSGSND                 = 189
 	SYS_READAHEAD              = 213
+	SYS_ADJTIMEX               = 171
 	SYS_KEYCTL                 = 219
 	SYS_MLOCKALL               = 230
 	SYS_MUNLOCKALL             = 231
@@ -41,6 +42,11 @@ const (
 	SYS_PIDFD_GETFD            = 438
 	SYS_FCHMODAT2              = 452
 	SYS_IO_SETUP               = 0
+	SYS_IO_DESTROY             = 1
+	SYS_IO_SUBMIT              = 2
+	SYS_IO_CANCEL              = 3
+	SYS_IO_GETEVENTS           = 4
+	SYS_IO_PGETEVENTS          = 292
 	SYS_GETXATTR               = 8
 	SYS_LGETXATTR              = 9
 	SYS_FGETXATTR              = 10

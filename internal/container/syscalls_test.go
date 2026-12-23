@@ -55,6 +55,9 @@ func TestSyscalls(t *testing.T) {
 		{"sharedfiles/disk", func(s *Spec) { s.MemFS = false; s.Cmd[1] = "sharedfiles" }},
 		{"signalfd", nil},
 		{"manyprocs", nil},
+		{"ltp", nil},
+		{"aio", nil},
+		{"loop", func(s *Spec) { c, _ := kernel.ContainerCaps(true, nil, nil); s.Caps, s.Privileged = &c, true }},
 	}, archTests...) {
 		t.Run(tt.name, func(t *testing.T) {
 			runGuest(t, g, []string{"/syscalls", tt.name}, tt.change)

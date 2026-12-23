@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,6 +91,8 @@ func (k *Kernel) procDir() *vfs.Inode {
 		m["version"] = genText(func() string {
 			return "Linux version 6.12.0-bacon (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
 		})
+		m["config.gz"] = genFileNode(kconfigGz)
+		m["cmdline"] = genText(func() string { return "console=hvc0 rw\n" })
 		m["filesystems"] = genText(func() string {
 			fs := "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\nnodev\tcgroup2\nnodev\tmqueue\n"
 			if k.Android {
@@ -120,6 +123,7 @@ func (k *Kernel) procSys() *vfs.Inode {
 					"osrelease":          val("6.12.0-bacon"),
 					"ostype":             val("Linux"),
 					"pid_max":            val("4194304"),
+					"tainted":            val("0"),
 					"threads-max":        val("63508"),
 					"ngroups_max":        val("65536"),
 					"cap_last_cap":       val("40"),
@@ -148,8 +152,12 @@ func (k *Kernel) procSys() *vfs.Inode {
 			}),
 			"fs": dirNode(func() map[string]*vfs.Inode {
 				return map[string]*vfs.Inode{
-					"file-max": val("9223372036854775807"),
-					"nr_open":  val("1048576"),
+					"file-max":         val("9223372036854775807"),
+					"nr_open":          val("1048576"),
+					"pipe-max-size":    val(itoa(pipeMax)),
+					"aio-max-nr":       val(itoa(aioMaxNr)),
+					"aio-nr":           genText(func() string { return strconv.FormatInt(aioNr.Load(), 10) + "\n" }),
+					"lease-break-time": val("45"),
 					"inotify": dirNode(func() map[string]*vfs.Inode {
 						return map[string]*vfs.Inode{
 							"max_queued_events":  val("16384"),
@@ -251,11 +259,20 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			"mountinfo":     genText(k.mountinfoText),
 			"cgroup":        genText(func() string { return "0::/\n" }),
 			"limits":        genText(p.limitsText),
-			"oom_score_adj": genText(func() string { return "0\n" }),
-			"oom_score":     genText(func() string { return "0\n" }),
-			"loginuid":      genText(func() string { return "4294967295\n" }),
-			"statm":         genText(p.statmText),
-			"io":            genText(p.ioText),
+			"oom_score_adj": p.oomScoreAdjNode(),
+			"timerslack_ns": genText(func() string {
+				p.mu.Lock()
+				m := p.threads[p.PID]
+				p.mu.Unlock()
+				if m == nil {
+					return "50000\n"
+				}
+				return strconv.FormatUint(m.slack(), 10) + "\n"
+			}),
+			"oom_score": genText(func() string { return "0\n" }),
+			"loginuid":  genText(func() string { return "4294967295\n" }),
+			"statm":     genText(p.statmText),
+			"io":        genText(p.ioText),
 		}
 		if k.Android {
 			m["attr"] = p.attrDir()
@@ -483,7 +500,7 @@ func (p *Process) statusText(t *Thread) string {
 			name  string
 			pages int
 		}{
-			{"VmSize", u.Size}, {"VmHWM", u.Peak}, {"VmRSS", u.RSS},
+			{"VmSize", u.Size}, {"VmLck", 0}, {"VmPin", 0}, {"VmHWM", u.Peak}, {"VmRSS", u.RSS},
 			{"RssAnon", u.Anon}, {"RssFile", u.File}, {"RssShmem", u.Shmem},
 			{"VmData", u.Data}, {"VmStk", u.Stack}, {"VmExe", u.Text}, {"VmSwap", 0},
 		} {
@@ -618,6 +635,9 @@ func (k *Kernel) SetupMounts() {
 	if k.Audio != AudioNone {
 		k.setupAudio(dev)
 	}
+	if k.Privileged {
+		k.setupLoop(dev)
+	}
 	link := func(name, target string) {
 		n := vfs.NewInode(dev.FS, S_IFLNK|0o777)
 		n.Target = target
@@ -648,6 +668,9 @@ func (k *Kernel) SetupMounts() {
 		sys.SetChild(d, vfs.NewInode(sys.FS, S_IFDIR|0o555))
 	}
 	k.setupSysCPU(sys)
+	if k.Privileged {
+		k.setupLoopSys(sys)
+	}
 	cg := vfs.NewInode(sys.FS, S_IFDIR|0o555)
 	sys.Child("fs").SetChild("cgroup", cg)
 	k.cgRoot = k.cgroupDir()
@@ -846,4 +869,20 @@ func (k *Kernel) sharedObject(n *vfs.Inode) *mm.SharedObject {
 	k.sharedMu.Lock()
 	defer k.sharedMu.Unlock()
 	return k.sharedObjs[n]
+}
+
+// oomScoreAdjNode is /proc/PID/oom_score_adj, which keeps what is written to
+// it (-1000 to 1000), as programs and test suites read it back.
+func (p *Process) oomScoreAdjNode() *vfs.Inode {
+	n := genText(func() string { return strconv.Itoa(int(p.oomScoreAdj.Load())) + "\n" })
+	n.Mode = S_IFREG | 0o644
+	n.Put = func(b []byte) error {
+		v, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil || v < -1000 || v > 1000 {
+			return EINVAL
+		}
+		p.oomScoreAdj.Store(int32(v))
+		return nil
+	}
+	return n
 }

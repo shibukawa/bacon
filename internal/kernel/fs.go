@@ -169,6 +169,12 @@ func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
 			return nil, err
 		}
 		return NewFile(ops, n, flags, p), nil
+	case S_IFBLK:
+		ops, err := t.openBlock(n, flags)
+		if err != nil {
+			return nil, err
+		}
+		return NewFile(ops, n, flags, p), nil
 	case S_IFIFO:
 		return openFifo(t, n, flags, p)
 	case S_IFSOCK:
@@ -194,6 +200,8 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 	switch {
 	case major == 1 && minor == 3:
 		return devFile{devNull{}, n}, nil
+	case major == 10 && minor == loopCtlMinor && t.P.k.Privileged:
+		return devFile{loopControl{k: t.P.k}, n}, nil
 	case major == 1 && minor == 5:
 		return devFile{devZero{}, n}, nil
 	case major == 1 && minor == 7:
@@ -534,6 +542,17 @@ func (t *Thread) sysClose(fd int) uint64 {
 
 func (t *Thread) getFile(fd int) (*File, error) { return t.P.FDs.Get(fd) }
 
+// getIOFile is getFile for the calls that an O_PATH descriptor cannot make
+// (Linux's fdget rather than fdget_raw): they fail with EBADF.
+func (t *Thread) getIOFile(fd int) (*File, error) {
+	f, err := t.P.FDs.Get(fd)
+	if err == nil && f.Flags()&O_PATH != 0 {
+		f.DecRef()
+		return nil, EBADF
+	}
+	return f, err
+}
+
 const maxIO = 1 << 30
 
 // scratchSize is the largest transfer that ioBuf serves from Thread.scratch.
@@ -815,7 +834,7 @@ func (t *Thread) sysPwrite(fd int, buf, count uint64, off int64) uint64 {
 }
 
 func (t *Thread) sysLseek(fd int, off int64, whence int) uint64 {
-	f, err := t.getFile(fd)
+	f, err := t.getIOFile(fd)
 	if err != nil {
 		return errno(err)
 	}
@@ -935,7 +954,7 @@ func (t *Thread) sysGetdents64(fd int, buf uint64, count uint64) uint64 {
 // getdents fills linux_dirent64 records, or the legacy linux_dirent layout
 // (d_type stored in the last byte of the record) when legacy is set.
 func (t *Thread) getdents(fd int, buf uint64, count uint64, legacy bool) uint64 {
-	f, err := t.getFile(fd)
+	f, err := t.getIOFile(fd)
 	if err != nil {
 		return errno(err)
 	}
@@ -1417,11 +1436,11 @@ func (t *Thread) changeMeta(n *vfs.Inode, change func()) {
 }
 
 func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
+	if n.ReadOnly() { // as Linux: mnt_want_write comes before the permission
+		return errno(EROFS)
+	}
 	if !t.P.Creds.owns(n) {
 		return errno(EPERM)
-	}
-	if n.ReadOnly() {
-		return errno(EROFS)
 	}
 	if !t.P.Creds.inGroup(n.GID) && !t.capable(capFSetID) {
 		mode &^= S_ISGID
@@ -1435,6 +1454,9 @@ func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 }
 
 func (t *Thread) chown(n *vfs.Inode, uid, gid uint32) uint64 {
+	if n.ReadOnly() {
+		return errno(EROFS)
+	}
 	if !t.P.Creds.mayChown(n, uid, gid) {
 		return errno(EPERM)
 	}
@@ -1456,7 +1478,7 @@ func (t *Thread) chown(n *vfs.Inode, uid, gid uint32) uint64 {
 
 func (t *Thread) fileInode(fd int) (*vfs.Inode, error) {
 	t.at = dirEntry{}
-	f, err := t.getFile(fd)
+	f, err := t.getIOFile(fd)
 	if err != nil {
 		return nil, err
 	}
@@ -1669,7 +1691,7 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 
 func (t *Thread) sysIoctl(fd int, cmd, arg uint64) uint64 {
 	cmd = uint64(uint32(cmd)) // musl passes a sign-extended int
-	f, err := t.getFile(fd)
+	f, err := t.getIOFile(fd)
 	if err != nil {
 		return errno(err)
 	}
@@ -2221,7 +2243,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		}
 		return t.truncate(n, int64(a1)), true
 	case SYS_FTRUNCATE:
-		f, err := t.getFile(i(a0))
+		f, err := t.getIOFile(i(a0))
 		if err != nil {
 			return errno(err), true
 		}

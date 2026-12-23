@@ -94,8 +94,11 @@ type Inode struct {
 	Gen     func() []byte
 	GenDir  func() map[string]*Inode
 	GenLink func() string
-	Pipe    any // FIFO state, owned by the kernel
-	Socket  any // bound unix socket
+	// Put, if set, takes what is written to a generated file (Gen); without
+	// it writes are accepted and ignored.
+	Put    func([]byte) error
+	Pipe   any // FIFO state, owned by the kernel
+	Socket any // bound unix socket
 
 	// SelfLink makes a symlink point at the calling process (/proc/self), or
 	// with Target "task" at the calling thread (/proc/thread-self).

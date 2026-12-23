@@ -219,7 +219,12 @@ func (g *genFile) Pread(t *Thread, f *File, p []byte, off int64) (int, error) {
 }
 
 func (g *genFile) Write(t *Thread, f *File, p []byte) (int, error) {
-	return len(p), nil // writes to /proc/sys etc are accepted and ignored
+	if g.ino != nil && g.ino.Put != nil {
+		if err := g.ino.Put(p); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil // without Put, writes to /proc/sys etc are accepted and ignored
 }
 
 func (g *genFile) Seek(f *File, off int64, whence int) (int64, error) {

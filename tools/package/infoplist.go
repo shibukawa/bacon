@@ -105,7 +105,7 @@ func addInfoPlist(b, plist []byte) ([]byte, error) {
 	clear(s)
 	copy(s[0:16], "__info_plist")
 	copy(s[16:32], "__TEXT")
-	binary.LittleEndian.PutUint64(s[32:], text.Addr+at)      // addr
+	binary.LittleEndian.PutUint64(s[32:], text.Addr+at)       // addr
 	binary.LittleEndian.PutUint64(s[40:], uint64(len(plist))) // size
 	binary.LittleEndian.PutUint32(s[48:], uint32(at))         // offset
 	binary.LittleEndian.PutUint32(s[52:], 0)                  // align 2^0

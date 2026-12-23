@@ -131,7 +131,7 @@ func (p *Process) signal(si SigInfo) { p.signalTo(si, nil) }
 // signalTo is signal, and wakes target, which must not block the signal, if
 // there is one. Which thread takes it is open until then.
 func (p *Process) signalTo(si SigInfo, target *Thread) {
-	if si.Signo == 0 {
+	if si.Signo <= 0 || si.Signo > 64 { // such as an exit signal of clone above 64: Linux sends none
 		return
 	}
 	if p.initFor != nil {

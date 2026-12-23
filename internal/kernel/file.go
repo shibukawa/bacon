@@ -181,8 +181,12 @@ type fdEntry struct {
 
 // FDTable is a process's descriptor table (shared with CLONE_FILES).
 type FDTable struct {
-	mu   sync.Mutex
-	fds  map[int]fdEntry
+	mu  sync.Mutex
+	fds map[int]fdEntry
+	// free is a descriptor below which all are open, so that Install need
+	// not look at them again: a process with a million descriptors open
+	// would take a million steps for each new one. 0 is always right.
+	free int
 	refs atomic.Int32
 	// locks are the file locks of the kernel: closing a descriptor releases
 	// the table's POSIX locks on the file. nil outside a kernel.
@@ -215,11 +219,18 @@ func (t *FDTable) Get(fd int) (*File, error) {
 func (t *FDTable) Install(f *File, min int, cloexec bool, limit int) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for fd := min; fd < limit; fd++ {
+	from := max(min, t.free)
+	for fd := from; fd < limit; fd++ {
 		if _, ok := t.fds[fd]; !ok {
 			t.fds[fd] = fdEntry{f, cloexec}
+			if from == t.free {
+				t.free = fd + 1
+			}
 			return fd, nil
 		}
+	}
+	if from == t.free {
+		t.free = limit
 	}
 	f.DecRef()
 	return -1, EMFILE
@@ -250,6 +261,7 @@ func (t *FDTable) Close(fd int) error {
 	t.mu.Lock()
 	e, ok := t.fds[fd]
 	delete(t.fds, fd)
+	t.free = min(t.free, fd)
 	t.mu.Unlock()
 	if !ok {
 		return EBADF
@@ -270,6 +282,7 @@ func (t *FDTable) CloseRange(lo, hi int, cloexecOnly bool) {
 			}
 			drop = append(drop, e.f)
 			delete(t.fds, fd)
+			t.free = min(t.free, fd)
 		}
 	}
 	t.mu.Unlock()
@@ -320,6 +333,7 @@ func (t *FDTable) Exec() {
 		if e.cloexec {
 			drop = append(drop, e.f)
 			delete(t.fds, fd)
+			t.free = min(t.free, fd)
 		}
 	}
 	t.mu.Unlock()
@@ -336,6 +350,7 @@ func (t *FDTable) Release() {
 	t.mu.Lock()
 	fds := t.fds
 	t.fds = map[int]fdEntry{}
+	t.free = 0
 	t.mu.Unlock()
 	for _, e := range fds {
 		t.drop(e.f)

@@ -721,9 +721,24 @@ func (t *Thread) sysTimerfdCreate(clock, flags int) uint64 {
 	default:
 		return errno(EINVAL)
 	}
+	if flags&^(O_CLOEXEC|O_NONBLOCK) != 0 {
+		return errno(EINVAL)
+	}
 	tf := &timerFD{clock: clock}
 	f := NewFile(tf, nil, O_RDWR|flags&O_NONBLOCK, "anon_inode:[timerfd]")
 	return t.newFD(f, flags&O_CLOEXEC != 0)
+}
+
+// validItimerspec reports whether both timespecs of struct itimerspec are
+// valid (timespec64_valid): seconds not negative, nanoseconds below one second.
+func validItimerspec(b []byte) bool {
+	le := binary.LittleEndian
+	for _, o := range []int{0, 16} {
+		if int64(le.Uint64(b[o:])) < 0 || le.Uint64(b[o+8:]) >= 1e9 {
+			return false
+		}
+	}
+	return true
 }
 
 func readItimerspec(b []byte) (interval, value time.Duration) {
@@ -759,14 +774,23 @@ func (t *Thread) sysTimerfdSettime(fd, flags int, newv, oldv uint64) uint64 {
 	if !ok {
 		return errno(EINVAL)
 	}
+	if flags&^3 != 0 { // TFD_TIMER_ABSTIME, TFD_TIMER_CANCEL_ON_SET
+		return errno(EINVAL)
+	}
 	var b [32]byte
 	if err := t.P.MM.CopyIn(newv, b[:]); err != nil {
 		return errno(EFAULT)
 	}
+	if !validItimerspec(b[:]) {
+		return errno(EINVAL)
+	}
 	interval, value := readItimerspec(b[:])
 	tf.mu.Lock()
 	if oldv != 0 {
-		t.P.MM.CopyOut(oldv, tf.current())
+		if err := t.P.MM.CopyOut(oldv, tf.current()); err != nil {
+			tf.mu.Unlock()
+			return errno(EFAULT)
+		}
 	}
 	if tf.timer != nil {
 		tf.timer.Stop()

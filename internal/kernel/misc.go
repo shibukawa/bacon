@@ -492,10 +492,27 @@ func (t *Thread) miscSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 			return errno(EINVAL), true
 		}
 		return 0, true
-	case SYS_MLOCKALL, SYS_MUNLOCKALL, SYS_MLOCK2: // no page is ever swapped out
+	// No page is ever swapped out: these only check their arguments.
+	case SYS_MLOCK2:
+		if a2&^1 != 0 { // MLOCK_ONFAULT
+			return errno(EINVAL), true
+		}
+		return t.mappedRange(a0&^4095, a1+a0&4095), true
+	case SYS_MLOCKALL:
+		const MCL_CURRENT, MCL_FUTURE, MCL_ONFAULT = 1, 2, 4
+		if a0 == 0 || a0&^(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT) != 0 || a0 == MCL_ONFAULT {
+			return errno(EINVAL), true
+		}
 		return 0, true
+	case SYS_MUNLOCKALL:
+		return 0, true
+	// add_key and request_key stay ENOSYS: with EPERM, LTP's key tests
+	// (keyctl07, add_key*, request_key*) break instead of skipping.
 	case SYS_CLOCK_SETTIME, SYS_SETDOMAINNAME, SYS_SYSLOG, SYS_PERF_EVENT_OPEN, SYS_BPF, SYS_KEYCTL:
 		return errno(EPERM), true // like Docker's containers
+	case SYS_ADJTIMEX: // clock_adjtime of CLOCK_REALTIME
+		a0, a1 = 0, a0
+		fallthrough
 	case SYS_CLOCK_ADJTIME:
 		var b [208]byte
 		if t.P.MM.CopyIn(a1, b[:]) != nil {

@@ -89,6 +89,7 @@ type Kernel struct {
 	sigtramp    uint64         // guest PA of the shared sigreturn trampoline page (amd64)
 	clock       kclock         // CLOCK_MONOTONIC/REALTIME, vDSO data
 	locks       lockTable      // file locks (locks.go)
+	loops       loopTable      // loop devices of privileged containers (loop.go)
 	mountMu     sync.Mutex
 	mounts      []dynMount // under mountMu
 	cgroupMu    sync.Mutex
@@ -263,13 +264,15 @@ type Process struct {
 	Done        chan struct{} // closed when the process exits
 	shmAtt      map[uint64]*shmSeg
 	timers      *timerTable
-	mmShared    bool // vfork child borrowing the parent's address space
+	aio         *aioTable // Linux AIO contexts (aio.go)
+	mmShared    bool      // vfork child borrowing the parent's address space
 	exitSignal  int
 	exitQ       WaitQueue              // notified when Done is closed (pidfd)
 	maker       atomic.Pointer[Thread] // thread of the parent that made it; nil if gone
 	deathSig    atomic.Int32           // PR_SET_PDEATHSIG
 	subreaper   bool                   // PR_SET_CHILD_SUBREAPER, under mu
 	undumpable  atomic.Bool            // PR_SET_DUMPABLE 0
+	oomScoreAdj atomic.Int32           // /proc/PID/oom_score_adj, only kept: bacon has no OOM killer of its own
 	auxv        []byte
 	tracees     map[int]*tracee // threads that threads of this one trace; under k.traceMu
 	leadTrace   *tracee         // of the first thread, which ended before the others; likewise
@@ -308,9 +311,12 @@ type Thread struct {
 	altSP, altSize uint64
 	altFlags       int
 	clearTID       uint64
-	robust         uint64
-	seccomp        atomic.Pointer[seccomp] // nil: not restricted
-	trace          atomic.Pointer[tracee]  // nil: nobody traces it
+	// timerSlack and defaultSlack are PR_SET_TIMERSLACK's, in nanoseconds;
+	// 0 is Linux's 50 µs. bacon keeps them only: its timers have no slack.
+	timerSlack, defaultSlack atomic.Uint64
+	robust                   uint64
+	seccomp                  atomic.Pointer[seccomp] // nil: not restricted
+	trace                    atomic.Pointer[tracee]  // nil: nobody traces it
 
 	// wake is signalled when a signal arrives so blocking syscalls return.
 	wake    chan struct{}
@@ -868,6 +874,7 @@ func (p *Process) exit() {
 	p.undoSems()
 	p.forgetMQs()
 	p.stopTimers()
+	p.dropAIO()
 	k.alarms.drop(p, nil)
 	if !p.mmShared {
 		p.MM.Release()
