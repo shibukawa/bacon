@@ -32,12 +32,24 @@ import (
 // Exe returns the path of this program under the name "NAME"+suffix,
 // creating the link if needed below root, the image store. The name is only
 // cosmetic, so if that fails it returns the path of this program itself.
-func Exe(root, name string) (string, error) {
+func Exe(root, name string) (string, error) { return exeIn(root, name, "") }
+
+// StableExe is Exe at a path that this version of bacon keeps:
+// bin/v<version>/NAME, whatever the build. macOS ties the cameras' and the
+// microphone's permission of a program outside an app to its path, so that
+// a path of each build asked anew after each (a container of Android, which
+// has them). There is one such container at a time: a new build replaces the
+// link under the containers that still run the old one.
+func StableExe(root, name, version string) (string, error) {
+	return exeIn(root, name, "v"+clean(version))
+}
+
+func exeIn(root, name, dir string) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	if p, err := ensureExe(root, self, clean(name)+suffix); err == nil {
+	if p, err := ensureExe(root, self, clean(name)+suffix, dir); err == nil {
 		return p, nil
 	}
 	return self, nil
@@ -102,7 +114,7 @@ func clean(name string) string {
 // a hard link, or a copy if self is on another volume. Links live in a
 // directory per build of bacon, so replacing bacon.exe does not leave containers
 // running an old build.
-func ensureExe(root, self, name string) (string, error) {
+func ensureExe(root, self, name, stable string) (string, error) {
 	fi, err := os.Stat(self)
 	if err != nil {
 		return "", err
@@ -110,6 +122,9 @@ func ensureExe(root, self, name string) (string, error) {
 	key := sha256.Sum256(fmt.Appendf(nil, "%s|%d|%d", strings.ToLower(self), fi.Size(), fi.ModTime().UnixNano()))
 	bin := filepath.Join(root, "bin")
 	dir := filepath.Join(bin, hex.EncodeToString(key[:6]))
+	if stable != "" {
+		dir = filepath.Join(bin, stable)
+	}
 	p := filepath.Join(dir, name)
 	usable := func() bool {
 		l, err := os.Stat(p)
@@ -122,7 +137,9 @@ func ensureExe(root, self, name string) (string, error) {
 		return "", err
 	}
 	if err := os.Mkdir(dir, 0o755); err == nil {
-		removeOthers(bin, dir)
+		if stable == "" {
+			removeOthers(bin, dir)
+		}
 	} else if !errors.Is(err, fs.ErrExist) {
 		return "", err
 	}
@@ -166,7 +183,7 @@ func removeOthers(bin, keep string) {
 	dirs, _ := os.ReadDir(bin)
 	for _, d := range dirs {
 		dir := filepath.Join(bin, d.Name())
-		if dir == keep || !d.IsDir() {
+		if dir == keep || !d.IsDir() || strings.HasPrefix(d.Name(), "v") { // StableExe's stay
 			continue
 		}
 		files, _ := os.ReadDir(dir)

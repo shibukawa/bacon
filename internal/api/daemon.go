@@ -634,6 +634,17 @@ func startError(err error) (error, int) {
 	return &apiError{400, msg}, 128
 }
 
+// android reports whether the container runs Android (it has binder).
+func (c *Ctr) android() bool {
+	for _, dev := range c.Host.Devices {
+		switch path.Clean(dev.PathOnHost) {
+		case "/dev/binder", "/dev/hwbinder", "/dev/vndbinder":
+			return true
+		}
+	}
+	return false
+}
+
 // processName returns the name under which Windows shows the container.
 func (c *Ctr) processName() string {
 	name := procname.ForImage(c.Config.Image, c.Image.Names)
@@ -656,10 +667,15 @@ func (c *Ctr) launchLocked(run bool) (fresh bool, err error) {
 		}
 		c.shim.Leave() // it saves the files
 	}
-	c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), shim.Label{
+	label := shim.Label{
 		Exe:  c.processName(),
 		Args: []string{"--name", c.Name, "--image", c.Config.Image, "--id", c.ID[:12]},
-	})
+	}
+	if c.android() {
+		// Its cameras and microphone keep macOS's permission across builds.
+		label.Version = Version
+	}
+	c.shim, err = shim.Launch(c.d.Store.Root, c.ID, c.kept(), label)
 	if err != nil {
 		c.shim = nil
 	}
