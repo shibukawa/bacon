@@ -8,6 +8,15 @@
 #   tools/android/convert.sh arm64-v8a-34_r14.zip /tmp/work android:34-hybrid-arm64 \
 #     aosp_cf_arm64_phone-img-17174556.zip
 #
+# On x86_64 hosts, the x86_64 images of the same builds:
+#
+#   curl -O https://dl.google.com/android/repository/sys-img/google_apis/x86_64-34_r14.zip
+#   curl -O https://ci.android.com/builds/submitted/17174556/aosp_cf_x86_64_phone-userdebug/latest/raw/aosp_cf_x86_64_phone-img-17174556.zip
+#   tools/android/convert.sh x86_64-34_r14.zip /tmp/work android:34-hybrid-x86_64 \
+#     aosp_cf_x86_64_phone-img-17174556.zip
+#
+# The ABI is the SDK image's (ABI=arm64-v8a or x86_64 says otherwise).
+#
 # system.img is a GPT disk whose partition super holds system, system_ext and
 # product (dynamic partitions, lp.py); vendor.img holds vendor. They are ext4
 # and are unpacked by debugfs in an alpine container, then assembled with
@@ -22,6 +31,10 @@ zip=$1 work=$2 tag=$3 cf=$4
 [ -n "$tag" ] || { echo "usage: $0 SYSIMG.zip WORKDIR TAG [CF.zip]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 bacon=${BACON:-bacon}
+case ${ABI:-$(basename "$zip")} in
+*x86_64*) abi=x86_64 ;;
+*) abi=arm64-v8a ;;
+esac
 mkdir -p "$work/img" "$work/parts" "$work/tar" "$work/ctx"
 unzip -q -o "$zip" '*/system.img' '*/vendor.img' -d "$work/img"
 img=$(dirname "$(find "$work/img" -name system.img | head -1)")
@@ -67,20 +80,46 @@ done'
 			androidboot.cpuvulkan.version=4202496 androidboot.opengles.version=196609 \
 			androidboot.serialno=BACON0001 androidboot.verifiedbootstate=orange
 	} > "$work/tar/cf-bootconfig"
-	env="-e VENDOR=/in/cf-vendor.tar -e ODM=/in/cf-odm.tar -e BOOTCONFIG=/in/cf-bootconfig -e SDK_VENDOR=/in/vendor.tar"
+	env="-e ABI=$abi -e VENDOR=/in/cf-vendor.tar -e ODM=/in/cf-odm.tar -e BOOTCONFIG=/in/cf-bootconfig -e SDK_VENDOR=/in/vendor.tar"
 fi
+[ -n "$env" ] || env="-e ABI=$abi"
 $bacon run --rm --privileged $env -v "$work/tar:/in:ro" -v "$here:/s:ro" -v "$work/tar:/out" alpine:3.21 sh /s/mkroot.sh
 ln -f "$work/tar/rootfs.tar" "$work/ctx/rootfs.tar"
 # Mesa's Venus for Cuttlefish's graphics, from bacon-contrib (mesa-android):
 # Vulkan on the host's GPU, which bacon chooses for containers with the GPU
-# (ro.hardware.vulkan=virtio; SwiftShader stays for the others).
-venus=mesa-android-26.3.3-9cb7e84710075d48
-venus_sha256=72946e33432c7c2f7800a82f2705f5614859683c8bc98e5c07f2956fa69bbd10
+# (ro.hardware.vulkan=virtio; SwiftShader stays for the others). A release
+# and the SHA-256 of its file for each ABI; VENUS_TAR=FILE takes a file of
+# one's own (mesa-android/build.sh VERSION ARCH) instead.
+case $abi in
+arm64-v8a)
+	varch=arm64
+	venus=mesa-android-26.3.3-9cb7e84710075d48
+	venus_sha256=72946e33432c7c2f7800a82f2705f5614859683c8bc98e5c07f2956fa69bbd10
+	;;
+x86_64)
+	varch=x86_64
+	venus= # not released yet
+	venus_sha256=
+	;;
+esac
+rm -f "$work/ctx/vulkan.virtio.so" "$work/venus.tar.gz"
 if [ -n "$cf" ]; then
-	curl -fsSL --retry 3 -o "$work/venus.tar.gz" "https://github.com/shibukawa/bacon-contrib/releases/download/$venus/$venus-arm64.tar.gz"
-	echo "$venus_sha256  $work/venus.tar.gz" | shasum -a 256 -c - >/dev/null
-	tar -xzf "$work/venus.tar.gz" -C "$work" "$venus-arm64/hw/vulkan.virtio.so"
-	cp "$work/$venus-arm64/hw/vulkan.virtio.so" "$work/ctx/vulkan.virtio.so"
+	if [ -n "${VENUS_TAR:-}" ]; then
+		cp "$VENUS_TAR" "$work/venus.tar.gz"
+	elif [ -n "$venus" ]; then
+		curl -fsSL --retry 3 -o "$work/venus.tar.gz" "https://github.com/shibukawa/bacon-contrib/releases/download/$venus/$venus-$varch.tar.gz"
+		echo "$venus_sha256  $work/venus.tar.gz" | shasum -a 256 -c - >/dev/null
+	else
+		echo "convert.sh: no Venus for $abi: the image has SwiftShader only" >&2
+	fi
+fi
+if [ -f "$work/venus.tar.gz" ] && [ -n "$cf" ]; then
+	rm -rf "$work/venus" && mkdir -p "$work/venus"
+	tar -xzf "$work/venus.tar.gz" -C "$work/venus"
+	so=$(find "$work/venus" -path '*/hw/vulkan.virtio.so' | head -1)
+	[ -n "$so" ] || { echo "convert.sh: no hw/vulkan.virtio.so in the Venus archive" >&2; exit 1; }
+	cp "$so" "$work/ctx/vulkan.virtio.so"
+	rm -f "$work/venus.tar.gz"
 fi
 cat > "$work/ctx/Dockerfile" <<'D'
 FROM scratch
