@@ -33,7 +33,7 @@ func (c *camFake) Read(ctx context.Context) (*hwcamera.Frame, error) {
 
 func (c *camFake) Close() error { return nil }
 
-var camTestInfo = camInfo{id: "fake", name: "Fake Camera", modes: []camMode{
+var camTestInfo = camInfo{id: "fake", name: "Fake Camera", facing: "front", modes: []camMode{
 	{1280, 720, []float64{30, 15}}, {640, 480, []float64{30}},
 }}
 
@@ -68,7 +68,7 @@ func TestCameraCapture(t *testing.T) {
 	}
 	b := make([]byte, 104)
 	do(0, b)
-	if le.Uint32(b[88:])&1 == 0 || string(b[16:27]) != "Fake Camera" {
+	if le.Uint32(b[88:])&1 == 0 || string(b[16:27]) != "Fake Camera" || string(b[48:59]) != "bacon:front" {
 		t.Fatalf("QUERYCAP: %q caps %#x", b[16:48], le.Uint32(b[88:]))
 	}
 	b = make([]byte, 64)
@@ -232,5 +232,48 @@ func TestCameraDenied(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatal("no POLLERR")
 		}
+	}
+}
+
+// camSilent opens and never gives a frame.
+type camSilent struct{}
+
+func (camSilent) Read(ctx context.Context) (*hwcamera.Frame, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+func (camSilent) Close() error { return nil }
+
+// A camera that gives no frame fails after camFirstFrame, as one that does
+// not open.
+func TestCameraSilent(t *testing.T) {
+	orig := openHostCamera
+	defer func() { openHostCamera = orig }()
+	openHostCamera = func(ctx context.Context, id string, w, h int, rate float64) (camSource, error) {
+		return camSilent{}, nil
+	}
+	f := newCamTest(t)
+	le := binary.LittleEndian
+	b := make([]byte, 20)
+	le.PutUint32(b, 2)
+	le.PutUint32(b[4:], camTypeVideo)
+	le.PutUint32(b[8:], memoryMmap)
+	if err := f.ioctl(8, b); err != nil {
+		t.Fatal(err)
+	}
+	b = make([]byte, 4)
+	le.PutUint32(b, camTypeVideo)
+	if err := f.ioctl(18, b); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for f.Readiness(POLLIN)&POLLERR == 0 {
+		if time.Since(start) > camFirstFrame+5*time.Second {
+			t.Fatal("no POLLERR")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if d := time.Since(start); d < camFirstFrame-time.Second {
+		t.Errorf("failed after %v", d)
 	}
 }

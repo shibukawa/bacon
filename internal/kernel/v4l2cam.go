@@ -13,6 +13,7 @@ import (
 	"image/jpeg"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shibukawa/hwcamera"
@@ -28,6 +29,7 @@ const (
 	camTypeVideo  = 1           // V4L2_BUF_TYPE_VIDEO_CAPTURE
 	camMaxPixels  = 1920 * 1080 // larger modes cost too much to compress
 	camQuality    = 85
+	camFirstFrame = 5 * time.Second // a camera that gives no frame by then failed
 )
 
 // camMode is a frame size that a camera offers, with its frame rates.
@@ -39,6 +41,7 @@ type camMode struct {
 // camInfo is a camera of the host.
 type camInfo struct {
 	id, name string
+	facing   string // front, back or external: QUERYCAP's bus_info says it (bacon:front)
 	modes    []camMode
 }
 
@@ -56,7 +59,13 @@ var hostCameras = func() []camInfo {
 		if d.Virtual {
 			continue
 		}
-		c := camInfo{id: d.ID, name: d.Name}
+		c := camInfo{id: d.ID, name: d.Name, facing: "external"}
+		switch d.Position {
+		case hwcamera.PositionFront:
+			c.facing = "front"
+		case hwcamera.PositionBack:
+			c.facing = "back"
+		}
 		seen := map[[2]int]bool{}
 		for _, m := range d.Modes {
 			if m.Width < m.Height || m.Width*m.Height > camMaxPixels || m.Width%16 != 0 || seen[[2]int{m.Width, m.Height}] {
@@ -75,6 +84,17 @@ var hostCameras = func() []camInfo {
 		}
 		if len(out) == camMaxCameras {
 			break
+		}
+	}
+	// A phone has a back camera: the first that is neither (a Mac's iPhone,
+	// a USB camera) is it, where none is.
+	back := false
+	for _, c := range out {
+		back = back || c.facing == "back"
+	}
+	for i := range out {
+		if !back && out[i].facing == "external" {
+			out[i].facing, back = "back", true
 		}
 	}
 	return out
@@ -298,7 +318,7 @@ func (f *camFile) ioctl(nr uint64, b []byte) error {
 		const caps = 0x1 | 0x4000000 | 0x200000 // VIDEO_CAPTURE, STREAMING, EXT_PIX_FORMAT
 		copy(b[0:15], "uvcvideo")
 		copy(b[16:47], f.cam.name)
-		copy(b[48:79], "usb-bacon-camera")
+		copy(b[48:79], "bacon:"+f.cam.facing) // bacon's camera HAL reads the facing from it
 		le.PutUint32(b[80:], 6<<16|1<<8)
 		le.PutUint32(b[84:], caps|0x80000000) // DEVICE_CAPS
 		le.PutUint32(b[88:], caps)
@@ -610,6 +630,16 @@ func (f *camFile) streamOff() {
 // as a USB camera's are.
 func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan struct{}) {
 	defer close(done)
+	// A camera that opens and gives nothing (an iPhone's, out of reach)
+	// would leave the HAL in DQBUF for ever.
+	var got atomic.Bool
+	first := time.AfterFunc(camFirstFrame, func() {
+		if !got.Load() && ctx.Err() == nil {
+			f.report("camera: " + f.cam.name + ": no frame in " + camFirstFrame.String())
+			f.fail()
+		}
+	})
+	defer first.Stop()
 	cam, err := openHostCamera(ctx, f.cam.id, w, h, rate)
 	if err != nil {
 		f.report("camera: " + f.cam.name + ": " + err.Error())
@@ -622,6 +652,9 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 	var out bytes.Buffer
 	for {
 		fr, err := cam.Read(ctx)
+		if err == nil {
+			got.Store(true)
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				f.report("camera: " + f.cam.name + ": " + err.Error())
