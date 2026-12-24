@@ -44,11 +44,12 @@ var (
 	}
 )
 
-// Codec2 is bacon's Codec2 HAL, from bacon-contrib (codec2-android): the
-// decoders whose pictures bacon decodes on the host (c2.bacon.av1.decoder).
+// Codec2 is bacon's Codec2 HAL, from bacon-contrib (codec2-android): codecs
+// that bacon runs on the host's hardware (c2.bacon.{av1,avc,hevc}.decoder,
+// c2.bacon.{avc,hevc}.encoder).
 var Codec2 = Download{
-	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-14-4f5f0318e8113292/codec2-android-14-4f5f0318e8113292-arm64.tar.gz",
-	SHA256: "b30da28e5b98fb39f846413ace22dbbc67a58804c5fa55382c17de9a2e2e0558",
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-14-760be05b34c8145a/codec2-android-14-760be05b34c8145a-arm64.tar.gz",
+	SHA256: "e0cf7cbc27c503e6adc8b2df1794590b9e1249fa862732c0a1affdc1d9311493",
 }
 
 // Codec2Files are the files of the release in file, by their paths in the
