@@ -123,3 +123,46 @@ func TestTreeExists(t *testing.T) {
 		}
 	}
 }
+
+func TestAddCodec2(t *testing.T) {
+	tr := newTree()
+	label := map[string][]byte{"security.selinux": []byte("u:object_r:mediacodec_exec:s0\x00")}
+	conf := map[string][]byte{"security.selinux": []byte("u:object_r:vendor_configs_file:s0\x00")}
+	tr.write("vendor/bin/hw/android.hardware.media.c2@1.0-service-goldfish", []byte("elf"))
+	gf := tr.get("vendor/bin/hw/android.hardware.media.c2@1.0-service-goldfish")
+	gf.mode, gf.gid, gf.xattrs = 0o755, 2000, label
+	for _, p := range []string{"vendor/etc/init/android.hardware.media.c2@1.0-service-goldfish.rc",
+		"vendor/etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml"} {
+		tr.write(p, nil)
+		tr.get(p).xattrs = conf
+	}
+	tr.write("vendor/etc/media_codecs.xml", []byte("<!ATTLIST Include href CDATA #REQUIRED>\n<MediaCodecs>\n    <Include href=\"media_codecs_google_video.xml\" />\n</MediaCodecs>\n"))
+	tr.get("vendor/etc/media_codecs.xml").xattrs = conf
+	files := map[string][]byte{
+		"bin/hw/android.hardware.media.c2@1.2-service-bacon":                 []byte("svc"),
+		"etc/init/android.hardware.media.c2@1.2-service-bacon.rc":            []byte("rc"),
+		"etc/vintf/manifest/android.hardware.media.c2@1.2-service-bacon.xml": []byte("<manifest/>"),
+		"etc/media_codecs_bacon.xml":                                         []byte("<Included/>"),
+	}
+	if err := addCodec2(tr, files); err != nil {
+		t.Fatal(err)
+	}
+	svc := tr.get("vendor/bin/hw/android.hardware.media.c2@1.2-service-bacon")
+	if svc == nil || svc.mode != 0o755 || svc.gid != 2000 || string(svc.xattrs["security.selinux"]) != string(label["security.selinux"]) {
+		t.Errorf("service: %+v", svc)
+	}
+	if e := tr.get("vendor/etc/media_codecs_bacon.xml"); e == nil || string(e.xattrs["security.selinux"]) != string(conf["security.selinux"]) {
+		t.Errorf("codec list: %+v", e)
+	}
+	x, _ := tr.read("vendor/etc/media_codecs.xml")
+	want := "<!ATTLIST Include href CDATA #REQUIRED>\n<MediaCodecs>\n    <Include href=\"media_codecs_bacon.xml\" />\n    <Include href=\"media_codecs_google_video.xml\" />\n</MediaCodecs>\n"
+	if string(x) != want {
+		t.Errorf("media_codecs.xml:\n%s", x)
+	}
+	if err := addCodec2(tr, files); err != nil {
+		t.Fatal(err)
+	}
+	if y, _ := tr.read("vendor/etc/media_codecs.xml"); string(y) != want {
+		t.Errorf("included twice:\n%s", y)
+	}
+}

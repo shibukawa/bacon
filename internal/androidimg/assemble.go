@@ -21,11 +21,12 @@ import (
 
 // Sources are the file systems an image is made of.
 type Sources struct {
-	System, SystemExt, Product androidfs.FS // the SDK's
-	SDKVendor                  androidfs.FS // the SDK's vendor, for the HALs taken from it
-	Vendor, ODM                androidfs.FS // Cuttlefish's
-	VendorBootconfig           []byte       // Cuttlefish's vendor_boot's bootconfig
-	Venus                      []byte       // Mesa's vulkan.virtio.so, or nil
+	System, SystemExt, Product androidfs.FS      // the SDK's
+	SDKVendor                  androidfs.FS      // the SDK's vendor, for the HALs taken from it
+	Vendor, ODM                androidfs.FS      // Cuttlefish's
+	VendorBootconfig           []byte            // Cuttlefish's vendor_boot's bootconfig
+	Venus                      []byte            // Mesa's vulkan.virtio.so, or nil
+	Codec2                     map[string][]byte // bacon's Codec2 HAL, by path in vendor, or nil
 	Log                        func(format string, args ...any)
 }
 
@@ -192,6 +193,11 @@ func assemble(s *Sources) (*tree, error) {
 	}
 	if err := editProps(t); err != nil {
 		return nil, err
+	}
+	if s.Codec2 != nil {
+		if err := addCodec2(t, s.Codec2); err != nil {
+			return nil, err
+		}
 	}
 	if s.Venus != nil {
 		// Mesa's Venus for Cuttlefish's graphics: Vulkan on the host's GPU,
@@ -493,4 +499,53 @@ func apexManifest(b []byte) (string, uint64, error) {
 		return "", 0, fmt.Errorf("apex_manifest.pb: no name")
 	}
 	return name, ver, nil
+}
+
+// addCodec2 puts bacon's Codec2 HAL into vendor: its service with the owner,
+// mode and label of the emulator's (mediacodec_exec), its rc, VINTF
+// manifest and codec list with those of theirs, and media_codecs.xml
+// includes the list first, so that its decoders come before the others.
+func addCodec2(t *tree, files map[string][]byte) error {
+	like := func(p string) string {
+		switch {
+		case strings.HasPrefix(p, "bin/hw/"):
+			return "vendor/bin/hw/android.hardware.media.c2@1.0-service-goldfish"
+		case strings.HasPrefix(p, "etc/init/"):
+			return "vendor/etc/init/android.hardware.media.c2@1.0-service-goldfish.rc"
+		case strings.HasPrefix(p, "etc/vintf/"):
+			return "vendor/etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml"
+		}
+		return "vendor/etc/media_codecs.xml"
+	}
+	var list string
+	for p, b := range files {
+		model := t.get(like(p))
+		if model == nil {
+			return fmt.Errorf("codec2: no %s to take the attributes of %s from", like(p), p)
+		}
+		dst := "vendor/" + p
+		t.write(dst, b)
+		e := t.get(dst)
+		e.mode, e.uid, e.gid, e.xattrs = model.mode, model.uid, model.gid, model.xattrs
+		if strings.HasPrefix(p, "etc/media_codecs_") {
+			list = path.Base(p)
+		}
+	}
+	if list == "" {
+		return nil
+	}
+	include := `<Include href="` + list + `" />`
+	return t.edit("vendor/etc/media_codecs.xml", func(x string) string {
+		if strings.Contains(x, include) {
+			return x
+		}
+		i := strings.Index(x, "    <Include href=")
+		if i < 0 {
+			i = strings.Index(x, "</MediaCodecs>")
+		}
+		if i < 0 {
+			return x
+		}
+		return x[:i] + "    " + include + "\n" + x[i:]
+	})
 }

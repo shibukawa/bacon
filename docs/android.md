@@ -361,6 +361,17 @@ on an M3. What it took on top:
   for apps that read the frames (MediaCodec's ByteBuffers, ImageReader): into NV12 V went over U.
   The frames that apps read are those of ffmpeg, byte for byte, in H.264 and HEVC.
 
+- AV1: bacon's own Codec2 HAL (`android.hardware.media.c2@1.2-service-bacon`, bacon-contrib's
+  `codec2-android`, pinned by name and SHA-256 in `internal/androidimg`) offers
+  `c2.bacon.av1.decoder` as `IComponentStore/default1`: the emulator has no AV1 decoder. It sends
+  temporal units through the same `/dev/goldfish_address_space`, as codec type 4 (bacon's), and
+  bacon decodes them with hwmediacodec on the host's AV1 decoder (Apple M3 and later). The pull puts
+  its service, rc, VINTF manifest and codec list into vendor with the goldfish service's owner, mode
+  and labels, and `media_codecs.xml` includes the list first. Android then picks it for AV1;
+  its pictures are dav1d's byte for byte, and Chrome plays AV1 through it. YouTube still sends
+  Chrome VP9 (640x360 to the mobile site), which Chrome decodes with its own libvpx: the host has
+  no VP9 decoder.
+
 Run with the GPU:
 
     bacon run -d --name android --gpus all --privileged --device /dev/binder \

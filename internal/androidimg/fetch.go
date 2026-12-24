@@ -44,6 +44,55 @@ var (
 	}
 )
 
+// Codec2 is bacon's Codec2 HAL, from bacon-contrib (codec2-android): the
+// decoders whose pictures bacon decodes on the host (c2.bacon.av1.decoder).
+var Codec2 = Download{
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-14-4f5f0318e8113292/codec2-android-14-4f5f0318e8113292-arm64.tar.gz",
+	SHA256: "b30da28e5b98fb39f846413ace22dbbc67a58804c5fa55382c17de9a2e2e0558",
+}
+
+// Codec2Files are the files of the release in file, by their paths in the
+// vendor partition (bin/hw/..., etc/...).
+func Codec2Files(file string) (map[string][]byte, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		// <package>/bin/hw/..., <package>/etc/...; not the licenses
+		_, rel, ok := strings.Cut(h.Name, "/")
+		if !ok || !(strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "etc/")) {
+			continue
+		}
+		var b bytes.Buffer
+		if _, err := io.Copy(&b, tr); err != nil {
+			return nil, err
+		}
+		files[rel] = b.Bytes()
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("%s: no files of the vendor partition", file)
+	}
+	return files, nil
+}
+
 // Fetch downloads d into dir, unless a file with its digest is there, and
 // returns its path. A partial download is started again.
 func Fetch(ctx context.Context, dir string, d Download, progress func(name string, done, total int64)) (string, error) {
