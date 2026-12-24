@@ -371,6 +371,11 @@ on an M3. What it took on top:
   | `c2.bacon.avc.decoder`, `c2.bacon.hevc.decoder` | 2, 3 (the emulator's) | VideoToolbox |
   | `c2.bacon.avc.encoder`, `c2.bacon.hevc.encoder` | 5, 6 | VideoToolbox |
 
+  Only the codecs that the host has are on: bacon asks hwmediacodec (`Probe`) once and sets
+  `androidboot.bacon.codecs` (bacon's HAL registers those alone) and
+  `androidboot.qemu.hwcodec.{avcdec,hevcdec}` (goldfish's). A Mac without an AV1 decoder (M1, M2)
+  has no `c2.bacon.av1.decoder`, and Android's own codecs serve what the host has not.
+  `BACON_MEDIA_CODECS=avcdec,avcenc` (in the environment of `bacon serve`) keeps only those.
   They go through the same `/dev/goldfish_address_space`; the emulator has no AV1 decoder and no
   hardware encoders. The pull puts its service, rc, VINTF manifest and codec list into vendor with
   the goldfish service's owner, mode and labels, and `media_codecs.xml` includes the list first, so

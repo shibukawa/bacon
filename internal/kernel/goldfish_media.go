@@ -49,6 +49,7 @@ package kernel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -111,6 +112,7 @@ type gfMedia struct {
 	ctxs   map[uint64]*gfDecoder
 	encs   map[uint64]*gfEncoder // bacon's own (goldfish_media_enc.go)
 	warned map[string]bool
+	codecs gfCodecSet // what the host serves (goldfish_media_caps.go)
 }
 
 // gfDecoder is one decoder of the guest (H.264 or HEVC).
@@ -154,7 +156,8 @@ func newGfMedia(logf func(string, ...any), render gfRender) *gfMedia {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &gfMedia{logf: logf, render: render, ctxs: map[uint64]*gfDecoder{}, encs: map[uint64]*gfEncoder{}, warned: map[string]bool{}}
+	return &gfMedia{logf: logf, render: render, ctxs: map[uint64]*gfDecoder{}, encs: map[uint64]*gfEncoder{},
+		warned: map[string]bool{}, codecs: hostCodecs()}
 }
 
 // warn logs once for each open file.
@@ -194,6 +197,15 @@ func (m *gfMedia) handle(mem gfMem, size, metadata uint64) {
 		mem.WriteAt(b, base+gfReturn)
 	}
 
+	// A codec that the host has not: Android was not told of it, and the
+	// guest gets no context (handle 0) if it asks all the same.
+	// (gfOpEncInit is gfOpInit.)
+	known := isEncoder(typ) || typ == gfCodecH264 || typ == gfCodecHEVC || typ == gfCodecAV1
+	if known && op == gfOpInit && !m.codecs[typ] {
+		m.warn(fmt.Sprintf("nohw%d", typ), "codec type %d has no hardware on this host", typ)
+		ret(0)
+		return
+	}
 	if isEncoder(typ) {
 		m.handleEncoder(mem, size, base, typ, op, param, ret)
 		return
@@ -480,15 +492,4 @@ func nv12ToGuestI420(dst, src []byte, w, h int) {
 	for i := range u {
 		u[i], v[i] = uv[2*i], uv[2*i+1]
 	}
-}
-
-// mediaBootconfig is Android's bootconfig with the emulator's decoders on:
-// its Codec2 store (the goldfish service) offers a decoder only where
-// ro.boot.qemu.hwcodec.<name> is 2, which bacon's /dev/goldfish_address_space
-// serves (H.264 and HEVC; hwmediacodec has no VP8 or VP9).
-func mediaBootconfig(b []byte) []byte {
-	for _, name := range []string{"avcdec", "hevcdec"} {
-		b = withBootParam(b, "androidboot.qemu.hwcodec."+name, "2")
-	}
-	return b
 }

@@ -48,8 +48,8 @@ var (
 // that bacon runs on the host's hardware (c2.bacon.{av1,avc,hevc}.decoder,
 // c2.bacon.{avc,hevc}.encoder).
 var Codec2 = Download{
-	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-14-760be05b34c8145a/codec2-android-14-760be05b34c8145a-arm64.tar.gz",
-	SHA256: "e0cf7cbc27c503e6adc8b2df1794590b9e1249fa862732c0a1affdc1d9311493",
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-14-b9f6068442630ff1/codec2-android-14-b9f6068442630ff1-arm64.tar.gz",
+	SHA256: "eb3002a2778cb8918e3861c73cc48dfae3cc503f377ffb32c19435309c537c7f",
 }
 
 // Codec2Files are the files of the release in file, by their paths in the
