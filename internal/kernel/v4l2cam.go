@@ -1,9 +1,9 @@
 package kernel
 
-// The cameras: /dev/videoN is the host's N-th camera (hwcamera), a V4L2
-// capture device as a USB camera's (uvcvideo) is, with motion JPEG frames:
-// what Android's external camera HAL takes. A host without cameras has no
-// such device.
+// The cameras: /dev/video0 and /dev/video1 are the host's camera (hwcamera)
+// as Android's back and front ones, each a V4L2 capture device as a USB
+// camera's (uvcvideo) is, with motion JPEG frames: what Android's external
+// camera HAL takes. A host without a camera has no such device.
 
 import (
 	"bytes"
@@ -41,12 +41,17 @@ type camMode struct {
 // camInfo is a camera of the host.
 type camInfo struct {
 	id, name string
-	facing   string // front, back or external: QUERYCAP's bus_info says it (bacon:front)
+	facing   string // back or front: QUERYCAP's bus_info says it (bacon:back)
 	modes    []camMode
 }
 
-// hostCameras lists the host's cameras, landscape modes of up to 1080p,
-// largest first. Tests replace it.
+// hostCameras is the host's camera, as Android's back and front cameras: a
+// phone has both, and apps look for them, while a computer has one (its
+// webcam) that is worth it. The camera is the system's default (macOS: the
+// one chosen in Control Center), or the first that is not virtual; others,
+// an iPhone's that gives pictures only when it is at hand among them, are
+// left out. Its landscape modes of up to 1080p, largest first. Tests
+// replace it.
 var hostCameras = func() []camInfo {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -54,50 +59,39 @@ var hostCameras = func() []camInfo {
 	if err != nil {
 		return nil
 	}
-	var out []camInfo
-	for _, d := range devs {
+	var pick *hwcamera.DeviceInfo
+	for i := range devs {
+		d := &devs[i]
 		if d.Virtual {
 			continue
 		}
-		c := camInfo{id: d.ID, name: d.Name, facing: "external"}
-		switch d.Position {
-		case hwcamera.PositionFront:
-			c.facing = "front"
-		case hwcamera.PositionBack:
-			c.facing = "back"
-		}
-		seen := map[[2]int]bool{}
-		for _, m := range d.Modes {
-			if m.Width < m.Height || m.Width*m.Height > camMaxPixels || m.Width%16 != 0 || seen[[2]int{m.Width, m.Height}] {
-				continue
-			}
-			seen[[2]int{m.Width, m.Height}] = true
-			rates := m.FrameRates
-			if len(rates) == 0 {
-				rates = []float64{30}
-			}
-			c.modes = append(c.modes, camMode{m.Width, m.Height, rates})
-		}
-		sort.Slice(c.modes, func(i, j int) bool { return c.modes[i].w*c.modes[i].h > c.modes[j].w*c.modes[j].h })
-		if len(c.modes) > 0 {
-			out = append(out, c)
-		}
-		if len(out) == camMaxCameras {
-			break
+		if pick == nil || d.Default && !pick.Default {
+			pick = d
 		}
 	}
-	// A phone has a back camera: the first that is neither (a Mac's iPhone,
-	// a USB camera) is it, where none is.
-	back := false
-	for _, c := range out {
-		back = back || c.facing == "back"
+	if pick == nil {
+		return nil
 	}
-	for i := range out {
-		if !back && out[i].facing == "external" {
-			out[i].facing, back = "back", true
+	c := camInfo{id: pick.ID, name: pick.Name}
+	seen := map[[2]int]bool{}
+	for _, m := range pick.Modes {
+		if m.Width < m.Height || m.Width*m.Height > camMaxPixels || m.Width%16 != 0 || seen[[2]int{m.Width, m.Height}] {
+			continue
 		}
+		seen[[2]int{m.Width, m.Height}] = true
+		rates := m.FrameRates
+		if len(rates) == 0 {
+			rates = []float64{30}
+		}
+		c.modes = append(c.modes, camMode{m.Width, m.Height, rates})
 	}
-	return out
+	sort.Slice(c.modes, func(i, j int) bool { return c.modes[i].w*c.modes[i].h > c.modes[j].w*c.modes[j].h })
+	if len(c.modes) == 0 {
+		return nil
+	}
+	back, front := c, c
+	back.facing, front.facing = "back", "front"
+	return []camInfo{back, front}
 }
 
 // camSource gives a camera's frames.
