@@ -41,6 +41,20 @@ func (s *Spec) AddDevice(dev string) error {
 	return nil
 }
 
+// SetScreen sets the size of the screen that /dev/dri/card0 brings, from
+// the label bacon.screen (screen.ParseMode); an empty v keeps the phone's.
+func (s *Spec) SetScreen(v string) error {
+	if v == "" || s.Screen == nil {
+		return nil
+	}
+	m, err := screen.ParseMode(v, *s.Screen)
+	if err != nil {
+		return err
+	}
+	*s.Screen = m
+	return nil
+}
+
 // serveDocker makes the sockets of the Docker Engine API. As in Docker Desktop
 // they belong to root, and only its group may connect as well.
 func (c *Container) serveDocker() error {

@@ -733,7 +733,9 @@ func (p *mainProcess) wait() int {
 		p.g.c.Close()
 		p.g.c = nil
 	} else {
-		p.g.c.Stop()
+		// The files stay for the next start; the kernel and what only it
+		// holds (tmpfs, as Android's /data) go, as on Linux at a stop.
+		p.g.c.Release()
 		p.g.stopped = true
 	}
 	p.g.mu.Unlock()

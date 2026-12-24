@@ -229,6 +229,9 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 	if major == 10 && minor == ashmemMinor && t.P.k.Android {
 		return devFile{t.P.k.openAshmem(), n}, nil
 	}
+	if major == 10 && minor == goldfishASMinor && t.P.k.Android {
+		return devFile{t.P.k.openGoldfishAS(), n}, nil
+	}
 	if major == dmaHeapMajor && int(minor) < len(dmaHeapNames) && t.P.k.Android {
 		return devFile{&dmaHeapFile{k: t.P.k}, n}, nil
 	}
@@ -247,7 +250,7 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 		return devFile{devRandom{}, n}, nil
 	case major == 10 && minor == dxgMinor && t.P.k.GPU && dxgSupported:
 		return devFile{newDxgFile(), n}, nil
-	case major == drmMajor && minor == cardMinor && t.P.k.kms != nil:
+	case major == drmMajor && (minor == cardMinor || minor == renderMinor && t.P.k.GPU && t.P.k.gpuMinor() != renderMinor) && t.P.k.kms != nil:
 		ops, err := t.P.k.openCard()
 		if err != nil {
 			return nil, err
@@ -259,7 +262,7 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 			return nil, err
 		}
 		return devFile{ops, n}, nil
-	case major == drmMajor && minor == renderMinor && t.P.k.GPU:
+	case major == drmMajor && minor == t.P.k.gpuMinor() && t.P.k.GPU:
 		ops, err := t.P.k.openRenderNode()
 		if err != nil {
 			return nil, err
@@ -2340,6 +2343,18 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.chmod(n, uint32(a2)), true
 	case SYS_FCHOWN:
 		n, err := t.fileInode(i(a0))
+		if err == EINVAL {
+			if _, f, e := t.sockFile(i(a0)); e == nil {
+				// A socket's owner, which Linux's sockfs keeps (Android
+				// counts traffic by it); bionic's getaddrinfo looks for
+				// the networks it may reach so.
+				f.DecRef()
+				if uid := uint32(a1); uid != ^uint32(0) && uid != t.P.Creds.EUID && !t.capable(capChown) {
+					return errno(EPERM), true
+				}
+				return 0, true
+			}
+		}
 		if err != nil {
 			return errno(err), true
 		}

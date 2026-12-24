@@ -300,3 +300,7 @@ func Unmap(res uint32) {
 
 // Unref destroys a resource.
 func Unref(res uint32) { call("resource_unref", uintptr(res)) }
+
+// ImportShm is for macOS, where the render server imports a screen's shared
+// memory as host memory.
+func ImportShm(uint32, *os.File, uint64) error { return ErrUnavailable }

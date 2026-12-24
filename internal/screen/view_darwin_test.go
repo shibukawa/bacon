@@ -116,7 +116,7 @@ func init() {
 func TestMain(m *testing.M) {
 	if name := os.Getenv("BACON_VIEW_CHILD"); name != "" {
 		testHook = checkView
-		if err := View(name, "bacon test"); err != nil {
+		if err := View(name, "bacon test", Options{}); err != nil {
 			fmt.Println("view:", err)
 			os.Exit(1)
 		}

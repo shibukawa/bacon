@@ -33,19 +33,24 @@ const (
 // dnsForwards limits the queries that wait for an answer.
 var dnsForwards = make(chan struct{}, 256)
 
-// isDNS reports whether dst is the DNS server of the container.
+// isDNS reports whether dst is the DNS server of the container: 127.0.0.11
+// on a network, and for Android the one that DHCP gives it (LinkDNS).
 func (n *NetConfig) isDNS(dst netip.AddrPort) bool {
-	if dst.Port() != dnsPort || dst.Addr().Unmap() != DNSAddr {
+	if dst.Port() != dnsPort {
 		return false
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.joined
+	if a := dst.Addr().Unmap(); n.LinkDNS.IsValid() && a == n.LinkDNS {
+		return true
+	}
+	return dst.Addr().Unmap() == DNSAddr && n.joined
 }
 
-// queryDNS handles a query that the guest sent from s.
-func (n *NetConfig) queryDNS(s *socket, query []byte) {
-	from := netip.AddrPortFrom(DNSAddr, dnsPort)
+// queryDNS handles a query that the guest sent from s to the DNS server at
+// to.
+func (n *NetConfig) queryDNS(s *socket, to netip.AddrPort, query []byte) {
+	from := netip.AddrPortFrom(to.Addr().Unmap(), dnsPort)
 	if r := n.answerDNS(query); r != nil {
 		s.deliver(from, r)
 		return

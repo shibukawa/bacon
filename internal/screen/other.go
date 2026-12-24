@@ -8,7 +8,10 @@ func (b *Buffer) machPort() uint32 { return 0 }
 func (s *Server) Listen(name string) error { return ErrUnsupported }
 
 // Client is a viewer's connection; there are none here.
-type Client struct{ Mode Mode }
+type Client struct {
+	Mode     Mode
+	Rotation int
+}
 
 // Dial reports that there are no viewers here.
 func Dial(name string) (*Client, error) { return nil, ErrUnsupported }
@@ -16,6 +19,7 @@ func Dial(name string) (*Client, error) { return nil, ErrUnsupported }
 func (c *Client) Next() any                { return Closed{} }
 func (c *Client) Shown(seq uint64) error   { return ErrUnsupported }
 func (c *Client) Input(evs ...Event) error { return ErrUnsupported }
+func (c *Client) Rotate(int) error         { return ErrUnsupported }
 func (c *Client) Close()                   {}
 
 // Release does nothing.

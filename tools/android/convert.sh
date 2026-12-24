@@ -71,6 +71,17 @@ done'
 fi
 $bacon run --rm --privileged $env -v "$work/tar:/in:ro" -v "$here:/s:ro" -v "$work/tar:/out" alpine:3.21 sh /s/mkroot.sh
 ln -f "$work/tar/rootfs.tar" "$work/ctx/rootfs.tar"
+# Mesa's Venus for Cuttlefish's graphics, from bacon-contrib (mesa-android):
+# Vulkan on the host's GPU, which bacon chooses for containers with the GPU
+# (ro.hardware.vulkan=virtio; SwiftShader stays for the others).
+venus=mesa-android-26.3.3-9cb7e84710075d48
+venus_sha256=72946e33432c7c2f7800a82f2705f5614859683c8bc98e5c07f2956fa69bbd10
+if [ -n "$cf" ]; then
+	curl -fsSL --retry 3 -o "$work/venus.tar.gz" "https://github.com/shibukawa/bacon-contrib/releases/download/$venus/$venus-arm64.tar.gz"
+	echo "$venus_sha256  $work/venus.tar.gz" | shasum -a 256 -c - >/dev/null
+	tar -xzf "$work/venus.tar.gz" -C "$work" "$venus-arm64/hw/vulkan.virtio.so"
+	cp "$work/$venus-arm64/hw/vulkan.virtio.so" "$work/ctx/vulkan.virtio.so"
+fi
 cat > "$work/ctx/Dockerfile" <<'D'
 FROM scratch
 ADD rootfs.tar /
@@ -79,4 +90,7 @@ ENV PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/s
     ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_TZDATA_ROOT=/apex/com.android.tzdata
 CMD ["/system/bin/sh"]
 D
+if [ -f "$work/ctx/vulkan.virtio.so" ]; then
+	echo 'COPY vulkan.virtio.so /vendor/lib64/hw/vulkan.virtio.so' >> "$work/ctx/Dockerfile"
+fi
 $bacon build -t "$tag" "$work/ctx"

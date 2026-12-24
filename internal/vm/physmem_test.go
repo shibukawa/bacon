@@ -140,3 +140,33 @@ func TestImageReclaim(t *testing.T) {
 		t.Errorf("%d pages cached, want 1", n)
 	}
 }
+
+func TestRefCounts(t *testing.T) {
+	m := newMem(t, 1024)
+	var pas []uint64
+	for i := 0; i < 5; i++ {
+		pa, err := m.AllocPage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < i; j++ {
+			m.Ref(pa)
+		}
+		pas = append(pas, pa)
+	}
+	img, err := m.ImageGet(7, 0, func([]byte) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pas = append(pas, img)
+	counts := make([]uint32, len(pas))
+	m.RefCounts(pas, counts)
+	for i, pa := range pas {
+		if want := m.RefCount(pa); counts[i] != want {
+			t.Errorf("page %d: RefCounts %d, RefCount %d", i, counts[i], want)
+		}
+	}
+	if counts[0] != 1 || counts[4] != 5 {
+		t.Errorf("counts %v, want 1 for the first and 5 for the fifth", counts)
+	}
+}

@@ -15,7 +15,10 @@ package screen
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -31,6 +34,31 @@ type Mode struct {
 
 // DefaultMode is a phone's screen.
 var DefaultMode = Mode{Width: 1080, Height: 2400, DPI: 420, Refresh: 60}
+
+// ParseMode reads a screen's size as WIDTHxHEIGHT, with @DPI after it if
+// the density changes too (the label bacon.screen: 720x1600@320). What it
+// leaves out is base's.
+func ParseMode(s string, base Mode) (Mode, error) {
+	m := base
+	size, dpi, hasDPI := strings.Cut(s, "@")
+	w, h, ok := strings.Cut(size, "x")
+	var err error
+	if m.Width, err = strconv.Atoi(w); !ok || err != nil {
+		return base, fmt.Errorf("screen %q: not WIDTHxHEIGHT[@DPI]", s)
+	}
+	if m.Height, err = strconv.Atoi(h); err != nil {
+		return base, fmt.Errorf("screen %q: not WIDTHxHEIGHT[@DPI]", s)
+	}
+	if hasDPI {
+		if m.DPI, err = strconv.Atoi(dpi); err != nil || m.DPI < 72 || m.DPI > 1000 {
+			return base, fmt.Errorf("screen %q: the density is from 72 to 1000 dpi", s)
+		}
+	}
+	if m.Width < 240 || m.Height < 240 || m.Width > 8192 || m.Height > 8192 || m.Width%2 != 0 || m.Height%2 != 0 {
+		return base, fmt.Errorf("screen %q: width and height are even, from 240 to 8192", s)
+	}
+	return m, nil
+}
 
 // Pixel formats (DRM fourccs) that viewers show.
 const (
@@ -57,13 +85,18 @@ const (
 	KeyUp
 )
 
-// Event is input: a touch at X, Y in pixels of the screen, or a key (Code is
-// Linux's, such as KEY_A).
+// Event is input: a touch at X, Y in pixels of the screen, of the finger
+// Slot (0 to 9: a pinch has two), or a key (Code is Linux's, such as
+// KEY_A).
 type Event struct {
 	Kind uint8
+	Slot uint8
 	Code uint16
 	X, Y int32
 }
+
+// Fingers is how many touches there may be at once.
+const Fingers = 10
 
 const eventSize = 12
 
@@ -71,7 +104,7 @@ func putEvents(evs []Event) []byte {
 	b := make([]byte, eventSize*len(evs))
 	for i, e := range evs {
 		p := b[eventSize*i:]
-		p[0] = e.Kind
+		p[0], p[1] = e.Kind, e.Slot
 		le.PutUint16(p[2:], e.Code)
 		le.PutUint32(p[4:], uint32(e.X))
 		le.PutUint32(p[8:], uint32(e.Y))
@@ -82,7 +115,7 @@ func putEvents(evs []Event) []byte {
 func getEvents(b []byte) []Event {
 	evs := make([]Event, 0, len(b)/eventSize)
 	for len(b) >= eventSize {
-		evs = append(evs, Event{Kind: b[0], Code: le.Uint16(b[2:]), X: int32(le.Uint32(b[4:])), Y: int32(le.Uint32(b[8:]))})
+		evs = append(evs, Event{Kind: b[0], Slot: b[1], Code: le.Uint16(b[2:]), X: int32(le.Uint32(b[4:])), Y: int32(le.Uint32(b[8:]))})
 		b = b[eventSize:]
 	}
 	return evs
@@ -93,19 +126,42 @@ var le = binary.LittleEndian
 // Message IDs.
 const (
 	// viewer -> screen
-	msgHello = 1 // Reply: the viewer's port. Data: version.
-	msgShown = 2 // Data: u64 sequence number of the frame now on the window
-	msgInput = 3 // Data: events
-	msgBye   = 4 // also screen -> viewer: the screen goes
+	msgHello  = 1 // Reply: the viewer's port. Data: version.
+	msgShown  = 2 // Data: u64 sequence number of the frame now on the window
+	msgInput  = 3 // Data: events
+	msgBye    = 4 // also screen -> viewer: the screen goes
+	msgRotate = 5 // Data: u32 rotation that the viewer asks for (also screen -> viewer: it is now)
 
 	// screen -> viewer
-	msgMode   = 10 // Data: width, height, DPI, refresh. Ports: where the viewer sends to.
+	msgMode   = 10 // Data: width, height, DPI, refresh, rotation. Ports: where the viewer sends to.
 	msgBuffer = 11 // Data: id, width, height, pitch. Ports: the buffer (IOSurface).
 	msgShow   = 12 // Data: u64 seq, id (0: none), format, width, height, pitch, offset
 	msgFree   = 13 // Data: id, which the viewer forgets
 )
 
 const protocolVersion = 1
+
+// Options of a viewer (View).
+type Options struct {
+	// OnRotate is called when the user turns the device in the viewer,
+	// with its new rotation, as the screen is told: for the guest to draw
+	// for it (Android's user_rotation).
+	OnRotate func(rotation int)
+	// OnShutdown ends the device at once, after the user said so (the
+	// viewer's Shut Down): the screen then goes, and the viewer with it.
+	OnShutdown func()
+}
+
+// Hardware keys of the device that viewers press, as Linux's codes.
+const (
+	KeyVolumeDown = 114
+	KeyVolumeUp   = 115
+	KeyPower      = 116
+	KeyBack       = 158
+	KeyForward    = 159
+	KeyHome       = 172 // KEY_HOMEPAGE
+	KeyAppSelect  = 580 // recent apps
+)
 
 // ErrNoScreen: nothing has the screen of that name.
 var ErrNoScreen = errors.New("screen: no such screen")
@@ -117,11 +173,25 @@ var ErrUnsupported = errors.New("screen: no viewers on this system")
 // showed it: the guest is not held up by a viewer that hangs.
 const ackTimeout = 100 * time.Millisecond
 
+// Rotations of the device, as Android's Surface.ROTATION_*: the number of
+// quarter turns counterclockwise from its natural orientation (portrait).
+// The screen stays as it is (its buffers have its mode's size); viewers
+// show it turned, and the guest draws for it.
+const (
+	Rotation0   = 0
+	Rotation90  = 1 // turned left: landscape
+	Rotation180 = 2
+	Rotation270 = 3 // turned right
+)
+
 // Server is a screen.
 type Server struct {
 	Mode Mode
 	// OnInput gets the viewers' input. Set before Listen.
 	OnInput func(Event)
+	// OnRotate sees each rotation that a viewer asks for, after the viewers
+	// were told. Set before Listen.
+	OnRotate func(rotation int)
 	// OnShow sees each frame as it is shown (for tests).
 	OnShow func(*Frame)
 
@@ -132,6 +202,19 @@ type Server struct {
 	waits   []*frameWait
 	closed  bool
 	stop    func()
+	rot     int
+}
+
+// Rotation is how the device is turned (Rotation0...).
+func (s *Server) Rotation() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rot
+}
+
+// modeData is the mode message: the mode and the rotation.
+func (s *Server) modeData() []byte {
+	return append(putMode(s.Mode), le.AppendUint32(nil, uint32(s.Rotation()))...)
 }
 
 type frameWait struct {
@@ -156,12 +239,16 @@ func NewServer(m Mode) *Server { return &Server{Mode: m} }
 // Show puts f on the screen (nil: black). The channel is closed when every
 // viewer has it on its window, or has had ackTimeout for it.
 func (s *Server) Show(f *Frame) <-chan struct{} {
+	if f != nil && f.Buffer != nil {
+		f.Buffer.publish()
+	}
 	if s.OnShow != nil {
 		s.OnShow(f)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seq++
+	prev := s.cur
 	s.cur = f
 	w := &frameWait{seq: s.seq, pending: map[*viewer]bool{}, done: make(chan struct{})}
 	for _, v := range s.viewers {
@@ -179,8 +266,27 @@ func (s *Server) Show(f *Frame) <-chan struct{} {
 		defer s.mu.Unlock()
 		s.finishLocked(w)
 	})
-	return w.done
+	if prev == nil || prev.Buffer == nil || f != nil && f.Buffer == prev.Buffer {
+		return w.done
+	}
+	// The flip completes, and the guest draws into the frame before, once
+	// the window server no longer shows that: a viewer has the new frame on
+	// its window before the screen does, and the guest drawing into what
+	// is still on the screen flickers.
+	out := make(chan struct{})
+	go func() {
+		<-w.done
+		for end := time.Now().Add(releaseWait); prev.Buffer.inUse() && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+		close(out)
+	}()
+	return out
 }
+
+// releaseWait is how long a flip waits for the frame before to leave the
+// display: a refresh or two.
+const releaseWait = 25 * time.Millisecond
 
 func (s *Server) finishLocked(w *frameWait) {
 	for i, x := range s.waits {
@@ -301,6 +407,20 @@ func (s *Server) received(v *viewer, id int32, data []byte) {
 				f(e)
 			}
 		}
+	case msgRotate:
+		if len(data) < 4 {
+			return
+		}
+		r := int(le.Uint32(data)) & 3
+		s.mu.Lock()
+		s.rot = r
+		for _, x := range s.viewers {
+			x.sendLocked(msgRotate, le.AppendUint32(nil, uint32(r)), nil)
+		}
+		s.mu.Unlock()
+		if f := s.OnRotate; f != nil {
+			f(r)
+		}
 	case msgBye:
 		s.removeViewer(v)
 	}
@@ -384,6 +504,8 @@ type (
 	}
 	// Forget says that a buffer goes.
 	Forget struct{ ID uint32 }
+	// Rotated says how the device is turned now (Rotation0...).
+	Rotated struct{ Rotation int }
 	// Closed says that the screen went (the container stopped).
 	Closed struct{}
 )
@@ -406,10 +528,11 @@ type Buffer struct {
 	// (a memfd on Linux, which stub processes map too); else nil.
 	File *os.File
 
-	id   uint32
-	surf uintptr // IOSurfaceRef
-	mem  []byte  // the mapping of File
-	port uint32  // its Mach port, for viewers
+	id     uint32
+	surf   uintptr // IOSurfaceRef
+	mem    []byte  // the mapping of File
+	port   uint32  // its Mach port, for viewers
+	shadow uintptr // macOS, NewShmBuffer: the IOSurface's memory, a copy of Host's
 }
 
 var nextBuffer struct {

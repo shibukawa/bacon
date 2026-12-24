@@ -222,6 +222,45 @@ func (m *PhysMem) RefCount(pa uint64) uint32 {
 	return m.ref[(pa-m.Base)>>arm64.PageShift]
 }
 
+// RefCounts is RefCount of each page of pas, into counts, taking m.mu once:
+// /proc/<pid>/status counts the shared pages of a whole address space, and
+// taking the lock for each would hold up every page fault meanwhile.
+func (m *PhysMem) RefCounts(pas []uint64, counts []uint32) {
+	var shared []uint32 // indexes in the shared page cache
+	var at []int        // where in pas they are
+	locked := false
+	for i, pa := range pas {
+		if j, ok := m.sharedIndex(pa); ok {
+			shared, at = append(shared, j), append(at, i)
+			continue
+		}
+		if pa >= m.Base+m.Size {
+			if locked {
+				m.mu.Unlock() // the windows have a lock of their own
+				locked = false
+			}
+			counts[i] = 0
+			if w := m.WindowAt(pa); w != nil {
+				counts[i] = uint32(w.live.Load())
+			}
+			continue
+		}
+		if !locked {
+			m.mu.Lock()
+			locked = true
+		}
+		counts[i] = m.ref[(pa-m.Base)>>arm64.PageShift]
+	}
+	if locked {
+		m.mu.Unlock()
+	}
+	if len(shared) > 0 {
+		m.shared.c.RefsEach(shared, func(i, refs int) {
+			counts[at[i]] = uint32(refs) + 1 // the cache's: never written in place
+		})
+	}
+}
+
 // inRAM reports whether pa is a page of guest RAM (not of the shared page
 // cache or a window), whose references are in m.ref.
 func (m *PhysMem) inRAM(pa uint64) bool {

@@ -484,6 +484,15 @@ func client() {
 	if _, e = c.call(h, codeEcho, (&payload{}).add([]byte("x\x00")), noCalls); e != brDeadReply {
 		fail("call to the dead: %#x", e)
 	}
+	// A call that fails with commands after it in the same write: all of
+	// them are consumed (talk checks), and the failure is read. libbinder
+	// aborts on a write that succeeds with commands left over.
+	cmd = txnCmd(bcTransaction, h, codeEcho, 0, (&payload{}).add([]byte("x\x00")))
+	cmd = le.AppendUint32(cmd, bcEnterLooper)
+	c.talk(cmd, false)
+	if _, e = c.wait(true, noCalls); e != brDeadReply {
+		fail("call to the dead, commands after it: %#x", e)
+	}
 	fmt.Println("ok")
 }
 

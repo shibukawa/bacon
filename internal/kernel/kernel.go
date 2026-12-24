@@ -49,6 +49,9 @@ type Kernel struct {
 	// it before the first process starts.
 	NewTap func(from netip.Addr) Tap
 
+	hostConns sync.Map // net.Conn of sockets with a read loop, see CloseHost
+	served    sync.Map // *vfs.Inode -> its *socket, of ServeUnix; see CloseHost
+
 	watchUntil atomic.Int64  // ns after watchEpoch; 0: not watched
 	flows      atomic.Uint64 // numbers of the connections in Burst
 	usageLog   usageLog
@@ -74,9 +77,14 @@ type Kernel struct {
 	procs   map[int]*Process
 	threads map[int]*Thread
 	nextID  int
-	init    *Process
-	done    chan struct{}
-	exit    int
+
+	// mmBorrowers counts the processes that run in another's address space
+	// (CLONE_VM without CLONE_THREAD: vfork). While there are none, the
+	// threads of an address space are those of its process (kickOthers).
+	mmBorrowers atomic.Int64
+	init        *Process
+	done        chan struct{}
+	exit        int
 
 	futex       futexTable
 	alarms      cpuAlarms
@@ -93,7 +101,8 @@ type Kernel struct {
 	locks       lockTable      // file locks (locks.go)
 	loops       loopTable      // loop devices of privileged containers (loop.go)
 	mountMu     sync.Mutex
-	mounts      []dynMount // under mountMu
+	mounts      []dynMount   // under mountMu
+	ownMounts   []*vfs.Inode // where SetupMounts mounted /proc, /dev and /sys; under mountMu
 	cgroupMu    sync.Mutex
 	cgroups     map[*vfs.Inode]map[string]*vfs.Inode // the groups in each; under cgroupMu
 	cgParent    map[*vfs.Inode]*vfs.Inode            // the group each is in; under cgroupMu
@@ -127,9 +136,14 @@ type Kernel struct {
 	sysctls     *sysctlStore                    // writable sysctls; nil without Android
 	bpfOnce     sync.Once
 	nfOnce      sync.Once
-	nf          *netfilter            // iptables' tables: see netfilter()
-	bpfs        *bpfState             // bpf(2): see bpf()
-	video       map[*vidFile]struct{} // open codec devices; nil without video
+	rtOnce      sync.Once
+	packets     packetSocks // Android's packet sockets (packet.go)
+	icmpRawMu   sync.Mutex
+	icmpRaw     map[*icmpSock]struct{} // raw ICMP sockets, which ICMP errors go to
+	rt          *rtnlState             // Android's interfaces, addresses and routes: see rtnl()
+	nf          *netfilter             // iptables' tables: see netfilter()
+	bpfs        *bpfState              // bpf(2): see bpf()
+	video       map[*vidFile]struct{}  // open codec devices; nil without video
 }
 
 // NewKernel creates a kernel for a container whose root is root.
@@ -727,6 +741,21 @@ func (t *Thread) run() {
 	}
 }
 
+// oomKill counts and reports the process killed because the container's
+// memory ran out, as Linux's OOM killer does in the kernel's log (Android's
+// logcat -b kernel), and on bacon's standard error: else the program just
+// vanishes.
+func (t *Thread) oomKill() {
+	k := t.P.k
+	k.oomKills.Add(1)
+	rss := uint64(t.P.MM.RSS()) * mm.PageSize / 1024
+	msg := fmt.Sprintf("Out of memory: Killed process %d (%s) anon-rss:%dkB; the container has %d MiB (-m)", t.P.PID, t.comm(), rss, k.M.Mem.Size>>20)
+	if k.kmsg != nil {
+		k.kmsg.add([]byte("<3>" + msg + "\n"))
+	}
+	fmt.Fprintln(os.Stderr, "bacon: "+msg)
+}
+
 func (t *Thread) fatal(err error) {
 	fmt.Fprintf(os.Stderr, "bacon: pid %d tid %d: %v\n", t.P.PID, t.TID, err)
 	t.P.exitGroup(128+SIGKILL, true)
@@ -787,7 +816,7 @@ func (t *Thread) handleException() bool {
 		case mm.FaultAccess:
 			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 2, Addr: e.Addr, Sync: true})
 		case mm.FaultOOM:
-			t.P.k.oomKills.Add(1)
+			t.oomKill()
 			t.forceSignal(SigInfo{Signo: SIGKILL})
 		default:
 			t.traceSegv(e.Addr)
@@ -916,6 +945,8 @@ func (p *Process) exit() {
 	p.setExeIno(nil)
 	if !p.mmShared {
 		p.MM.Release()
+	} else {
+		k.mmBorrowers.Add(-1)
 	}
 	if p.itimer != nil {
 		p.itimer.Stop()
@@ -1224,22 +1255,33 @@ const NL = "\n"
 // invalidate their TLBs before resuming.
 func (p *Process) kickOthers(self *Thread, as *mm.AddressSpace) {
 	k := p.k
-	k.mu.Lock()
 	type target struct {
 		t     *Thread
 		exits uint64
 	}
 	var ts []target
-	for _, t := range k.threads {
-		if t == self || t.P.MM != as {
-			continue
-		}
-		// Sample exits first: if it is stale, the thread has left since.
-		if n := t.exits.Load(); t.inGuest.Load() {
-			ts = append(ts, target{t, n})
+	add := func(threads map[int]*Thread) {
+		for _, t := range threads {
+			if t == self || t.P.MM != as {
+				continue
+			}
+			// Sample exits first: if it is stale, the thread has left since.
+			if n := t.exits.Load(); t.inGuest.Load() {
+				ts = append(ts, target{t, n})
+			}
 		}
 	}
-	k.mu.Unlock()
+	if as == p.MM && k.mmBorrowers.Load() == 0 {
+		// Only p's threads can run in it: not all of the container's
+		// (thousands under Android) for each munmap.
+		p.mu.Lock()
+		add(p.threads)
+		p.mu.Unlock()
+	} else {
+		k.mu.Lock()
+		add(k.threads)
+		k.mu.Unlock()
+	}
 	// Wait until each one has really left the guest once; cancel is retried
 	// because a cancel issued just before WHvRunVirtualProcessor may be lost.
 	// Having left once is enough: the caller bumped TLBGen already, so the

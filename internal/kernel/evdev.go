@@ -57,8 +57,9 @@ type inputDev struct {
 	abs     map[int]*absInfo
 	keys    []byte // which keys are down
 	clients map[*evdevFile]bool
-	track   int32 // the last tracking ID
-	down    bool
+	track   int32                 // the last tracking ID
+	down    [screen.Fingers]bool  // which fingers touch
+	ids     [screen.Fingers]int32 // their tracking IDs
 }
 
 func bitmap(n int, bits ...int) []byte {
@@ -92,6 +93,7 @@ func (k *Kernel) setupInput(dev, sys *vfs.Inode) {
 	for c := 1; c < 0x100; c++ { // KEY_ESC .. KEY_MICMUTE and so on, which includes KEY_BACK, KEY_HOMEPAGE
 		keys = append(keys, c)
 	}
+	keys = append(keys, screen.KeyAppSelect) // recent apps (Android's APP_SWITCH)
 	kbd := &inputDev{
 		k: k, name: "bacon keyboard", product: 2,
 		props:   bitmap(32),
@@ -156,19 +158,48 @@ func (k *Kernel) screenInput(e screen.Event) {
 		m := k.Screen.Mode
 		x := min(max(e.X, 0), int32(m.Width-1))
 		y := min(max(e.Y, 0), int32(m.Height-1))
+		slot := int(e.Slot)
+		if slot >= screen.Fingers {
+			return
+		}
 		d.mu.Lock()
+		// The first finger touching is the one of the single-touch axes.
+		first, any := -1, false
+		for i, dn := range d.down {
+			if dn && first < 0 {
+				first = i
+			}
+			any = any || dn
+		}
+		sel := ev{evAbs, absMTSlot, int32(slot)}
 		switch {
-		case e.Kind == screen.TouchDown && !d.down:
-			d.down = true
+		case e.Kind == screen.TouchDown && !d.down[slot]:
+			d.down[slot] = true
 			d.track = (d.track + 1) & 0xffff
-			evs = append(evs, ev{evAbs, absMTSlot, 0}, ev{evAbs, absMTTrackingID, d.track},
-				ev{evAbs, absMTPositionX, x}, ev{evAbs, absMTPositionY, y},
-				ev{evKey, btnTouch, 1}, ev{evAbs, absX, x}, ev{evAbs, absY, y})
-		case e.Kind == screen.TouchMove && d.down:
-			evs = append(evs, ev{evAbs, absMTPositionX, x}, ev{evAbs, absMTPositionY, y}, ev{evAbs, absX, x}, ev{evAbs, absY, y})
-		case e.Kind == screen.TouchUp && d.down:
-			d.down = false
-			evs = append(evs, ev{evAbs, absMTTrackingID, -1}, ev{evKey, btnTouch, 0})
+			d.ids[slot] = d.track
+			evs = append(evs, sel, ev{evAbs, absMTTrackingID, d.track},
+				ev{evAbs, absMTPositionX, x}, ev{evAbs, absMTPositionY, y})
+			if !any {
+				evs = append(evs, ev{evKey, btnTouch, 1})
+			}
+			if !any || slot < first {
+				evs = append(evs, ev{evAbs, absX, x}, ev{evAbs, absY, y})
+			}
+		case e.Kind == screen.TouchMove && d.down[slot]:
+			evs = append(evs, sel, ev{evAbs, absMTPositionX, x}, ev{evAbs, absMTPositionY, y})
+			if slot == first {
+				evs = append(evs, ev{evAbs, absX, x}, ev{evAbs, absY, y})
+			}
+		case e.Kind == screen.TouchUp && d.down[slot]:
+			d.down[slot] = false
+			evs = append(evs, sel, ev{evAbs, absMTTrackingID, -1})
+			left := false
+			for _, dn := range d.down {
+				left = left || dn
+			}
+			if !left {
+				evs = append(evs, ev{evKey, btnTouch, 0})
+			}
 		}
 		d.mu.Unlock()
 	case screen.KeyDown, screen.KeyUp:

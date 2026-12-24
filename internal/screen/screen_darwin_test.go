@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -115,5 +116,39 @@ func TestViewerHelper(t *testing.T) {
 			fmt.Println("ok")
 			return
 		}
+	}
+}
+
+func TestShmBufferPublish(t *testing.T) {
+	b, err := NewShmBuffer(64, 32, 256, 256*32)
+	if err != nil {
+		t.Skip(err) // no IOSurface here
+	}
+	defer b.Free()
+	if b.File == nil || b.shadow == 0 || b.Host == b.shadow {
+		t.Fatalf("not a shm buffer: %+v", b)
+	}
+	mem := bytesAt(b.Host, int(b.Size))
+	shown := bytesAt(b.shadow, int(b.Size))
+	for i := range mem {
+		mem[i] = byte(i * 7)
+	}
+	if shown[7] == mem[7] {
+		t.Fatal("the IOSurface has the frame before it was published")
+	}
+	b.publish()
+	for _, i := range []int{0, 7, 255, 256*32 - 1} {
+		if shown[i] != mem[i] {
+			t.Fatalf("byte %d: shown %d, drawn %d", i, shown[i], mem[i])
+		}
+	}
+	// The shm is the memory: what a mapping of File sees.
+	m, err := syscall.Mmap(int(b.File.Fd()), 0, int(b.Size), syscall.PROT_READ, syscall.MAP_SHARED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Munmap(m)
+	if m[255] != mem[255] {
+		t.Fatalf("the file has %d, the buffer %d", m[255], mem[255])
 	}
 }

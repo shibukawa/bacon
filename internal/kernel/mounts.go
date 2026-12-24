@@ -401,7 +401,9 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 }
 
 // UnmountAll takes away what programs mounted, at the end of the container:
-// its files may be used again.
+// its files may be used again. /proc, /dev and /sys of SetupMounts go too, or
+// the root file system, which outlives the kernel, would keep it and all it
+// holds (tmpfs: Android's /data) after a stop.
 func (k *Kernel) UnmountAll() {
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
@@ -411,6 +413,17 @@ func (k *Kernel) UnmountAll() {
 		}
 	}
 	k.mounts = nil
+	for _, n := range k.ownMounts {
+		vfs.Unmount(n)
+	}
+	k.ownMounts = nil
+}
+
+// ownMount records a mount point of SetupMounts for UnmountAll.
+func (k *Kernel) ownMount(n *vfs.Inode) {
+	k.mountMu.Lock()
+	k.ownMounts = append(k.ownMounts, n)
+	k.mountMu.Unlock()
 }
 
 func (k *Kernel) dynMounts() []dynMount {

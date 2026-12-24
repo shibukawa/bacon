@@ -11,3 +11,13 @@ func NewBuffer(width, height, pitch uint32, size uint64) (*Buffer, error) {
 
 // Free does nothing: there are no such buffers.
 func (b *Buffer) Free() {}
+
+// inUse: nothing shows the buffer but the viewers, who said so.
+func (b *Buffer) inUse() bool { return false }
+
+// NewShmBuffer reports that this system has no buffers that viewers show.
+func NewShmBuffer(width, height, pitch uint32, size uint64) (*Buffer, error) {
+	return nil, ErrUnsupported
+}
+
+func (b *Buffer) publish() {}

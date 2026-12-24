@@ -15,6 +15,7 @@ func DestroyContext(uint32)                                            {}
 func Submit(uint32, []byte) error                                      { return ErrUnavailable }
 func CreateFence(uint32, uint32, uint64) error                         { return ErrUnavailable }
 func CreateBlob(uint32, uint32, uint32, uint32, uint64, uint64) error  { return ErrUnavailable }
+func ImportShm(uint32, *os.File, uint64) error                         { return ErrUnavailable }
 func Attach(uint32, uint32)                                            {}
 func Detach(uint32, uint32)                                            {}
 func Map(uint32) (uintptr, uint64, error)                              { return 0, 0, ErrUnavailable }

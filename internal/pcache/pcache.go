@@ -411,6 +411,16 @@ func (c *Cache) Refs(i uint32) int {
 	return c.refs[i]
 }
 
+// RefsEach calls fn with the references of each page of idx, under one
+// lock.
+func (c *Cache) RefsEach(idx []uint32, fn func(i, refs int)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, j := range idx {
+		fn(i, c.refs[j])
+	}
+}
+
 // alloc takes a never used page, a freed one, or evicts an unpinned page.
 // Called with the lock held.
 func (c *Cache) alloc() (uint32, bool) {

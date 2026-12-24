@@ -108,7 +108,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 			// image as vendor_boot would bring them.
 			m["bootconfig"] = genFileNode(func() []byte {
 				b, _ := k.readFile("/bootconfig")
-				return b
+				return mediaBootconfig(k.gpuBootconfig(b))
 			})
 			m["config.gz"] = genFileNode(k.kernelConfig)
 		}
@@ -632,6 +632,7 @@ func (k *Kernel) SetupMounts() {
 	procMount := ensureDir(root, "proc")
 	k.procRoot = k.procDir()
 	vfs.Mount(procMount, k.procRoot)
+	k.ownMount(procMount)
 
 	// /dev (tmpfs)
 	devMount := ensureDir(root, "dev")
@@ -676,6 +677,7 @@ func (k *Kernel) SetupMounts() {
 	k.mqRoot = k.mqueueDir()
 	dev.SetChild("mqueue", k.mqRoot)
 	vfs.Mount(devMount, dev)
+	k.ownMount(devMount)
 
 	// /sys (mostly empty)
 	sysMount := ensureDir(root, "sys")
@@ -706,13 +708,25 @@ func (k *Kernel) SetupMounts() {
 			sys.Child(d[0]).SetChild(d[1], vfs.NewInode(sys.FS, S_IFDIR|0o755))
 		}
 		k.sysctls = newSysctlStore(androidSysctls)
+		var ifs []string
+		for _, i := range k.netInterfaces() {
+			ifs = append(ifs, i.name)
+		}
+		for n, v := range netSysctls(ifs) {
+			if _, ok := k.sysctls.vals[n]; !ok {
+				k.sysctls.vals[n] = v
+			}
+		}
 		k.setupKmsg(dev)
 		k.setupBinder(dev)
 		k.setupAshmem(dev)
 		k.setupDmaHeaps(dev)
+		k.setupGoldfishAS(dev)
 		k.setupSELinux(sys)
+		sys.Child("class").SetChild("net", k.sysClassNet())
 	}
 	vfs.Mount(sysMount, sys)
+	k.ownMount(sysMount)
 
 	// /tmp must exist and be sticky.
 	if c := root.Child("tmp"); c == nil {

@@ -508,7 +508,6 @@ func (pr *binderProc) write(t *Thread, buf, size uint64, done *uint64) error {
 		d.mu.Lock()
 		th := pr.thread(t)
 		var err error
-		stop := false
 		switch cmd {
 		case bcTransaction, bcReply, bcTransactionSG, bcReplySG:
 			var sg uint64
@@ -516,7 +515,9 @@ func (pr *binderProc) write(t *Thread, buf, size uint64, done *uint64) error {
 				sg = ble.Uint64(arg[btdSize:])
 			}
 			reply := cmd == bcReply || cmd == bcReplySG
-			files, stop = pr.transact(t, th, arg[:btdSize], sg, reply)
+			// A failed one has its error queued for the thread, which reads
+			// it first; the commands after it are still run (see below).
+			files, _ = pr.transact(t, th, arg[:btdSize], sg, reply)
 		case bcFreeBuffer:
 			pr.freeBuffer(th, ble.Uint64(arg[:]))
 		case bcIncrefs, bcAcquire, bcRelease, bcDecrefs:
@@ -570,9 +571,10 @@ func (pr *binderProc) write(t *Thread, buf, size uint64, done *uint64) error {
 		if err != nil {
 			return err
 		}
-		if stop { // a failed transaction: its error is to be read now
-			return nil
-		}
+		// libbinder takes a write that succeeds without consuming all of its
+		// commands for a broken driver and aborts ("Driver did not consume
+		// write buffer"): system_server did, replying to a process that had
+		// just died, with the releases of its references after the reply.
 	}
 	return nil
 }

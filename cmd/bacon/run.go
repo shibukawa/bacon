@@ -657,7 +657,7 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 	}
 	spec := container.Spec{
 		Image: im, ImageName: ref, Cmd: cmd, Env: resolveEnv(o.env), WorkingDir: o.workdir, User: o.user,
-		Hostname: o.hostname, TTY: o.tty, ExtraHosts: o.addHost, RAM: api.DefaultMemory,
+		Hostname: o.hostname, TTY: o.tty, ExtraHosts: o.addHost, RAM: api.DefaultMemory(),
 		MemFS:  o.memfs,
 		Stdout: os.Stdout, Stderr: os.Stderr,
 	}
@@ -718,6 +718,14 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 		if err := spec.AddDevice(d); err != nil {
 			fmt.Fprintln(os.Stderr, "bacon:", err)
 			return 125
+		}
+	}
+	for _, l := range o.label {
+		if k, v, _ := strings.Cut(l, "="); k == "bacon.screen" {
+			if err := spec.SetScreen(v); err != nil {
+				fmt.Fprintln(os.Stderr, "bacon:", err)
+				return 125
+			}
 		}
 	}
 	if o.strace {

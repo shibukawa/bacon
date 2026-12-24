@@ -68,6 +68,7 @@ const (
 	MSG_CTRUNC       = 0x8
 	MSG_TRUNC        = 0x20
 	MSG_DONTWAIT     = 0x40
+	MSG_ERRQUEUE     = 0x2000
 	MSG_EOR          = 0x80
 	MSG_WAITALL      = 0x100
 	MSG_NOSIGNAL     = 0x4000
@@ -102,14 +103,17 @@ type NetConfig struct {
 	// process starts.
 	HostNetwork string
 	DNS         []netip.Addr // servers for other names instead of DNSServers
-	mu          sync.Mutex
-	listeners   map[uint16][]*socket // TCP listeners by port
-	bound       map[uint16]string    // published port -> host address listened on
-	boundUDP    map[uint16]string    // the same for UDP
-	udp         map[uint16][]*socket // bound UDP sockets
-	unixAbs     map[string]*socket   // abstract unix namespace
-	nextPort    uint16
-	turn        uint32 // see turnLocked
+	// LinkDNS is a DNS server on the link (Android's, from DHCP: see
+	// dhcp.go), which forwards as the one of a network does.
+	LinkDNS   netip.Addr
+	mu        sync.Mutex
+	listeners map[uint16][]*socket // TCP listeners by port
+	bound     map[uint16]string    // published port -> host address listened on
+	boundUDP  map[uint16]string    // the same for UDP
+	udp       map[uint16][]*socket // bound UDP sockets
+	unixAbs   map[string]*socket   // abstract unix namespace
+	nextPort  uint16
+	turn      uint32 // see turnLocked
 
 	// See JoinNetwork.
 	joined bool
@@ -285,19 +289,23 @@ type socket struct {
 	family int
 	typ    int
 	proto  int
+	errq   []sockErr // ICMP errors (IP_RECVERR, sockerr.go); under mu
 
-	mu             sync.Mutex
-	state          sockState
-	local          sockAddr
-	remote         sockAddr
-	q              WaitQueue
-	rx             *streamBuf // incoming stream data
-	peer           *socket    // in-kernel peer
-	conn           net.Conn   // host connection
-	tx             chan []byte
-	txLen          int
-	lingered       bool // close has waited for SO_LINGER, or was not to (lingerClose)
-	connErr        Errno
+	mu       sync.Mutex
+	state    sockState
+	local    sockAddr
+	remote   sockAddr
+	q        WaitQueue
+	rx       *streamBuf // incoming stream data
+	peer     *socket    // in-kernel peer
+	conn     net.Conn   // host connection
+	tx       chan []byte
+	txLen    int
+	lingered bool // close has waited for SO_LINGER, or was not to (lingerClose)
+	connErr  Errno
+	// connFailed is that the last connect failed: the socket is closed,
+	// as Linux's (TCP_CLOSE, shut both ways), until it connects again.
+	connFailed     bool
 	dialing        chan struct{} // a connect that a signal interrupted; closed when it is through
 	shutRd, shutWr bool
 	allSent        bool // writeLoop ended, and conn is a duplex.Conn
@@ -413,6 +421,8 @@ func (s *socket) Readiness(mask uint32) uint32 {
 			if len(s.dgrams) > 0 {
 				r |= POLLIN
 			}
+		} else if s.connFailed {
+			r |= POLLIN | POLLRDHUP | POLLHUP // closed both ways: no POLLOUT
 		} else {
 			r |= POLLOUT | POLLHUP
 		}
@@ -428,7 +438,7 @@ func (s *socket) Readiness(mask uint32) uint32 {
 			r |= POLLIN
 		}
 	}
-	if s.soErr != 0 || s.connErr != 0 {
+	if s.soErr != 0 || s.connErr != 0 || len(s.errq) > 0 {
 		r |= POLLERR
 	}
 	return r & (mask | POLLERR | POLLHUP)
@@ -540,7 +550,33 @@ func (s *socket) waitSent(d time.Duration) {
 
 // ---- host connection plumbing ----
 
+// CloseHost ends what of the host is left in the kernel once its processes
+// have ended, which would otherwise keep the kernel, and with it all its
+// memory, after a stop. The connections to the host of sockets that no
+// process has open any more, but that are in flight in the queue of another
+// socket (SCM_RIGHTS; Linux's garbage collection of Unix sockets would end
+// them), lose their read loops. The sockets of ServeUnix in the root file
+// system, which outlives the kernel, stay as files that refuse connections,
+// as those of a server that ended do on Linux; the next start makes them
+// again.
+func (k *Kernel) CloseHost() {
+	k.hostConns.Range(func(c, _ any) bool {
+		c.(net.Conn).Close()
+		return true
+	})
+	k.served.Range(func(n, s any) bool {
+		if n := n.(*vfs.Inode); n.Socket == s {
+			n.Socket = nil
+		}
+		k.served.Delete(n)
+		return true
+	})
+}
+
 func (s *socket) attachConn(c net.Conn) {
+	if s.k != nil {
+		s.k.hostConns.Store(c, struct{}{})
+	}
 	s.conn = c
 	s.tx = make(chan []byte, 64)
 	s.state = ssConnected
@@ -552,6 +588,9 @@ func (s *socket) attachConn(c net.Conn) {
 func (s *socket) readLoop(c net.Conn) {
 	rd := newHostReader(c)
 	defer rd.close()
+	if s.k != nil {
+		defer s.k.hostConns.Delete(c)
+	}
 	watch := s.incoming && s.k.OnSighting != nil
 	tap := s.incoming && s.k.NewTap != nil
 	defer func() {
@@ -737,6 +776,11 @@ func (t *Thread) sysSocket(family, typ, proto int) uint64 {
 			return errno(EPROTONOSUPPORT)
 		}
 	case AF_INET, AF_INET6:
+		if icmp := ipprotoICMP; family == AF_INET6 && proto == ipprotoICMPv6 || family == AF_INET && proto == icmp {
+			if typ == SOCK_DGRAM || typ == SOCK_RAW {
+				return t.newICMPSock(family, typ, flags) // ping
+			}
+		}
 		if typ == SOCK_RAW {
 			// IPPROTO_RAW is how iptables reaches its tables (netfilter.go).
 			const IPPROTO_RAW = 255
@@ -752,6 +796,8 @@ func (t *Thread) sysSocket(family, typ, proto int) uint64 {
 		}
 	case AF_NETLINK:
 		return t.newNetlink(typ, proto, flags)
+	case afPacket:
+		return t.newPacketSock(typ, proto, flags)
 	case 15: // AF_KEY
 		// netd opens and closes one to wait for an RCU grace period of the
 		// kernel (synchronizeKernelRCU); nothing is done with it.
@@ -1124,6 +1170,12 @@ func (t *Thread) sysAccept(fd int, addr, lenp uint64, flags int) uint64 {
 func (t *Thread) sysConnect(fd int, addr, alen uint64) uint64 {
 	s, f, err := t.sockFile(fd)
 	if err != nil {
+		if _, ok := t.netlinkFile(fd); ok {
+			return 0 // to the kernel: where its messages go anyway
+		}
+		if m, ok := t.msgFile(fd); ok {
+			return m.connect(t, addr, alen)
+		}
 		return errno(err)
 	}
 	defer f.DecRef()
@@ -1324,6 +1376,7 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 	}
 	s.mu.Lock()
 	s.state = ssConnecting
+	s.connFailed = false
 	s.remote = sa
 	if port := s.local.ap.Port(); port == 0 || s.local.ap.Addr().IsUnspecified() {
 		if port == 0 {
@@ -1371,6 +1424,7 @@ func (t *Thread) connectTCP(s *socket, f *File, sa sockAddr) uint64 {
 			s.connErr = hostErrno(err)
 			s.soErr = s.connErr
 			s.state = ssBound
+			s.connFailed = true
 		} else {
 			if tc, ok := c.(*net.TCPConn); ok {
 				tc.SetNoDelay(true)
@@ -1533,9 +1587,24 @@ func (t *Thread) sockSend(s *socket, f *File, data []byte, flags int, to *sockAd
 	}
 	s.mu.Lock()
 	if s.state != ssConnected {
-		st := s.state
+		st, failed := s.state, s.connFailed
+		var e Errno
+		if failed {
+			// The error of the connect once (ECONNREFUSED...), then
+			// EPIPE, as on a closed socket. Not ENOTCONN, which TLS
+			// libraries take for a connect still going and try again.
+			e, s.soErr, s.connErr = s.soErr, 0, 0
+		}
 		s.mu.Unlock()
-		if st == ssConnecting {
+		switch {
+		case failed && e != 0:
+			return 0, e
+		case failed:
+			if flags&MSG_NOSIGNAL == 0 {
+				t.signalThread(SigInfo{Signo: SIGPIPE})
+			}
+			return 0, EPIPE
+		case st == ssConnecting:
 			return 0, EAGAIN
 		}
 		return 0, ENOTCONN
@@ -1741,7 +1810,7 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File, no
 	}
 	if n.isDNS(dst.ap) {
 		t.ensureUDP(s) // gives it a port
-		n.queryDNS(s, append([]byte(nil), data...))
+		n.queryDNS(s, dst.ap, append([]byte(nil), data...))
 		return len(data), nil
 	}
 	if a := dst.ap.Addr().Unmap(); a.IsMulticast() || n.broadcast(a) {
@@ -1795,11 +1864,23 @@ func (t *Thread) sendDgram(s *socket, data []byte, to *sockAddr, anc []*File, no
 		hostDst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), hostDst.Port())
 	}
 	hostDst = netip.AddrPortFrom(hostDst.Addr().Unmap(), hostDst.Port())
+	s.mu.Lock()
+	tooBig := s.pmtuError(dst.ap, len(data))
+	s.mu.Unlock()
+	if tooBig {
+		return 0, EMSGSIZE
+	}
 	k, err := s.udp.WriteToUDPAddrPort(data, hostDst)
 	if err != nil {
 		return 0, hostErrno(err)
 	}
 	s.k.traffic.tx(k)
+	s.mu.Lock()
+	ttl := s.probeTTL(dst.ap.Addr())
+	s.mu.Unlock()
+	if ttl > 0 {
+		go s.probeUDP(dst.ap, data, ttl) // a traceroute's: what it meets on the way
+	}
 	return k, nil
 }
 
@@ -2000,7 +2081,9 @@ func (s *socket) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 		var b [4]byte
 		binary.LittleEndian.PutUint32(b[:], uint32(s.unsent()))
 		return 0, t.P.MM.CopyOut(arg, b[:])
-	case 0x8912, 0x8915, 0x8913, 0x8927, 0x8921, 0x8933, 0x8942, 0x891b, 0x8919: // SIOCGIFCONF/ADDR/FLAGS/HWADDR/MTU/INDEX
+	case 0x8912, 0x8915, 0x8913, 0x8927, 0x8921, 0x8933, 0x8942, 0x891b, 0x8919, // SIOCGIFCONF/ADDR/FLAGS/HWADDR/MTU/INDEX
+		0x8910,                                         // SIOCGIFNAME
+		0x8914, 0x8916, 0x891c, 0x8922, 0x8924, 0x8943: // SIOCSIF*
 		return t.ifIoctl(cmd, arg)
 	}
 	return 0, ENOTTY
@@ -2057,6 +2140,22 @@ func (t *Thread) sysRecvfrom(fd int, buf, length uint64, flags int, addr, lenp u
 		return errno(err)
 	}
 	defer f.DecRef()
+	if flags&MSG_ERRQUEUE != 0 {
+		// The data of the first error, without its address (sockerr.go).
+		s.mu.Lock()
+		if len(s.errq) == 0 {
+			s.mu.Unlock()
+			return errno(EAGAIN)
+		}
+		e := s.errq[0]
+		s.errq = s.errq[1:]
+		s.mu.Unlock()
+		n := min(uint64(len(e.data)), length)
+		if t.P.MM.CopyOut(buf, e.data[:n]) != nil {
+			return errno(EFAULT)
+		}
+		return n
+	}
 	p := make([]byte, min(length, 1<<20))
 	r, err := t.sockRecv(s, f, p, flags)
 	dropRights(r.anc)
@@ -2151,6 +2250,9 @@ func (t *Thread) sysRecvmsg(fd int, msg uint64, flags int) uint64 {
 		return errno(err)
 	}
 	defer f.DecRef()
+	if flags&MSG_ERRQUEUE != 0 {
+		return t.recvErr(&s.errq, s.mu.Lock, s.mu.Unlock, msg)
+	}
 	var h [56]byte
 	if err := t.P.MM.CopyIn(msg, h[:]); err != nil {
 		return errno(EFAULT)
@@ -2374,6 +2476,9 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.bind(t, a1, a2), true
 		}
+		if p, ok := t.msgFile(i(a0)); ok {
+			return p.bind(t, a1, a2), true
+		}
 		return t.sysBind(i(a0), a1, a2), true
 	case SYS_LISTEN:
 		return t.sysListen(i(a0), i(a1)), true
@@ -2387,6 +2492,9 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.getsockname(t, a1, a2), true
 		}
+		if p, ok := t.msgFile(i(a0)); ok {
+			return p.getsockname(t, a1, a2), true
+		}
 		return t.sysGetsockname(i(a0), a1, a2, false), true
 	case SYS_GETPEERNAME:
 		return t.sysGetsockname(i(a0), a1, a2, true), true
@@ -2394,20 +2502,32 @@ func (t *Thread) netSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.sendto(t, a1, a2), true
 		}
+		if p, ok := t.msgFile(i(a0)); ok {
+			return p.sendto(t, a1, a2, a4, a5), true
+		}
 		return t.sysSendto(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_RECVFROM:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.recvfrom(t, a1, a2, a4, a5, i(a3), t.fdNonBlock(i(a0))), true
+		}
+		if p, ok := t.msgFile(i(a0)); ok {
+			return p.recvfrom(t, a1, a2, a4, a5, i(a3), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvfrom(i(a0), a1, a2, i(a3), a4, a5), true
 	case SYS_SENDMSG:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.sendmsg(t, a1), true
 		}
+		if p, ok := t.msgFile(i(a0)); ok {
+			return p.sendmsg(t, a1), true
+		}
 		return t.sysSendmsg(i(a0), a1, i(a2)), true
 	case SYS_RECVMSG:
 		if nl, ok := t.netlinkFile(i(a0)); ok {
 			return nl.recvmsg(t, a1, i(a2), t.fdNonBlock(i(a0))), true
+		}
+		if p, ok := t.msgFile(i(a0)); ok {
+			return p.recvmsg(t, a1, i(a2), t.fdNonBlock(i(a0))), true
 		}
 		return t.sysRecvmsg(i(a0), a1, i(a2)), true
 	case SYS_SENDMMSG:

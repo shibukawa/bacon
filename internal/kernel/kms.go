@@ -131,6 +131,7 @@ type kmsBuffer struct {
 	refs   int // guarded by kmsDevice.mu
 	pitch  uint32
 	height uint32
+	res    uint32 // what RESOURCE_INFO says (goldfish_media.go)
 }
 
 type kmsFB struct {
@@ -184,6 +185,7 @@ type kmsDevice struct {
 	blobs   map[uint32]*kmsBlob
 	nextID  uint32
 	nextOff uint64
+	nextRes uint32
 	state   kmsState
 	pending *kmsCommit
 }
@@ -274,6 +276,20 @@ func (k *Kernel) setupDisplay(dev, sys *vfs.Inode) {
 	text(card, "uevent", "MAJOR="+itoa(drmMajor)+"\nMINOR="+itoa(cardMinor)+"\nDEVNAME=dri/card0\nDEVTYPE=drm_minor\n")
 	link(dir(dir(sys, "class"), "drm"), "card0", devPath+"/drm/card0")
 	link(dir(dir(sys, "dev"), "char"), itoa(drmMajor)+":"+itoa(cardMinor), devPath+"/drm/card0")
+	if k.GPU {
+		// renderD128 is the screen's too (gpuMinor): gralloc's buffers.
+		r := vfs.NewInode(dev.FS, S_IFCHR|0o666)
+		r.Rdev = vfs.Mkdev(drmMajor, renderMinor)
+		r.GID = 993 // "render"
+		dri.SetChild("renderD128", r)
+		node := dir(dir(disp, "drm"), "renderD128")
+		link(node, "device", devPath)
+		link(node, "subsystem", "/sys/class/drm")
+		text(node, "dev", itoa(drmMajor)+":"+itoa(renderMinor)+"\n")
+		text(node, "uevent", "MAJOR="+itoa(drmMajor)+"\nMINOR="+itoa(renderMinor)+"\nDEVNAME=dri/renderD128\nDEVTYPE=drm_minor\n")
+		link(dir(dir(sys, "class"), "drm"), "renderD128", devPath+"/drm/renderD128")
+		link(dir(dir(sys, "dev"), "char"), itoa(drmMajor)+":"+itoa(renderMinor), devPath+"/drm/renderD128")
+	}
 
 	k.setupInput(dev, sys)
 	k.Screen.OnInput = k.screenInput
@@ -453,7 +469,13 @@ func (d *kmsDevice) newBuffer(width, height, pitch uint32, size uint64) (*kmsBuf
 	hp := uint64(os.Getpagesize())
 	size = (size + hp - 1) &^ (hp - 1)
 	var w *vm.Window
-	sb, err := screen.NewBuffer(width, height, pitch, size)
+	newBuffer := screen.NewBuffer
+	if d.k.GPU {
+		// The render node imports them (PRIME), for Venus to draw into:
+		// their memory must be what the render server can map.
+		newBuffer = screen.NewShmBuffer
+	}
+	sb, err := newBuffer(width, height, pitch, size)
 	if err == nil {
 		if w, err = mem.AddFileWindow(sb.File, 0, sb.Host, sb.Size, true, sb.Free); err != nil {
 			sb.Free()
@@ -480,6 +502,8 @@ func (d *kmsDevice) newBuffer(width, height, pitch uint32, size uint64) (*kmsBuf
 	d.mu.Lock()
 	d.nextOff++
 	b.off = d.nextOff << 32
+	d.nextRes++
+	b.res = d.nextRes
 	d.bufs[b.off] = b
 	d.mu.Unlock()
 	return b, nil
@@ -695,6 +719,20 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		defer d.mu.Unlock()
 		db.buf.refs++
 		le.PutUint32(b, f.addHandleLocked(db.buf))
+		return nil
+
+	case 0x45: // DRM_IOCTL_VIRTGPU_RESOURCE_INFO, which vkms has not: the
+		// goldfish decoders name the buffer to decode into by it
+		// (videoFrame).
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		buf := f.handles[le.Uint32(b)]
+		if buf == nil {
+			return ENOENT
+		}
+		le.PutUint32(b[4:], buf.res)
+		le.PutUint32(b[8:], uint32(buf.size))
+		le.PutUint32(b[12:], 0)
 		return nil
 
 	case 0x3a: // WAIT_VBLANK
@@ -918,7 +956,14 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		if w == 0 || h == 0 || w > 8192 || h > 8192 || bpp == 0 || bpp > 32 || bpp%8 != 0 || le.Uint32(b[12:]) != 0 {
 			return EINVAL
 		}
-		pitch := (w*bpp/8 + 255) &^ 255
+		// Rows of 256 bytes; of 16 where the GPU draws into the buffers
+		// (Venus on MoltenVK), whose linear images have rows of that
+		// alignment: an imported buffer must have the rows of the image.
+		align := uint32(256)
+		if d.k.GPU {
+			align = 16
+		}
+		pitch := (w*bpp/8 + align - 1) &^ (align - 1)
 		buf, err := d.newBuffer(pitch/4, h, pitch, uint64(pitch)*uint64(h)) // rows of 4-byte pixels for the IOSurface
 		if err != nil {
 			return err
@@ -1317,15 +1362,7 @@ func (d *kmsDevice) applyLocked(st kmsState, c *kmsCommit) {
 // flip shows c's frame and completes c at the next vblank.
 func (d *kmsDevice) flip(c *kmsCommit, fb *kmsFB) {
 	if c.inFence != nil {
-		ch := make(chan struct{}, 1)
-		c.inFence.q.Subscribe(ch)
-		for !c.inFence.signaled.Load() {
-			select {
-			case <-ch:
-			case <-time.After(time.Second):
-			}
-		}
-		c.inFence.q.Unsubscribe(ch)
+		c.inFence.wait()
 	}
 	<-d.scr.Show(c.frame)
 	now := time.Now()
@@ -1565,7 +1602,7 @@ func (f *kmsFile) atomicCommit(t *Thread, b []byte) error {
 		return d.checkLocked(&st)
 	}
 	if outPtr != 0 {
-		c.outFence = &gpuFence{}
+		c.outFence = &gpuFence{k: d.k, kind: fenceKMS}
 		fd, err := t.FDs().Install(NewFile(c.outFence, nil, O_RDWR, "anon_inode:sync_file"), 0, true, t.P.fdLimit())
 		if err != nil {
 			return err
@@ -1724,6 +1761,55 @@ func (f *kmsFile) waitVblank(t *Thread, b []byte) error {
 	le.PutUint64(b[8:], uint64(now/time.Second))
 	le.PutUint64(b[16:], uint64(now%time.Second/time.Microsecond))
 	return nil
+}
+
+// videoFrame writes a decoded picture (NV12, tightly packed) into the dumb
+// buffer that RESOURCE_INFO named res, as minigbm lays out NV12 in a dumb
+// buffer: rows of the buffer's pitch, the chroma after h of them. It
+// reports false if there is no such buffer or the picture does not fit.
+func (d *kmsDevice) videoFrame(res uint32, w, h int, nv12 []byte) bool {
+	d.mu.Lock()
+	var buf *kmsBuffer
+	for _, b := range d.bufs {
+		if b.res == res {
+			buf = b
+			break
+		}
+	}
+	if buf != nil {
+		buf.refs++
+	}
+	d.mu.Unlock()
+	if buf == nil {
+		return false
+	}
+	defer func() {
+		d.mu.Lock()
+		d.putLocked(buf)
+		d.mu.Unlock()
+	}()
+	pitch := int(buf.pitch)
+	if pitch < w || uint64(pitch)*uint64(h+h/2) > buf.size || len(nv12) < w*h*3/2 {
+		return false
+	}
+	if pitch == w {
+		return buf.obj.WriteAt(nv12[:w*h*3/2], 0) == nil
+	}
+	for r := 0; r < h+h/2; r++ {
+		if buf.obj.WriteAt(nv12[r*w:(r+1)*w], uint64(r*pitch)) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// gfMediaRender is how the goldfish decoders draw into the guest's buffers:
+// those of the screen's KMS device.
+func (k *Kernel) gfMediaRender() gfRender {
+	if k.kms == nil {
+		return nil
+	}
+	return k.kms.videoFrame
 }
 
 // kmsDmabuf is a dma-buf of a dumb buffer.

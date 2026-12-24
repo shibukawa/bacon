@@ -63,7 +63,7 @@ func (s *Server) serveViewer(to mach.Port, done chan struct{}) {
 		mach.Deallocate(to)
 		return
 	}
-	if err := mach.SendMsg(to, &mach.Msg{ID: msgMode, Data: putMode(s.Mode), Ports: []mach.Port{from}}, 1000); err != nil {
+	if err := mach.SendMsg(to, &mach.Msg{ID: msgMode, Data: s.modeData(), Ports: []mach.Port{from}}, 1000); err != nil {
 		mach.Deallocate(to)
 		mach.DestroyPort(from)
 		return
@@ -126,9 +126,10 @@ func (s *Server) serveViewer(to mach.Port, done chan struct{}) {
 
 // Client is a viewer's connection to a screen.
 type Client struct {
-	Mode Mode
-	in   mach.Port // ours
-	out  mach.Port // the screen's port for us
+	Mode     Mode
+	Rotation int       // how the device was turned when it connected (Rotated tells changes)
+	in       mach.Port // ours
+	out      mach.Port // the screen's port for us
 }
 
 // Dial connects to the screen of name.
@@ -158,7 +159,11 @@ func Dial(name string) (*Client, error) {
 		mach.ReleaseReceive(in)
 		return nil, fmt.Errorf("screen %s: bad answer %d", name, m.ID)
 	}
-	return &Client{Mode: mode, in: in, out: m.Ports[0]}, nil
+	c := &Client{Mode: mode, in: in, out: m.Ports[0]}
+	if len(m.Data) >= 20 {
+		c.Rotation = int(le.Uint32(m.Data[16:])) & 3
+	}
+	return c, nil
 }
 
 // Next waits for what the screen sends: Added, Show, Forget, or Closed
@@ -197,6 +202,10 @@ func (c *Client) Next() any {
 			if len(m.Data) >= 4 {
 				return Forget{ID: le.Uint32(m.Data)}
 			}
+		case msgRotate:
+			if len(m.Data) >= 4 {
+				return Rotated{Rotation: int(le.Uint32(m.Data)) & 3}
+			}
 		case msgBye:
 			return Closed{}
 		}
@@ -211,6 +220,12 @@ func (c *Client) Shown(seq uint64) error {
 	var d [8]byte
 	le.PutUint64(d[:], seq)
 	return mach.SendMsg(c.out, &mach.Msg{ID: msgShown, Data: d[:]}, 1000)
+}
+
+// Rotate asks for the device to be turned so (Rotation0...): the screen
+// tells every viewer (Rotated).
+func (c *Client) Rotate(rotation int) error {
+	return mach.SendMsg(c.out, &mach.Msg{ID: msgRotate, Data: le.AppendUint32(nil, uint32(rotation&3))}, 1000)
 }
 
 // Input sends input.

@@ -28,7 +28,10 @@ func (k *Kernel) procNet() *vfs.Inode {
 			"arp": genText(func() string {
 				return "IP address       HW type     Flags       HW address            Mask     Device\n"
 			}),
-			"if_inet6": genText(func() string { return "" }),
+			"if_inet6":  genText(func() string { return "" }),
+			"sockstat":  genText(func() string { return k.sockstatText(AF_INET) }),
+			"sockstat6": genText(func() string { return k.sockstatText(AF_INET6) }),
+			"snmp":      genText(k.snmpText),
 		}
 		for name, f := range map[string][2]int{
 			"tcp": {AF_INET, SOCK_STREAM}, "tcp6": {AF_INET6, SOCK_STREAM},
@@ -254,7 +257,7 @@ func (k *Kernel) routeText() string {
 	}
 	n := k.net()
 	for _, i := range k.interfaces() {
-		if i.name == "lo" {
+		if i.name == "lo" || !i.addr.Is4() {
 			continue
 		}
 		gw := n.Gateway
@@ -270,4 +273,50 @@ func (k *Kernel) routeText() string {
 		fmt.Fprintf(&sb, "%s\t%08X\t00000000\t0001\t0\t0\t0\t%08X\t0\t0\t0\n", i.name, word(dst), binary.LittleEndian.Uint32(mask[:]))
 	}
 	return sb.String()
+}
+
+// sockstatText is /proc/net/sockstat (and sockstat6): the sockets in use.
+func (k *Kernel) sockstatText(family int) string {
+	var all, tcp, udp, alloc int // alloc: TCP sockets of both families
+	for _, i := range k.sockets() {
+		all++
+		if i.typ == SOCK_STREAM && i.family != AF_UNIX {
+			alloc++
+		}
+		if i.family != family {
+			continue
+		}
+		switch i.typ {
+		case SOCK_STREAM:
+			tcp++
+		case SOCK_DGRAM:
+			udp++
+		}
+	}
+	if family == AF_INET6 {
+		return fmt.Sprintf("TCP6: inuse %d\nUDP6: inuse %d\nUDPLITE6: inuse 0\nRAW6: inuse 0\nFRAG6: inuse 0 memory 0\n", tcp, udp)
+	}
+	return fmt.Sprintf("sockets: used %d\nTCP: inuse %d orphan 0 tw 0 alloc %d mem 0\nUDP: inuse %d mem 0\nUDPLITE: inuse 0\nRAW: inuse 0\nFRAG: inuse 0 memory 0\n", all, tcp, alloc, udp)
+}
+
+// snmpText is /proc/net/snmp: the counters of the protocols, zero but for
+// the TCP connections established, which the sockets tell.
+func (k *Kernel) snmpText() string {
+	estab := 0
+	for _, i := range k.sockets() {
+		if i.typ == SOCK_STREAM && i.family != AF_UNIX && i.tcpState() == 1 {
+			estab++
+		}
+	}
+	zeros := func(n int) string { return strings.TrimSpace(strings.Repeat(" 0", n)) }
+	return "Ip: Forwarding DefaultTTL InReceives InHdrErrors InAddrErrors ForwDatagrams InUnknownProtos InDiscards InDelivers OutRequests OutDiscards OutNoRoutes ReasmTimeout ReasmReqds ReasmOKs ReasmFails FragOKs FragFails FragCreates OutTransmits\n" +
+		"Ip: 2 64 " + zeros(18) + "\n" +
+		"Icmp: InMsgs InErrors InCsumErrors InDestUnreachs InTimeExcds InParmProbs InSrcQuenchs InRedirects InEchos InEchoReps InTimestamps InTimestampReps InAddrMasks InAddrMaskReps OutMsgs OutErrors OutRateLimitGlobal OutRateLimitHost OutDestUnreachs OutTimeExcds OutParmProbs OutSrcQuenchs OutRedirects OutEchos OutEchoReps OutTimestamps OutTimestampReps OutAddrMasks OutAddrMaskReps\n" +
+		"Icmp: " + zeros(29) + "\n" +
+		"Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens AttemptFails EstabResets CurrEstab InSegs OutSegs RetransSegs InErrs OutRsts InCsumErrors\n" +
+		fmt.Sprintf("Tcp: 1 200 120000 -1 0 0 0 0 %d 0 0 0 0 0 0\n", estab) +
+		"Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors InCsumErrors IgnoredMulti MemErrors\n" +
+		"Udp: " + zeros(9) + "\n" +
+		"UdpLite: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors InCsumErrors IgnoredMulti MemErrors\n" +
+		"UdpLite: " + zeros(9) + "\n"
 }

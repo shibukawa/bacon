@@ -23,6 +23,7 @@ import (
 	"github.com/shibukawa/bacon/internal/build"
 	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/duplex"
+	"github.com/shibukawa/bacon/internal/hostos"
 	"github.com/shibukawa/bacon/internal/httptap"
 	"github.com/shibukawa/bacon/internal/image"
 	"github.com/shibukawa/bacon/internal/kernel"
@@ -381,16 +382,26 @@ func (d *Daemon) newCtr(name string, cfg ContainerConfig, host HostConfig, im *i
 	}
 }
 
-// DefaultMemory is what a container without a limit gets. Memory is taken from
-// the host only as the container uses it.
-const DefaultMemory = 2 << 30
+// DefaultMemory is what a container without a limit gets: half of the
+// host's memory, at most 8 GiB, as WSL 2 gives its VM; 2 GiB if the host's
+// is unknown. It is a multiple of 2 MiB, as the hypervisors want of guest
+// memory (KVM refuses a slot that is not one of pages). Memory is taken from the host only as the container uses it,
+// so this is a ceiling, not what each container costs.
+func DefaultMemory() uint64 { return defaultMemory(hostos.TotalMemory()) }
+
+func defaultMemory(host uint64) uint64 {
+	if host == 0 {
+		return 2 << 30
+	}
+	return max(min(host/2, 8<<30), 256<<20) &^ (2<<20 - 1)
+}
 
 func (c *Ctr) spec() (container.Spec, error) {
 	cfg, host := c.Config, c.Host
 	spec := container.Spec{
 		Image: c.Image, Name: c.Name, ImageName: cfg.Image, Cmd: cfg.Cmd, Env: cfg.Env, WorkingDir: cfg.WorkingDir,
 		User: cfg.User, Hostname: cfg.Hostname, TTY: cfg.Tty, ExtraHosts: host.ExtraHosts,
-		RAM: DefaultMemory, Trace: c.d.Trace, Publish: map[uint16]string{}, PublishUDP: map[uint16]string{},
+		RAM: DefaultMemory(), Trace: c.d.Trace, Publish: map[uint16]string{}, PublishUDP: map[uint16]string{},
 		Rows: c.rows, Cols: c.cols,
 	}
 	caps, err := kernel.ContainerCaps(host.Privileged, host.CapAdd, host.CapDrop)
@@ -456,6 +467,9 @@ func (c *Ctr) spec() (container.Spec, error) {
 		if err := spec.AddDevice(dev.PathOnHost + ":" + dev.PathInContainer); err != nil {
 			return spec, badRequest(err.Error())
 		}
+	}
+	if err := spec.SetScreen(cfg.Labels["bacon.screen"]); err != nil {
+		return spec, badRequest(err.Error())
 	}
 	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")

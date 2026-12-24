@@ -225,7 +225,11 @@ Android 14, `google_apis` arm64 (`arm64-v8a-34_r14.zip`), on an M3.
   NONBLOCK, ALLOW_MODESET, flip events, IN_FENCE_FD and OUT_FENCE_PTR as sync files), WAIT_VBLANK
   and vblank events, PRIME export and import of dumb buffers. The driver calls itself `bacon`; if
   gralloc (minigbm) wants a name it knows for dumb buffers (`vkms`?), that is for step 5. The
-  default screen is 1080x2400 at 420 dpi, 60 Hz; the size is fixed until `bacon android run --size`.
+  default screen is 1080x2400 at 420 dpi, 60 Hz. The label `bacon.screen` sets another when the
+  container is created (`-l bacon.screen=720x1600`, or `720x1600@320` with the density of the
+  panel too); `bacon android run --size` will set it. Under SwiftShader the cost goes with the
+  pixels: 720x1600 is 44% of them. Android's density (`ro.sf.lcd_density`, 320 in the image)
+  stays, so 720 pixels are 360 dp, a phone's width.
 - Dumb buffers need host windows: not with the stub backend (no hypervisor). Elsewhere than
   macOS they are bacon's own memory, which no viewer shows yet. A container with a screen cannot be
   checkpointed or forked, as with the GPU.
@@ -305,6 +309,13 @@ on an M3. What it took on top:
   children: `vfs.Mounts`, over the mounts of all), for what zygote mounts over `/data/data`,
   `/data/user` and `/storage` for one app. Zygote's isolation of app data is still off (properties):
   it would bind each app's own directory from `/data_mirror`.
+- A network: Ethernet on eth0, as Android's EthernetService finds it. rtnetlink keeps interfaces,
+  addresses, routes and rules as netd and IpClient set them, and tells the sockets that listen
+  (`internal/kernel/rtnl.go`); `/sys/class/net`, the interfaces' sysctls and the `SIOCSIF*` ioctls go
+  with it. IpClient asks DHCP over a packet socket, and the kernel answers (`dhcp.go`) with the
+  container's address for ever, the gateway as router and as DNS server, whose queries it forwards
+  as those to 127.0.0.11. NetworkMonitor validates the network; apps reach the host's network
+  through their sockets as other containers do; `ping` goes through the host as theirs.
 - No Wi-Fi chip and no Bluetooth: Cuttlefish's come from its host (virtual wlan0, `/dev/hvc5`,
   nlinterceptor), so their HALs go, and the Bluetooth feature. Wi-Fi stays a feature (Google's apps
   take `WifiManager` for granted); wificond runs on generic netlink (nlctrl), which has no nl80211.
@@ -316,8 +327,47 @@ on an M3. What it took on top:
 - `BACON_TRACE_SEGV=1` prints crashes and aborts (message and frames), failed binder
   transactions, and who closed a descriptor that is closed twice.
 
-Left: a network for Android (Ethernet, so that apps and DNS have one); no external storage
-(FUSE); devicelockcontroller fails to start; then adbd and the `bacon android` commands.
+- The hardware buttons and rotation: a toolbar beside the viewer's window (a child window, as the
+  SDK emulator's) and the viewer's Device menu press power (Cmd-P, and a long
+  press), volume (Cmd-Up, Cmd-Down), back (Cmd-Delete), home (Cmd-Shift-H) and overview (Cmd-O) on
+  the keyboard device, and turns the device (Cmd-Left, Cmd-Right), as the SDK's emulator does;
+  `bacon android key NAME power` and `bacon android rotate NAME left` do the same. The screen keeps
+  the rotation (`screen.Server.Rotation`) and tells every viewer, which shows the panel turned in a
+  window of the other aspect and turns touches back; Android hears of it as its user rotation
+  (`settings put system user_rotation`, with the accelerometer's off), so that apps that ask for an
+  orientation (the launcher's portrait) keep it, as on a turned phone.
+
+### Step 6: the host's GPU and video decoders
+
+`convert.sh` makes the same image do both, and bacon chooses by the container:
+
+- Vulkan on the host's GPU: Mesa's Venus (`vulkan.virtio.so`, from bacon-contrib's
+  `mesa-android` release, pinned by name and SHA-256 in `convert.sh`) goes into
+  `/vendor/lib64/hw`. With `--gpus all`, bacon adds `androidboot.hardware.vulkan=virtio` to the
+  bootconfig, and ANGLE (so SurfaceFlinger and the apps' GLES) runs on Venus -> virglrenderer ->
+  MoltenVK -> Metal (`virglrenderer-1.3.0-4` and later; its macOS patches in bacon-contrib).
+  Without, SwiftShader stays.
+- Video: the emulator's Codec2 decoders (`c2.goldfish.h264.decoder`, `c2.goldfish.hevc.decoder`)
+  come from the SDK's vendor with their init script, VINTF manifest and seccomp policy (`mkroot.sh`);
+  they talk to the host through `/dev/goldfish_address_space`, where bacon decodes with
+  hwmediacodec (VideoToolbox on macOS). bacon turns them on with
+  `androidboot.qemu.hwcodec.{avcdec,hevcdec}=2`. `codecs.py` keeps H.264 and HEVC in the codec
+  lists, the goldfish HEVC decoder among the decoders; `minigbm.py` lets minigbm scan out NV12
+  (`BO_USE_SCANOUT`), as Chrome asks for its video frames (it patches only the known Android 14
+  library, and leaves any other alone).
+
+Run with the GPU:
+
+    bacon run -d --name android --gpus all --privileged --device /dev/binder \
+      --device /dev/dri/card0 --device /dev/snd android:34-hybrid-arm64 /system/bin/sh -c \
+      'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
+
+`dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,
+and Chrome plays H.264 through `c2.goldfish.h264.decoder`. The image made by `convert.sh` alone
+does this; nothing is copied in by hand.
+
+Left: no external storage (FUSE); devicelockcontroller fails to start; then adbd and the other
+`bacon android` commands.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

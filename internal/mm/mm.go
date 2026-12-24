@@ -70,6 +70,27 @@ type imageGetAter interface {
 	ImageGetAt(id, off uint64, load func(off uint64, b []byte)) (uint64, error)
 }
 
+// refCounter is implemented by a Phys that reads many reference counts
+// at once (vm.PhysMem.RefCounts).
+type refCounter interface {
+	RefCounts(pas []uint64, counts []uint32)
+}
+
+// refCounts calls fn with the reference count of each page of pas.
+func refCounts(phys Phys, pas []uint64, fn func(i int, refs uint32)) {
+	if rc, ok := phys.(refCounter); ok {
+		counts := make([]uint32, len(pas))
+		rc.RefCounts(pas, counts)
+		for i, n := range counts {
+			fn(i, n)
+		}
+		return
+	}
+	for i, pa := range pas {
+		fn(i, phys.RefCount(pa))
+	}
+}
+
 // sharedBlockGetter is implemented by a Phys whose shared page cache has
 // blocks, for memory mapped in blocks (vm.PhysMem.SharedGetBlock).
 type sharedBlockGetter interface {
@@ -507,6 +528,7 @@ type AddressSpace struct {
 	brkStart, brk uint64
 
 	rss, peakRSS int // present pages, and the most there have been
+	usage        usageCache
 
 	onRead func(n int, d time.Duration) // see SetReadHook
 
@@ -1983,18 +2005,58 @@ func (as *AddressSpace) Usage() Usage {
 		case v.private() && v.Prot&PROT_WRITE != 0:
 			u.Data += n
 		}
-		as.tables.Range(v.Start, v.End, func(_, d uint64) {
-			switch {
-			case v.Shared != nil:
-				u.Shmem++
-			case v.File != nil && as.phys.RefCount(pt.OA(d)) > 1:
-				u.File++ // the cache's copy, not one of its own
-			}
-		})
 	}
+	u.File, u.Shmem = as.pageKinds()
 	u.Anon = max(u.RSS-u.File-u.Shmem, 0)
 	return u
 }
+
+// pageKinds returns how many present pages are unmodified pages of files,
+// and how many are of memory that mappings share. It walks the page tables
+// of the whole address space, milliseconds for an Android app with
+// thousands of mappings, and /proc/<pid>/status, stat and statm all ask,
+// lmkd and top for every process again and again: so the counts are kept
+// while no page has come or gone and no mapping has been removed or
+// restricted (TLBGen), for at most usageMaxAge (pages that other processes
+// stop sharing move from File to Anon without any of that). Called with
+// as.mu held.
+func (as *AddressSpace) pageKinds() (file, shmem int) {
+	c := &as.usage
+	gen := as.TLBGen.Load()
+	if c.valid && c.rss == as.rss && c.gen == gen && c.nvmas == len(as.vmas) && time.Since(c.at) < usageMaxAge {
+		return c.file, c.shmem
+	}
+	var filePages []uint64
+	for _, v := range as.vmas {
+		as.tables.Range(v.Start, v.End, func(_, d uint64) {
+			switch {
+			case v.Shared != nil:
+				shmem++
+			case v.File != nil:
+				filePages = append(filePages, pt.OA(d))
+			}
+		})
+	}
+	refCounts(as.basePhys(), filePages, func(_ int, refs uint32) {
+		if refs > 1 {
+			file++ // the cache's copy, not one of its own
+		}
+	})
+	*c = usageCache{file: file, shmem: shmem, rss: as.rss, gen: gen, nvmas: len(as.vmas), at: time.Now(), valid: true}
+	return file, shmem
+}
+
+// usageCache is what pageKinds counted, and when.
+type usageCache struct {
+	file, shmem int
+	rss         int
+	gen         uint64
+	nvmas       int
+	at          time.Time
+	valid       bool
+}
+
+const usageMaxAge = time.Second
 
 // PeakRSS returns the most pages that have been present.
 func (as *AddressSpace) PeakRSS() int {
@@ -2014,9 +2076,13 @@ func (as *AddressSpace) RSS() int {
 func (as *AddressSpace) PageStats(start, end uint64) (rss, shared int) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
+	var pas []uint64
 	as.tables.Range(start, end, func(va, d uint64) {
-		rss++
-		if as.phys.RefCount(pt.OA(d)) > 1 {
+		pas = append(pas, pt.OA(d))
+	})
+	rss = len(pas)
+	refCounts(as.basePhys(), pas, func(_ int, refs uint32) {
+		if refs > 1 {
 			shared++
 		}
 	})
