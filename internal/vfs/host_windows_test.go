@@ -363,3 +363,27 @@ func TestHostHardLink(t *testing.T) {
 		t.Errorf("remaining name: %q, %v", b, err)
 	}
 }
+
+// Windows errors with a Linux errno of their own are not EIO in the guest.
+func TestHostErrno(t *testing.T) {
+	for _, tt := range []struct {
+		win  syscall.Errno
+		want error
+	}{
+		{112, ENOSPC},    // ERROR_DISK_FULL
+		{4, ENFILE},      // ERROR_TOO_MANY_OPEN_FILES
+		{145, ENOTEMPTY}, // ERROR_DIR_NOT_EMPTY
+		{223, EFBIG},     // ERROR_FILE_TOO_LARGE
+		{1295, EDQUOT},   // ERROR_DISK_QUOTA_EXCEEDED
+		{1921, ELOOP},    // ERROR_CANT_RESOLVE_FILENAME
+		{1117, nil},      // ERROR_IO_DEVICE: EIO
+	} {
+		err := &os.PathError{Op: "write", Path: "f", Err: tt.win}
+		if got := HostErrno(err); got != tt.want {
+			t.Errorf("HostErrno(%d) = %v, want %v", tt.win, got, tt.want)
+		}
+	}
+	if got := hostErr(&os.PathError{Op: "write", Path: "f", Err: syscall.Errno(1117)}); got != EIO {
+		t.Errorf("hostErr(ERROR_IO_DEVICE) = %v, want EIO", got)
+	}
+}

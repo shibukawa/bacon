@@ -63,6 +63,12 @@ func HostErrno(err error) error {
 		return ENOTEMPTY
 	case 267: // ERROR_DIRECTORY
 		return ENOTDIR
+	case 223: // ERROR_FILE_TOO_LARGE
+		return EFBIG
+	case 1295: // ERROR_DISK_QUOTA_EXCEEDED
+		return EDQUOT
+	case 1921: // ERROR_CANT_RESOLVE_FILENAME: a loop of symbolic links
+		return ELOOP
 	}
 	return nil
 }
