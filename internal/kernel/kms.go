@@ -460,6 +460,12 @@ func (f *kmsFile) Mmap(off, length uint64) (*mm.SharedObject, uint64, error) {
 }
 
 // newBuffer allocates a dumb buffer.
+// kmsMaxBlob bounds a dumb buffer that is no picture (wider or higher than
+// 8192 pixels): 256 MiB. minigbm rounds the height up to 64 rows, so that a
+// camera's JPEG buffer of 3 MiB asks for 192 MiB; the pages that are not
+// written take no memory.
+const kmsMaxBlob = 256 << 20
+
 func (d *kmsDevice) newBuffer(width, height, pitch uint32, size uint64) (*kmsBuffer, error) {
 	mem := d.k.M.Mem
 	if !mem.HasWindows() {
@@ -953,8 +959,31 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 
 	case 0xb2: // MODE_CREATE_DUMB
 		h, w, bpp := le.Uint32(b[0:]), le.Uint32(b[4:]), le.Uint32(b[8:])
-		if w == 0 || h == 0 || w > 8192 || h > 8192 || bpp == 0 || bpp > 32 || bpp%8 != 0 || le.Uint32(b[12:]) != 0 {
+		if w == 0 || h == 0 || bpp == 0 || bpp > 32 || bpp%8 != 0 || le.Uint32(b[12:]) != 0 {
 			return EINVAL
+		}
+		if w > 8192 || h > 8192 {
+			// No picture: a buffer of bytes, as gralloc makes a BLOB (a
+			// camera's JPEG: R8 of its size by 1). It is no screen's, so its
+			// memory is laid out in rows of 4096 bytes, which the host takes;
+			// the guest has it as one linear buffer of the pitch it asked.
+			pitch := uint64(w) * uint64(bpp/8)
+			size := pitch * uint64(h)
+			if size > kmsMaxBlob {
+				return EINVAL
+			}
+			rows := (size + 4095) / 4096
+			buf, err := d.newBuffer(1024, uint32(rows), 4096, rows*4096)
+			if err != nil {
+				return err
+			}
+			d.mu.Lock()
+			handle := f.addHandleLocked(buf)
+			d.mu.Unlock()
+			le.PutUint32(b[16:], handle)
+			le.PutUint32(b[20:], uint32(pitch))
+			le.PutUint64(b[24:], size)
+			return nil
 		}
 		// Rows of 256 bytes; of 16 where the GPU draws into the buffers
 		// (Venus on MoltenVK), whose linear images have rows of that
