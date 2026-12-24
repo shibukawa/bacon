@@ -337,6 +337,35 @@ on an M3. What it took on top:
   (`settings put system user_rotation`, with the accelerometer's off), so that apps that ask for an
   orientation (the launcher's portrait) keep it, as on a turned phone.
 
+### Step 6: the host's GPU and video decoders
+
+`convert.sh` makes the same image do both, and bacon chooses by the container:
+
+- Vulkan on the host's GPU: Mesa's Venus (`vulkan.virtio.so`, from bacon-contrib's
+  `mesa-android` release, pinned by name and SHA-256 in `convert.sh`) goes into
+  `/vendor/lib64/hw`. With `--gpus all`, bacon adds `androidboot.hardware.vulkan=virtio` to the
+  bootconfig, and ANGLE (so SurfaceFlinger and the apps' GLES) runs on Venus -> virglrenderer ->
+  MoltenVK -> Metal (`virglrenderer-1.3.0-4` and later; its macOS patches in bacon-contrib).
+  Without, SwiftShader stays.
+- Video: the emulator's Codec2 decoders (`c2.goldfish.h264.decoder`, `c2.goldfish.hevc.decoder`)
+  come from the SDK's vendor with their init script, VINTF manifest and seccomp policy (`mkroot.sh`);
+  they talk to the host through `/dev/goldfish_address_space`, where bacon decodes with
+  hwmediacodec (VideoToolbox on macOS). bacon turns them on with
+  `androidboot.qemu.hwcodec.{avcdec,hevcdec}=2`. `codecs.py` keeps H.264 and HEVC in the codec
+  lists, the goldfish HEVC decoder among the decoders; `minigbm.py` lets minigbm scan out NV12
+  (`BO_USE_SCANOUT`), as Chrome asks for its video frames (it patches only the known Android 14
+  library, and leaves any other alone).
+
+Run with the GPU:
+
+    bacon run -d --name android --gpus all --privileged --device /dev/binder \
+      --device /dev/dri/card0 --device /dev/snd android:34-hybrid-arm64 /system/bin/sh -c \
+      'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
+
+`dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,
+and Chrome plays H.264 through `c2.goldfish.h264.decoder`. The image made by `convert.sh` alone
+does this; nothing is copied in by hand.
+
 Left: no external storage (FUSE); devicelockcontroller fails to start; then adbd and the other
 `bacon android` commands.
 
