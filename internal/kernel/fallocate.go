@@ -66,6 +66,9 @@ func (t *Thread) sysFallocate(fd, mode int, off, n int64) uint64 {
 	if off > math.MaxInt64-n {
 		return errno(EFBIG)
 	}
+	if ff, ok := f.Ops.(*fuseFile); ok {
+		return t.fuseFallocate(f, ff, mode, off, n)
+	}
 	end := off + n
 	size := ino.Size()
 	t.at = f.at

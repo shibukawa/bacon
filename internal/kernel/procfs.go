@@ -102,6 +102,9 @@ func (k *Kernel) procDir() *vfs.Inode {
 			if k.Android {
 				fs += "nodev\tselinuxfs\nnodev\tbinder\n"
 			}
+			if k.hasFuse() {
+				fs += "nodev\tfuse\n"
+			}
 			return fs
 		})
 		m["mounts"] = symNode(func() string { return "self/mounts" })
@@ -658,6 +661,9 @@ func (k *Kernel) SetupMounts() {
 	}
 	if k.Privileged {
 		k.setupLoop(dev)
+	}
+	if k.hasFuse() {
+		k.setupFuse(dev)
 	}
 	link := func(name, target string) {
 		n := vfs.NewInode(dev.FS, S_IFLNK|0o777)

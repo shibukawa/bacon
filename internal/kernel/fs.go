@@ -117,6 +117,9 @@ func (t *Thread) openInode(n *vfs.Inode, flags int, p string) (*File, error) {
 	if flags&O_PATH != 0 {
 		return NewFile(&pathFile{ino: n}, n, flags, p), nil
 	}
+	if fuseNodeOf(n) != nil && (n.IsDir() || n.IsReg()) {
+		return t.fuseOpen(n, flags, p)
+	}
 	switch n.Mode & S_IFMT {
 	case S_IFDIR:
 		if flags&O_ACCMODE != O_RDONLY {
@@ -232,6 +235,9 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 	if major == 10 && minor == goldfishASMinor && t.P.k.Android {
 		return devFile{t.P.k.openGoldfishAS(), n}, nil
 	}
+	if major == 10 && minor == fuseMinor && t.P.k.hasFuse() {
+		return devFile{&fuseDev{k: t.P.k}, n}, nil
+	}
 	if major == dmaHeapMajor && int(minor) < len(dmaHeapNames) && t.P.k.Android {
 		return devFile{&dmaHeapFile{k: t.P.k}, n}, nil
 	}
@@ -331,7 +337,14 @@ func (p *pathFile) Stat(*File) (Stat, error)                  { return inodeStat
 func (t *Thread) creds() (uint32, uint32) { return t.P.Creds.FSUID, t.P.Creds.FSGID }
 
 // access checks the permission bits of n.
-func (t *Thread) access(n *vfs.Inode, want uint32) error { return t.fsCreds().access(n, want) }
+func (t *Thread) access(n *vfs.Inode, want uint32) error {
+	if fn := fuseNodeOf(n); fn != nil && fn.c.defaultPerms {
+		if err := t.fuseRevalidate(n); err != nil {
+			return err
+		}
+	}
+	return t.fsCreds().access(n, want)
+}
 
 // fsCreds are the credentials that count for files.
 func (t *Thread) fsCreds() *Creds {
@@ -426,6 +439,9 @@ func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File,
 		if err := t.mayCreate(dir); err != nil {
 			return nil, false, err
 		}
+		if fuseNodeOf(dir) != nil {
+			return nil, false, EOPNOTSUPP
+		}
 		uid, gid := t.creds()
 		n := vfs.NewInode(dir.FS, S_IFREG|mode&0o7777&^t.P.FS.Umask)
 		n.UID, n.GID = uid, gid
@@ -486,6 +502,13 @@ func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File,
 		}
 		if err := t.access(dir, 2|1); err != nil {
 			return nil, false, err
+		}
+		if fuseNodeOf(dir) != nil {
+			f, err := t.fuseCreate(dir, name, flags, S_IFREG|mode&0o7777&^t.P.FS.Umask, abs)
+			if err == EEXIST && flags&O_EXCL == 0 {
+				return t.openPath(dirfd, p, flags&^O_CREAT, mode) // made meanwhile
+			}
+			return f, err == nil, err
 		}
 		uid, gid := t.creds()
 		if dir.Mode&0o2000 != 0 {
@@ -921,6 +944,9 @@ func (t *Thread) statAt(dirfd int, p string, flags int) (Stat, error) {
 			return Stat{}, err
 		}
 		defer f.DecRef()
+		if err := t.fuseRevalidate(f.Inode); err != nil {
+			return Stat{}, err
+		}
 		return f.Ops.Stat(f)
 	}
 	n, err := t.lookupAt(dirfd, p, flags&AT_SYMLINK_NOFOLLOW == 0, flags)
@@ -929,6 +955,9 @@ func (t *Thread) statAt(dirfd int, p string, flags int) (Stat, error) {
 	}
 	if ref, ok := n.FileRef.(*File); ok && ref != nil {
 		return ref.Ops.Stat(ref)
+	}
+	if err := t.fuseRevalidate(n); err != nil {
+		return Stat{}, err
 	}
 	return inodeStat(n), nil
 }
@@ -939,6 +968,9 @@ func (t *Thread) sysFstat(fd int, buf uint64) uint64 {
 		return errno(err)
 	}
 	defer f.DecRef()
+	if err := t.fuseRevalidate(f.Inode); err != nil {
+		return errno(err)
+	}
 	s, err := f.Ops.Stat(f)
 	if err != nil {
 		return errno(err)
@@ -1027,6 +1059,9 @@ func (t *Thread) getdents(fd int, buf uint64, count uint64, legacy bool) uint64 
 		return errno(err)
 	}
 	defer f.DecRef()
+	if d, ok := f.Ops.(*fuseDir); ok {
+		return t.fuseGetdents(f, d, buf, count, legacy)
+	}
 	d, ok := f.Ops.(*dirFile)
 	if !ok {
 		return errno(ENOTDIR)
@@ -1186,6 +1221,14 @@ func (t *Thread) sysMkdirat(dirfd int, pathname uint64, mode uint32) uint64 {
 	if err := t.mayCreate(dir); err != nil {
 		return errno(err)
 	}
+	if fuseNodeOf(dir) != nil {
+		n, err := t.fuseMkdir(dir, name, mode&0o1777&^t.P.FS.Umask)
+		if err != nil {
+			return errno(err)
+		}
+		t.P.k.entryEvent(dir, name, n, IN_CREATE)
+		return 0
+	}
 	uid, gid := t.creds()
 	m := mode & 0o7777 &^ t.P.FS.Umask
 	if dir.Mode&0o2000 != 0 {
@@ -1229,6 +1272,14 @@ func (t *Thread) sysMknodat(dirfd int, pathname uint64, mode uint32, dev uint64)
 	if err := t.mayCreate(dir); err != nil {
 		return errno(err)
 	}
+	if fuseNodeOf(dir) != nil {
+		n, err := t.fuseMknod(dir, name, typ|mode&0o7777&^t.P.FS.Umask, dev)
+		if err != nil {
+			return errno(err)
+		}
+		t.P.k.entryEvent(dir, name, n, IN_CREATE)
+		return 0
+	}
 	n, err := dir.Create(name, typ|mode&0o7777&^t.P.FS.Umask, uid, gid)
 	if err != nil {
 		return errno(err)
@@ -1263,7 +1314,17 @@ func (t *Thread) sysUnlinkat(dirfd int, pathname uint64, flags int) uint64 {
 			}
 			return 0
 		}
-		if err := dir.Rmdir(name); err != nil {
+		if fuseNodeOf(dir) != nil {
+			if !child.IsDir() {
+				return errno(ENOTDIR)
+			}
+			if c := dir.Cached(name); c != nil && c.Mounted != nil {
+				return errno(EBUSY)
+			}
+			if err := t.fuseRemove(dir, name, fuseRmdir); err != nil {
+				return errno(err)
+			}
+		} else if err := dir.Rmdir(name); err != nil {
 			return errno(err)
 		}
 		t.P.k.removed(dir, name, child)
@@ -1272,7 +1333,14 @@ func (t *Thread) sysUnlinkat(dirfd int, pathname uint64, flags int) uint64 {
 	if child.IsDir() && dir.Child(name) == child {
 		return errno(EISDIR)
 	}
-	if err := dir.Unlink(name); err != nil {
+	if fuseNodeOf(dir) != nil {
+		if child.IsDir() {
+			return errno(EISDIR)
+		}
+		if err := t.fuseRemove(dir, name, fuseUnlink); err != nil {
+			return errno(err)
+		}
+	} else if err := dir.Unlink(name); err != nil {
 		return errno(err)
 	}
 	t.P.k.removed(dir, name, child)
@@ -1298,8 +1366,13 @@ func (t *Thread) sysSymlinkat(target uint64, dirfd int, linkpath uint64) uint64 
 	if err := t.mayCreate(dir); err != nil {
 		return errno(err)
 	}
-	uid, gid := t.creds()
-	n, err := dir.Symlink(name, tg, uid, gid)
+	var n *vfs.Inode
+	if fuseNodeOf(dir) != nil {
+		n, err = t.fuseSymlink(dir, name, tg)
+	} else {
+		uid, gid := t.creds()
+		n, err = dir.Symlink(name, tg, uid, gid)
+	}
 	if err != nil {
 		return errno(err)
 	}
@@ -1336,7 +1409,11 @@ func (t *Thread) sysLinkat(olddirfd int, oldpath uint64, newdirfd int, newpath u
 	if err := t.mayCreate(dir); err != nil {
 		return errno(err)
 	}
-	if err := dir.HardLink(name, src); err != nil {
+	if fuseNodeOf(dir) != nil {
+		if err := t.fuseLink(dir, name, src); err != nil {
+			return errno(err)
+		}
+	} else if err := dir.HardLink(name, src); err != nil {
 		return errno(err)
 	}
 	t.P.k.fileEvent(src, t.at, IN_ATTRIB)
@@ -1381,6 +1458,24 @@ func (t *Thread) sysRenameat2(olddirfd int, oldpath uint64, newdirfd int, newpat
 		if err := t.mayRename(sdir, schild, ddir, dchild, flags&RENAME_EXCHANGE != 0); err != nil {
 			return errno(err)
 		}
+	}
+	if fuseNodeOf(sdir) != nil {
+		if sdir.FS != ddir.FS {
+			return errno(EXDEV)
+		}
+		if schild == dchild && flags&RENAME_EXCHANGE == 0 {
+			return 0
+		}
+		if err := t.fuseRename(sdir, sname, ddir, dname, flags); err != nil {
+			return errno(err)
+		}
+		if flags&RENAME_EXCHANGE != 0 {
+			t.P.k.renamed(dirEntry{sdir, sname}, dirEntry{ddir, dname}, schild, nil)
+			t.P.k.renamed(dirEntry{ddir, dname}, dirEntry{sdir, sname}, dchild, nil)
+		} else {
+			t.P.k.renamed(dirEntry{sdir, sname}, dirEntry{ddir, dname}, schild, dchild)
+		}
+		return 0
 	}
 	if flags&RENAME_EXCHANGE != 0 {
 		a := sdir.Child(sname)
@@ -1451,9 +1546,16 @@ func (t *Thread) sysReadlinkat(dirfd int, pathname, buf, size uint64) uint64 {
 			return errno(err)
 		}
 	}
-	target := t.walker().Readlink(n)
 	if int(size) <= 0 {
 		return errno(EINVAL)
+	}
+	var target string
+	if fn := fuseNodeOf(n); fn != nil {
+		if target, err = fn.c.readlink(t, fn); err != nil {
+			return errno(err)
+		}
+	} else {
+		target = t.walker().Readlink(n)
 	}
 	b := []byte(target)
 	if uint64(len(b)) > size {
@@ -1490,6 +1592,9 @@ func (t *Thread) sysFaccessat(dirfd int, pathname uint64, mode int, flags int) u
 	if err != nil {
 		return errno(err)
 	}
+	if fn := fuseNodeOf(n); fn != nil && !fn.c.defaultPerms {
+		return t.fuseAccess(n, mode)
+	}
 	if mode == 0 {
 		return 0
 	}
@@ -1510,6 +1615,9 @@ func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 	if n.ReadOnly() { // as Linux: mnt_want_write comes before the permission
 		return errno(EROFS)
 	}
+	if fuseNodeOf(n) != nil {
+		return t.fuseChmod(n, mode)
+	}
 	if !t.P.Creds.owns(n) {
 		return errno(EPERM)
 	}
@@ -1527,6 +1635,9 @@ func (t *Thread) chmod(n *vfs.Inode, mode uint32) uint64 {
 func (t *Thread) chown(n *vfs.Inode, uid, gid uint32) uint64 {
 	if n.ReadOnly() {
 		return errno(EROFS)
+	}
+	if fuseNodeOf(n) != nil {
+		return t.fuseChown(n, uid, gid)
 	}
 	if !t.P.Creds.mayChown(n, uid, gid) {
 		return errno(EPERM)
@@ -1580,6 +1691,8 @@ func (t *Thread) sysUtimensat(dirfd int, pathname, times uint64, flags int) uint
 	now := time.Now()
 	at, mt := now, now
 	isNow := true
+	// What FUSE is told: which times change, and which to now.
+	fa := fuseSetattrArgs{valid: fattrAtime | fattrMtime | fattrAtimeNow | fattrMtimeNow}
 	if times != 0 {
 		var b [32]byte
 		if err := t.P.MM.CopyIn(times, b[:]); err != nil {
@@ -1594,16 +1707,33 @@ func (t *Thread) sysUtimensat(dirfd int, pathname, times uint64, flags int) uint
 		isNow = an == UTIME_NOW && mn == UTIME_NOW
 		conv := func(off int, cur time.Time) time.Time {
 			sec, nsec := int64(le.Uint64(b[off:])), int64(le.Uint64(b[off+8:]))
+			bits := uint32(fattrAtime | fattrAtimeNow)
+			if off != 0 {
+				bits = fattrMtime | fattrMtimeNow
+			}
 			switch nsec {
 			case UTIME_NOW:
 				return now
 			case UTIME_OMIT:
+				fa.valid &^= bits
 				return cur
 			}
+			fa.valid &^= bits & (fattrAtimeNow | fattrMtimeNow)
 			return time.Unix(sec, nsec)
 		}
 		at = conv(0, n.Atime)
 		mt = conv(16, n.Mtime)
+	}
+	if fuseNodeOf(n) != nil {
+		if check, err := t.fuseChecks(n); err != nil {
+			return errno(err)
+		} else if check {
+			if err := t.mayTouch(n, isNow); err != nil {
+				return errno(err)
+			}
+		}
+		fa.atime, fa.mtime = at, mt
+		return t.fuseSetattr(n, fa)
 	}
 	if err := t.mayTouch(n, isNow); err != nil {
 		return errno(err)
@@ -1622,6 +1752,9 @@ func (t *Thread) truncate(n *vfs.Inode, size int64) uint64 {
 	}
 	if size < 0 {
 		return errno(EINVAL)
+	}
+	if fuseNodeOf(n) != nil {
+		return t.fuseTruncate(n, size, nil)
 	}
 	w, err := n.Writable()
 	if err != nil {
@@ -1948,6 +2081,9 @@ func (t *Thread) sysFsync(fd int) error {
 	if f.Inode == nil || !f.Inode.IsReg() && !f.Inode.IsDir() {
 		return EINVAL
 	}
+	if ok, err := t.fuseFsync(f); ok {
+		return err
+	}
 	defer t.cpu.enter(t.cpu.enter(cpuFile))
 	if o := t.P.k.sharedObject(f.Inode); o != nil {
 		o.WriteBack()
@@ -2009,6 +2145,9 @@ func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
+	if fuseNodeOf(n) != nil {
+		return t.fuseStatfs(n, buf)
+	}
 	b := make([]byte, 120)
 	le := binary.LittleEndian
 	le.PutUint64(b[0:], 0x794c7630) // overlayfs magic
@@ -2046,7 +2185,7 @@ func (t *Thread) sysStatfs(n *vfs.Inode, err error, buf uint64) uint64 {
 	return errno(t.P.MM.CopyOut(buf, b))
 }
 
-func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
+func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3, a4 uint64) uint64 {
 	// The f calls take a descriptor, the l calls do not follow a link.
 	var n *vfs.Inode
 	var err error
@@ -2068,6 +2207,19 @@ func (t *Thread) sysXattr(nr uint64, a0, a1, a2, a3 uint64) uint64 {
 	}
 	if err != nil {
 		return errno(err)
+	}
+	if fuseNodeOf(n) != nil {
+		var name string
+		switch nr {
+		case SYS_LISTXATTR, SYS_LLISTXATTR, SYS_FLISTXATTR:
+		default:
+			if name, err = t.str(a1); err != nil {
+				return errno(err)
+			}
+		}
+		if r, ok := t.fuseXattr(nr, n, name, a1, a2, a3, a4); ok {
+			return r
+		}
 	}
 	switch nr {
 	case SYS_GETXATTR, SYS_LGETXATTR, SYS_FGETXATTR:
@@ -2411,6 +2563,9 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 			return errno(EINVAL), true
 		}
 		t.at = f.at
+		if ff, ok := f.Ops.(*fuseFile); ok {
+			return t.fuseTruncate(f.Inode, int64(a1), ff.h), true
+		}
 		return t.truncate(f.Inode, int64(a1)), true
 	case SYS_FALLOCATE:
 		return t.sysFallocate(i(a0), i(a1), int64(a2), int64(a3)), true
@@ -2466,7 +2621,7 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 		return t.sysUmount(a0), true
 	case SYS_GETXATTR, SYS_LGETXATTR, SYS_FGETXATTR, SYS_SETXATTR, SYS_LSETXATTR, SYS_FSETXATTR,
 		SYS_LISTXATTR, SYS_LLISTXATTR, SYS_FLISTXATTR, SYS_REMOVEXATTR, SYS_LREMOVEXATTR, SYS_FREMOVEXATTR:
-		return t.sysXattr(nr, a0, a1, a2, a3), true
+		return t.sysXattr(nr, a0, a1, a2, a3, a4), true
 	case SYS_PPOLL:
 		return t.sysPpoll(a0, a1, a2, a3), true
 	case SYS_PSELECT6:

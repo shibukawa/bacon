@@ -28,7 +28,7 @@ type inodeReader struct {
 // CacheID allows sharing read-only pages. Files on bind mounts can change on
 // the host without bacon noticing, so their pages are not kept.
 func (r inodeReader) CacheID() uint64 {
-	if r.ino.Host != "" {
+	if r.ino.Host != "" || r.ino.Remote != nil {
 		return 0
 	}
 	return r.ino.Ino
@@ -37,7 +37,7 @@ func (r inodeReader) CacheID() uint64 {
 // PageKey offers pages of unmodified image files to the cross-container
 // page cache. Their data is a range of the immutable layer tar.
 func (r inodeReader) PageKey(off, size int64) (pcache.Key, func([]byte), bool) {
-	if r.ino.Host != "" {
+	if r.ino.Host != "" || r.ino.Remote != nil {
 		return pcache.Key{}, nil, false
 	}
 	b, ok := r.ino.Contents().(*vfs.BlobData)

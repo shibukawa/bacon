@@ -90,7 +90,7 @@ func (t *Thread) sysSplice(infd int, offIn uint64, outfd int, offOut uint64, cou
 			if o.typ != SOCK_STREAM {
 				return errno(EINVAL)
 			}
-		case *regFile, *genFile, devFile:
+		case *regFile, *genFile, devFile, *fuseFile:
 		default:
 			return errno(EINVAL)
 		}

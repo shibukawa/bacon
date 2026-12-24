@@ -58,6 +58,7 @@ func TestSyscalls(t *testing.T) {
 		{"ltp", nil},
 		{"aio", nil},
 		{"loop", func(s *Spec) { c, _ := kernel.ContainerCaps(true, nil, nil); s.Caps, s.Privileged = &c, true }},
+		{"fuse", func(s *Spec) { c, _ := kernel.ContainerCaps(true, nil, nil); s.Caps, s.Privileged = &c, true }},
 	}, archTests...) {
 		t.Run(tt.name, func(t *testing.T) {
 			runGuest(t, g, []string{"/syscalls", tt.name}, tt.change)
