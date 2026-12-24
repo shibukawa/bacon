@@ -56,8 +56,8 @@ var Codec2 = Download{
 // external camera provider, on the host's cameras that bacon serves as
 // /dev/videoN.
 var Camera = Download{
-	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-14-026e08e332629858/camera-android-14-026e08e332629858-arm64.tar.gz",
-	SHA256: "0f3e3affe3fd5f5a3a781dfcfb57ea2c8921ba1d9e032c065bc092ec33f8ea2c",
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-14-fe953b78fa33749e/camera-android-14-fe953b78fa33749e-arm64.tar.gz",
+	SHA256: "5e30d3cdcfdf8404d3b442ee036688ce42af74fa4ce85ea46ad0dea52774404d",
 }
 
 // VendorFiles are the files of a release of bacon-contrib's HALs in file,
