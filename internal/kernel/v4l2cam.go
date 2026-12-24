@@ -23,11 +23,10 @@ import (
 )
 
 const (
-	camMaxCameras = 8                   // minors 0 to 7, below the codecs' 10 and 11
-	camFourccMJPG = 0x47504a4d          // V4L2_PIX_FMT_MJPEG, "MJPG"
-	camTypeVideo  = 1                   // V4L2_BUF_TYPE_VIDEO_CAPTURE
-	camMaxPixels  = 1920 * 1080         // larger modes cost too much to compress
-	camBufSize    = 1920 * 1080 * 3 / 2 // room for the JPEG of the largest frame
+	camMaxCameras = 8           // minors 0 to 7, below the codecs' 10 and 11
+	camFourccMJPG = 0x47504a4d  // V4L2_PIX_FMT_MJPEG, "MJPG"
+	camTypeVideo  = 1           // V4L2_BUF_TYPE_VIDEO_CAPTURE
+	camMaxPixels  = 1920 * 1080 // larger modes cost too much to compress
 	camQuality    = 85
 )
 
@@ -141,6 +140,7 @@ type camFile struct {
 	stop     context.CancelFunc
 	done     chan struct{}
 	closed   bool
+	broken   bool // the host's camera failed: DQBUF is EIO, not a wait
 	lastErr  string
 	reported bool
 }
@@ -148,6 +148,7 @@ type camFile struct {
 type camBuf struct {
 	index int
 	off   uint64
+	size  uint32
 	mem   *mm.SharedObject
 	state vidBufState
 	used  uint32
@@ -218,6 +219,9 @@ func (f *camFile) Readiness(mask uint32) uint32 {
 	if len(f.filled) > 0 {
 		r |= POLLIN | POLLRDNORM
 	}
+	if f.broken {
+		r |= POLLERR
+	}
 	return r & (mask | POLLERR)
 }
 
@@ -228,7 +232,7 @@ func (f *camFile) Mmap(off, length uint64) (*mm.SharedObject, uint64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, b := range f.bufs {
-		if b.off == off && length <= (camBufSize+mm.PageSize-1)&^(mm.PageSize-1) {
+		if b.off == off && length <= (uint64(b.size)+mm.PageSize-1)&^(mm.PageSize-1) {
 			return b.mem, 0, nil
 		}
 	}
@@ -343,9 +347,10 @@ func (f *camFile) ioctl(nr uint64, b []byte) error {
 		}
 		f.bufs, f.queued, f.filled = nil, nil, nil
 		count := min(int(le.Uint32(b)), 32)
-		step := uint64(camBufSize+mm.PageSize-1) &^ (mm.PageSize - 1)
+		size := f.bufSize()
+		step := (uint64(size) + mm.PageSize - 1) &^ (mm.PageSize - 1)
 		for i := range count {
-			f.bufs = append(f.bufs, &camBuf{index: i, off: uint64(i) * step, mem: mm.NewSharedObject(f.phys, nil)})
+			f.bufs = append(f.bufs, &camBuf{index: i, off: uint64(i) * step, size: size, mem: mm.NewSharedObject(f.phys, nil)})
 		}
 		le.PutUint32(b, uint32(count))
 		le.PutUint32(b[12:], 1) // CAP_SUPPORTS_MMAP
@@ -428,9 +433,13 @@ func (f *camFile) putFormat(b []byte) {
 	le.PutUint32(b[12:], uint32(f.h))
 	le.PutUint32(b[16:], camFourccMJPG)
 	le.PutUint32(b[20:], 1) // FIELD_NONE
-	le.PutUint32(b[28:], camBufSize)
+	le.PutUint32(b[28:], f.bufSize())
 	le.PutUint32(b[32:], 7) // COLORSPACE_JPEG
 }
+
+// bufSize is the room for a frame's JPEG, as a USB camera's: two bytes a
+// pixel, which Android's external camera HAL takes as the most.
+func (f *camFile) bufSize() uint32 { return uint32(f.w * f.h * 2) }
 
 func (f *camFile) putBuffer(b []byte, buf *camBuf) {
 	le := binary.LittleEndian
@@ -450,7 +459,7 @@ func (f *camFile) putBuffer(b []byte, buf *camBuf) {
 	le.PutUint32(b[56:], buf.seq)
 	le.PutUint32(b[60:], memoryMmap)
 	le.PutUint64(b[64:], buf.off)
-	le.PutUint32(b[72:], camBufSize)
+	le.PutUint32(b[72:], buf.size)
 }
 
 func (f *camFile) mode(w, h int) (camMode, bool) {
@@ -531,6 +540,9 @@ func (f *camFile) dequeue(t *Thread, file *File, b []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for len(f.filled) == 0 {
+		if f.broken {
+			return EIO
+		}
 		if !f.on || ch == nil {
 			if f.closed {
 				return ENODEV
@@ -569,10 +581,18 @@ func (f *camFile) streamOn() error {
 	return nil
 }
 
+// fail makes the waits for frames end: the host's camera gives none.
+func (f *camFile) fail() {
+	f.mu.Lock()
+	f.broken = true
+	f.mu.Unlock()
+	f.q.Notify()
+}
+
 func (f *camFile) streamOff() {
 	f.mu.Lock()
 	stop, done := f.stop, f.done
-	f.on, f.stop, f.done = false, nil, nil
+	f.on, f.stop, f.done, f.broken = false, nil, nil, false
 	for _, b := range f.bufs {
 		b.state, b.used = bufIdle, 0
 	}
@@ -593,6 +613,7 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 	cam, err := openHostCamera(ctx, f.cam.id, w, h, rate)
 	if err != nil {
 		f.report("camera: " + f.cam.name + ": " + err.Error())
+		f.fail()
 		<-ctx.Done()
 		return
 	}
@@ -604,6 +625,7 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 		if err != nil {
 			if ctx.Err() == nil {
 				f.report("camera: " + f.cam.name + ": " + err.Error())
+				f.fail()
 			}
 			return
 		}
@@ -617,7 +639,7 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 		toYCbCr(img, fr)
 		fr.Release()
 		out.Reset()
-		if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: camQuality}); err != nil || out.Len() > camBufSize {
+		if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: camQuality}); err != nil {
 			continue
 		}
 		now := monotonicNow()
@@ -627,12 +649,11 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 			continue
 		}
 		buf := f.queued[0]
-		f.queued = f.queued[1:]
-		if buf.mem.WriteAt(out.Bytes(), 0) != nil {
-			buf.state = bufIdle
+		if out.Len() > int(buf.size) || buf.mem.WriteAt(out.Bytes(), 0) != nil {
 			f.mu.Unlock()
-			continue
+			continue // the frame is dropped; the buffer waits for the next
 		}
+		f.queued = f.queued[1:]
 		buf.used = uint32(out.Len())
 		le := binary.LittleEndian
 		le.PutUint64(buf.time[:], uint64(now/time.Second))

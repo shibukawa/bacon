@@ -16,5 +16,6 @@
 	<!-- bacon serve, which the app starts, plays and records for containers. -->
 	<key>NSMicrophoneUsageDescription</key><string>Containers that record sound get it from the microphone.</string>
 	<key>NSAudioCaptureUsageDescription</key><string>Containers that record what the Mac plays (the PulseAudio monitor source) get it from all apps.</string>
+	<key>NSCameraUsageDescription</key><string>Containers with the cameras (Android's apps among them) get their pictures from the Mac's cameras.</string>
 </dict>
 </plist>

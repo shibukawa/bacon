@@ -205,3 +205,32 @@ func TestCameraRandomIoctls(t *testing.T) {
 		}
 	}
 }
+
+// A camera that the host cannot open (no permission) ends the waits for
+// frames with POLLERR, and DQBUF is EIO, not a wait for ever.
+func TestCameraDenied(t *testing.T) {
+	orig := openHostCamera
+	defer func() { openHostCamera = orig }()
+	openHostCamera = func(ctx context.Context, id string, w, h int, rate float64) (camSource, error) {
+		return nil, hwcamera.ErrPermission
+	}
+	f := newCamTest(t)
+	le := binary.LittleEndian
+	b := make([]byte, 20)
+	le.PutUint32(b, 2)
+	le.PutUint32(b[4:], camTypeVideo)
+	le.PutUint32(b[8:], memoryMmap)
+	if err := f.ioctl(8, b); err != nil {
+		t.Fatal(err)
+	}
+	b = make([]byte, 4)
+	le.PutUint32(b, camTypeVideo)
+	if err := f.ioctl(18, b); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); f.Readiness(POLLIN)&POLLERR == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no POLLERR")
+		}
+	}
+}
