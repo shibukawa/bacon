@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"crypto/rand"
 	"fmt"
 	"runtime"
@@ -249,7 +250,7 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 		m := map[string]*vfs.Inode{
 			"stat":          genText(func() string { return p.statLine(t) }),
 			"status":        genText(func() string { return p.statusText(t) }),
-			"cmdline":       genFileNode(func() []byte { return nulJoin(p.Argv) }),
+			"cmdline":       genFileNode(p.cmdline),
 			"environ":       genFileNode(func() []byte { return nulJoin(p.Envp) }),
 			"auxv":          genFileNode(func() []byte { return p.auxv }),
 			"mem":           p.memNode(),
@@ -880,4 +881,30 @@ func (k *Kernel) sharedObject(n *vfs.Inode) *mm.SharedObject {
 	k.sharedMu.Lock()
 	defer k.sharedMu.Unlock()
 	return k.sharedObjs[n]
+}
+
+// cmdline is /proc/PID/cmdline: the strings of argv as they are in the
+// process's memory now, as Linux reads them, so that what a program wrote
+// over them shows (Android's zygote names each child so: ps, pidof). Where
+// that is not known (a restored process, one whose memory is gone), argv
+// as exec had it.
+func (p *Process) cmdline() []byte {
+	p.mu.Lock()
+	args, mm := p.args, p.MM
+	p.mu.Unlock()
+	if args[0] == 0 || args[1] <= args[0] || args[1]-args[0] > 1<<20 || mm == nil {
+		return nulJoin(p.Argv)
+	}
+	b := make([]byte, args[1]-args[0])
+	if mm.CopyIn(args[0], b) != nil {
+		return nulJoin(p.Argv)
+	}
+	// As Linux: a program that has written over the NUL at the end
+	// (setproctitle) has its title end at the first NUL.
+	if b[len(b)-1] != 0 {
+		if i := bytes.IndexByte(b, 0); i >= 0 {
+			b = b[:i+1]
+		}
+	}
+	return b
 }

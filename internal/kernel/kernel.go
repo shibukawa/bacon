@@ -296,6 +296,7 @@ type Process struct {
 	undumpable  atomic.Bool                // PR_SET_DUMPABLE 0
 	mounts      atomic.Pointer[vfs.Mounts] // of a mount namespace of its own; nil: all share one
 	auxv        []byte
+	args        [2]uint64       // where argv's strings are in memory (cmdline); 0s: not known
 	tracees     map[int]*tracee // threads that threads of this one trace; under k.traceMu
 	leadTrace   *tracee         // of the first thread, which ended before the others; likewise
 	held        bool            // a zombie that the tracer has to wait for first; under mu

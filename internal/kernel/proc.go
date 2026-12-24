@@ -291,6 +291,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	p.builtin = t.builtinFor(exe, argv)
 	p.Envp = envp
 	p.auxv = img.Auxv
+	p.args = [2]uint64{img.ArgStart, img.ArgEnd}
 	p.Comm = path.Base(execPath)
 	if len(p.Comm) > 15 {
 		p.Comm = p.Comm[:15]
@@ -560,7 +561,7 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			threads: map[int]*Thread{tid: nt}, children: map[int]*Process{},
 			Creds: p.Creds, Exe: p.Exe, Argv: p.Argv, Envp: p.Envp, Comm: p.Comm,
 			rlimits: map[int][2]uint64{}, start: time.Now(),
-			personality: p.personality, auxv: p.auxv,
+			personality: p.personality, auxv: p.auxv, args: p.args,
 		}
 		np.undumpable.Store(p.undumpable.Load())
 		np.mounts.Store(p.mounts.Load()) // the same namespace

@@ -54,6 +54,10 @@ type Image struct {
 	Brk        uint64
 	Interp     string
 	Auxv       []byte // as BuildStack put it on the stack
+	// Where BuildStack put the strings of argv: what /proc/PID/cmdline
+	// reads, as Linux's mm->arg_start and arg_end (programs rewrite them,
+	// as Android's zygote names its children).
+	ArgStart, ArgEnd uint64
 }
 
 var ErrNotELF = errors.New("exec format error")
@@ -393,5 +397,19 @@ func BuildStack(as AddressSpace, top uint64, img *Image, argv, envp []string, o 
 		return 0, err
 	}
 	img.Auxv = buf[len(buf)-8*len(auxv):]
+	if len(argv) > 0 {
+		img.ArgStart, img.ArgEnd = strBase+argOff[0], strBase+envOffOrEnd(envOff, execOff)
+	} else {
+		img.ArgStart, img.ArgEnd = 0, 0
+	}
 	return sp, nil
+}
+
+// envOffOrEnd is where the strings of argv end: at the first of envp, or at
+// AT_EXECFN's without envp.
+func envOffOrEnd(envOff []uint64, execOff uint64) uint64 {
+	if len(envOff) > 0 {
+		return envOff[0]
+	}
+	return execOff
 }
