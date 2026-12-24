@@ -151,7 +151,9 @@ func (s *fuseSrv) serve(fd int, done chan<- error, splice bool) {
 		n, err := 0, error(nil)
 		if splice {
 			var k int64
-			if k, err = unix.Splice(fd, nil, p[1], nil, 1<<20, 0); err == nil {
+			// libfuse asks for its buffer (max_write and a page), more than
+			// the pipe holds: what the kernel checks is what is asked.
+			if k, err = unix.Splice(fd, nil, p[1], nil, len(buf), 0); err == nil {
 				n, err = unix.Read(p[0], buf[:k])
 				if err == nil && int64(n) != k {
 					err = unix.EIO
@@ -181,7 +183,7 @@ func (s *fuseSrv) serve(fd int, done chan<- error, splice bool) {
 		switch {
 		case op == fInit:
 			out = fbuf(nil).u32(7).u32(31).u32(le.Uint32(in[8:])).u32(le.Uint32(in[12:]) & (1<<3 | 1<<5 | 1<<22)).
-				u32(16).u32(128 << 10).u32(1).u32(32).u32(0)
+				u32(16).u32(1 << 20).u32(1).u32(256).u32(0) // max_write and max_pages as libfuse's: 1 MiB
 			out = append(out, make([]byte, 64-len(out))...)
 		case op == fForget:
 			s.mu.Unlock()

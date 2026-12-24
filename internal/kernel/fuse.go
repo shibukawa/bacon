@@ -103,6 +103,9 @@ const (
 	fuseRootID       = 1
 	// fuseMinRead is the least a daemon may read the device with.
 	fuseMinRead = 8192
+	// fuseMaxMessage is the longest request: a write of max_write (at most
+	// 256 pages) and its headers.
+	fuseMaxMessage = 256*4096 + 4096
 	// fuseDevClone is FUSE_DEV_IOC_CLONE, _IOR(229, 0, uint32_t): a device
 	// file of a daemon's thread of its own, on the connection of another.
 	fuseDevClone = 0x8004e500
@@ -279,7 +282,13 @@ func (d *fuseDev) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 }
 
 // Read gives the daemon the next request: interrupts first, as Linux.
-func (d *fuseDev) Read(t *Thread, f *File, p []byte) (int, error) {
+func (d *fuseDev) Read(t *Thread, f *File, p []byte) (int, error) { return d.read(t, f, p, len(p)) }
+
+// read is Read into p of a read of asked bytes: splice reads into a pipe of
+// less room than it asks (libfuse asks for its buffer, max_write and a
+// header, of a pipe of 1 MiB), and Linux checks what is asked, as here; a
+// request that does not fit into p fails with EIO.
+func (d *fuseDev) read(t *Thread, f *File, p []byte, asked int) (int, error) {
 	c := d.connection()
 	if c == nil {
 		return 0, EPERM
@@ -289,7 +298,7 @@ func (d *fuseDev) Read(t *Thread, f *File, p []byte) (int, error) {
 	defer c.q.Unsubscribe(ch)
 	for {
 		c.mu.Lock()
-		if len(p) < max(fuseMinRead, fuseInHeader+40+int(c.maxWrite)) {
+		if asked < max(fuseMinRead, fuseInHeader+40+int(c.maxWrite)) {
 			c.mu.Unlock()
 			return 0, EINVAL
 		}

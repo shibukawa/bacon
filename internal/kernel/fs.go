@@ -676,6 +676,20 @@ func (t *Thread) sysRead(fd int, buf, count uint64) uint64 {
 	if count > maxIO {
 		count = maxIO
 	}
+	if d := fuseDevOf(f); d != nil {
+		// A FUSE daemon's read is one request, which may be longer than
+		// the 1 MiB of the others' reads (max_write and its header); the
+		// size it is checked by is what is asked.
+		b := make([]byte, min(count, fuseMaxMessage))
+		n, err := d.read(t, f, b, int(count))
+		if err != nil {
+			return errno(err)
+		}
+		if t.P.MM.CopyOut(buf, b[:n]) != nil {
+			return errno(EFAULT)
+		}
+		return uint64(n)
+	}
 	b := t.ioBuf(f, min(count, 1<<20))
 	total := uint64(0)
 	for {
