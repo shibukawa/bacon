@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/shibukawa/bacon/internal/hostos"
 	"os"
 	"runtime"
 	"strings"
@@ -109,6 +110,7 @@ func main() {
 	case "build-step": // started by builds, not by users
 		os.Exit(build.ServeStep())
 	case "shim": // started by bacon serve for each container
+		hostos.Disclaim() // the cameras and the microphone are allowed to bacon itself
 		os.Exit(shim.Serve())
 	case "convert": // started by the monitor for each file it shows
 		os.Exit(monitor.Convert(args))
