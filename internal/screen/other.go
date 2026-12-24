@@ -1,4 +1,4 @@
-//go:build !(darwin && arm64) && !linux
+//go:build !(darwin && arm64) && !windows && !linux
 
 package screen
 

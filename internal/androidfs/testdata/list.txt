@@ -1,0 +1,12 @@
+. 755:0:0 dir
+./bin 755:0:0 dir
+./bin/hello 777:0:0 29d71969c18dfc61
+./bin/longlink -> /a/target/that/is/long/enough/to/need/a/block/of/its/own/xxxxxxxxxxxxxxxxxxxxxxxx
+./bin/random.bin 4755:0:0 6b16e6ad95754519
+./empty 755:0:0 dir
+./etc 755:0:0 dir
+./etc/big.txt 644:0:0 b542c2f292a70834
+./etc/deep 755:0:0 dir
+./etc/deep/er 755:0:0 dir
+./etc/deep/er/one 644:0:0 2d711642b726b044
+./etc/hello.txt 640:1000:2000 29d71969c18dfc61

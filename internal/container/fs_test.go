@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,6 +38,16 @@ func TestHostMeta(t *testing.T) {
 
 // TestSplice runs testdata/splice: splice, tee and vmsplice.
 func TestSplice(t *testing.T) { runGuestGo(t, "splice") }
+
+// TestSpliceStdin runs testdata/splice with input from the host: splice
+// reads it as from a pipe (pm install -S takes an APK so).
+func TestSpliceStdin(t *testing.T) {
+	want := strings.Repeat("an APK from the host. ", 3000)
+	runGuest(t, guestImage(t, "splice"), []string{"/splice"}, func(s *Spec) {
+		s.Stdin = strings.NewReader(want)
+		s.Env = append(s.Env, "SPLICE_STDIN="+want)
+	})
+}
 
 // TestFallocateFS runs testdata/fallocate on a file in memory, in the
 // container's writable layer on disk and in a bind mount.

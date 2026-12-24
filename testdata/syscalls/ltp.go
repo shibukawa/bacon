@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -126,6 +127,25 @@ func checkLTP() {
 	var st unix.Stat_t
 	check(unix.Fstat(fd, &st) == nil, "fstat of an O_PATH descriptor")
 	unix.Close(fd)
+
+	// What fchmod of an O_PATH descriptor does in its stead, as bionic's
+	// fchmodat with AT_SYMLINK_NOFOLLOW (Android's init so makes its
+	// sockets 0666): chmod of /proc/self/fd/N changes the file itself,
+	// a socket's too.
+	const sp = "/opath.sock"
+	sock, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	must(err)
+	must(unix.Bind(sock, &unix.SockaddrUnix{Name: sp}))
+	for _, name := range []string{p, sp} {
+		fd, err := unix.Open(name, unix.O_PATH|unix.O_NOFOLLOW, 0)
+		must(err)
+		must(unix.Chmod("/proc/self/fd/"+strconv.Itoa(fd), 0o604))
+		must(unix.Stat(name, &st))
+		check(st.Mode&0o7777 == 0o604, "chmod of /proc/self/fd/N of an O_PATH descriptor of %s: mode %o", name, st.Mode&0o7777)
+		unix.Close(fd)
+	}
+	unix.Close(sock)
+	os.Remove(sp)
 
 	// Arguments that Linux refuses.
 	check(unix.Madvise(make([]byte, 1), 1212) == unix.EINVAL, "madvise with unknown advice")

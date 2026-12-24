@@ -74,3 +74,9 @@ func TestCPUSleep(t *testing.T) {
 func TestProcAuxv(t *testing.T) {
 	runGuestGo(t, "auxv")
 }
+
+// TestCmdlineFromMemory runs testdata/cmdline: /proc/self/cmdline shows
+// what a program wrote over its argv.
+func TestCmdlineFromMemory(t *testing.T) {
+	runGuest(t, guestImage(t, "cmdline"), []string{"/cmdline", "two"}, nil)
+}

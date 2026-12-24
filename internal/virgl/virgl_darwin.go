@@ -361,6 +361,14 @@ func Unref(res uint32) {
 	vr.unref(res)
 }
 
+// ImportGPUMemory is for Windows, where virglrenderer imports the screen's
+// buffers as the GPU's memory.
+func ImportGPUMemory(uint32, uintptr, uint32, uint64, [16]byte) error { return ErrUnavailable }
+
+// ImportsScreens reports whether virglrenderer imports the screen's buffers
+// for Venus: macOS's does (ImportShm).
+func ImportsScreens() bool { _, err := Locate(); return err == nil }
+
 // NewScanout is for Linux, where screens' buffers that the GPU draws into
 // are the GPU's.
 func NewScanout(pitch, rows uint32) (*os.File, error) { return nil, ErrUnavailable }

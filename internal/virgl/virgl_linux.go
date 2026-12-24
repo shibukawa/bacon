@@ -543,3 +543,10 @@ func NewScanout(pitch, rows uint32) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// ImportGPUMemory is for Windows, where virglrenderer imports the screen's
+// buffers as the GPU's memory.
+func ImportGPUMemory(uint32, uintptr, uint32, uint64, [16]byte) error { return ErrUnavailable }
+
+// ImportsScreens is for Android's windows, which Venus does not draw here.
+func ImportsScreens() bool { return false }

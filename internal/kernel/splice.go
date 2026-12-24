@@ -69,16 +69,20 @@ func (t *Thread) sysSplice(infd int, offIn uint64, outfd int, offOut uint64, cou
 		return errno(EBADF)
 	}
 	from, to := pipeOf(in), pipeOf(out)
+	// The stdin of a process that bacon runs (bacon exec -i, docker exec -i)
+	// is a pipe, as fstat says: what pm install -S reads an APK from, by
+	// splice into the file of its session.
+	hin, _ := in.Ops.(*hostInput)
 	switch {
-	case from == nil && to == nil, from != nil && to != nil && from.p == to.p:
+	case from == nil && to == nil && hin == nil, from != nil && to != nil && from.p == to.p:
 		return errno(EINVAL)
-	case from != nil && offIn != 0 || to != nil && offOut != 0:
+	case (from != nil || hin != nil) && offIn != 0 || to != nil && offOut != 0:
 		return errno(ESPIPE)
 	case to == nil && out.Flags()&O_APPEND != 0:
 		return errno(EINVAL)
 	}
 	for _, f := range []*File{in, out} { // what splice works with on Linux, too
-		if pipeOf(f) != nil {
+		if pipeOf(f) != nil || f == in && hin != nil {
 			continue
 		}
 		switch o := f.Ops.(type) {
@@ -93,6 +97,9 @@ func (t *Thread) sysSplice(infd int, offIn uint64, outfd int, offOut uint64, cou
 	}
 	if count == 0 {
 		return 0
+	}
+	if hin != nil && to == nil {
+		return t.spliceHostInput(hin, in, out, offOut, count)
 	}
 	offset := func(addr uint64) (int64, error) {
 		var b [8]byte
@@ -278,4 +285,42 @@ func (t *Thread) sysVmsplice(fd int, iov uint64, cnt, flags int) uint64 {
 		return t.sysWritev(fd, iov, cnt, 0, false)
 	}
 	return t.sysReadv(fd, iov, cnt, 0, false)
+}
+
+// spliceHostInput is splice from a host's stdin (hostInput) into a file
+// that is no pipe: what is read and not written goes back to the front of
+// the input, as it would stay in a pipe.
+func (t *Thread) spliceHostInput(h *hostInput, in, out *File, offOut, count uint64) uint64 {
+	b := make([]byte, min(count, 1<<16))
+	n, err := h.Read(t, in, b)
+	if err != nil {
+		return errno(err)
+	}
+	if n == 0 {
+		return 0
+	}
+	b = b[:n]
+	var w int
+	if offOut != 0 {
+		var ob [8]byte
+		if t.P.MM.CopyIn(offOut, ob[:]) != nil {
+			err = EFAULT
+		} else if off := int64(binary.LittleEndian.Uint64(ob[:])); off < 0 {
+			err = EINVAL
+		} else if w, err = out.Ops.Pwrite(t, out, b, off); w > 0 {
+			t.P.MM.CopyOut(offOut, binary.LittleEndian.AppendUint64(nil, uint64(off+int64(w))))
+		}
+	} else {
+		w, err = out.Ops.Write(t, out, b)
+	}
+	if w < len(b) {
+		h.mu.Lock()
+		h.buf = append(b[w:len(b):len(b)], h.buf...)
+		h.mu.Unlock()
+		h.q.Notify()
+	}
+	if w == 0 && err != nil {
+		return errno(err)
+	}
+	return uint64(w)
 }

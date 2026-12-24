@@ -40,10 +40,16 @@ package kernel
 //
 // VP8 and VP9 (goldfish_vpx_impl.cpp) have no decoder in hwmediacodec: their
 // GetImage says there is no frame.
+//
+// AV1 is bacon's own type (4), which the emulator has not: the decoder of
+// bacon's Codec2 HAL (c2.bacon.av1.decoder, bacon-contrib's codec2-android)
+// sends temporal units with the operations of H.264 and HEVC, and gets the
+// pictures back in display order (AV1 has no reordering to undo).
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -57,6 +63,7 @@ const (
 	gfCodecVP9  = 1
 	gfCodecH264 = 2
 	gfCodecHEVC = 3
+	gfCodecAV1  = 4 // bacon's own (c2.bacon.av1.decoder)
 
 	gfOpInit     = 0
 	gfOpDestroy  = 1
@@ -103,7 +110,9 @@ type gfMedia struct {
 	mu     sync.Mutex
 	next   uint64
 	ctxs   map[uint64]*gfDecoder
+	encs   map[uint64]*gfEncoder // bacon's own (goldfish_media_enc.go)
 	warned map[string]bool
+	codecs gfCodecSet // what the host serves (goldfish_media_caps.go)
 }
 
 // gfDecoder is one decoder of the guest (H.264 or HEVC).
@@ -114,6 +123,7 @@ type gfDecoder struct {
 	version uint32
 	dec     hwmediacodec.Decoder
 	failed  bool      // the host has no decoder for the codec
+	ordered bool      // the host's decoder gives pictures in display order
 	frames  []gfFrame // for GetImage
 	held    []gfFrame // decoded, in pts order, waiting for those before them
 	depth   int       // how many are held
@@ -131,6 +141,10 @@ type gfDecoder struct {
 // component tells of no output delay) and twelve for HEVC (an output
 // delay of 8), and waits for pictures before it sends more. A picture that
 // comes after a later one was given out holds back one more from then on.
+// A decoder that puts its pictures in display order itself (Media
+// Foundation's, whose own reordering takes two pictures in low-latency mode)
+// has none held back here: with both, the first picture of a stream with
+// B-frames came after the fourth frame, and Chrome's video stayed black.
 const (
 	gfDepthStart   = 2
 	gfDepthMaxH264 = 3
@@ -147,7 +161,8 @@ func newGfMedia(logf func(string, ...any), render gfRender) *gfMedia {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &gfMedia{logf: logf, render: render, ctxs: map[uint64]*gfDecoder{}, warned: map[string]bool{}}
+	return &gfMedia{logf: logf, render: render, ctxs: map[uint64]*gfDecoder{}, encs: map[uint64]*gfEncoder{},
+		warned: map[string]bool{}, codecs: hostCodecs()}
 }
 
 // warn logs once for each open file.
@@ -187,6 +202,19 @@ func (m *gfMedia) handle(mem gfMem, size, metadata uint64) {
 		mem.WriteAt(b, base+gfReturn)
 	}
 
+	// A codec that the host has not: Android was not told of it, and the
+	// guest gets no context (handle 0) if it asks all the same.
+	// (gfOpEncInit is gfOpInit.)
+	known := isEncoder(typ) || typ == gfCodecH264 || typ == gfCodecHEVC || typ == gfCodecAV1
+	if known && op == gfOpInit && !m.codecs[typ] {
+		m.warn(fmt.Sprintf("nohw%d", typ), "codec type %d has no hardware on this host", typ)
+		ret(0)
+		return
+	}
+	if isEncoder(typ) {
+		m.handleEncoder(mem, size, base, typ, op, param, ret)
+		return
+	}
 	switch typ {
 	case gfCodecVP8, gfCodecVP9:
 		m.warn("vpx", "VP8 and VP9 have no decoder here")
@@ -194,7 +222,7 @@ func (m *gfMedia) handle(mem gfMem, size, metadata uint64) {
 			ret(neg(gfErrNoFrame))
 		}
 		return
-	case gfCodecH264, gfCodecHEVC:
+	case gfCodecH264, gfCodecHEVC, gfCodecAV1:
 	default:
 		m.warn("codec", "codec type %d is not known", typ)
 		return
@@ -280,8 +308,11 @@ func neg(v int) uint64 { return uint64(int64(v)) }
 
 func (m *gfMedia) newDecoder(typ uint8, version uint32) uint64 {
 	c := hwmediacodec.H264
-	if typ == gfCodecHEVC {
+	switch typ {
+	case gfCodecHEVC:
 		c = hwmediacodec.HEVC
+	case gfCodecAV1:
+		c = hwmediacodec.AV1
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -289,19 +320,26 @@ func (m *gfMedia) newDecoder(typ uint8, version uint32) uint64 {
 		return 0
 	}
 	m.next++
-	m.ctxs[m.next] = &gfDecoder{codec: c, typ: typ, version: version, depth: gfDepthStart}
+	d := &gfDecoder{codec: c, typ: typ, version: version}
+	d.depth = d.startDepth()
+	m.ctxs[m.next] = d
 	return m.next
 }
 
 func (m *gfMedia) close() {
 	m.mu.Lock()
-	ctxs := m.ctxs
-	m.ctxs = map[uint64]*gfDecoder{}
+	ctxs, encs := m.ctxs, m.encs
+	m.ctxs, m.encs = map[uint64]*gfDecoder{}, map[uint64]*gfEncoder{}
 	m.mu.Unlock()
 	for _, d := range ctxs {
 		d.mu.Lock()
 		d.close()
 		d.mu.Unlock()
+	}
+	for _, e := range encs {
+		e.mu.Lock()
+		e.close()
+		e.mu.Unlock()
 	}
 }
 
@@ -310,7 +348,18 @@ func (d *gfDecoder) close() {
 		d.dec.Close()
 		d.dec = nil
 	}
-	d.frames, d.held, d.out, d.depth = nil, nil, false, gfDepthStart
+	d.ordered = false
+	d.frames, d.held, d.out, d.depth = nil, nil, false, d.startDepth()
+}
+
+// startDepth is how many pictures are held back for reordering at first:
+// none for AV1, whose decoder gives them in display order, and none for a
+// decoder that orders them itself.
+func (d *gfDecoder) startDepth() int {
+	if d.typ == gfCodecAV1 || d.ordered {
+		return 0
+	}
+	return gfDepthStart
 }
 
 // decode sends an access unit (or parameter sets) to the decoder, opened at
@@ -328,6 +377,12 @@ func (d *gfDecoder) decode(m *gfMedia, data []byte, pts uint64) int {
 			return gfErrInitFailed
 		}
 		d.dec = dec
+		// WithDecodeOrder has no effect on a decoder that orders the
+		// pictures itself, which says so.
+		if o, ok := dec.(interface{ OutputsDisplayOrder() bool }); ok && o.OutputsDisplayOrder() {
+			d.ordered = true
+			d.depth = d.startDepth()
+		}
 	}
 	for tries := 0; ; tries++ {
 		err := d.dec.Send(gfCtx, hwmediacodec.Packet{Data: data, PTS: int64(pts), DTS: int64(pts)})
@@ -385,8 +440,11 @@ func (d *gfDecoder) keep(m *gfMedia, f *hwmediacodec.Frame) {
 	if d.out && pic.pts < d.last {
 		// Late: it goes out now, and the next ones wait longer.
 		max := gfDepthMaxH264
-		if d.typ == gfCodecHEVC {
+		switch d.typ {
+		case gfCodecHEVC:
 			max = gfDepthMaxHEVC
+		case gfCodecAV1:
+			max = 0
 		}
 		d.depth = min(d.depth+1, max)
 		d.give(pic)
@@ -447,15 +505,4 @@ func nv12ToGuestI420(dst, src []byte, w, h int) {
 	for i := range u {
 		u[i], v[i] = uv[2*i], uv[2*i+1]
 	}
-}
-
-// mediaBootconfig is Android's bootconfig with the emulator's decoders on:
-// its Codec2 store (the goldfish service) offers a decoder only where
-// ro.boot.qemu.hwcodec.<name> is 2, which bacon's /dev/goldfish_address_space
-// serves (H.264 and HEVC; hwmediacodec has no VP8 or VP9).
-func mediaBootconfig(b []byte) []byte {
-	for _, name := range []string{"avcdec", "hevcdec"} {
-		b = withBootParam(b, "androidboot.qemu.hwcodec."+name, "2")
-	}
-	return b
 }

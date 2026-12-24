@@ -200,6 +200,10 @@ Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
   (`PhysMem.DetachWindow`), so that the guest never sees what the driver or bacon has there next.
 - It needs the Windows Hypervisor Platform, or the interpreter. The stub processes that run containers
   without it cannot map the driver's memory, so there the node is missing.
+- Android containers with a screen get the node without `--gpus` (the label `bacon.gpu=off` turns it
+  off), with a `virglrenderer.dll` that imports bacon's screen buffers, which are Vulkan memory on the
+  GPU (`virgl_renderer_resource_import_win32`, bacon-contrib's `1001-windows-screen-buffers.patch`);
+  see [android.md](android.md), step 6.
 
 ### Results
 

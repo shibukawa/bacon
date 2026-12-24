@@ -19,6 +19,10 @@ const (
 )
 
 func main() {
+	if want := os.Getenv("SPLICE_STDIN"); want != "" {
+		spliceStdin(want)
+		return
+	}
 	file := "/tmp/splice"
 	if err := os.WriteFile(file, []byte("0123456789"), 0o644); err != nil {
 		fail("write: %v", err)
@@ -231,4 +235,33 @@ func vmsplice(fd int, iov []syscall.Iovec, flags int) (int, error) {
 func fail(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
 	os.Exit(1)
+}
+
+// spliceStdin splices stdin, which bacon feeds from the host (a pipe, as
+// fstat says), into a file at an offset, as Android's pm install -S does
+// with an APK: all of want arrives, and the offset moves.
+func spliceStdin(want string) {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(0, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
+		fail("stdin is no pipe: mode %#o, %v", st.Mode, err)
+	}
+	f, err := os.Create("/tmp/stdin")
+	if err != nil {
+		fail("create: %v", err)
+	}
+	var off int64
+	for {
+		n, err := syscall.Splice(0, nil, int(f.Fd()), &off, 1<<20, 0)
+		if err != nil {
+			fail("stdin to file: %v", err)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	got, _ := os.ReadFile("/tmp/stdin")
+	if string(got) != want || off != int64(len(want)) {
+		fail("stdin to file: %q at %d, want %q", got, off, want)
+	}
+	fmt.Println("ok")
 }

@@ -14,10 +14,12 @@ import (
 
 // cmdAndroid is bacon android: view shows the screen of a container that
 // has one (--device /dev/dri/card0); key presses its hardware buttons and
-// rotate turns it, as the viewer's Device menu does.
+// rotate turns it, as the viewer's Device menu does; install, launch and
+// logcat do what adb's install, shell monkey and logcat do; pull makes the
+// image from Google's and AOSP's downloads.
 func cmdAndroid(args []string) int {
 	usage := func() int {
-		fmt.Fprintln(os.Stderr, "Usage:  bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270")
+		fmt.Fprintln(os.Stderr, "Usage:  bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android pull [--accept-license] [34]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
 		return 2
 	}
 	if len(args) == 0 {
@@ -30,6 +32,14 @@ func cmdAndroid(args []string) int {
 		return androidKey(args[1:])
 	case "rotate":
 		return androidRotate(args[1:])
+	case "pull":
+		return androidPull(args[1:])
+	case "install":
+		return androidInstall(args[1:])
+	case "launch":
+		return androidLaunch(args[1:])
+	case "logcat":
+		return androidLogcat(args[1:])
 	}
 	return usage()
 }
@@ -49,7 +59,7 @@ func screenErr(name string, err error) int {
 		fmt.Fprintf(os.Stderr, "%s: container %s has no screen (it needs --device /dev/dri/card0 and to be running)\n", prog(), name)
 		return 1
 	case screen.ErrUnsupported:
-		fmt.Fprintf(os.Stderr, "%s: no viewer on this system yet (macOS and Linux only)\n", prog())
+		fmt.Fprintf(os.Stderr, "%s: no viewer on this system yet (macOS, Windows and Linux only)\n", prog())
 		return 1
 	}
 	return fail(err)
