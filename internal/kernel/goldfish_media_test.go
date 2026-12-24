@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"math/rand"
+	"os"
 	"sync"
 	"testing"
 
@@ -184,6 +185,12 @@ func gfTestDecode(t *testing.T, c hwmediacodec.Codec, typ uint8, opts ...hwmedia
 		colors = append(colors, gfTestColors[i/3])
 	}
 	aus := gfTestStream(t, c, w, h, colors, opts...)
+	gfTestDecodeStream(t, typ, aus, colors, w, h)
+}
+
+// gfTestDecodeStream decodes aus (frame i of the colour colors[i], with the
+// timestamp i*33333) in two decoders at once, and checks the pictures.
+func gfTestDecodeStream(t *testing.T, typ uint8, aus []hwmediacodec.Packet, colors [][3]byte, w, h int) {
 	reordered := 0
 	for i := 1; i < len(aus); i++ {
 		if aus[i].PTS < aus[i-1].PTS {
@@ -239,6 +246,36 @@ func gfTestDecode(t *testing.T, c hwmediacodec.Codec, typ uint8, opts ...hwmedia
 }
 
 func TestGoldfishMediaH264(t *testing.T) { gfTestDecode(t, hwmediacodec.H264, gfCodecH264) }
+
+// TestGoldfishMediaAV1 decodes testdata/av1-colors.ivf (SVT-AV1, 320x180,
+// the colours of gfTestColors three frames each) as bacon's Codec2 decoder
+// sends it, where the host has an AV1 decoder (Apple M3 and later): there
+// is no AV1 encoder on the host to make one.
+func TestGoldfishMediaAV1(t *testing.T) {
+	if dec, err := hwmediacodec.NewDecoder(gfCtx, hwmediacodec.AV1); err != nil {
+		t.Skipf("no AV1 decoder here: %v", err)
+	} else {
+		dec.Close()
+	}
+	b, err := os.ReadFile("testdata/av1-colors.ivf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// IVF: a header of 32 bytes, then frames of 12 bytes of header (size,
+	// timestamp) and a temporal unit.
+	var aus []hwmediacodec.Packet
+	for at := int(ble.Uint16(b[6:])); at+12 <= len(b); {
+		n := int(ble.Uint32(b[at:]))
+		pts := int64(len(aus)) * 33333
+		aus = append(aus, hwmediacodec.Packet{Data: b[at+12 : at+12+n], PTS: pts, DTS: pts})
+		at += 12 + n
+	}
+	var colors [][3]byte
+	for i := range aus {
+		colors = append(colors, gfTestColors[i/3])
+	}
+	gfTestDecodeStream(t, gfCodecAV1, aus, colors, 320, 180)
+}
 func TestGoldfishMediaHEVC(t *testing.T) { gfTestDecode(t, hwmediacodec.HEVC, gfCodecHEVC) }
 
 // With B-frames the pictures come out in display order all the same, here
