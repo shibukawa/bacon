@@ -471,6 +471,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 	if err := spec.SetScreen(cfg.Labels["bacon.screen"]); err != nil {
 		return spec, badRequest(err.Error())
 	}
+	spec.AndroidGPU(cfg.Labels["bacon.gpu"])
 	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")
 		publish := spec.Publish
