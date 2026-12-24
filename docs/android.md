@@ -194,7 +194,7 @@ Android 14, `google_apis` arm64 (`arm64-v8a-34_r14.zip`), on an M3.
 
 - The image: `system.img` is a GPT disk with `vbmeta` and `super`; `super` holds system,
   system_ext and product (dynamic partitions); `vendor.img` holds vendor. All ext4, except
-  system_dlkm (EROFS, not needed). `tools/android/convert.sh` makes a bacon image of them.
+  system_dlkm (EROFS, not needed). `bacon android pull` makes a bacon image of them.
 - APEXes hold nearly all libraries, the linker and ART. Most of Google's are compressed (the APEX is
   `original_apex` inside), their payloads EROFS or ext4. Unpacked to `/apex/NAME` with an
   `apex-info-list.xml`, as apexd would mount them; linkerconfig and derive_classpath read that.
@@ -254,8 +254,8 @@ vold, keystore2, apexd (flattened APEXes), bpfloader, credstore and the HALs sta
 logcat` reads the log, tombstones included. What it took, besides binder and SELinux:
 
 - SELinux from the image's policy (CIL): classes, permissions, domain transitions at exec and for
-  `create` (typetransition, else `X_exec` to `X`); labels from the image (`tools/android/labels.py`
-  keeps them, layers store them as xattrs), else from file_contexts; `SO_PEERSEC`.
+  `create` (typetransition, else `X_exec` to `X`); labels from the image (`internal/androidfs` reads
+  them, layers store them as xattrs), else from file_contexts; `SO_PEERSEC`.
 - bpf(2) without running programs (`internal/kernel/bpf.go`): maps, pins in bpffs, programs and
   BTF taken, attachments noted. bpfloader loads all of the system's objects.
 - `/dev/kmsg`, `/dev/ashmem`, `/proc/pressure`, reboot(2) ending the container, bind mounts and a
@@ -272,13 +272,13 @@ pipe). The sensors HAL wants the pipe as well. No SwiftShader, minigbm or drm_hw
 The SDK image's graphics need goldfish devices, so its system, system_ext and product (Google
 APIs) run on the vendor and odm of Cuttlefish's Android 14 build (`aosp-android14-gsi`,
 `aosp_cf_arm64_phone-userdebug`, from ci.android.com), whose graphics run in the guest: ANGLE on
-SwiftShader, minigbm, composer3 on DRM. `tools/android` takes Cuttlefish's partitions out of its
-sparse `super.img` (EROFS), makes them 64-bit only, adds `/bootconfig` (`androidboot.*`: graphics,
-`fstab_suffix=bacon`) and an fstab that mounts `/data` as tmpfs. From the two downloads to the image,
-in about 150 s:
+SwiftShader, minigbm, composer3 on DRM. `bacon android pull` (`internal/androidimg`) takes
+Cuttlefish's partitions out of its sparse `super.img` (EROFS), makes them 64-bit only, adds
+`/bootconfig` (`androidboot.*`: graphics, `fstab_suffix=bacon`) and an fstab that mounts `/data` as
+tmpfs. It downloads both zips (pinned by SHA-256; the SDK's once its license is agreed to) and
+makes the image in about 50 s:
 
-    tools/android/convert.sh arm64-v8a-34_r14.zip WORKDIR android:34-hybrid-arm64 \
-      aosp_cf_arm64_phone-img-17174556.zip
+    bacon android pull --accept-license     # android:34-hybrid-arm64
     bacon run -d --name android --privileged --device /dev/binder --device /dev/dri/card0 \
       --device /dev/snd android:34-hybrid-arm64 /system/bin/sh -c \
       'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
@@ -340,21 +340,21 @@ on an M3. What it took on top:
 
 ### Step 6: the host's GPU and video decoders
 
-`convert.sh` makes the same image do both, and bacon chooses by the container:
+`bacon android pull` makes the same image do both, and bacon chooses by the container:
 
 - Vulkan on the host's GPU: Mesa's Venus (`vulkan.virtio.so`, from bacon-contrib's
-  `mesa-android` release, pinned by name and SHA-256 in `convert.sh`) goes into
+  `mesa-android` release, pinned by name and SHA-256 in `internal/androidimg`) goes into
   `/vendor/lib64/hw`. With `--gpus all`, bacon adds `androidboot.hardware.vulkan=virtio` to the
   bootconfig, and ANGLE (so SurfaceFlinger and the apps' GLES) runs on Venus -> virglrenderer ->
   MoltenVK -> Metal (`virglrenderer-1.3.0-4` and later; its macOS patches in bacon-contrib).
   Without, SwiftShader stays.
 - Video: the emulator's Codec2 decoders (`c2.goldfish.h264.decoder`, `c2.goldfish.hevc.decoder`)
-  come from the SDK's vendor with their init script, VINTF manifest and seccomp policy (`mkroot.sh`);
+  come from the SDK's vendor with their init script, VINTF manifest and seccomp policy;
   they talk to the host through `/dev/goldfish_address_space`, where bacon decodes with
   hwmediacodec (VideoToolbox on macOS). bacon turns them on with
-  `androidboot.qemu.hwcodec.{avcdec,hevcdec}=2`. `codecs.py` keeps H.264 and HEVC in the codec
-  lists, the goldfish HEVC decoder among the decoders. `minigbm.py` patches only the known Android
-  14 library, and leaves any other alone: minigbm scans out NV12 (`BO_USE_SCANOUT`), as Chrome asks
+  `androidboot.qemu.hwcodec.{avcdec,hevcdec}=2`. The codec lists keep H.264 and HEVC, the goldfish
+  HEVC decoder among the decoders. minigbm is patched (only the known Android 14 library; any other
+  is left alone): minigbm scans out NV12 (`BO_USE_SCANOUT`), as Chrome asks
   for its video frames; and the flexible YUV format is YV12 for buffers of the CPU and a decoder
   alone, as the emulator's gralloc has it (NV12 stays for the GPU, the display and cameras). The
   decoders copy each frame into such a buffer plane by plane, without the layout's column step,
@@ -368,8 +368,24 @@ Run with the GPU:
       'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
 
 `dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,
-and Chrome plays H.264 through `c2.goldfish.h264.decoder`. The image made by `convert.sh` alone
-does this; nothing is copied in by hand.
+and Chrome plays H.264 through `c2.goldfish.h264.decoder`. The image made by `bacon android pull`
+alone does this; nothing is copied in by hand.
+
+### The image, in Go
+
+`bacon android pull` needs neither Python nor containers nor tools on the host. `internal/androidfs`
+reads the downloads where they are, as io.ReaderAt: sparse images, GPT disks, super partitions (LP
+metadata), vendor_boot, and read-only ext4 (extents, block maps, inline data, xattrs) and EROFS
+(compact and extended inodes, plain, inline, chunked and LZ4-compressed data with compacted or full
+indexes, shared and inline xattrs). Only the deflated images of the zips are unpacked first (about
+6 GB, removed afterwards; `--keep` keeps them). `internal/androidimg` assembles the root file system
+as a tree of those files (each read when the tar is written), with what bacon changes, flattens the
+APEXes (read in place: their payloads are stored), and writes one layer into the store.
+
+The readers give what debugfs and fsck.erofs gave, file by file (contents, modes, owners, SELinux
+labels), for the four partitions of the SDK and Cuttlefish's vendor and odm; the root file system
+has the same 5481 entries as that of the scripts it replaces. It keeps what those lost: the labels
+and modes of the files it edits, and the labels of the links it makes again.
 
 ### Apps
 

@@ -1,0 +1,496 @@
+// Package androidimg makes bacon's Android image from Google's and AOSP's
+// downloads, in Go: the SDK's system image (system, system_ext, product,
+// with Google's apps) on the vendor and odm of a Cuttlefish build, whose
+// graphics run in the guest, with what bacon changes in them. It was
+// tools/android's convert.sh and mkroot.sh.
+package androidimg
+
+import (
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"io"
+	"io/fs"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/shibukawa/bacon/internal/androidfs"
+)
+
+// Sources are the file systems an image is made of.
+type Sources struct {
+	System, SystemExt, Product androidfs.FS // the SDK's
+	SDKVendor                  androidfs.FS // the SDK's vendor, for the HALs taken from it
+	Vendor, ODM                androidfs.FS // Cuttlefish's
+	VendorBootconfig           []byte       // Cuttlefish's vendor_boot's bootconfig
+	Venus                      []byte       // Mesa's vulkan.virtio.so, or nil
+	Log                        func(format string, args ...any)
+}
+
+func (s *Sources) logf(format string, args ...any) {
+	if s.Log != nil {
+		s.Log(format, args...)
+	}
+}
+
+// The HALs of Cuttlefish's vendor that talk to its host (KeyMint,
+// gatekeeper and oemlock over /dev/hvc*), and its boot HAL: there are no
+// A/B slots (no misc partition), and vold waits for it.
+var cuttlefishHALs = []string{
+	"bin/hw/android.hardware.security.keymint-service.rust", "bin/hw/android.hardware.gatekeeper-service.remote",
+	"bin/hw/android.hardware.oemlock-service.remote", "etc/init/android.hardware.security.keymint-service.rust.rc",
+	"etc/init/android.hardware.gatekeeper-service.remote.rc", "etc/init/android.hardware.oemlock-service.remote.rc",
+	"etc/vintf/manifest/android.hardware.security.keymint-service.rust.xml",
+	"etc/vintf/manifest/android.hardware.security.secureclock-service.rust.xml",
+	"etc/vintf/manifest/android.hardware.security.sharedsecret-service.rust.xml",
+	"etc/vintf/manifest/android.hardware.gatekeeper-service.remote.xml",
+	"etc/vintf/manifest/android.hardware.oemlock-service.remote.xml",
+	"etc/permissions/android.hardware.hardware_keystore.rust-keymint.xml",
+	"bin/hw/android.hardware.boot-service.default", "etc/init/android.hardware.boot-service.default.rc",
+	"etc/vintf/manifest/android.hardware.boot-service.default.xml",
+}
+
+// The software ones of the SDK's vendor that take their place.
+var sdkHALs = []string{
+	"bin/hw/android.hardware.security.keymint-service", "bin/hw/android.hardware.gatekeeper@1.0-service.software",
+	"etc/init/android.hardware.security.keymint-service.rc", "etc/init/android.hardware.gatekeeper@1.0-service.software.rc",
+	"etc/vintf/manifest/android.hardware.security.keymint-service.xml",
+	"etc/vintf/manifest/android.hardware.security.secureclock-service.xml",
+	"etc/vintf/manifest/android.hardware.security.sharedsecret-service.xml",
+	"etc/vintf/manifest/android.hardware.gatekeeper@1.0-service.software.xml",
+	// Its 64-bit audio HAL in place of a 32-bit build of the same (bacon
+	// runs no 32-bit code).
+	"bin/hw/android.hardware.audio.service",
+	// The emulator's video decoders (c2.goldfish.*), which bacon serves on
+	// the host's hardware (/dev/goldfish_address_space), with their codec
+	// lists.
+	"bin/hw/android.hardware.media.c2@1.0-service-goldfish",
+	"etc/init/android.hardware.media.c2@1.0-service-goldfish.rc",
+	"etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml",
+	"etc/seccomp_policy/android.hardware.media.c2@1.2-default-seccomp_policy",
+	"etc/media_codecs.xml", "etc/media_codecs_google_video.xml",
+}
+
+// No Wi-Fi and no Bluetooth: Cuttlefish's come from its host (a virtual
+// wlan0 over cfg80211, Bluetooth over /dev/hvc5, nlinterceptor between
+// wificond and the host), which bacon has none of. Without their HALs
+// Android runs as a device whose Wi-Fi finds no chip, instead of restarting
+// them for ever. Wi-Fi stays a feature: Google's apps take WifiManager for
+// granted. Bluetooth does not.
+var radioHALs = []string{
+	"bin/hw/android.hardware.bluetooth-service.default", "etc/init/bluetooth-service-default.rc",
+	"etc/vintf/manifest/bluetooth-service-default.xml", "etc/vintf/manifest/bluetooth_audio.xml",
+	"etc/permissions/android.hardware.bluetooth.xml", "etc/permissions/android.hardware.bluetooth_le.xml",
+	"bin/hw/android.hardware.net.nlinterceptor-service.default", "etc/init/nlinterceptor-default.rc",
+	"etc/vintf/manifest/nlinterceptor-default.xml",
+	"bin/hw/android.hardware.wifi-service", "bin/hw/hostapd", "bin/hw/wpa_supplicant", "bin/init.wifi", "bin/setup_wifi",
+	"etc/init/android.hardware.wifi-service.rc", "etc/init/hostapd.android.rc", "etc/init/init.wifi.sh.rc",
+	"etc/init/setup_wifi.rc", "etc/init/wpa_supplicant.rc", "etc/vintf/manifest/android.hardware.wifi-service.xml",
+	"etc/vintf/manifest/android.hardware.wifi.hostapd.xml", "etc/vintf/manifest/android.hardware.wifi.supplicant.xml",
+	"etc/permissions/android.hardware.wifi.direct.xml",
+	"etc/permissions/android.hardware.wifi.passpoint.xml", "bin/bt_vhci_forwarder", "etc/init/bt_vhci_forwarder.rc",
+}
+
+// Bootconfig is Cuttlefish's boot parameters without A/B slots (no misc
+// partition), and those that its launcher adds for graphics in the guest
+// (ANGLE on SwiftShader, minigbm, the composer on DRM), with the fstab of
+// bacon (/data on tmpfs). bacon adds what depends on the container (the
+// GPU, the video decoders).
+func Bootconfig(vendorBoot []byte) []byte {
+	var b bytes.Buffer
+	for _, l := range strings.Split(strings.ReplaceAll(string(vendorBoot), "\x00", "\n"), "\n") {
+		if l == "" || strings.Contains(l, "slot_suffix") || strings.Contains(l, "fstab_suffix") {
+			continue
+		}
+		b.WriteString(l + "\n")
+	}
+	for _, l := range []string{
+		"androidboot.fstab_suffix=bacon", "androidboot.lcd_density=320",
+		"androidboot.hardware.egl=angle", "androidboot.hardware.vulkan=pastel",
+		"androidboot.hardware.gralloc=minigbm", "androidboot.hardware.hwcomposer=ranchu",
+		"androidboot.hardware.hwcomposer.mode=client", "androidboot.hardware.hwcomposer.display_finder_mode=drm",
+		"androidboot.cpuvulkan.version=4202496", "androidboot.opengles.version=196609",
+		"androidboot.serialno=BACON0001", "androidboot.verifiedbootstate=orange",
+	} {
+		b.WriteString(l + "\n")
+	}
+	return b.Bytes()
+}
+
+// assemble makes the root file system.
+func assemble(s *Sources) (*tree, error) {
+	t := newTree()
+	for _, p := range []struct {
+		dir string
+		f   androidfs.FS
+	}{{"", s.System}, {"system_ext", s.SystemExt}, {"product", s.Product}, {"vendor", s.Vendor}} {
+		if err := t.addFS(p.dir, p.f); err != nil {
+			return nil, fmt.Errorf("%s: %w", p.dir, err)
+		}
+	}
+	for _, f := range cuttlefishHALs {
+		t.remove("vendor/" + f)
+	}
+	if err := t.copyFrom("vendor", s.SDKVendor, false, sdkHALs...); err != nil {
+		return nil, fmt.Errorf("the SDK's vendor: %w", err)
+	}
+	// Their libraries: those of the SDK's vendor that the other has not.
+	if err := t.copyFrom("vendor", s.SDKVendor, true, "lib64"); err != nil {
+		return nil, fmt.Errorf("the SDK's vendor: %w", err)
+	}
+	for _, name := range []string{"media_codecs.xml", "media_codecs_google_video.xml"} {
+		if err := t.edit("vendor/etc/"+name, func(x string) string { return editCodecs(name, x) }); err != nil {
+			return nil, err
+		}
+	}
+	if lib := "vendor/lib64/libminigbm_gralloc.so"; t.get(lib) != nil {
+		b, err := t.read(lib)
+		if err != nil {
+			return nil, err
+		}
+		b, said, err := patchMinigbm(b)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range said {
+			s.logf("%s", m)
+		}
+		t.write(lib, b)
+	}
+	t.remove("odm")
+	if err := t.addFS("odm", s.ODM); err != nil {
+		return nil, fmt.Errorf("odm: %w", err)
+	}
+	for _, f := range radioHALs {
+		t.remove("vendor/" + f)
+	}
+	if err := t.edit("vendor/etc/permissions/handheld_core_hardware.xml", func(x string) string {
+		return deleteLines(x, func(l string) bool { return strings.Contains(l, `<feature name="android.hardware.bluetooth" />`) })
+	}); err != nil {
+		return nil, err
+	}
+	// Cuttlefish relabels /vendor at boot, which a device's read-only
+	// vendor shrugs off; here it would give the flattened APEXes in
+	// /vendor/apex the label of the rest of vendor, and init would start
+	// none of their HALs.
+	restorecon := regexp.MustCompile(`^ *restorecon_recursive /vendor$`)
+	for p := range t.m {
+		if path.Dir(p) == "vendor/etc/init" && strings.HasSuffix(p, ".rc") {
+			if err := t.edit(p, func(x string) string { return deleteLines(x, restorecon.MatchString) }); err != nil {
+				return nil, err
+			}
+		}
+	}
+	t.write("bootconfig", Bootconfig(s.VendorBootconfig))
+	// There are no block devices: /data is a tmpfs that mount_all mounts
+	// (androidboot.fstab_suffix=bacon), unencrypted, which lets zygote start.
+	t.write("vendor/etc/fstab.bacon", []byte("tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount\n"))
+	if err := flattenAPEXes(t, s); err != nil {
+		return nil, err
+	}
+	if err := editProps(t); err != nil {
+		return nil, err
+	}
+	if s.Venus != nil {
+		// Mesa's Venus for Cuttlefish's graphics: Vulkan on the host's GPU,
+		// which bacon chooses for containers with the GPU
+		// (ro.hardware.vulkan=virtio; SwiftShader stays for the others).
+		p := "vendor/lib64/hw/vulkan.virtio.so"
+		t.write(p, s.Venus)
+		if sib := t.get("vendor/lib64/hw/vulkan.pastel.so"); sib != nil {
+			t.get(p).xattrs = sib.xattrs
+		}
+	}
+	return t, nil
+}
+
+func deleteLines(s string, drop func(string) bool) string {
+	lines := strings.SplitAfter(s, "\n")
+	out := lines[:0]
+	for _, l := range lines {
+		if !drop(strings.TrimRight(l, "\n")) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "")
+}
+
+// editProps changes the build properties as bacon runs Android.
+func editProps(t *tree) error {
+	abilist := regexp.MustCompile(`(?m)^(ro\.[a-z]*\.product\.cpu\.abilist)=.*$`)
+	abilist32 := regexp.MustCompile(`(?m)^ro\.[a-z]*\.product\.cpu\.abilist32=.*(\n|$)`)
+	fingerprint := regexp.MustCompile(`(?m)^(ro\.[a-z]*\.build\.fingerprint)=.*$`)
+	sys, err := t.read("system/build.prop")
+	if err != nil {
+		return err
+	}
+	fp := ""
+	if m := regexp.MustCompile(`(?m)^ro\.system\.build\.fingerprint=(.*)$`).FindStringSubmatch(string(sys)); m != nil {
+		fp = m[1]
+	}
+	for _, p := range []string{"vendor/build.prop", "odm/etc/build.prop"} {
+		err := t.edit(p, func(x string) string {
+			if p == "vendor/build.prop" {
+				// Flattened APEXes, which apexd bind-mounts (there are no
+				// loop devices).
+				x = regexp.MustCompile(`(?m)^ro\.apex\.updatable=true$`).ReplaceAllString(x, "ro.apex.updatable=false")
+			}
+			// 64-bit only: neither bacon nor Apple's CPUs run 32-bit ARM
+			// code. A vendor built for both (Cuttlefish's) would start
+			// 32-bit programs and zygote32.
+			x = abilist.ReplaceAllString(x, "${1}=arm64-v8a")
+			x = abilist32.ReplaceAllString(x, "")
+			x = regexp.MustCompile(`(?m)^ro\.zygote=zygote64_32$`).ReplaceAllString(x, "ro.zygote=zygote64")
+			// Another device's vendor has a fingerprint of its own: Android
+			// takes the difference from system's for a broken build and
+			// says so at every boot.
+			if fp != "" {
+				x = fingerprint.ReplaceAllString(x, "${1}="+fp)
+			}
+			if p == "vendor/build.prop" {
+				x = withNewline(x) + "dalvik.vm.dex2oat64.enabled=true\n" // not dex2oat32
+			}
+			return x
+		})
+		if err != nil {
+			return err
+		}
+	}
+	// There is one mount namespace: zygote cannot hide other apps' data
+	// from an app (it would mount over /data/data for all).
+	return t.edit("product/etc/build.prop", func(x string) string {
+		return withNewline(x) + "persist.zygote.app_data_isolation=false\npersist.zygote.vol_data_isolation=false\n"
+	})
+}
+
+// withNewline ends s with a newline, so that a line added after it is one.
+func withNewline(s string) string {
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		return s + "\n"
+	}
+	return s
+}
+
+// flattenAPEXes unpacks each APEX to a directory beside where it was,
+// which apexd bind-mounts at /apex/NAME when ro.apex.updatable is false
+// (there are no loop devices). /apex/NAME links to it, for programs run
+// without init, and apex-info-list.xml lists them for linkerconfig; init
+// hides both under the tmpfs it mounts on /apex. An APEX's files keep the
+// SELinux labels they have in it (its file_contexts labels them when it is
+// built).
+func flattenAPEXes(t *tree, s *Sources) error {
+	var apexes []string
+	for _, dir := range []string{"system/apex", "system_ext/apex", "product/apex", "vendor/apex"} {
+		var here []string
+		for p, e := range t.m {
+			if path.Dir(p) == dir && strings.HasSuffix(p, ".apex") && e.mode.IsRegular() {
+				here = append(here, p)
+			}
+		}
+		sort.Strings(here)
+		apexes = append(apexes, here...)
+	}
+	var list strings.Builder
+	for _, a := range apexes {
+		e := t.get(a)
+		if e.open == nil {
+			return fmt.Errorf("%s: changed APEX", a)
+		}
+		raw, err := e.open()
+		if err != nil {
+			return err
+		}
+		name, ver, payload, err := openAPEX(raw, e.size)
+		if err != nil {
+			return fmt.Errorf("%s: %w", a, err)
+		}
+		t.remove(a)
+		if e := t.get("apex/" + name); e != nil && e.mode&fs.ModeSymlink != 0 {
+			s.logf("dup %s (%s)", name, a)
+			continue
+		}
+		f, err := androidfs.Open(payload)
+		if err != nil {
+			return fmt.Errorf("%s: %w", a, err)
+		}
+		dir := path.Dir(a) + "/" + name
+		if err := t.addFS(dir, f); err != nil {
+			return fmt.Errorf("%s: %w", a, err)
+		}
+		t.symlink("apex/"+name, "/"+dir)
+		_, isEROFS := f.(*androidfs.EROFS)
+		kind := "ext4"
+		if isEROFS {
+			kind = "erofs"
+		}
+		s.logf("%s <- %s (%s)", name, path.Base(a), kind)
+		part := strings.ToUpper(strings.SplitN(dir, "/", 2)[0])
+		fmt.Fprintf(&list, "    <apex-info moduleName=\"%s\" modulePath=\"/%s\" preinstalledModulePath=\"/%s\" versionCode=\"%d\" versionName=\"\" isFactory=\"true\" isActive=\"true\" lastUpdateMillis=\"0\" provideSharedApexLibs=\"false\" partition=\"%s\"/>\n",
+			name, dir, dir, ver, part)
+	}
+	// APEXes link the libraries they share to /apex/sharedlibs, which apexd
+	// makes of the shared libraries' APEX only when it mounts APEX files.
+	// The links go to that APEX where apexd mounts it flattened (the same
+	// layout).
+	var roots []string
+	for _, dir := range []string{"system/apex", "system_ext/apex", "vendor/apex"} {
+		var here []string
+		for p := range t.m {
+			if path.Dir(p) == dir {
+				here = append(here, p)
+			}
+		}
+		sort.Strings(here)
+		roots = append(roots, here...)
+	}
+	for p, e := range t.m {
+		if e.mode&fs.ModeSymlink == 0 || !(strings.HasPrefix(p, "system/apex/") || strings.HasPrefix(p, "system_ext/apex/") || strings.HasPrefix(p, "vendor/apex/")) {
+			continue
+		}
+		rest, ok := strings.CutPrefix(e.link, "/apex/sharedlibs/")
+		if !ok {
+			continue
+		}
+		for _, d := range roots {
+			if t.exists(d + "/" + rest) {
+				e.link = "/apex/" + path.Base(d) + "/" + rest
+				break
+			}
+		}
+	}
+	t.write("apex/apex-info-list.xml", []byte("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<apex-info-list>\n"+list.String()+"</apex-info-list>\n"))
+	return nil
+}
+
+// openAPEX reads an APEX: the name and version of its manifest, and its
+// payload's file system image, where it is in r when it is stored (as
+// APEXes keep it). A compressed APEX holds the APEX itself as original_apex.
+func openAPEX(r io.ReaderAt, size int64) (name string, ver uint64, payload io.ReaderAt, err error) {
+	z, err := zip.NewReader(r, size)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	if f := zipFile(z, "original_apex"); f != nil {
+		inner, n, err := zipEntry(r, f)
+		if err != nil {
+			return "", 0, nil, err
+		}
+		return openAPEX(inner, n)
+	}
+	mf := zipFile(z, "apex_manifest.pb")
+	pf := zipFile(z, "apex_payload.img")
+	if mf == nil || pf == nil {
+		return "", 0, nil, fmt.Errorf("no apex_manifest.pb or apex_payload.img")
+	}
+	mr, n, err := zipEntry(r, mf)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	m := make([]byte, n)
+	if _, err := mr.ReadAt(m, 0); err != nil && err != io.EOF {
+		return "", 0, nil, err
+	}
+	name, ver, err = apexManifest(m)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	p, _, err := zipEntry(r, pf)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	return name, ver, p, nil
+}
+
+func zipFile(z *zip.Reader, name string) *zip.File {
+	for _, f := range z.File {
+		if f.Name == name {
+			return f
+		}
+	}
+	return nil
+}
+
+// zipEntry reads a file of a zip in r: where it is when stored, else
+// uncompressed into memory.
+func zipEntry(r io.ReaderAt, f *zip.File) (io.ReaderAt, int64, error) {
+	n := int64(f.UncompressedSize64)
+	if f.Method == zip.Store {
+		off, err := f.DataOffset()
+		if err != nil {
+			return nil, 0, err
+		}
+		return io.NewSectionReader(r, off, n), n, nil
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, 0, err
+	}
+	return bytes.NewReader(b), int64(len(b)), nil
+}
+
+// apexManifest reads the name (field 1) and version (field 2) of an
+// apex_manifest.pb.
+func apexManifest(b []byte) (string, uint64, error) {
+	var name string
+	var ver uint64
+	i := 0
+	varint := func() (uint64, error) {
+		var n uint64
+		for s := uint(0); ; s += 7 {
+			if i >= len(b) || s > 63 {
+				return 0, fmt.Errorf("apex_manifest.pb: bad varint")
+			}
+			c := b[i]
+			i++
+			n |= uint64(c&0x7f) << s
+			if c < 0x80 {
+				return n, nil
+			}
+		}
+	}
+	for i < len(b) {
+		k, err := varint()
+		if err != nil {
+			return "", 0, err
+		}
+		switch k & 7 {
+		case 2:
+			n, err := varint()
+			if err != nil {
+				return "", 0, err
+			}
+			if i+int(n) > len(b) {
+				return "", 0, fmt.Errorf("apex_manifest.pb: field out of range")
+			}
+			if k>>3 == 1 {
+				name = string(b[i : i+int(n)])
+			}
+			i += int(n)
+		case 0:
+			v, err := varint()
+			if err != nil {
+				return "", 0, err
+			}
+			if k>>3 == 2 {
+				ver = v
+			}
+		case 1:
+			i += 8
+		case 5:
+			i += 4
+		default:
+			return "", 0, fmt.Errorf("apex_manifest.pb: wire type %d", k&7)
+		}
+	}
+	if name == "" {
+		return "", 0, fmt.Errorf("apex_manifest.pb: no name")
+	}
+	return name, ver, nil
+}
