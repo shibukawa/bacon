@@ -710,15 +710,23 @@ func (g *virtgpuFile) context() (uint32, error) {
 
 // importScreenBuffer makes a resource of a dumb buffer, which Venus imports
 // (a window's buffer from gralloc, which it draws into): its memory, a
-// POSIX shared memory object (screen.NewShmBuffer), goes to the render
-// server, which imports it into Vulkan as host memory.
+// POSIX shared memory object (screen.NewGPUBuffer on macOS), goes to the
+// render server, which imports it into Vulkan as host memory; on Windows it
+// is the GPU's memory, whose handle virglrenderer imports.
 func importScreenBuffer(t *Thread, d *kmsDmabuf) (*gpuBO, error) {
-	f := d.buf.sb.File
-	if f == nil {
+	sb := d.buf.sb
+	handle, memType, size, uuid, gpu := sb.GPU()
+	if sb.File == nil && !gpu {
 		return nil, EINVAL // memory of bacon's own, which the GPU cannot reach
 	}
 	res := gpuNextRes.Add(1)
-	if err := virgl.ImportShm(res, f, d.buf.size); err != nil {
+	var err error
+	if gpu {
+		err = virgl.ImportGPUMemory(res, handle, memType, size, uuid)
+	} else {
+		err = virgl.ImportShm(res, sb.File, d.buf.size)
+	}
+	if err != nil {
 		if gpuDebug {
 			fmt.Fprintf(os.Stderr, "virtgpu: %v\n", err)
 		}
