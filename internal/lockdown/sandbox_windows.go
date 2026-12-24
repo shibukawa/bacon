@@ -490,3 +490,22 @@ func SharedSecurity(root string) (*windows.SecurityAttributes, error) {
 	sa.Length = uint32(unsafe.Sizeof(*sa))
 	return sa, nil
 }
+
+// PipeSecurity returns the access list (SDDL) of a named pipe that this
+// process serves to the user's processes: for the user and, if the process
+// is confined, for its own SIDs too, which it needs to make the pipe's
+// instances (Windows checks its restricting SIDs as well). Other
+// containers' processes do not have those SIDs, and cannot open the pipe.
+func PipeSecurity() (string, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return "", err
+	}
+	sddl := "D:P(A;;GA;;;" + user.User.Sid.String() + ")"
+	if own, err := ownSIDs(sidDir); err == nil {
+		for _, s := range own {
+			sddl += "(A;;GA;;;" + s.String() + ")"
+		}
+	}
+	return sddl, nil
+}
