@@ -384,7 +384,8 @@ func (d *Daemon) newCtr(name string, cfg ContainerConfig, host HostConfig, im *i
 
 // DefaultMemory is what a container without a limit gets: half of the
 // host's memory, at most 8 GiB, as WSL 2 gives its VM; 2 GiB if the host's
-// is unknown. Memory is taken from the host only as the container uses it,
+// is unknown. It is a multiple of 2 MiB, as the hypervisors want of guest
+// memory (KVM refuses a slot that is not one of pages). Memory is taken from the host only as the container uses it,
 // so this is a ceiling, not what each container costs.
 func DefaultMemory() uint64 { return defaultMemory(hostos.TotalMemory()) }
 
@@ -392,7 +393,7 @@ func defaultMemory(host uint64) uint64 {
 	if host == 0 {
 		return 2 << 30
 	}
-	return max(min(host/2, 8<<30), 256<<20)
+	return max(min(host/2, 8<<30), 256<<20) &^ (2<<20 - 1)
 }
 
 func (c *Ctr) spec() (container.Spec, error) {
