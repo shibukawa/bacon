@@ -88,7 +88,10 @@ const (
 	archSetGS = 0x1001
 	archSetFS = 0x1002
 	archGetFS = 0x1003
-	archGetGS = 0x1004
+
+	archGetCPUID = 0x1011
+	archSetCPUID = 0x1012
+	archGetGS    = 0x1004
 )
 
 // archSyscall handles system calls that only exist on x86_64: arch_prctl and
@@ -237,6 +240,12 @@ func (t *Thread) sysArchPrctl(code int, addr uint64) uint64 {
 		return putU64(v.FSBase())
 	case archGetGS:
 		return putU64(v.GSBase())
+	case archGetCPUID:
+		return 1 // CPUID is allowed: it always is
+	case archSetCPUID:
+		// As Linux on a CPU without CPUID faulting (no cpuid_fault in
+		// /proc/cpuinfo): it cannot be made to trap.
+		return errno(ENODEV)
 	}
 	return errno(EINVAL)
 }

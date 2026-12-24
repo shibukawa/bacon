@@ -505,6 +505,9 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 	if len(k.dynMounts()) > 0 {
 		return errors.New("kernel: a container that mounted file systems cannot be checkpointed")
 	}
+	if k.anyAIO() {
+		return errors.New("kernel: a container with Linux AIO contexts (io_setup) cannot be checkpointed")
+	}
 	if !k.Running() {
 		return errors.New("kernel: the container is not running")
 	}

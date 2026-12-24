@@ -37,6 +37,7 @@ const (
 	ENFILE          Errno = 23
 	EMFILE          Errno = 24
 	ENOTTY          Errno = 25
+	ETXTBSY         Errno = 26
 	EFBIG           Errno = 27
 	ENOSPC          Errno = 28
 	ESPIPE          Errno = 29
@@ -78,6 +79,7 @@ const (
 	EHOSTUNREACH    Errno = 113
 	EALREADY        Errno = 114
 	EINPROGRESS     Errno = 115
+	EDQUOT          Errno = 122
 
 	// Kernel-internal restart codes.
 	ERESTARTSYS    Errno = 512

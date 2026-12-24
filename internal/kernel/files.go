@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"io"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -219,7 +221,12 @@ func (g *genFile) Pread(t *Thread, f *File, p []byte, off int64) (int, error) {
 }
 
 func (g *genFile) Write(t *Thread, f *File, p []byte) (int, error) {
-	return len(p), nil // writes to /proc/sys etc are accepted and ignored
+	if g.ino != nil && g.ino.Put != nil {
+		if err := g.ino.Put(p); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil // without Put, writes to /proc/sys etc are accepted and ignored
 }
 
 func (g *genFile) Seek(f *File, off int64, whence int) (int64, error) {
@@ -383,8 +390,32 @@ func (p *pipe) size() int {
 	return pipeBuf
 }
 
-// pipeMax is /proc/sys/fs/pipe-max-size.
-const pipeMax = 1 << 20
+// pipeMaxDefault is /proc/sys/fs/pipe-max-size until written.
+const pipeMaxDefault = 1 << 20
+
+// pipeMaxSize is /proc/sys/fs/pipe-max-size: the most that a user without
+// CAP_SYS_RESOURCE may give a pipe, also as it is made.
+func (k *Kernel) pipeMaxSize() int {
+	if v := k.pipeMax.Load(); v > 0 {
+		return int(v)
+	}
+	return pipeMaxDefault
+}
+
+// setPipeMaxSize is a write of /proc/sys/fs/pipe-max-size: rounded up to a
+// power of 2 of pages, as Linux.
+func (k *Kernel) setPipeMaxSize(b []byte) error {
+	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || n <= 0 || n > 1<<31 {
+		return EINVAL
+	}
+	size := int64(4096)
+	for size < n {
+		size *= 2
+	}
+	k.pipeMax.Store(size)
+	return nil
+}
 
 // resize is F_SETPIPE_SZ. The size is a power of 2, of a page at least.
 func (p *pipe) resize(t *Thread, n int) uint64 {
@@ -397,7 +428,7 @@ func (p *pipe) resize(t *Thread, n int) uint64 {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if size > pipeMax && size > p.size() && !t.capable(capSysResource) {
+	if size > t.P.k.pipeMaxSize() && size > p.size() && !t.capable(capSysResource) {
 		return errno(EPERM)
 	}
 	if size < len(p.buf) {
@@ -425,7 +456,9 @@ func (e *pipeEnd) Readiness(mask uint32) uint32 {
 	if e.write {
 		if p.readers == 0 {
 			r |= POLLERR
-		} else if len(p.buf) < p.size() {
+		} else if (len(p.buf)+4095)/4096 < p.size()/4096 {
+			// Linux keeps a pipe in pages and reports it writable while
+			// one is free: a page read in part is not.
 			r |= POLLOUT | POLLWRNORM
 		}
 	} else {
@@ -474,7 +507,7 @@ func (e *pipeEnd) Read(t *Thread, f *File, b []byte) (int, error) {
 				p.buf = nil
 			}
 			p.mu.Unlock()
-			p.q.Notify()
+			p.q.NotifyMask(POLLOUT | POLLWRNORM) // for the writers, as Linux's pipe_read
 			return n, nil
 		}
 		if p.writers == 0 {
@@ -527,7 +560,7 @@ func (e *pipeEnd) Write(t *Thread, f *File, b []byte) (int, error) {
 			p.wrote(t)
 			p.mu.Unlock()
 			t.stream(p)
-			p.q.Notify()
+			p.q.NotifyMask(POLLIN | POLLRDNORM) // for the readers
 			continue
 		}
 		p.mu.Unlock()

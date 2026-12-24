@@ -754,8 +754,12 @@ architecture are there.
 
 File locks (`flock`, `fcntl`; see below),
 `fallocate`, message queues (System V and POSIX), `splice`, `pidfd_open`, robust futexes, CPU timers,
-seccomp filters and `/sys/fs/cgroup` (version 2, with the limits and the use of the container) work.
-Not there: `mount`, new namespaces (`unshare`), `io_uring`, BPF, kernel modules and `perf_event_open`.
+seccomp filters, Linux AIO (`io_setup`, `io_submit`: libaio, InnoDB, fio) and `/sys/fs/cgroup`
+(version 2, with the limits and the use of the container) work. Not there: new namespaces
+(`unshare`), `io_uring`, the new mount calls (`fsopen`, `open_tree`), BPF, kernel modules and
+`perf_event_open`.
+`/proc/config.gz` says which: programs and test suites that read the kernel configuration (the Linux
+Test Project's, for one) find what bacon has as built in and the rest as not set.
 
 File locks (`flock`, `fcntl` record locks and OFD locks) on files in bind mounts and volumes also
 hold against other containers and host programs, so two containers can share one SQLite
@@ -809,6 +813,13 @@ Processes get Docker's default capabilities, and user changes, set-user-ID progr
 `sudo`), file capabilities, `chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`,
 `--privileged` and `--security-opt no-new-privileges` work through the Docker API. `--privileged`
 gives all capabilities, but no devices of the host. Set-user-ID bits and file capabilities on bind mounts have no effect.
+
+With `--privileged`, programs can mount: `tmpfs` (with `size=`), `proc`, `cgroup2`, `mount --bind`
+of directories and files, `mount --move` and `mount -o remount,ro` of a tmpfs. A bind mount shares the
+files of its source: what is mounted below one place shows at the other too, a bind mount cannot be
+made read-only alone (`-o bind,ro` fails), and `/proc/PID/cwd` below it gives the path of the source. Flags
+of a single mount (`nosuid`, `nodev`, `noexec`) are not kept. `/dev/loop-control` and `/dev/loop0`
+to `loop7` are there for `losetup` and the like; no file system can be mounted from them.
 
 Files follow their owner, group and mode, and so do directories on the way to them. Files and
 directories of a bind mount belong to root with mode 777, as with Docker Desktop, so every user of

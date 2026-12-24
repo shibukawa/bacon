@@ -174,8 +174,13 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	if err != nil {
 		return err
 	}
+	// A program that runs may not be written, nor one open to write run.
+	if err := ino.DenyWrite(); err != nil {
+		return err
+	}
 	as, err := mm.New(p.k.M.Mem, asid)
 	if err != nil {
+		ino.AllowWrite()
 		return ENOMEM
 	}
 	if p.personality&ADDR_NO_RANDOMIZE == 0 {
@@ -183,6 +188,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	}
 	fail := func(e error) error {
 		as.Release()
+		ino.AllowWrite()
 		return e
 	}
 	open := func(path string) (io.ReaderAt, error) {
@@ -273,6 +279,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	p.undumpable.Store(secure)
 	p.FDs.Exec()
 	p.stopTimers()
+	p.dropAIO()
 	if !sharedOld {
 		p.detachAllShm()
 	}
@@ -287,6 +294,7 @@ func (t *Thread) execve(name string, argv, envp []string) error {
 	t.altSP, t.altSize, t.altFlags = 0, 0, SS_DISABLE
 	t.clearTID = 0
 	p.Exe = exe
+	p.setExeIno(ino)
 	p.Argv = argv
 	p.builtin = t.builtinFor(exe, argv)
 	p.Envp = envp
@@ -429,9 +437,12 @@ func (t *Thread) sysExecve(pathname, argvp, envpp uint64) uint64 {
 }
 
 func (t *Thread) sysExecveat(dirfd int, pathname, argvp, envpp uint64, flags int) uint64 {
-	name, err := t.P.MM.CopyInString(pathname, 4096)
+	if flags&^(AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW) != 0 {
+		return errno(EINVAL)
+	}
+	name, err := t.str(pathname)
 	if err != nil {
-		return errno(EFAULT)
+		return errno(err)
 	}
 	if name == "" && flags&AT_EMPTY_PATH != 0 {
 		f, err := t.FDs().Get(dirfd)
@@ -448,9 +459,21 @@ func (t *Thread) sysExecveat(dirfd int, pathname, argvp, envpp uint64, flags int
 		name = path.Join(f.Path, name)
 		f.DecRef()
 	}
+	if flags&AT_SYMLINK_NOFOLLOW != 0 && name != "" {
+		// The last component may not be a symbolic link, wherever it
+		// would lead.
+		if n, err := t.lookupAt(AT_FDCWD, name, false, 0); err == nil && n.Mode&S_IFMT == S_IFLNK {
+			return errno(ELOOP)
+		}
+	}
 	argv, err := t.readStrings(argvp)
 	if err != nil {
 		return errno(err)
+	}
+	if len(argv) == 0 {
+		// As Linux 5.18: a program run without argv[0] gets an empty one,
+		// so that argv[1] is not the first of envp (CVE-2021-4034).
+		argv = []string{""}
 	}
 	envp, err := t.readStrings(envpp)
 	if err != nil {
@@ -481,18 +504,38 @@ func (t *Thread) sysClone(flags, newsp, ptid, tls, ctid uint64) uint64 {
 }
 
 func (t *Thread) sysClone3(uargs, size uint64) uint64 {
+	// As copy_clone_args_from_user: the size of a version of struct
+	// clone_args, read in full; what this kernel does not know must be zero.
+	if size > 4096 {
+		return errno(E2BIG)
+	}
 	if size < 64 {
 		return errno(EINVAL)
 	}
-	var b [64]byte
-	if err := t.P.MM.CopyIn(uargs, b[:]); err != nil {
+	b := make([]byte, size)
+	if err := t.P.MM.CopyIn(uargs, b); err != nil {
 		return errno(EFAULT)
 	}
 	le := binary.LittleEndian
+	for _, c := range b[min(size, 88):] {
+		if c != 0 {
+			return errno(E2BIG)
+		}
+	}
+	if size >= 80 && (le.Uint64(b[64:]) != 0 || le.Uint64(b[72:]) != 0) { // set_tid, set_tid_size
+		t.P.k.Unsupported("clone3 set_tid")
+		return errno(EINVAL)
+	}
 	a := cloneArgs{
 		flags: le.Uint64(b[0:]), pidfd: le.Uint64(b[8:]), childTID: le.Uint64(b[16:]),
 		parentTID: le.Uint64(b[24:]), exitSignal: le.Uint64(b[32:]), stack: le.Uint64(b[40:]),
 		stackSize: le.Uint64(b[48:]), tls: le.Uint64(b[56:]),
+	}
+	if a.exitSignal&^CSIGNAL != 0 || a.exitSignal > 64 {
+		return errno(EINVAL)
+	}
+	if (a.stack == 0) != (a.stackSize == 0) {
+		return errno(EINVAL)
 	}
 	if a.stack != 0 {
 		a.stack += a.stackSize
@@ -503,6 +546,10 @@ func (t *Thread) sysClone3(uargs, size uint64) uint64 {
 func (t *Thread) doClone(a cloneArgs) uint64 {
 	p := t.P
 	k := p.k
+	if a.flags&(CLONE_NEWNS|CLONE_FS) == CLONE_NEWNS|CLONE_FS ||
+		a.flags&CLONE_SIGHAND != 0 && a.flags&CLONE_VM == 0 {
+		return errno(EINVAL)
+	}
 	if a.flags&0x7E020000 != 0 {
 		k.Unsupported("clone namespaces")
 		return errno(EPERM)
@@ -510,6 +557,11 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	if a.flags&CLONE_PIDFD != 0 && (a.flags&(CLONE_THREAD|CLONE_DETACHED) != 0 ||
 		a.flags&CLONE_PARENT_SETTID != 0 && a.pidfd == a.parentTID) {
 		return errno(EINVAL)
+	}
+	if a.flags&CLONE_PIDFD != 0 { // Linux writes the pidfd before the child exists
+		if err := p.MM.CopyOut(a.pidfd, make([]byte, 4)); err != nil {
+			return errno(EFAULT)
+		}
 	}
 	if !k.mayAddTask() {
 		return errno(EAGAIN)
@@ -528,9 +580,15 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 	}
 	tid := k.allocID()
 	nt := &Thread{TID: tid, wake: make(chan struct{}, 1), start: regs}
+	// Runnable from the start, as on Linux: until it first runs, /proc
+	// would say it sleeps, and a parent that waits for its children to
+	// sleep (in a futex, say) would go on before they are there.
+	nt.cpu.enter(cpuReady)
 	nt.sigmask.Store(t.sigmask.Load())
 	nt.seccomp.Store(t.seccomp.Load())
 	nt.sched = t.getSched()
+	nt.timerSlack.Store(t.slack()) // as copy_process: the creator's current slack is both
+	nt.defaultSlack.Store(t.slack())
 	if a.flags&CLONE_CHILD_CLEARTID != 0 {
 		nt.clearTID = a.childTID
 	}
@@ -564,6 +622,11 @@ func (t *Thread) doClone(a cloneArgs) uint64 {
 			personality: p.personality, auxv: p.auxv, args: p.args,
 		}
 		np.undumpable.Store(p.undumpable.Load())
+		np.oomScoreAdj.Store(p.oomScoreAdj.Load())
+		if ino := p.exeIno.Load(); ino != nil {
+			ino.DenyWrite() // the child runs the program too; it is denied already
+			np.exeIno.Store(ino)
+		}
 		np.mounts.Store(p.mounts.Load()) // the same namespace
 		np.startStack.Store(p.startStack.Load())
 		k.cgroupJoin(np, p)
@@ -930,4 +993,12 @@ func (t *Thread) unshareFiles() {
 		return
 	}
 	p.unshareFiles()
+}
+
+// setExeIno makes ino, denied writing by execve, the program that p runs, and
+// lets the one before be written again.
+func (p *Process) setExeIno(ino *vfs.Inode) {
+	if old := p.exeIno.Swap(ino); old != nil {
+		old.AllowWrite()
+	}
 }

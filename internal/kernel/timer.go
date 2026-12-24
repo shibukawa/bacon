@@ -62,9 +62,12 @@ func (pt *posixTimer) fire() {
 	if pt.interval > 0 {
 		pt.next += pt.interval
 		d := pt.next - monotonicNow()
-		for d < 0 {
-			pt.overrun++
-			pt.next += pt.interval
+		if d < 0 {
+			// The periods missed, at once: with an interval of a few
+			// nanoseconds, adding one at a time never catches up with the clock.
+			n := -d/pt.interval + 1
+			pt.overrun = int(min(int64(pt.overrun)+int64(n), 1<<31-1)) // DELAYTIMER_MAX
+			pt.next += n * pt.interval
 			d = pt.next - monotonicNow()
 		}
 		pt.timer = time.AfterFunc(d, pt.fire)
@@ -182,9 +185,15 @@ func (t *Thread) sysTimerSettime(id, flags int, newv, oldv uint64) uint64 {
 	if pt == nil {
 		return errno(EINVAL)
 	}
+	if newv == 0 {
+		return errno(EINVAL)
+	}
 	var b [32]byte
 	if err := t.P.MM.CopyIn(newv, b[:]); err != nil {
 		return errno(EFAULT)
+	}
+	if !validItimerspec(b[:]) {
+		return errno(EINVAL)
 	}
 	interval, value := readItimerspec(b[:])
 	var arm func()
@@ -196,7 +205,9 @@ func (t *Thread) sysTimerSettime(id, flags int, newv, oldv uint64) uint64 {
 		}
 	}()
 	if oldv != 0 {
-		t.P.MM.CopyOut(oldv, pt.spec())
+		if err := t.P.MM.CopyOut(oldv, pt.spec()); err != nil {
+			return errno(EFAULT) // Linux sets the timer first; here it stays as it was
+		}
 	}
 	if pt.alarm != nil {
 		s := &t.P.k.alarms

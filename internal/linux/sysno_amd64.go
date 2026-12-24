@@ -206,6 +206,7 @@ const (
 	SYS_IO_GETEVENTS           = 208
 	SYS_IO_SUBMIT              = 209
 	SYS_IO_CANCEL              = 210
+	SYS_IO_PGETEVENTS          = 333
 	SYS_GET_THREAD_AREA        = 211
 	SYS_EPOLL_CREATE           = 213
 	SYS_REMAP_FILE_PAGES       = 216
