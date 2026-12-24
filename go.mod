@@ -13,13 +13,15 @@ require (
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/shibukawa/bdf v0.2.4
-	github.com/shibukawa/hwmediacodec v0.6.1-0.20261224135330-03aaa625cc74
+	github.com/shibukawa/hwcamera v0.1.1-0.20261122132006-738e0cb7533b
+	github.com/shibukawa/hwmediacodec v0.6.1
 	github.com/shibukawa/misa77-go v0.1.0
 	github.com/spf13/pflag v1.1.0
 	github.com/tonistiigi/dchapes-mode v0.0.0-20250318174251-73d941a28323
 	github.com/tonistiigi/fsutil v0.0.0-20261209151937-4358837182c7
 	github.com/ulikunitz/xz v0.5.18
 	go.opentelemetry.io/proto/otlp v1.12.0
+	golang.org/x/image v0.47.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
@@ -71,7 +73,6 @@ require (
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
 	github.com/shibukawa/go-treeshake v0.1.0 // indirect
-	github.com/shibukawa/hwcamera v0.1.1-0.20261122132006-738e0cb7533b // indirect
 	github.com/shibukawa/hwmediacodec/mediaformat v0.1.0 // indirect
 	github.com/shibukawa/tinygodriver v1.3.8 // indirect
 	github.com/shibumi/go-pathspec v1.3.0 // indirect
@@ -91,7 +92,6 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	golang.org/x/arch v0.34.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
-	golang.org/x/image v0.47.0 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.45.0 // indirect

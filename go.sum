@@ -98,8 +98,6 @@ github.com/docker/docker-credential-helpers v0.9.9 h1:BkydjIgZ46JnDbqyM2p2fc63KM
 github.com/docker/docker-credential-helpers v0.9.9/go.mod h1:v1S+hepowrQXITkEfw6o4+BMbGot02wiKpzWhGUZK6c=
 github.com/docker/go-units v0.5.0 h1:69rxXcBk27SvSaaxTtLh/8llcHD8vYHT7WSdRZ/jvr4=
 github.com/docker/go-units v0.5.0/go.mod h1:fgPhTUdO+D/Jk86RDLlptpiXQzgHJF7gydDDbaIK4Dk=
-github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=
-github.com/ebitengine/purego v0.11.1/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/ebitengine/purego v0.11.2 h1:WWiTx8rD8zYdOwSj8O/NiNbsOvSAgJMTlyV1XlbUSeU=
 github.com/ebitengine/purego v0.11.2/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/erofs/go-erofs v0.3.1 h1:Sux82Jq9yvyYhIoLgSHDp741p/+370HsOj9dAh1+VVs=
@@ -246,10 +244,8 @@ github.com/shibukawa/go-treeshake v0.1.0 h1:VTg5THQm8+ZyOYMyhF/pgrcCxV2CgHa7dfWb
 github.com/shibukawa/go-treeshake v0.1.0/go.mod h1:nmj6l7kMwQfOkvqEch1/mMXZaEVtWyr5ZFLltYGm47Y=
 github.com/shibukawa/hwcamera v0.1.1-0.20261122132006-738e0cb7533b h1:eGC3qZMQj8UJqyU285RuJBrnI4w3FthzQArXSOMk2tE=
 github.com/shibukawa/hwcamera v0.1.1-0.20261122132006-738e0cb7533b/go.mod h1:GvNoxwhCBkxPTWJi2/w8SYpn/g5eT6NBvUW81Bg8PVk=
-github.com/shibukawa/hwmediacodec v0.6.0 h1:nprz2CL+DhK8g2nawfS/erXss8L5uRRsmsu6TNf1uLo=
-github.com/shibukawa/hwmediacodec v0.6.0/go.mod h1:Qe6s/No7kpNRuCKymzgomho6YfBDA2tGmkWdU331jAA=
-github.com/shibukawa/hwmediacodec v0.6.1-0.20261224135330-03aaa625cc74 h1:D269thGEa/9OaMfQx/k+oS5eb1qzj6K7pS3J3CUB7Zg=
-github.com/shibukawa/hwmediacodec v0.6.1-0.20261224135330-03aaa625cc74/go.mod h1:Qe6s/No7kpNRuCKymzgomho6YfBDA2tGmkWdU331jAA=
+github.com/shibukawa/hwmediacodec v0.6.1 h1:JICXd5j27R7+RC53pzIuGtYKv9d90QpuPTB19Qsf5UA=
+github.com/shibukawa/hwmediacodec v0.6.1/go.mod h1:Qe6s/No7kpNRuCKymzgomho6YfBDA2tGmkWdU331jAA=
 github.com/shibukawa/hwmediacodec/mediaformat v0.1.0 h1:azmDMdanCUEsE1RDRqwc+y5T2kmkN/fow2pc9aDrU88=
 github.com/shibukawa/hwmediacodec/mediaformat v0.1.0/go.mod h1:JV6fvV8c+DDmpjJSC5HaezBuKQKoX/m28KYrTTGC3Zc=
 github.com/shibukawa/misa77-go v0.1.0 h1:ww7oF1KfNbUUhV5Iki2mAo1z3VOCQDWtKNMawxc9FEg=
