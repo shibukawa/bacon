@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"math/rand"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -261,10 +260,7 @@ func TestGoldfishMediaAV1(t *testing.T) {
 	} else {
 		dec.Close()
 	}
-	b, err := os.ReadFile("testdata/av1-colors.ivf")
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := av1Check
 	// IVF: a header of 32 bytes, then frames of 12 bytes of header (size,
 	// timestamp) and a temporal unit.
 	var aus []hwmediacodec.Packet

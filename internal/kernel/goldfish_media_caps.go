@@ -17,9 +17,14 @@ package kernel
 // without them.
 
 import (
+	"context"
+	_ "embed"
+	"encoding/binary"
+	"errors"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/shibukawa/hwmediacodec"
 )
@@ -57,8 +62,67 @@ var hostCodecs = sync.OnceValue(func() gfCodecSet {
 			}
 		}
 	}
+	// Some say they have an AV1 decoder and give no pictures (the Macs of
+	// GitHub's runners, virtual machines on an M1): it decodes a little
+	// stream before it counts.
+	if set[gfCodecAV1] && !decodes(hwmediacodec.AV1, av1Check) {
+		delete(set, gfCodecAV1)
+	}
 	return set.only(os.Getenv("BACON_MEDIA_CODECS"))
 })
+
+// av1Check is 12 frames of AV1 in IVF, 320x180.
+//
+//go:embed av1check.ivf
+var av1Check []byte
+
+// decodes reports whether the host's hardware decoder of c gives a picture
+// of the IVF stream ivf.
+func decodes(c hwmediacodec.Codec, ivf []byte) bool {
+	ctx, cancel := context.WithTimeout(gfCtx, 3*time.Second)
+	defer cancel()
+	dec, err := hwmediacodec.NewDecoder(ctx, c, hwmediacodec.WithTimeScale(1e6))
+	if err != nil {
+		return false
+	}
+	defer dec.Close()
+	got := 0
+	take := func() {
+		for {
+			f, err := dec.Receive(ctx)
+			if err != nil {
+				return
+			}
+			if f.Width > 0 && f.Height > 0 {
+				got++
+			}
+			f.Release()
+		}
+	}
+	if len(ivf) < 32 {
+		return false
+	}
+	for at, i := int(binary.LittleEndian.Uint16(ivf[6:])), 0; at+12 <= len(ivf); i++ {
+		n := int(binary.LittleEndian.Uint32(ivf[at:]))
+		if at+12+n > len(ivf) {
+			break
+		}
+		pts := int64(i) * 33333
+		for tries := 0; ; tries++ {
+			err := dec.Send(ctx, hwmediacodec.Packet{Data: ivf[at+12 : at+12+n], PTS: pts, DTS: pts})
+			take()
+			if !errors.Is(err, hwmediacodec.ErrAgain) || tries > 100 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		at += 12 + n
+	}
+	if dec.Flush(ctx) == nil {
+		take()
+	}
+	return got > 0
+}
 
 // only keeps the codecs that list names; all of them when list is empty.
 func (s gfCodecSet) only(list string) gfCodecSet {
