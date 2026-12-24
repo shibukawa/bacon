@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sys/cpu"
 
 	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/mm"
 	"github.com/shibukawa/bacon/internal/vm"
 )
 
@@ -19,6 +20,9 @@ const (
 	// AT_HWCAP on x86 is CPUID.1:EDX. Advertise a common baseline
 	// (fpu..sse2); programs probe CPUID themselves for anything newer.
 	defaultHWCap = 0x178BFBFF
+	// mmapArchFlags are the flags of mmap that this architecture has besides
+	// the generic ones: MAP_32BIT (ART's low_4gb).
+	mmapArchFlags = mm.MAP_32BIT
 )
 
 // struct epoll_event is packed on x86_64: u32 events + u64 data = 12 bytes.

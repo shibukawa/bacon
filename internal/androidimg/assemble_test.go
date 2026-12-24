@@ -90,12 +90,39 @@ func TestPatchMinigbm(t *testing.T) {
 	}
 }
 
+// x86_64's library: NV12's call before NV21's gets SCANOUT, once.
+func TestPatchMinigbmX86(t *testing.T) {
+	b := make([]byte, 0x2000)
+	copy(b[0x1000:], minigbmNV12x86)
+	copy(b[0x1000+len(minigbmNV12x86)+10:], minigbmNV21x86)
+	copy(b[0x1800:], minigbmNV12x86) // the same instructions with no NV21 after
+	out, said, err := patchMinigbm(b)
+	if err != nil || len(said) != 1 || out[0x1001] != 0xc1 || out[0x1801] != 0xc0 || b[0x1001] != 0xc0 {
+		t.Fatalf("%v %v: %#x %#x", said, err, out[0x1001], out[0x1801])
+	}
+	if _, said, err := patchMinigbm(out); err != nil || !strings.Contains(said[0], "already") {
+		t.Errorf("twice: %v %v", said, err)
+	}
+}
+
+func TestEditPropsX86(t *testing.T) {
+	tr := newTree()
+	tr.write("system/build.prop", nil)
+	tr.write("vendor/build.prop", []byte("ro.vendor.product.cpu.abilist=x86_64,x86\nro.vendor.product.cpu.abilist32=x86\n"))
+	if err := editProps(tr, "x86_64"); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := tr.read("vendor/build.prop"); !strings.HasPrefix(string(v), "ro.vendor.product.cpu.abilist=x86_64\n") || strings.Contains(string(v), "abilist32") {
+		t.Errorf("vendor/build.prop: %q", v)
+	}
+}
+
 func TestEditProps(t *testing.T) {
 	tr := newTree()
 	tr.write("system/build.prop", []byte("ro.system.build.fingerprint=google/sdk/emu:14\n"))
 	tr.write("vendor/build.prop", []byte("ro.apex.updatable=true\nro.vendor.product.cpu.abilist=arm64-v8a,armeabi-v7a\nro.vendor.product.cpu.abilist32=armeabi-v7a\nro.zygote=zygote64_32\nro.vendor.build.fingerprint=cf/aosp/vsoc:14"))
 	tr.write("product/etc/build.prop", []byte("ro.product.x=1\n"))
-	if err := editProps(tr); err != nil {
+	if err := editProps(tr, "arm64-v8a"); err != nil {
 		t.Fatal(err)
 	}
 	v, _ := tr.read("vendor/build.prop")

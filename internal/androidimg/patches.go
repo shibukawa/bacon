@@ -46,11 +46,53 @@ var minigbmPatches = []struct {
 	{0x12414, "16651a12", "f603162a", "rows are not padded to 64 pixels"},
 }
 
+// x86_64's library has NV12's scan-out alone (the other two are arm64's
+// code): in dumb_driver_init, mov ecx, 0x60c0; mov rdi, rbx; mov esi,
+// 'NV12', with NV21's call (mov ecx, 0x4000; ...; mov esi, 'NV21') right
+// after, gets 0x60c1. Before, the goldfish decoder crashed on the block it
+// did not get.
+var (
+	minigbmNV12x86 = []byte{0xb9, 0xc0, 0x60, 0x00, 0x00, 0x48, 0x89, 0xdf, 0xbe, 0x4e, 0x56, 0x31, 0x32}
+	minigbmNV21x86 = []byte{0xb9, 0x00, 0x40, 0x00, 0x00, 0x48, 0x89, 0xdf, 0xbe, 0x4e, 0x56, 0x32, 0x31}
+)
+
+// patchMinigbmX86 patches x86_64's library b, if it is the one expected.
+func patchMinigbmX86(b []byte) ([]byte, []string, bool) {
+	done := append([]byte{minigbmNV12x86[0], 0xc1}, minigbmNV12x86[2:]...)
+	find := func(pat []byte) []int {
+		var at []int
+		for i := 0; ; {
+			j := bytes.Index(b[i:], pat)
+			if j < 0 {
+				return at
+			}
+			i += j
+			if end := min(len(b), i+len(pat)+64); bytes.Contains(b[i+len(pat):end], minigbmNV21x86) {
+				at = append(at, i)
+			}
+			i++
+		}
+	}
+	found, patched := find(minigbmNV12x86), find(done)
+	switch {
+	case len(found) == 1 && len(patched) == 0:
+		b = bytes.Clone(b)
+		b[found[0]+1] = 0xc1
+		return b, []string{"minigbm: NV12 may be scanned out"}, true
+	case len(patched) == 1 && len(found) == 0:
+		return b, []string{"minigbm: patched already: NV12 may be scanned out"}, true
+	}
+	return b, nil, false
+}
+
 // patchMinigbm patches the library b; one that is not the one expected is
 // left alone (and said so).
 func patchMinigbm(b []byte) ([]byte, []string, error) {
 	// The instruction before the first loads NV12's fourcc into w20.
 	if len(b) < 0x12E28 || binary.LittleEndian.Uint32(b[0x12E24:]) != 0x528AC9D4 {
+		if out, said, ok := patchMinigbmX86(b); ok {
+			return out, said, nil
+		}
 		return b, []string{"minigbm: not the library expected; left alone"}, nil
 	}
 	b = bytes.Clone(b)

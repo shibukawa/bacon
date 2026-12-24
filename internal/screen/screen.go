@@ -2,7 +2,7 @@
 // internal/kernel) and the viewers that show it (bacon android view).
 //
 // Scanout buffers are host memory that the guest maps and a viewer shows
-// without copies: on macOS, IOSurfaces. A Server is one screen. The kernel
+// without copies between processes: on macOS IOSurfaces, on Linux memfds. A Server is one screen. The kernel
 // shows a frame (a buffer, its format and size); each viewer puts it on its
 // window and says so; then the kernel completes the page flip. Viewers send
 // input back. A screen has no viewer to wait for when nobody looks at it.
@@ -11,7 +11,9 @@
 // macOS: the protocol runs over Mach messages, which carry the IOSurfaces.
 // On Windows it runs over a named pipe of that name, and buffers are
 // sections whose handles the screen duplicates into the viewer's process.
-// Other systems have no viewer yet.
+// On Linux the name is that of a Unix socket of the abstract namespace,
+// which carries the memfds (unix_linux.go). Other systems have no viewer
+// yet.
 package screen
 
 import (
@@ -341,10 +343,13 @@ func (s *Server) Close() {
 		s.finishLocked(w)
 	}
 	stop := s.stop
-	s.mu.Unlock()
+	// While locked: a viewer's transport closes its connection once the
+	// viewer is removed, which it then is.
 	for _, v := range vs {
 		v.sendLocked(msgBye, nil, nil)
+		v.closed = true
 	}
+	s.mu.Unlock()
 	if stop != nil {
 		stop()
 	}
@@ -565,6 +570,9 @@ func bufferID() uint32 {
 }
 
 func uintptrOf(b []byte) uintptr { return uintptr(unsafe.Pointer(unsafe.SliceData(b))) }
+
+// ptrOf is memory at a, which is not Go's.
+func ptrOf(a uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&a)) }
 
 // ServiceName is the name under which a container's screen is found.
 func ServiceName(containerID string) string {

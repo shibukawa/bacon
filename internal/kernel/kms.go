@@ -16,6 +16,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/shibukawa/bacon/internal/mm"
 	"github.com/shibukawa/bacon/internal/screen"
 	"github.com/shibukawa/bacon/internal/vfs"
+	"github.com/shibukawa/bacon/internal/virgl"
 	"github.com/shibukawa/bacon/internal/vm"
 )
 
@@ -173,11 +175,12 @@ type kmsCommit struct {
 }
 
 type kmsDevice struct {
-	k      *Kernel
-	scr    *screen.Server
-	modeB  []byte // drm_mode_modeinfo of the one mode
-	start  time.Time
-	period time.Duration
+	k             *Kernel
+	scanoutWarned bool // that the GPU makes no buffers
+	scr           *screen.Server
+	modeB         []byte // drm_mode_modeinfo of the one mode
+	start         time.Time
+	period        time.Duration
 
 	mu      sync.Mutex
 	bufs    map[uint64]*kmsBuffer // by mmap offset
@@ -472,9 +475,22 @@ func (d *kmsDevice) newBuffer(width, height, pitch uint32, size uint64) (*kmsBuf
 	newBuffer := screen.NewBuffer
 	if d.k.GPU {
 		// The render node imports them (PRIME), for Venus to draw into:
-		// their memory must be what the GPU can have (shared memory that
-		// the render server maps on macOS, the GPU's own on Windows).
+		// their memory must be what the GPU can have: shared memory that
+		// the render server maps on macOS, the GPU's own on Windows and on
+		// Linux (amdgpu imports no shared memory).
 		newBuffer = screen.NewGPUBuffer
+		if f, err := virgl.NewScanout(pitch, uint32((size+uint64(pitch)-1)/uint64(pitch))); err == nil {
+			newBuffer = func(width, height, pitch uint32, size uint64) (*screen.Buffer, error) {
+				b, err := screen.NewBufferOf(f, width, height, pitch, size)
+				if err != nil {
+					f.Close()
+				}
+				return b, err
+			}
+		} else if err != virgl.ErrUnavailable && !d.scanoutWarned {
+			d.scanoutWarned = true
+			fmt.Fprintf(os.Stderr, "bacon: kms: %v; the screen's buffers are shared memory\n", err)
+		}
 	}
 	sb, err := newBuffer(width, height, pitch, size)
 	if err == nil {
@@ -959,9 +975,10 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		}
 		// Rows of 256 bytes; where the GPU draws into the buffers (Venus),
 		// those of its linear images (16 bytes on MoltenVK, 64 on Adreno):
-		// an imported buffer must have the rows of the image.
+		// an imported buffer must have the rows of the image. Linux's GPUs
+		// (AMD's) want 256.
 		align := uint32(256)
-		if d.k.GPU {
+		if d.k.GPU && runtime.GOOS != "linux" {
 			align = screen.GPUPitchAlign
 		}
 		pitch := (w*bpp/8 + align - 1) &^ (align - 1)

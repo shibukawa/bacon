@@ -44,10 +44,10 @@ func Main(fd int) error {
 		if err != nil {
 			return err
 		}
-		if m.FD != wire.NoFD {
+		a := r.do(m)
+		if m.FD != wire.NoFD { // not taken
 			unix.Close(m.FD)
 		}
-		a := r.do(m)
 		if m.Seq == 0 {
 			continue
 		}
@@ -137,6 +137,20 @@ func (r *renderer) do(m *wire.Msg) *wire.Msg {
 		a.FD, a.A[0], a.A[1] = fd, off, r.cache(u(0))
 	case wire.OpUnref:
 		r.unref(u(0))
+	case wire.OpScanout:
+		fd, pitch, err := r.scanout(u(0), u(1))
+		if err != nil {
+			return fail(err.Error(), -1)
+		}
+		a.FD, a.A[0] = fd, uint64(pitch)
+	case wire.OpImport:
+		if m.FD == wire.NoFD {
+			return fail("no descriptor to import", -1)
+		}
+		if ret := r.importFD(u(0), m.FD, m.A[1]); ret != 0 {
+			return fail("virglrenderer does not import the buffer", ret)
+		}
+		m.FD = wire.NoFD // virglrenderer's now
 	default:
 		return fail(fmt.Sprintf("unknown request %d", m.Op), -1)
 	}

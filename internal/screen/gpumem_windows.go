@@ -348,3 +348,9 @@ func (r *renderer) addGPUSource(id uint32, g *GPUMemory) error {
 	}
 	return nil
 }
+
+// NewBufferOf is for Linux, where a screen's buffer may be a dma-buf of the
+// GPU (virgl.NewScanout, which Windows has not).
+func NewBufferOf(f *os.File, width, height, pitch uint32, size uint64) (*Buffer, error) {
+	return nil, errors.New("screen: buffers of a file are for Linux")
+}

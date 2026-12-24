@@ -5,6 +5,3 @@ internal/scaffold/templates/** text eol=lf
 # Shaders compiled to SPIR-V, embedded in the viewer of Windows.
 internal/screen/shaders/*.spv binary
 
-# Run in Linux containers (tools/android/convert.sh): LF on every OS.
-tools/android/*.sh text eol=lf
-tools/android/*.py text eol=lf

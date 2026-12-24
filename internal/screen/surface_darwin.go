@@ -207,9 +207,6 @@ func Memory(surface uintptr) (uintptr, uint64) {
 	return ioSurfaceBaseAddress(surface), ioSurfaceAllocSize(surface)
 }
 
-// ptrOf is an address that is not in Go's memory, as a pointer.
-func ptrOf(a uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&a)) }
-
 var (
 	shmOpen   = cfunc.New("", "shm_open") // int shm_open(const char *, int, ...)
 	shmUnlink = cfunc.New("", "shm_unlink")
@@ -268,4 +265,10 @@ func bytesAt(addr uintptr, n int) []byte {
 	var p *byte
 	*(*uintptr)(unsafe.Pointer(&p)) = addr
 	return unsafe.Slice(p, n)
+}
+
+// NewBufferOf is for Linux: on macOS the GPU draws into IOSurfaces
+// (NewShmBuffer).
+func NewBufferOf(f *os.File, width, height, pitch uint32, size uint64) (*Buffer, error) {
+	return nil, ErrUnsupported
 }

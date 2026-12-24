@@ -30,3 +30,7 @@ func ImportGPUMemory(uint32, uintptr, uint32, uint64, [16]byte) error { return E
 
 // ImportsScreens is for Android's windows, which Venus does not draw here.
 func ImportsScreens() bool { return false }
+
+// NewScanout is for Linux, where screens' buffers that the GPU draws into
+// are the GPU's.
+func NewScanout(pitch, rows uint32) (*os.File, error) { return nil, ErrUnavailable }

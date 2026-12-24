@@ -52,6 +52,50 @@ var Codec2 = Download{
 	SHA256: "eb3002a2778cb8918e3861c73cc48dfae3cc503f377ffb32c19435309c537c7f",
 }
 
+// Release is what an image of Android 14 for an ABI is made of. Venus and
+// the Codec2 HAL are nil where bacon-contrib has no build for the ABI yet
+// (x86_64: SwiftShader alone, and goldfish's decoders).
+type Release struct {
+	ABI        string // arm64-v8a, x86_64
+	Arch       string // the image's: arm64, amd64
+	SDK        Download
+	Cuttlefish Download
+	Venus      *Download
+	Codec2     *Download
+}
+
+// Tag is how the images of the release are named: android:34-hybrid-TAG.
+func (r Release) Tag() string {
+	if r.ABI == "x86_64" {
+		return "x86_64"
+	}
+	return "arm64"
+}
+
+// Android14 is the release of Android 14 for the host's processor (GOARCH):
+// arm64 or amd64.
+func Android14(goarch string) (Release, error) {
+	switch goarch {
+	case "arm64":
+		return Release{ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: Cuttlefish14, Venus: &Venus, Codec2: &Codec2}, nil
+	case "amd64":
+		return Release{ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: Cuttlefish14x86}, nil
+	}
+	return Release{}, fmt.Errorf("no Android image for %s", goarch)
+}
+
+// The same builds for x86_64 (Linux hosts with KVM).
+var (
+	SDK34x86 = Download{
+		URL:    "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-34_r14.zip",
+		SHA256: "783a40134baf4f3012d4464fbe1571b1612a0dbd2e7a44d14bd8328923443833",
+	}
+	Cuttlefish14x86 = Download{
+		URL:    "https://ci.android.com/builds/submitted/17174556/aosp_cf_x86_64_phone-userdebug/latest/raw/aosp_cf_x86_64_phone-img-17174556.zip",
+		SHA256: "69fe39e8c791fff4820c90f535822c50416c64dd008a60276a55497d13605537",
+	}
+)
+
 // Codec2Files are the files of the release in file, by their paths in the
 // vendor partition (bin/hw/..., etc/...).
 func Codec2Files(file string) (map[string][]byte, error) {

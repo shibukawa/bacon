@@ -27,7 +27,16 @@ type Sources struct {
 	VendorBootconfig           []byte            // Cuttlefish's vendor_boot's bootconfig
 	Venus                      []byte            // Mesa's vulkan.virtio.so, or nil
 	Codec2                     map[string][]byte // bacon's Codec2 HAL, by path in vendor, or nil
+	ABI                        string            // arm64-v8a ("" too) or x86_64
 	Log                        func(format string, args ...any)
+}
+
+// abi is the image's ABI.
+func (s *Sources) abi() string {
+	if s.ABI == "" {
+		return "arm64-v8a"
+	}
+	return s.ABI
 }
 
 func (s *Sources) logf(format string, args ...any) {
@@ -187,10 +196,27 @@ func assemble(s *Sources) (*tree, error) {
 	for _, f := range radioHALs {
 		t.remove("vendor/" + f)
 	}
-	if err := t.edit("vendor/etc/permissions/handheld_core_hardware.xml", func(x string) string {
-		return deleteLines(x, func(l string) bool { return strings.Contains(l, `<feature name="android.hardware.bluetooth" />`) })
-	}); err != nil {
-		return nil, err
+	// Cuttlefish's x86_64 vendor has its Bluetooth HAL and features in an
+	// APEX; Bluetooth's features go with its HAL wherever the vendor says
+	// them (handheld_core_hardware.xml, an APEX of permissions). Before,
+	// GMS's Nearby crashed for ever without a Bluetooth service, and Chrome,
+	// which needs GMS's fonts, with it.
+	t.remove("vendor/apex/com.google.cf.bt.apex")
+	t.remove("vendor/apex/com.google.cf.bt")
+	bluetooth := regexp.MustCompile(`<feature name="android\.hardware\.bluetooth(_le)?" */>`)
+	for p := range t.m {
+		if !strings.HasPrefix(p, "vendor/") || !strings.HasSuffix(p, ".xml") {
+			continue
+		}
+		b, err := t.read(p)
+		if err != nil || !bluetooth.Match(b) {
+			continue
+		}
+		if err := t.edit(p, func(x string) string {
+			return deleteLines(x, func(l string) bool { return bluetooth.MatchString(l) })
+		}); err != nil {
+			return nil, err
+		}
 	}
 	// Cuttlefish relabels /vendor at boot, which a device's read-only
 	// vendor shrugs off; here it would give the flattened APEXes in
@@ -214,7 +240,7 @@ func assemble(s *Sources) (*tree, error) {
 	for _, p := range droppedAPEXParts {
 		t.remove(p)
 	}
-	if err := editProps(t); err != nil {
+	if err := editProps(t, s.abi()); err != nil {
 		return nil, err
 	}
 	if s.Codec2 != nil {
@@ -247,7 +273,7 @@ func deleteLines(s string, drop func(string) bool) string {
 }
 
 // editProps changes the build properties as bacon runs Android.
-func editProps(t *tree) error {
+func editProps(t *tree, abi string) error {
 	abilist := regexp.MustCompile(`(?m)^(ro\.[a-z]*\.product\.cpu\.abilist)=.*$`)
 	abilist32 := regexp.MustCompile(`(?m)^ro\.[a-z]*\.product\.cpu\.abilist32=.*(\n|$)`)
 	fingerprint := regexp.MustCompile(`(?m)^(ro\.[a-z]*\.build\.fingerprint)=.*$`)
@@ -266,10 +292,10 @@ func editProps(t *tree) error {
 				// loop devices).
 				x = regexp.MustCompile(`(?m)^ro\.apex\.updatable=true$`).ReplaceAllString(x, "ro.apex.updatable=false")
 			}
-			// 64-bit only: neither bacon nor Apple's CPUs run 32-bit ARM
-			// code. A vendor built for both (Cuttlefish's) would start
-			// 32-bit programs and zygote32.
-			x = abilist.ReplaceAllString(x, "${1}=arm64-v8a")
+			// 64-bit only: bacon runs no 32-bit code (nor do Apple's CPUs
+			// 32-bit ARM). A vendor built for both (Cuttlefish's) would
+			// start 32-bit programs and zygote32.
+			x = abilist.ReplaceAllString(x, "${1}="+abi)
 			x = abilist32.ReplaceAllString(x, "")
 			x = regexp.MustCompile(`(?m)^ro\.zygote=zygote64_32$`).ReplaceAllString(x, "ro.zygote=zygote64")
 			// Another device's vendor has a fingerprint of its own: Android
