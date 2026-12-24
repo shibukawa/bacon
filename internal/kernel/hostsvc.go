@@ -31,15 +31,18 @@ func (k *Kernel) serveUnix(path string, perm, gid uint32, serve func(net.Conn)) 
 	if err != nil {
 		return nil, err
 	}
-	n.Socket = &socket{
+	s := &socket{
 		k: k, family: AF_UNIX, typ: SOCK_STREAM, state: ssListening, hostServe: serve,
 		local: sockAddr{family: AF_UNIX, path: path}, opts: map[[2]int][]byte{},
 	}
+	n.Socket = s
+	k.served.Store(n, s)
 	return n, nil
 }
 
 // removeSocket ends what serveUnix made.
 func (k *Kernel) removeSocket(path string, n *vfs.Inode) {
+	k.served.Delete(n)
 	if s, ok := n.Socket.(*socket); ok {
 		s.mu.Lock()
 		s.state = ssNew

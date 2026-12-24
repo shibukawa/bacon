@@ -611,6 +611,7 @@ func (k *Kernel) SetupMounts() {
 	procMount := ensureDir(root, "proc")
 	k.procRoot = k.procDir()
 	vfs.Mount(procMount, k.procRoot)
+	k.ownMount(procMount)
 
 	// /dev (tmpfs)
 	devMount := ensureDir(root, "dev")
@@ -652,6 +653,7 @@ func (k *Kernel) SetupMounts() {
 	k.mqRoot = k.mqueueDir()
 	dev.SetChild("mqueue", k.mqRoot)
 	vfs.Mount(devMount, dev)
+	k.ownMount(devMount)
 
 	// /sys (mostly empty)
 	sysMount := ensureDir(root, "sys")
@@ -697,6 +699,7 @@ func (k *Kernel) SetupMounts() {
 		sys.Child("class").SetChild("net", k.sysClassNet())
 	}
 	vfs.Mount(sysMount, sys)
+	k.ownMount(sysMount)
 
 	// /tmp must exist and be sticky.
 	if c := root.Child("tmp"); c == nil {

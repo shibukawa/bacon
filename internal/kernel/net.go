@@ -550,7 +550,33 @@ func (s *socket) waitSent(d time.Duration) {
 
 // ---- host connection plumbing ----
 
+// CloseHost ends what of the host is left in the kernel once its processes
+// have ended, which would otherwise keep the kernel, and with it all its
+// memory, after a stop. The connections to the host of sockets that no
+// process has open any more, but that are in flight in the queue of another
+// socket (SCM_RIGHTS; Linux's garbage collection of Unix sockets would end
+// them), lose their read loops. The sockets of ServeUnix in the root file
+// system, which outlives the kernel, stay as files that refuse connections,
+// as those of a server that ended do on Linux; the next start makes them
+// again.
+func (k *Kernel) CloseHost() {
+	k.hostConns.Range(func(c, _ any) bool {
+		c.(net.Conn).Close()
+		return true
+	})
+	k.served.Range(func(n, s any) bool {
+		if n := n.(*vfs.Inode); n.Socket == s {
+			n.Socket = nil
+		}
+		k.served.Delete(n)
+		return true
+	})
+}
+
 func (s *socket) attachConn(c net.Conn) {
+	if s.k != nil {
+		s.k.hostConns.Store(c, struct{}{})
+	}
 	s.conn = c
 	s.tx = make(chan []byte, 64)
 	s.state = ssConnected
@@ -562,6 +588,9 @@ func (s *socket) attachConn(c net.Conn) {
 func (s *socket) readLoop(c net.Conn) {
 	rd := newHostReader(c)
 	defer rd.close()
+	if s.k != nil {
+		defer s.k.hostConns.Delete(c)
+	}
 	watch := s.incoming && s.k.OnSighting != nil
 	tap := s.incoming && s.k.NewTap != nil
 	defer func() {

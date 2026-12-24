@@ -47,6 +47,9 @@ type Kernel struct {
 	// it before the first process starts.
 	NewTap func(from netip.Addr) Tap
 
+	hostConns sync.Map // net.Conn of sockets with a read loop, see CloseHost
+	served    sync.Map // *vfs.Inode -> its *socket, of ServeUnix; see CloseHost
+
 	watchUntil atomic.Int64  // ns after watchEpoch; 0: not watched
 	flows      atomic.Uint64 // numbers of the connections in Burst
 	usageLog   usageLog
@@ -95,7 +98,8 @@ type Kernel struct {
 	clock       kclock         // CLOCK_MONOTONIC/REALTIME, vDSO data
 	locks       lockTable      // file locks (locks.go)
 	mountMu     sync.Mutex
-	mounts      []dynMount // under mountMu
+	mounts      []dynMount   // under mountMu
+	ownMounts   []*vfs.Inode // where SetupMounts mounted /proc, /dev and /sys; under mountMu
 	cgroupMu    sync.Mutex
 	cgroups     map[*vfs.Inode]map[string]*vfs.Inode // the groups in each; under cgroupMu
 	cgParent    map[*vfs.Inode]*vfs.Inode            // the group each is in; under cgroupMu
