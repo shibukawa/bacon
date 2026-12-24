@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -22,7 +23,17 @@ import (
 func androidPull(args []string) int {
 	fs := newFlags("android pull")
 	accept := fs.Bool("accept-license", false, "agree to the Android SDK's license (https://developer.android.com/studio/terms)")
-	name := fs.String("name", "android:34-hybrid-arm64", "the image to make")
+	arch := runtime.GOARCH
+	for i, a := range args { // before the flags: --name's default is the release's
+		if v, ok := strings.CutPrefix(a, "--arch="); ok {
+			arch = v
+		} else if a == "--arch" && i+1 < len(args) {
+			arch = args[i+1]
+		}
+	}
+	rel, relErr := androidimg.Android14(arch)
+	name := fs.String("name", "android:34-hybrid-"+rel.Tag(), "the image to make")
+	fs.String("arch", runtime.GOARCH, "the processor of the image: arm64 or amd64 (x86_64)")
 	keep := fs.Bool("keep", false, "keep the unpacked images (several GB) for the next pull")
 	verbose := fs.BoolP("verbose", "v", false, "tell each APEX and patch")
 	parseFlags(fs, "android pull", args, "[OPTIONS] [34]")
@@ -48,10 +59,20 @@ func androidPull(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	p := newProgress()
-	var files []string
-	for _, d := range []androidimg.Download{androidimg.SDK34, androidimg.Cuttlefish14, androidimg.Venus, androidimg.Codec2, androidimg.Camera} {
-		f, err := androidimg.Fetch(ctx, filepath.Join(dir, "dl"), d, p.bytes("downloading"))
+	if relErr != nil {
+		return fail(relErr)
+	}
+	fetch := func(d *androidimg.Download) (string, error) {
+		if d == nil {
+			return "", nil
+		}
+		f, err := androidimg.Fetch(ctx, filepath.Join(dir, "dl"), *d, p.bytes("downloading"))
 		p.done()
+		return f, err
+	}
+	var files []string
+	for _, d := range []*androidimg.Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
+		f, err := fetch(d)
 		if err != nil {
 			return fail(err)
 		}
@@ -67,14 +88,21 @@ func androidPull(args []string) int {
 		return fail(err)
 	}
 	defer opened.Close()
-	if src.Venus, err = androidimg.VenusLibrary(files[2]); err != nil {
-		return fail(err)
+	src.ABI = rel.ABI
+	if files[2] != "" {
+		if src.Venus, err = androidimg.VenusLibrary(files[2]); err != nil {
+			return fail(err)
+		}
 	}
-	if src.Codec2, err = androidimg.VendorFiles(files[3]); err != nil {
-		return fail(err)
+	if files[3] != "" {
+		if src.Codec2, err = androidimg.VendorFiles(files[3]); err != nil {
+			return fail(err)
+		}
 	}
-	if src.Camera, err = androidimg.VendorFiles(files[4]); err != nil {
-		return fail(err)
+	if files[4] != "" {
+		if src.Camera, err = androidimg.VendorFiles(files[4]); err != nil {
+			return fail(err)
+		}
 	}
 	if *verbose {
 		src.Log = func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }

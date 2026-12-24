@@ -115,6 +115,9 @@ func start() error {
 		}
 		fn[n] = p
 	}
+	if p, err := dll.FindProc("virgl_renderer_resource_import_win32"); err == nil {
+		fn["resource_import_win32"] = p // virglrenderer-1.3.0-5 and later
+	}
 	call("set_blob_gone_callback", windows.NewCallback(blobGone))
 	cbs = callbacks{
 		version:           3,
@@ -124,10 +127,26 @@ func start() error {
 	if r := call("init", 0, initVenus|initNoVirgl|initAsyncFenceCB, uintptr(unsafe.Pointer(&cbs))); r != 0 {
 		return fmt.Errorf("%w: virgl_renderer_init: %d", ErrUnavailable, r)
 	}
+	// Its log (after init, which sets a handler of its own), which would go to its C runtime's stderr, through this
+	// process's: warnings and errors, and the rest with BACON_TRACE_VIRGL.
+	if p, err := dll.FindProc("virgl_set_log_callback"); err == nil {
+		p.Call(windows.NewCallback(logLine), 0, 0)
+	}
 	if capsetSize(CapsetVenus) == 0 {
 		return fmt.Errorf("%w: no Venus capset", ErrUnavailable)
 	}
 	return nil
+}
+
+var traceVirgl = os.Getenv("BACON_TRACE_VIRGL") != ""
+
+// logLine is virglrenderer's log callback: level, a C string, user data.
+func logLine(level, msg, _ uintptr) uintptr {
+	if level < 2 /* VIRGL_LOG_LEVEL_WARNING */ && !traceVirgl || msg == 0 {
+		return 0
+	}
+	fmt.Fprintf(os.Stderr, "virglrenderer: %s", windows.BytePtrToString(*(**byte)(unsafe.Pointer(&msg))))
+	return 0
 }
 
 // call calls a function of the library that returns an int or nothing.
@@ -240,7 +259,9 @@ func CreateBlob(res, ctx, mem, flags uint32, id, size uint64) error {
 }
 
 // Attach makes a resource usable in a context.
-func Attach(ctx, res uint32) { call("ctx_attach_resource", uintptr(ctx), uintptr(res)) }
+func Attach(ctx, res uint32) {
+	call("ctx_attach_resource", uintptr(ctx), uintptr(res))
+}
 
 // Detach undoes Attach.
 func Detach(ctx, res uint32) { call("ctx_detach_resource", uintptr(ctx), uintptr(res)) }
@@ -304,3 +325,49 @@ func Unref(res uint32) { call("resource_unref", uintptr(res)) }
 // ImportShm is for macOS, where the render server imports a screen's shared
 // memory as host memory.
 func ImportShm(uint32, *os.File, uint64) error { return ErrUnavailable }
+
+// importWin32Args is struct virgl_renderer_resource_import_win32_args.
+type importWin32Args struct {
+	res, memType uint32
+	size         uint64
+	handle       uintptr
+	uuid         [16]byte
+}
+
+// ImportGPUMemory makes resource res of Vulkan memory of the GPU of uuid
+// (a buffer of the screen, which the guest shares as a dma-buf): handle is
+// its NT handle (VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT), which
+// stays the caller's, and memType and size are those it was allocated with.
+// Venus imports it where the guest imports the dma-buf. A virglrenderer
+// without virgl_renderer_resource_import_win32 cannot.
+func ImportGPUMemory(res uint32, handle uintptr, memType uint32, size uint64, uuid [16]byte) error {
+	if fn["resource_import_win32"] == nil {
+		return fmt.Errorf("%w: this virglrenderer.dll does not import screen buffers", ErrUnavailable)
+	}
+	a := importWin32Args{res: res, memType: memType, size: size, handle: handle, uuid: uuid}
+	if r := call("resource_import_win32", uintptr(unsafe.Pointer(&a))); r != 0 {
+		return fmt.Errorf("virgl: import: %d", r)
+	}
+	return nil
+}
+
+// ImportsScreens reports whether the virglrenderer.dll beside bacon imports
+// the screen's buffers (virgl_renderer_resource_import_win32), as Android's
+// windows need of Venus. It does not start the library.
+func ImportsScreens() bool {
+	path, err := Locate()
+	if err != nil {
+		return false
+	}
+	h, err := windows.LoadLibraryEx(path, 0, windows.DONT_RESOLVE_DLL_REFERENCES)
+	if err != nil {
+		return false
+	}
+	defer windows.FreeLibrary(h)
+	_, err = windows.GetProcAddress(h, "virgl_renderer_resource_import_win32")
+	return err == nil
+}
+
+// NewScanout is for Linux, where screens' buffers that the GPU draws into
+// are the GPU's.
+func NewScanout(pitch, rows uint32) (*os.File, error) { return nil, ErrUnavailable }

@@ -38,6 +38,7 @@ const (
 	MAP_SHARED_VALIDATE = 0x03
 	MAP_FIXED           = 0x10
 	MAP_ANONYMOUS       = 0x20
+	MAP_32BIT           = 0x40 // x86-64's; the kernel takes it out elsewhere
 	MAP_GROWSDOWN       = 0x100
 	MAP_NORESERVE       = 0x4000
 	MAP_POPULATE        = 0x8000
@@ -742,17 +743,28 @@ func mmapAlign(phys Phys) uint64 {
 // memory mapped in blocks (align), a range never shares a block with
 // another mapping: a block of mixed pages is slow.
 func (as *AddressSpace) findGap(length, top uint64) (uint64, bool) {
+	return as.findGapIn(length, MmapMin, top)
+}
+
+// Where x86-64 Linux puts mappings of MAP_32BIT: the second GiB.
+const (
+	map32Floor = 0x4000_0000
+	map32Top   = 0x8000_0000
+)
+
+// findGapIn is findGap above floor.
+func (as *AddressSpace) findGapIn(length, floor, top uint64) (uint64, bool) {
 	a := as.align
 	length = (length + a - 1) &^ (a - 1)
 	end := top
 	for i := len(as.vmas) - 1; i >= -1; i-- {
-		var lo uint64 = MmapMin
+		lo := floor
 		if i >= 0 {
 			v := as.vmas[i]
 			if v.Start >= end {
 				continue
 			}
-			lo = v.End
+			lo = max(v.End, floor)
 		}
 		lo = (lo + a - 1) &^ (a - 1)
 		if e := end &^ (a - 1); lo < e && e-lo >= length {
@@ -884,9 +896,15 @@ func (as *AddressSpace) Mmap(addr, length uint64, prot, flags int, file Backing,
 		as.unmapLocked(addr, addr+length)
 	} else {
 		addr = pageDown(addr)
-		if addr == 0 || addr < MmapMin || addr < as.hintMin() || addr+length > as.layout.MmapTop || !as.free(addr, addr+length) {
+		floor, top := uint64(MmapMin), as.layout.MmapTop
+		if flags&MAP_32BIT != 0 {
+			// Below 2 GiB, as ART's low_4gb wants it on x86-64: it
+			// keeps such addresses in 32 bits.
+			floor, top = map32Floor, map32Top
+		}
+		if addr == 0 || addr < MmapMin || addr < as.hintMin() || addr+length > top || !as.free(addr, addr+length) {
 			var ok bool
-			addr, ok = as.findGap(length, as.layout.MmapTop)
+			addr, ok = as.findGapIn(length, floor, top)
 			if !ok {
 				return 0, ErrNoMem
 			}

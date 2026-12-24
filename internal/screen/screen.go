@@ -2,14 +2,18 @@
 // internal/kernel) and the viewers that show it (bacon android view).
 //
 // Scanout buffers are host memory that the guest maps and a viewer shows
-// without copies: on macOS, IOSurfaces. A Server is one screen. The kernel
+// without copies between processes: on macOS IOSurfaces, on Linux memfds. A Server is one screen. The kernel
 // shows a frame (a buffer, its format and size); each viewer puts it on its
 // window and says so; then the kernel completes the page flip. Viewers send
 // input back. A screen has no viewer to wait for when nobody looks at it.
 //
 // Viewers find a screen by name, in the bootstrap namespace of the login on
 // macOS: the protocol runs over Mach messages, which carry the IOSurfaces.
-// Other systems have no viewer yet.
+// On Windows it runs over a named pipe of that name, and buffers are
+// sections whose handles the screen duplicates into the viewer's process.
+// On Linux the name is that of a Unix socket of the abstract namespace,
+// which carries the memfds (unix_linux.go). Other systems have no viewer
+// yet.
 package screen
 
 import (
@@ -339,10 +343,13 @@ func (s *Server) Close() {
 		s.finishLocked(w)
 	}
 	stop := s.stop
-	s.mu.Unlock()
+	// While locked: a viewer's transport closes its connection once the
+	// viewer is removed, which it then is.
 	for _, v := range vs {
 		v.sendLocked(msgBye, nil, nil)
+		v.closed = true
 	}
+	s.mu.Unlock()
 	if stop != nil {
 		stop()
 	}
@@ -494,6 +501,7 @@ type (
 		ID                   uint32
 		Width, Height, Pitch uint32
 		Surface              uintptr
+		GPU                  *GPUMemory // Windows: the buffer is the GPU's memory (Surface is 0)
 	}
 	// Show is a frame to put on the window, then to confirm with Shown.
 	Show struct {
@@ -518,6 +526,17 @@ func getShow(d []byte) (Show, bool) {
 		Height: le.Uint32(d[20:]), Pitch: le.Uint32(d[24:]), Offset: le.Uint32(d[28:])}, true
 }
 
+// GPUMemory is a buffer of the screen in the memory of the host's GPU, as a
+// viewer on Windows gets it: an NT handle of the viewer's, which it closes,
+// to Vulkan memory (VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT) of
+// MemoryType and Size on the GPU of DeviceUUID.
+type GPUMemory struct {
+	Handle     uintptr
+	MemoryType uint32
+	Size       uint64
+	DeviceUUID [16]byte
+}
+
 // Buffer is scanout memory: Size bytes at Host in this process, which
 // viewers can show.
 type Buffer struct {
@@ -533,6 +552,9 @@ type Buffer struct {
 	mem    []byte  // the mapping of File
 	port   uint32  // its Mach port, for viewers
 	shadow uintptr // macOS, NewShmBuffer: the IOSurface's memory, a copy of Host's
+
+	section uintptr    // Windows: the section that Host is a view of
+	gpu     *gpuMemory // Windows, NewGPUBuffer: the Vulkan memory that Host maps
 }
 
 var nextBuffer struct {
@@ -548,6 +570,9 @@ func bufferID() uint32 {
 }
 
 func uintptrOf(b []byte) uintptr { return uintptr(unsafe.Pointer(unsafe.SliceData(b))) }
+
+// ptrOf is memory at a, which is not Go's.
+func ptrOf(a uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&a)) }
 
 // ServiceName is the name under which a container's screen is found.
 func ServiceName(containerID string) string {

@@ -29,6 +29,9 @@ func Build(s *Sources, store *image.Store, name string, progress func(done, tota
 	}
 	var cfg image.Config
 	cfg.Architecture, cfg.OS = "arm64", "linux"
+	if s.abi() == "x86_64" {
+		cfg.Architecture = "amd64"
+	}
 	cfg.Config.Env = imageEnv
 	cfg.Config.Cmd = []string{"/system/bin/sh"}
 	cfg.RootFS.Type = "layers"

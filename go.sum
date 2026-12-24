@@ -248,6 +248,8 @@ github.com/shibukawa/hwcamera v0.1.1-0.20261122132006-738e0cb7533b h1:eGC3qZMQj8
 github.com/shibukawa/hwcamera v0.1.1-0.20261122132006-738e0cb7533b/go.mod h1:GvNoxwhCBkxPTWJi2/w8SYpn/g5eT6NBvUW81Bg8PVk=
 github.com/shibukawa/hwmediacodec v0.6.0 h1:nprz2CL+DhK8g2nawfS/erXss8L5uRRsmsu6TNf1uLo=
 github.com/shibukawa/hwmediacodec v0.6.0/go.mod h1:Qe6s/No7kpNRuCKymzgomho6YfBDA2tGmkWdU331jAA=
+github.com/shibukawa/hwmediacodec v0.6.1-0.20261224135330-03aaa625cc74 h1:D269thGEa/9OaMfQx/k+oS5eb1qzj6K7pS3J3CUB7Zg=
+github.com/shibukawa/hwmediacodec v0.6.1-0.20261224135330-03aaa625cc74/go.mod h1:Qe6s/No7kpNRuCKymzgomho6YfBDA2tGmkWdU331jAA=
 github.com/shibukawa/hwmediacodec/mediaformat v0.1.0 h1:azmDMdanCUEsE1RDRqwc+y5T2kmkN/fow2pc9aDrU88=
 github.com/shibukawa/hwmediacodec/mediaformat v0.1.0/go.mod h1:JV6fvV8c+DDmpjJSC5HaezBuKQKoX/m28KYrTTGC3Zc=
 github.com/shibukawa/misa77-go v0.1.0 h1:ww7oF1KfNbUUhV5Iki2mAo1z3VOCQDWtKNMawxc9FEg=

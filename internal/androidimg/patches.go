@@ -26,6 +26,14 @@ import (
 //     got the wrong colours. drv_resolve_format_and_use_flags_helper is
 //     written anew in its 128 bytes (testdata/minigbm-resolve.s, made with
 //     llvm-mc -triple=aarch64).
+//   - The rows of dumb buffers are not padded to 64 pixels: drv_dumb_bo_create_ex
+//     rounds the width up (and w22, w8, #~63 -> mov w22, w22; the height is
+//     still rounded), and a buffer 922 pixels wide had rows of 960. bacon's
+//     kernel pads the rows itself as the host's GPU lays out a linear image
+//     (64 bytes on Windows), and the guest's Venus gives gralloc's rows to
+//     the host: a GPU without VK_EXT_image_drm_format_modifier (Windows)
+//     takes only its own, and SystemUI aborted ("failed to do deferred
+//     gralloc buffer bind").
 var minigbmPatches = []struct {
 	off      int
 	old, new string // hex
@@ -35,6 +43,46 @@ var minigbmPatches = []struct {
 	{0x12D00, "28278752610000b928e7a672820000f93f00086be0010054282787522827a7723f00086be0000054282787522807a7723f00086be10100545f047af2e0000054c8c98a522846a672680000b9c0035fd648f87f9206000014084b88524886a672680000b9880040f908f97192880000f9c0035fd6000000000000000000000000",
 		"610000b92827875228e7a6723f00086ba0020054080d08523f00086b40010054080108523f00086b810100545f2040f2e100005442f8729228cb8a522846a672050000145f047af220010054c8c98a522846a672680000b9e80302aa880000f9c0035fd648f87f92fdffff1748f87192094b88524986a672690000b9f8ffff17",
 		"YCBCR_420_888 is YV12 for the CPU"},
+	{0x12414, "16651a12", "f603162a", "rows are not padded to 64 pixels"},
+}
+
+// x86_64's library has NV12's scan-out alone (the other two are arm64's
+// code): in dumb_driver_init, mov ecx, 0x60c0; mov rdi, rbx; mov esi,
+// 'NV12', with NV21's call (mov ecx, 0x4000; ...; mov esi, 'NV21') right
+// after, gets 0x60c1. Before, the goldfish decoder crashed on the block it
+// did not get.
+var (
+	minigbmNV12x86 = []byte{0xb9, 0xc0, 0x60, 0x00, 0x00, 0x48, 0x89, 0xdf, 0xbe, 0x4e, 0x56, 0x31, 0x32}
+	minigbmNV21x86 = []byte{0xb9, 0x00, 0x40, 0x00, 0x00, 0x48, 0x89, 0xdf, 0xbe, 0x4e, 0x56, 0x32, 0x31}
+)
+
+// patchMinigbmX86 patches x86_64's library b, if it is the one expected.
+func patchMinigbmX86(b []byte) ([]byte, []string, bool) {
+	done := append([]byte{minigbmNV12x86[0], 0xc1}, minigbmNV12x86[2:]...)
+	find := func(pat []byte) []int {
+		var at []int
+		for i := 0; ; {
+			j := bytes.Index(b[i:], pat)
+			if j < 0 {
+				return at
+			}
+			i += j
+			if end := min(len(b), i+len(pat)+64); bytes.Contains(b[i+len(pat):end], minigbmNV21x86) {
+				at = append(at, i)
+			}
+			i++
+		}
+	}
+	found, patched := find(minigbmNV12x86), find(done)
+	switch {
+	case len(found) == 1 && len(patched) == 0:
+		b = bytes.Clone(b)
+		b[found[0]+1] = 0xc1
+		return b, []string{"minigbm: NV12 may be scanned out"}, true
+	case len(patched) == 1 && len(found) == 0:
+		return b, []string{"minigbm: patched already: NV12 may be scanned out"}, true
+	}
+	return b, nil, false
 }
 
 // patchMinigbm patches the library b; one that is not the one expected is
@@ -42,6 +90,9 @@ var minigbmPatches = []struct {
 func patchMinigbm(b []byte) ([]byte, []string, error) {
 	// The instruction before the first loads NV12's fourcc into w20.
 	if len(b) < 0x12E28 || binary.LittleEndian.Uint32(b[0x12E24:]) != 0x528AC9D4 {
+		if out, said, ok := patchMinigbmX86(b); ok {
+			return out, said, nil
+		}
 		return b, []string{"minigbm: not the library expected; left alone"}, nil
 	}
 	b = bytes.Clone(b)

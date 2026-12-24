@@ -253,13 +253,19 @@ func (h *host) end(err error) {
 
 // call sends a request and waits for its answer.
 func (h *host) call(m *wire.Msg) (*wire.Msg, error) {
+	m.FD = wire.NoFD
+	return h.callFD(m)
+}
+
+// callFD is call with m.FD, which stays the caller's.
+func (h *host) callFD(m *wire.Msg) (*wire.Msg, error) {
 	h.callMu.Lock()
 	defer h.callMu.Unlock()
 	h.seq++
 	if h.seq == 0 {
 		h.seq++
 	}
-	m.Seq, m.FD = h.seq, wire.NoFD
+	m.Seq = h.seq
 	if err := h.c.Send(m); err != nil {
 		h.c.Shutdown()
 		<-h.dead
@@ -498,6 +504,49 @@ func Unref(res uint32) {
 
 func addr(b []byte) uintptr { return uintptr(unsafe.Pointer(unsafe.SliceData(b))) }
 
-// ImportShm is for macOS, where the render server imports a screen's shared
-// memory as host memory.
-func ImportShm(uint32, *os.File, uint64) error { return ErrUnavailable }
+// ImportShm makes resource res of the size bytes of f, a screen's buffer:
+// a dma-buf of NewScanout, which Venus imports into the host's GPU, or a
+// memfd (where the driver can import host memory, as lavapipe). f stays the
+// caller's.
+func ImportShm(res uint32, f *os.File, size uint64) error {
+	h := theHost
+	if h == nil {
+		return ErrUnavailable
+	}
+	_, err := h.callFD(&wire.Msg{Op: wire.OpImport, A: [6]uint64{uint64(res), size}, FD: int(f.Fd())})
+	return err
+}
+
+// NewScanout makes a screen's buffer on the host's GPU: rows rows of pitch
+// bytes, linear, as a dma-buf that this process and viewers map. The GPU
+// may want longer rows: then it fails, and the caller has memory of its own.
+func NewScanout(pitch, rows uint32) (*os.File, error) {
+	h := theHost
+	if h == nil {
+		return nil, ErrUnavailable
+	}
+	r, err := h.call(&wire.Msg{Op: wire.OpScanout, A: [6]uint64{uint64(pitch), uint64(rows)}})
+	if err != nil {
+		return nil, err
+	}
+	if r.FD == wire.NoFD {
+		return nil, errors.New("virgl: scanout: no descriptor")
+	}
+	f := os.NewFile(uintptr(r.FD), "gpu-scanout")
+	if got := uint32(r.A[0]); got != pitch {
+		f.Close()
+		return nil, fmt.Errorf("virgl: scanout: the GPU's rows are %d bytes, not %d", got, pitch)
+	}
+	if err := holds(f, 0, uint64(pitch)*uint64(rows)); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("virgl: scanout: %w", err)
+	}
+	return f, nil
+}
+
+// ImportGPUMemory is for Windows, where virglrenderer imports the screen's
+// buffers as the GPU's memory.
+func ImportGPUMemory(uint32, uintptr, uint32, uint64, [16]byte) error { return ErrUnavailable }
+
+// ImportsScreens is for Android's windows, which Venus does not draw here.
+func ImportsScreens() bool { return false }

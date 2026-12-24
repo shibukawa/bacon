@@ -57,6 +57,8 @@ func TestSyscalls(t *testing.T) {
 		{"manyprocs", nil},
 		{"ltp", nil},
 		{"aio", nil},
+		{"pathchmod", nil},
+		{"map32bit", nil},
 		{"loop", func(s *Spec) { c, _ := kernel.ContainerCaps(true, nil, nil); s.Caps, s.Privileged = &c, true }},
 		{"fuse", func(s *Spec) { c, _ := kernel.ContainerCaps(true, nil, nil); s.Caps, s.Privileged = &c, true }},
 	}, archTests...) {

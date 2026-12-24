@@ -3,6 +3,9 @@ package kernel
 import (
 	"regexp"
 	"testing"
+
+	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/vfs"
 )
 
 func TestRandomUUID(t *testing.T) {
@@ -57,4 +60,16 @@ func TestGenFileReread(t *testing.T) {
 	g.Seek(f, 0, 0)
 	read("2a")
 	read("bc")
+}
+
+// /proc/self/fd/N of an O_PATH descriptor is the inode itself, whatever it
+// is: Android's init chmods the sockets it binds so (bionic's fchmodat with
+// AT_SYMLINK_NOFOLLOW), and a copy would take the mode in their place.
+func TestMagicForPath(t *testing.T) {
+	fs := vfs.NewFS("")
+	sock := vfs.NewInode(fs, S_IFSOCK|0o755)
+	f := NewFile(&pathFile{ino: sock}, sock, O_PATH, "/dev/socket/x")
+	if got := magicFor(f); got != sock {
+		t.Errorf("O_PATH socket resolves to %p (mode %o), want the socket", got, got.Mode)
+	}
 }

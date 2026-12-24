@@ -123,6 +123,7 @@ type gfDecoder struct {
 	version uint32
 	dec     hwmediacodec.Decoder
 	failed  bool      // the host has no decoder for the codec
+	ordered bool      // the host's decoder gives pictures in display order
 	frames  []gfFrame // for GetImage
 	held    []gfFrame // decoded, in pts order, waiting for those before them
 	depth   int       // how many are held
@@ -140,6 +141,10 @@ type gfDecoder struct {
 // component tells of no output delay) and twelve for HEVC (an output
 // delay of 8), and waits for pictures before it sends more. A picture that
 // comes after a later one was given out holds back one more from then on.
+// A decoder that puts its pictures in display order itself (Media
+// Foundation's, whose own reordering takes two pictures in low-latency mode)
+// has none held back here: with both, the first picture of a stream with
+// B-frames came after the fourth frame, and Chrome's video stayed black.
 const (
 	gfDepthStart   = 2
 	gfDepthMaxH264 = 3
@@ -343,13 +348,15 @@ func (d *gfDecoder) close() {
 		d.dec.Close()
 		d.dec = nil
 	}
+	d.ordered = false
 	d.frames, d.held, d.out, d.depth = nil, nil, false, d.startDepth()
 }
 
 // startDepth is how many pictures are held back for reordering at first:
-// none for AV1, whose decoder gives them in display order.
+// none for AV1, whose decoder gives them in display order, and none for a
+// decoder that orders them itself.
 func (d *gfDecoder) startDepth() int {
-	if d.typ == gfCodecAV1 {
+	if d.typ == gfCodecAV1 || d.ordered {
 		return 0
 	}
 	return gfDepthStart
@@ -370,6 +377,12 @@ func (d *gfDecoder) decode(m *gfMedia, data []byte, pts uint64) int {
 			return gfErrInitFailed
 		}
 		d.dec = dec
+		// WithDecodeOrder has no effect on a decoder that orders the
+		// pictures itself, which says so.
+		if o, ok := dec.(interface{ OutputsDisplayOrder() bool }); ok && o.OutputsDisplayOrder() {
+			d.ordered = true
+			d.depth = d.startDepth()
+		}
 	}
 	for tries := 0; ; tries++ {
 		err := d.dec.Send(gfCtx, hwmediacodec.Packet{Data: data, PTS: int64(pts), DTS: int64(pts)})

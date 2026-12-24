@@ -1149,6 +1149,13 @@ loop:
 		default:
 			put(w.cmd)
 		}
+		if w.cmd == brDeadBinder {
+			// One at a time, as Linux: its recipient may make a call, and
+			// libbinder would run a notification left in its buffer inside
+			// that call, with the locks of the first held (system_server's
+			// window and activity managers deadlocked so).
+			break
+		}
 	}
 	// Ask for another looper when none is left to wait for work.
 	if fresh && pr.requested == 0 && len(pr.waiting) == 0 && pr.started < pr.maxThreads &&
