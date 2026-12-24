@@ -38,9 +38,12 @@ func dirNode(gen func() map[string]*vfs.Inode) *vfs.Inode {
 
 var procFS = vfs.NewFS("")
 
-// magicFor returns the inode a /proc/pid/fd/N link resolves to.
+// magicFor returns the inode a /proc/pid/fd/N link resolves to. That of an
+// O_PATH descriptor is the file's, whatever it is: bionic's fchmod of one
+// (EBADF, as on Linux) falls back to chmod of /proc/self/fd/N, as init does
+// for the sockets it makes (/dev/socket/property_service, 0666).
 func magicFor(f *File) *vfs.Inode {
-	if f.Inode != nil && f.Inode.FileRef == nil && (f.Inode.IsReg() || f.Inode.IsDir()) {
+	if f.Inode != nil && f.Inode.FileRef == nil && (f.Inode.IsReg() || f.Inode.IsDir() || f.Flags()&O_PATH != 0) {
 		return f.Inode
 	}
 	st, _ := f.Ops.Stat(f)
