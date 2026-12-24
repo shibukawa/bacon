@@ -5,6 +5,7 @@ import (
 	"io"
 	"math/rand"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -191,6 +192,9 @@ func gfTestDecode(t *testing.T, c hwmediacodec.Codec, typ uint8, opts ...hwmedia
 // gfTestDecodeStream decodes aus (frame i of the colour colors[i], with the
 // timestamp i*33333) in two decoders at once, and checks the pictures.
 func gfTestDecodeStream(t *testing.T, typ uint8, aus []hwmediacodec.Packet, colors [][3]byte, w, h int) {
+	if !hostCodecs()[typ] {
+		t.Skipf("the host has no hardware for codec type %d (%s)", typ, strings.Join(hostCodecs().names(), ","))
+	}
 	reordered := 0
 	for i := 1; i < len(aus); i++ {
 		if aus[i].PTS < aus[i-1].PTS {
@@ -380,6 +384,9 @@ func TestGoldfishASSubdevice(t *testing.T) {
 // the packets with the host's decoder.
 func gfTestEncode(t *testing.T, c hwmediacodec.Codec, typ uint8, format uint64) {
 	const w, h = 320, 192
+	if !hostCodecs()[typ] {
+		t.Skipf("the host has no hardware for codec type %d (%s)", typ, strings.Join(hostCodecs().names(), ","))
+	}
 	m := newGfMedia(t.Logf, nil)
 	defer m.close()
 	mem := make(gfTestMem, gfTestBlock)
