@@ -15,9 +15,10 @@ bacon android run [IMAGE] [--name N] [-d] [--browser] [--headless]
                   [--size 1080x2400] [--dpi 420] [--gpu]
 bacon android view NAME [--browser]
 bacon android shell NAME [CMD...]
-bacon android install NAME app.apk
+bacon android install [--launch] NAME app.apk...
+bacon android launch NAME PACKAGE
 bacon android push|pull NAME SRC DST
-bacon android logcat NAME
+bacon android logcat [-p PACKAGE] NAME [LOGCAT ARGS...]
 bacon android ls | stop | rm
 bacon android adb NAME -- ARGS...
 ```
@@ -369,6 +370,25 @@ Run with the GPU:
 `dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,
 and Chrome plays H.264 through `c2.goldfish.h264.decoder`. The image made by `convert.sh` alone
 does this; nothing is copied in by hand.
+
+### Apps
+
+`bacon android install`, `launch` and `logcat` need no adb:
+
+    bacon android install --launch android game.apk   # installed com.example.game, started it
+    bacon android logcat -p com.example.game android  # its lines until Ctrl+C
+
+- `install` gives each APK to `pm install -r -g -S SIZE` on its standard input, as adb does, and
+  tells the packages that are new. That takes splice(2) from the input of an exec, which is a
+  pipe as fstat says.
+- `launch` starts the launcher's activity of a package (`cmd package resolve-activity`).
+- `logcat` runs `logcat` with the rest of the arguments, and kills it at Ctrl+C: the process of
+  an exec outlives its connection. `-p` keeps the lines of the app's process (`--pid`, by
+  `pidof`): `/proc/PID/cmdline` is the memory of argv, as on Linux, where zygote writes each
+  child's name.
+
+An Ebitengine game (`ebitenmobile bind`, in an APK of its own) runs at 60 FPS on the GPU (GLES on
+ANGLE on Venus). What Go logs goes to the tag `GoLog`.
 
 Left: no external storage (FUSE); devicelockcontroller fails to start; then adbd and the other
 `bacon android` commands.
