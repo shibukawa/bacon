@@ -78,7 +78,8 @@ for f in bin/hw/android.hardware.bluetooth-service.default etc/init/bluetooth-se
     etc/permissions/android.hardware.wifi.passpoint.xml bin/bt_vhci_forwarder etc/init/bt_vhci_forwarder.rc; do
   rm -f $R/vendor/$f
 done
-sed -i '/<feature name="android.hardware.bluetooth" \/>/d' $R/vendor/etc/permissions/handheld_core_hardware.xml
+# Cuttlefish's x86_64 vendor has its Bluetooth HAL and features in an APEX.
+rm -f $R/vendor/apex/com.google.cf.bt.apex
 # Cuttlefish relabels /vendor at boot, which a device's read-only vendor
 # shrugs off; here it would give the flattened APEXes in /vendor/apex the
 # label of the rest of vendor, and init would start none of their HALs.
@@ -128,10 +129,11 @@ find $R/system/apex $R/system_ext/apex $R/vendor/apex -type l 2>/dev/null | whil
 done
 { echo '<?xml version="1.0" encoding="utf-8"?>'; echo '<apex-info-list>'; cat /w.list; echo '</apex-info-list>'; } > $R/apex/apex-info-list.xml
 sed -i 's/^ro.apex.updatable=true$/ro.apex.updatable=false/' $R/vendor/build.prop
-# 64-bit only: neither bacon nor Apple's CPUs run 32-bit ARM code. A vendor
-# built for both (Cuttlefish's) would start 32-bit programs and zygote32.
+# 64-bit only: bacon runs no 32-bit code (nor do Apple's CPUs 32-bit ARM). A
+# vendor built for both (Cuttlefish's) would start 32-bit programs and
+# zygote32. ABI is arm64-v8a or x86_64.
 for f in $R/vendor/build.prop $R/odm/etc/build.prop; do
-  [ -f $f ] && sed -i -e 's/^\(ro\.[a-z]*\.product\.cpu\.abilist\)=.*/\1=arm64-v8a/' \
+  [ -f $f ] && sed -i -e "s/^\(ro\.[a-z]*\.product\.cpu\.abilist\)=.*/\1=${ABI:-arm64-v8a}/" \
     -e '/^ro\.[a-z]*\.product\.cpu\.abilist32=/d' \
     -e 's/^ro.zygote=zygote64_32$/ro.zygote=zygote64/' $f
 done
@@ -147,4 +149,9 @@ if [ -n "$fp" ]; then
     [ -f $f ] && sed -i "s|^\(ro\.[a-z]*\.build\.fingerprint\)=.*|\1=$fp|" $f
   done
 fi
+# Bluetooth's features go with its HAL (above), wherever the vendor says them:
+# handheld_core_hardware.xml, or an APEX of permissions (Cuttlefish x86_64).
+grep -rlE '<feature name="android.hardware.bluetooth(_le)?" */>' $R/vendor 2>/dev/null | while read f; do
+  sed -i -E '/<feature name="android.hardware.bluetooth(_le)?" *\/>/d' "$f"
+done
 tar $X --numeric-owner -cf /out/rootfs.tar -C $R .

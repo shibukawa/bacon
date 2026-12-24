@@ -13,6 +13,9 @@ import (
 	"github.com/shibukawa/bacon/internal/vm"
 )
 
+// mmapArchFlags: arm64 has no MAP_32BIT, whose bit Linux ignores there.
+const mmapArchFlags = 0
+
 // struct epoll_event is 16 bytes (naturally aligned) on arm64.
 const (
 	epollEventSize = 16

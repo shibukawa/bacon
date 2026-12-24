@@ -34,6 +34,19 @@ func NewBuffer(width, height, pitch uint32, size uint64) (*Buffer, error) {
 	return b, nil
 }
 
+// NewBufferOf makes a buffer of f, size bytes of rows of pitch bytes from
+// its start (a dma-buf of the GPU's, virgl.NewScanout). The buffer takes f.
+func NewBufferOf(f *os.File, width, height, pitch uint32, size uint64) (*Buffer, error) {
+	mem, err := unix.Mmap(int(f.Fd()), 0, int(size), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		return nil, err
+	}
+	b := &Buffer{Size: size, Width: width, Height: height, Pitch: pitch, File: f, id: bufferID()}
+	b.mem = mem
+	b.Host = uintptrOf(mem)
+	return b, nil
+}
+
 // Free unmaps and closes the buffer.
 func (b *Buffer) Free() {
 	if b.mem != nil {

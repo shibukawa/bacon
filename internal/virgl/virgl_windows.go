@@ -304,3 +304,7 @@ func Unref(res uint32) { call("resource_unref", uintptr(res)) }
 // ImportShm is for macOS, where the render server imports a screen's shared
 // memory as host memory.
 func ImportShm(uint32, *os.File, uint64) error { return ErrUnavailable }
+
+// NewScanout is for Linux, where screens' buffers that the GPU draws into
+// are the GPU's.
+func NewScanout(pitch, rows uint32) (*os.File, error) { return nil, ErrUnavailable }

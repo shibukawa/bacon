@@ -255,7 +255,7 @@ Vulkan program -> Mesa Venus (virtio_icd) -> ioctl(/dev/dri/renderD128) -> bacon
 
 | | |
 |---|---|
-| Debian, Ubuntu | `apt install libvirglrenderer1 virgl-server mesa-vulkan-drivers` |
+| Debian, Ubuntu | `apt install libvirglrenderer1 virgl-server mesa-vulkan-drivers` (and `libgbm1`, for Android's screens) |
 | Fedora | `dnf install virglrenderer mesa-vulkan-drivers` |
 | Arch | `pacman -S virglrenderer` and the driver (`vulkan-radeon`, `vulkan-intel`...) |
 

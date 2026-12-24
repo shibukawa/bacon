@@ -696,6 +696,9 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 	if typ == 0 {
 		return errno(EINVAL)
 	}
+	if mmapArchFlags&mm.MAP_32BIT == 0 {
+		flags &^= mm.MAP_32BIT
+	}
 	name := ""
 	var backing mm.Backing
 	var shared *mm.SharedObject

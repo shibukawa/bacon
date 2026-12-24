@@ -6,7 +6,7 @@ Linux kernel, the same way as containers.
 Android is a Linux userland. On bacon it would be what Waydroid is on a Linux host (Android in a
 container on the host's kernel), with bacon as the kernel. The VM, the stubs and the system call
 handling stay as they are. Android forks Zygote for every app, which suits bacon's fork and
-copy-on-write. Images: arm64 on Apple Silicon and Windows on ARM64, x86_64 on Windows x64.
+copy-on-write. Images: arm64 on Apple Silicon and Windows on ARM64, x86_64 on Linux and Windows x64.
 
 ## Commands
 
@@ -124,7 +124,7 @@ binary. It only puts buffers on the screen and reads input.
 |---|---|---|---|
 | macOS | NSWindow, layer-backed NSView | `layer.contents = IOSurface`, no copy | each dumb buffer is an IOSurface; its Mach port goes to the viewer, which finds the screen as a service in the login's bootstrap namespace (`bootstrap_check_in`, named after the container's ID) |
 | Windows | HWND | D3D11 flip-model swap chain; a GPU copy per frame (DirectComposition for none) | section or shared NT handle, `DuplicateHandle` (bacon serve runs as the user) |
-| Linux | Wayland | `zwp_linux_dmabuf_v1`, no copy | dmabuf |
+| Linux | X11 window through xcb (Xwayland on Wayland) | Vulkan: the GPU copies the buffer, imported as host memory (`VK_EXT_external_memory_host`), into a texture; amdgpu imports no shared memory, so there a staging buffer | each dumb buffer is a memfd; it goes over SCM_RIGHTS on a Unix socket of the abstract namespace named after the container's ID, either side checking that the other is the same user |
 
 Rendering:
 
@@ -183,7 +183,7 @@ Proposals in parentheses.
    `bacon android view`).
 5. Boot with SwiftShader to `sys.boot_completed`; adbd, `bacon android` commands.
 6. `--browser`.
-7. The Windows viewer, then Linux.
+7. The Windows viewer, then Linux. Linux done (`internal/screen/view_linux.go`).
 8. GPU rendering, macOS first.
 9. Audio (tinyalsa, `/dev/snd`).
 
@@ -230,8 +230,8 @@ Android 14, `google_apis` arm64 (`arm64-v8a-34_r14.zip`), on an M3.
   panel too); `bacon android run --size` will set it. Under SwiftShader the cost goes with the
   pixels: 720x1600 is 44% of them. Android's density (`ro.sf.lcd_density`, 320 in the image)
   stays, so 720 pixels are 360 dp, a phone's width.
-- Dumb buffers need host windows: not with the stub backend (no hypervisor). Elsewhere than
-  macOS they are bacon's own memory, which no viewer shows yet. A container with a screen cannot be
+- Dumb buffers need host windows: not with the stub backend (no hypervisor). On Linux they
+  are memfds, on Windows bacon's own memory, which no viewer shows yet. A container with a screen cannot be
   checkpointed or forked, as with the GPU.
 - evdev (`internal/kernel/evdev.go`): `event0` is a touch panel (multi-touch protocol B, one
   slot used, `INPUT_PROP_DIRECT`), `event1` a keyboard; each open has its own queue, timestamps
@@ -336,6 +336,22 @@ on an M3. What it took on top:
   window of the other aspect and turns touches back; Android hears of it as its user rotation
   (`settings put system user_rotation`, with the accelerometer's off), so that apps that ask for an
   orientation (the launcher's portrait) keep it, as on a turned phone.
+- The viewer on Linux (`internal/screen/view_linux.go`, `vk_linux.go`, `xcb_linux.go`): an X window
+  through libxcb (purego), Xwayland on a Wayland desktop, drawn with Vulkan: a quad of the screen's
+  texture, turned as the device is, and one of the viewer's own picture over it (the toolbar on the
+  right of the window, its tooltips, the dialog of Shut Down; `ui_linux.go`). The shaders are
+  `internal/screen/shaders`, their SPIR-V committed beside them. Each draw waits for the GPU, and
+  then the frame is shown: its buffer is the guest's again. The first GPU that can present on the
+  window is used (Mesa's device-select layer orders them), else lavapipe. The toolbar's hardware keys
+  are down for as long as the mouse's button is (a long press of power is one); its shortcuts are
+  Ctrl+Shift with P, Up, Down, Backspace, H, O, Left and Right, which do not reach Android. Input
+  through XInput 2 where the server has it: the touchpad's scrolling is a finger that drags (ended
+  120 ms after the last motion, as X tells no end), a wheel's notch a short swipe, a pinch (XI 2.4)
+  or Ctrl with the wheel two fingers, a swipe of three fingers back or forward, touch screens their
+  fingers; without it the core protocol's wheel buttons. X's key codes are evdev's plus 8, and keys
+  that repeat are dropped (the guest repeats them). `TestView` with `BACON_TEST_VIEWER=1` and a
+  display opens the window and reads its pixels back; Xvfb with lavapipe will do
+  (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`).
 
 ### Step 6: the host's GPU and video decoders
 
@@ -365,6 +381,52 @@ Run with the GPU:
 `dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,
 and Chrome plays H.264 through `c2.goldfish.h264.decoder`. The image made by `convert.sh` alone
 does this; nothing is copied in by hand.
+
+### x86_64 on Linux
+
+The same builds for x86_64 (the SDK's `x86_64-34_r14.zip`, Cuttlefish's `aosp_cf_x86_64_phone`
+of build 17174556) make `android:34-hybrid-x86_64` (`convert.sh`, which takes the ABI from the SDK
+image's name), and it boots to the home screen on Linux with KVM (`sys.boot_completed` within 90 s
+on an AMD laptop), shown by the Linux viewer; touches and keys work. SwiftShader draws it, or with
+`--gpus all` the host's GPU: `ANGLE (AMD, Vulkan 1.3.354 (Virtio-GPU Venus (AMD Radeon 880M
+Graphics (RADV STRIX1))))`, with bacon-contrib's Venus for x86_64 (`mesa-android/build.sh VERSION
+x86_64`; `VENUS_TAR=` gives `convert.sh` a build of one's own until a release is pinned), and Chrome
+plays H.264 through `c2.goldfish.h264.decoder` on VA-API (the host needs `libva2`). What it took:
+
+- `MAP_32BIT` (`internal/mm`): ART maps what it keeps in 32 bits (its low_4gb maps) with it on
+  x86-64, and took the low half of the high address bacon gave: zygote crashed in its first class
+  initializers.
+- chmod through `/proc/self/fd/N` of an `O_PATH` descriptor changes the file (`magicFor`): init
+  makes its sockets 0666 so (bionic's fchmod of an O_PATH descriptor fails with EBADF, as on Linux,
+  and falls back to it). Before, they stayed 0755: servicemanager could not set its ready property,
+  logd got no sockets.
+- binder hands out one `BR_DEAD_BINDER` per read, as Linux: libbinder ran the second inside a
+  one-way call that the first one's recipient made, with the window manager's lock held, and
+  system_server deadlocked within a minute of booting (watchdog).
+- The Cuttlefish x86_64 vendor has Bluetooth in APEXes (`com.google.cf.bt`, and its features in
+  that of permissions), not in `/vendor/bin` and `handheld_core_hardware.xml`: `mkroot.sh` drops
+  the APEX and both features wherever they are. Before, `bluetooth_le` stayed without a Bluetooth
+  service, GMS's Nearby crashed for ever, and Chrome, which needs GMS's fonts, went with it.
+- `minigbm.py` knows the x86_64 library too (`mov ecx, 0x60c0` of `dumb_driver_init`'s NV12, the
+  one followed by NV21's): without it the goldfish decoder crashed on the block it did not get.
+- A viewer's connection that closes with frames unread resets the screen's end, which lost what was
+  still queued from the viewer (the release of `bacon android key`'s key): the client now reads to
+  the end first.
+
+With the GPU on Linux:
+
+- The screen's buffers are the GPU's (`virgl.NewScanout`): bacon-gpu makes linear buffers with GBM
+  on a render node, as dma-bufs, which bacon maps into the guest and the viewer maps to show; Venus
+  imports them (`virgl.ImportShm`, a dma-buf). A memfd it could not: amdgpu imports no shared memory
+  as host memory, and SurfaceFlinger aborted ("Failed to create a valid texture"). Their rows are of
+  256 bytes, as AMD's linear images want (16 on macOS).
+- bacon-gpu starts virglrenderer with THREAD_SYNC, as on macOS: without it no fence of a ring
+  signaled, and SurfaceFlinger waited for its first one for ever (compute programs, which poll the
+  GPU's feedback, did not notice).
+
+Left on x86_64: Chrome's sandboxed renderers die and restart now and
+then; toybox's `grep -iE` with bytes above 0x7f in its input faults in bionic's regex at random
+(x86_64's char is signed, an index goes negative; arm64's is unsigned), Android's own bug.
 
 Left: no external storage (FUSE); devicelockcontroller fails to start; then adbd and the other
 `bacon android` commands.

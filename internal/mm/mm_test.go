@@ -515,3 +515,25 @@ func TestUsageCached(t *testing.T) {
 		t.Fatalf("grown: %+v, want size 8 rss 2", u)
 	}
 }
+
+// TestMmap32Bit: MAP_32BIT puts mappings in the second GiB, as x86-64 Linux
+// does (ART keeps those addresses in 32 bits), a hint above it too.
+func TestMmap32Bit(t *testing.T) {
+	_, as := newAS(t)
+	const rw, anon = mm.PROT_READ | mm.PROT_WRITE, mm.MAP_PRIVATE | mm.MAP_ANONYMOUS
+	for _, hint := range []uint64{0, 0x7f00_0000_0000, 0x5000_0000} {
+		addr, err := as.Mmap(hint, 0x4000, rw, anon|mm.MAP_32BIT, nil, 0, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if addr < 0x4000_0000 || addr+0x4000 > 0x8000_0000 {
+			t.Errorf("hint %#x: mapped at %#x", hint, addr)
+		}
+		if hint == 0x5000_0000 && addr != hint {
+			t.Errorf("a free hint below 2 GiB not taken: %#x", addr)
+		}
+	}
+	if addr, err := as.Mmap(0, 0x4000, rw, anon, nil, 0, nil, ""); err != nil || addr < 0x1_0000_0000 {
+		t.Errorf("without MAP_32BIT: %#x, %v", addr, err)
+	}
+}
