@@ -115,6 +115,10 @@ func (w Walker) Readlink(n *Inode) string {
 		}
 		return strconv.Itoa(w.Self)
 	}
+	if r := n.remote(); r != nil {
+		s, _ := r.Readlink(w.Caller, n)
+		return s
+	}
 	return n.Link()
 }
 
@@ -171,8 +175,12 @@ func (w Walker) LookupParent(cwd *Inode, path string) (dir *Inode, name string, 
 	if len(name) > 255 {
 		return nil, "", nil, ENAMETOOLONG
 	}
-	if c := dir.Child(name); c != nil {
+	c, err := dir.Lookup(w.Caller, name)
+	switch {
+	case err == nil:
 		return dir, name, w.cross(c), nil
+	case err != ENOENT:
+		return nil, "", nil, err
 	}
 	return dir, name, nil, nil
 }
@@ -220,9 +228,9 @@ func (w Walker) canonical(cwd *Inode, cwdPath, p string, depth int) (string, *In
 		if !cur.IsDir() {
 			return "", nil, ENOTDIR
 		}
-		next := cur.Child(c)
-		if next == nil {
-			return "", nil, ENOENT
+		next, err := cur.Lookup(w.Caller, c)
+		if err != nil {
+			return "", nil, err
 		}
 		next = w.cross(next)
 		if next.IsSymlink() && next.Magic == nil {
@@ -290,9 +298,9 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 		if len(p) > 255 {
 			return nil, nil, "", ENAMETOOLONG
 		}
-		next := cur.Child(p)
-		if next == nil {
-			return nil, nil, "", ENOENT
+		next, err := cur.Lookup(w.Caller, p)
+		if err != nil {
+			return nil, nil, "", err
 		}
 		if next.Mounted != nil || w.Mounts != nil {
 			if top := w.cross(next); top != next && top.Parent != cur && top.IsDir() {
