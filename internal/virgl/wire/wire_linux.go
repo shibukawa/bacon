@@ -28,6 +28,8 @@ const (
 	OpExport               // A: resource. Answer: FD, A: offset in it
 	OpUnref                // A: resource
 	OpFenceDone            // from the helper. A: context, ring, fence
+	OpScanout              // A: row bytes, rows. Answer: FD (a dma-buf of the GPU's), A: its row bytes
+	OpImport               // A: resource, size; FD: a dma-buf or a memfd, which the helper keeps
 )
 
 const (

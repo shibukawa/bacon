@@ -39,6 +39,7 @@ func findLibrary() (string, error) {
 // The parts of virglrenderer.h used here (callbacks version 3), as in
 // virgl_cgo.go.
 const (
+	flagThreadSync    = 1 << 1
 	flagVenus         = 1 << 6
 	flagNoVirgl       = 1 << 7
 	flagAsyncFenceCB  = 1 << 8
@@ -61,6 +62,13 @@ type callbacks struct {
 	writeContextFence uintptr
 	getServerFd       uintptr
 	getEGLDisplay     uintptr
+}
+
+// importArgs is struct virgl_renderer_resource_import_blob_args.
+type importArgs struct {
+	res, mem, fdType uint32
+	fd               int32
+	size             uint64
 }
 
 type blobArgs struct {
@@ -90,6 +98,9 @@ type renderer struct {
 	detach     func(ctx, res int32)
 	ctxFence   func(ctx, flags, ring uint32, id uint64) int32
 	mapInfo    func(res uint32, info *uint32) int32 // or nil
+	importBlob func(*importArgs) int32              // or nil
+
+	gbm *gbm // the scanout buffers' allocator, once asked for
 }
 
 func load(lib string, fence func(ctx, ring uint32, id uint64)) (*renderer, error) {
@@ -117,6 +128,9 @@ func load(lib string, fence func(ctx, ring uint32, id uint64)) (*renderer, error
 	if sym, err := purego.Dlsym(h, "virgl_renderer_resource_get_map_info"); err == nil {
 		purego.RegisterFunc(&r.mapInfo, sym)
 	}
+	if sym, err := purego.Dlsym(h, "virgl_renderer_resource_import_blob"); err == nil {
+		purego.RegisterFunc(&r.importBlob, sym)
+	}
 	cbs = callbacks{
 		version:    callbacksVersion3,
 		writeFence: purego.NewCallback(func(cookie uintptr, fence uint32) {}),
@@ -125,7 +139,12 @@ func load(lib string, fence func(ctx, ring uint32, id uint64)) (*renderer, error
 		}),
 	}
 	server := serverEnv(lib)
-	if ret := r.init(0, flagVenus|flagNoVirgl|flagRenderServer|flagAsyncFenceCB, &cbs); ret != 0 {
+	// THREAD_SYNC with ASYNC_FENCE_CB: the render server's proxy retires
+	// fences on a sync thread of its own, which calls writeContextFence.
+	// Without it nothing retires them but virgl_renderer_poll, which
+	// nothing calls: no fence of a ring ever signals (Android's Venus waits
+	// on them; compute programs that poll the GPU's feedback did not).
+	if ret := r.init(0, flagVenus|flagNoVirgl|flagRenderServer|flagThreadSync|flagAsyncFenceCB, &cbs); ret != 0 {
 		return nil, fmt.Errorf("virglrenderer does not start (%d): it has no Venus (Vulkan) support, or %s is missing%s; %s", ret, serverName, server, howToInstall)
 	}
 	if len(r.capset(capsetVenus)) == 0 {

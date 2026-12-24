@@ -360,3 +360,7 @@ func Unref(res uint32) {
 	defer callMu.Unlock()
 	vr.unref(res)
 }
+
+// NewScanout is for Linux, where screens' buffers that the GPU draws into
+// are the GPU's.
+func NewScanout(pitch, rows uint32) (*os.File, error) { return nil, ErrUnavailable }

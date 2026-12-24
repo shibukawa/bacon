@@ -23,3 +23,7 @@ func Unmap(uint32)                                                     {}
 func Unref(uint32)                                                     {}
 func File(uint32) (*os.File, int64)                                    { return nil, 0 }
 func Cache(uint32) uint32                                              { return CacheCached }
+
+// NewScanout is for Linux, where screens' buffers that the GPU draws into
+// are the GPU's.
+func NewScanout(pitch, rows uint32) (*os.File, error) { return nil, ErrUnavailable }
