@@ -52,9 +52,17 @@ var Codec2 = Download{
 	SHA256: "eb3002a2778cb8918e3861c73cc48dfae3cc503f377ffb32c19435309c537c7f",
 }
 
-// Codec2Files are the files of the release in file, by their paths in the
-// vendor partition (bin/hw/..., etc/...).
-func Codec2Files(file string) (map[string][]byte, error) {
+// Camera is bacon's camera HAL, from bacon-contrib (camera-android): AOSP's
+// external camera provider, on the host's cameras that bacon serves as
+// /dev/videoN.
+var Camera = Download{
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-14-dccabaeba571a7bb/camera-android-14-dccabaeba571a7bb-arm64.tar.gz",
+	SHA256: "cccee3dade1773b6c2a9109aad4e63c3dd086ca5f09daf9eb1cfe0a3dc03d27f",
+}
+
+// VendorFiles are the files of a release of bacon-contrib's HALs in file,
+// by their paths in the vendor partition (bin/hw/..., etc/...).
+func VendorFiles(file string) (map[string][]byte, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err

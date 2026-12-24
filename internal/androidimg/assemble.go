@@ -27,6 +27,7 @@ type Sources struct {
 	VendorBootconfig           []byte            // Cuttlefish's vendor_boot's bootconfig
 	Venus                      []byte            // Mesa's vulkan.virtio.so, or nil
 	Codec2                     map[string][]byte // bacon's Codec2 HAL, by path in vendor, or nil
+	Camera                     map[string][]byte // bacon's camera HAL, by path in vendor, or nil
 	Log                        func(format string, args ...any)
 }
 
@@ -196,6 +197,11 @@ func assemble(s *Sources) (*tree, error) {
 	}
 	if s.Codec2 != nil {
 		if err := addCodec2(t, s.Codec2); err != nil {
+			return nil, err
+		}
+	}
+	if s.Camera != nil {
+		if err := addCamera(t, s.Camera); err != nil {
 			return nil, err
 		}
 	}

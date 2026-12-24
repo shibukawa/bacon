@@ -49,7 +49,7 @@ func androidPull(args []string) int {
 	defer stop()
 	p := newProgress()
 	var files []string
-	for _, d := range []androidimg.Download{androidimg.SDK34, androidimg.Cuttlefish14, androidimg.Venus, androidimg.Codec2} {
+	for _, d := range []androidimg.Download{androidimg.SDK34, androidimg.Cuttlefish14, androidimg.Venus, androidimg.Codec2, androidimg.Camera} {
 		f, err := androidimg.Fetch(ctx, filepath.Join(dir, "dl"), d, p.bytes("downloading"))
 		p.done()
 		if err != nil {
@@ -70,7 +70,10 @@ func androidPull(args []string) int {
 	if src.Venus, err = androidimg.VenusLibrary(files[2]); err != nil {
 		return fail(err)
 	}
-	if src.Codec2, err = androidimg.Codec2Files(files[3]); err != nil {
+	if src.Codec2, err = androidimg.VendorFiles(files[3]); err != nil {
+		return fail(err)
+	}
+	if src.Camera, err = androidimg.VendorFiles(files[4]); err != nil {
 		return fail(err)
 	}
 	if *verbose {

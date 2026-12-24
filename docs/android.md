@@ -388,10 +388,22 @@ on an M3. What it took on top:
   `SemiPlanar`, which the framework copies. YouTube still sends Chrome VP9 (640x360 to the mobile
   site), which Chrome decodes with its own libvpx: the host has no VP9 decoder.
 
+- Cameras: with `--device /dev/video0`, bacon makes `/dev/videoN` of each of the host's cameras
+  (hwcamera), a V4L2 capture device as a USB camera's, with motion JPEG frames of its landscape
+  modes up to 1080p. bacon's camera HAL (bacon-contrib's `camera-android`, AOSP's external camera
+  provider, pinned in `internal/androidimg`) serves them as `ICameraProvider/internal/0`, and the
+  pull takes out the emulator's provider and its made-up cameras: Android has the host's cameras,
+  none on a host without one or without `--device /dev/video0`. macOS asks once whether the app
+  that runs bacon may use the cameras; until then a capture fails (EIO), it does not hang.
+
+- Microphone: with `--device /dev/snd`, the ranchu audio HAL records from ALSA's capture device,
+  which bacon feeds from the host's microphone through hwcamera's audio package. A host without
+  a microphone has no capture device. macOS asks once for the microphone too.
+
 Run with the GPU:
 
     bacon run -d --name android --gpus all --privileged --device /dev/binder \
-      --device /dev/dri/card0 --device /dev/snd android:34-hybrid-arm64 /system/bin/sh -c \
+      --device /dev/dri/card0 --device /dev/snd --device /dev/video0 android:34-hybrid-arm64 /system/bin/sh -c \
       'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
 
 `dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,
