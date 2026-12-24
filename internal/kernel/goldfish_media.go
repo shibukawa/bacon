@@ -109,6 +109,7 @@ type gfMedia struct {
 	mu     sync.Mutex
 	next   uint64
 	ctxs   map[uint64]*gfDecoder
+	encs   map[uint64]*gfEncoder // bacon's own (goldfish_media_enc.go)
 	warned map[string]bool
 }
 
@@ -153,7 +154,7 @@ func newGfMedia(logf func(string, ...any), render gfRender) *gfMedia {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &gfMedia{logf: logf, render: render, ctxs: map[uint64]*gfDecoder{}, warned: map[string]bool{}}
+	return &gfMedia{logf: logf, render: render, ctxs: map[uint64]*gfDecoder{}, encs: map[uint64]*gfEncoder{}, warned: map[string]bool{}}
 }
 
 // warn logs once for each open file.
@@ -193,6 +194,10 @@ func (m *gfMedia) handle(mem gfMem, size, metadata uint64) {
 		mem.WriteAt(b, base+gfReturn)
 	}
 
+	if isEncoder(typ) {
+		m.handleEncoder(mem, size, base, typ, op, param, ret)
+		return
+	}
 	switch typ {
 	case gfCodecVP8, gfCodecVP9:
 		m.warn("vpx", "VP8 and VP9 have no decoder here")
@@ -306,13 +311,18 @@ func (m *gfMedia) newDecoder(typ uint8, version uint32) uint64 {
 
 func (m *gfMedia) close() {
 	m.mu.Lock()
-	ctxs := m.ctxs
-	m.ctxs = map[uint64]*gfDecoder{}
+	ctxs, encs := m.ctxs, m.encs
+	m.ctxs, m.encs = map[uint64]*gfDecoder{}, map[uint64]*gfEncoder{}
 	m.mu.Unlock()
 	for _, d := range ctxs {
 		d.mu.Lock()
 		d.close()
 		d.mu.Unlock()
+	}
+	for _, e := range encs {
+		e.mu.Lock()
+		e.close()
+		e.mu.Unlock()
 	}
 }
 

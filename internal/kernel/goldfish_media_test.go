@@ -374,3 +374,89 @@ func TestGoldfishASSubdevice(t *testing.T) {
 	}
 	g.Release()
 }
+
+// gfTestEncode encodes frames of the test colours through bacon's encoder
+// operations, as c2.bacon.*.encoder sends them (NV12 or RGBA), and decodes
+// the packets with the host's decoder.
+func gfTestEncode(t *testing.T, c hwmediacodec.Codec, typ uint8, format uint64) {
+	const w, h = 320, 192
+	m := newGfMedia(t.Logf, nil)
+	defer m.close()
+	mem := make(gfTestMem, gfTestBlock)
+	g := &gfGuest{t: t, m: m, mem: mem, typ: typ}
+	g.send(gfOpEncInit, 1, w, h, 2_000_000, 30_000, 0, 0, 0)
+	g.handle = g.ret(0)
+	if g.handle == 0 {
+		t.Fatal("EncInit gave no handle")
+	}
+	var packets []hwmediacodec.Packet
+	take := func() {
+		for {
+			g.send(gfOpEncGetPacket, g.handle, 4096, 16<<20)
+			n := int32(g.ret(0))
+			if n < 0 {
+				return
+			}
+			p := hwmediacodec.Packet{Data: append([]byte(nil), mem[4096:4096+int(n)]...), PTS: int64(g.ret(1)), DTS: int64(g.ret(3)), Keyframe: g.ret(2)&1 != 0}
+			packets = append(packets, p)
+		}
+	}
+	// For RGBA, colours of RGB (that the YUV ones are not all in), and the
+	// YUV of them (BT.709, video range, as VideoToolbox converts RGB).
+	rgb := [][3]float64{{200, 60, 60}, {60, 200, 60}, {60, 60, 200}, {128, 128, 128}}
+	yuvOf := func(c [3]float64) [3]byte {
+		r, g, b := c[0], c[1], c[2]
+		return [3]byte{byte(16 + 0.183*r + 0.614*g + 0.062*b + 0.5), byte(128 - 0.101*r - 0.339*g + 0.439*b + 0.5),
+			byte(128 + 0.439*r - 0.399*g - 0.040*b + 0.5)}
+	}
+	var colors [][3]byte
+	for i := 0; i < 12; i++ {
+		col := gfTestColors[i/3]
+		if format != 0 {
+			col = yuvOf(rgb[i/3])
+		}
+		colors = append(colors, col)
+		var frame []byte
+		if format == 0 {
+			frame = make([]byte, w*h*3/2)
+			for j := 0; j < w*h; j++ {
+				frame[j] = col[0]
+			}
+			for j := w * h; j < len(frame); j += 2 {
+				frame[j], frame[j+1] = col[1], col[2]
+			}
+		} else {
+			c := rgb[i/3]
+			r, gg, b := byte(c[0]), byte(c[1]), byte(c[2])
+			frame = make([]byte, w*h*4)
+			for j := 0; j < len(frame); j += 4 {
+				frame[j], frame[j+1], frame[j+2], frame[j+3] = r, gg, b, 255
+			}
+		}
+		copy(mem[4096:], frame)
+		flags := uint64(0)
+		if i == 0 {
+			flags = 1
+		}
+		g.send(gfOpEncEncode, g.handle, 4096, uint64(len(frame)), uint64(i)*33333, flags, format)
+		if code := int32(g.ret(0)); code != 0 {
+			t.Fatalf("EncEncode: error %d", code)
+		}
+		take()
+	}
+	g.send(gfOpEncFlush, g.handle)
+	take()
+	g.send(gfOpEncDestroy, g.handle)
+	if len(packets) != 12 || !packets[0].Keyframe {
+		t.Fatalf("%d packets, the first a keyframe: %v", len(packets), len(packets) > 0 && packets[0].Keyframe)
+	}
+	dtyp := uint8(gfCodecH264)
+	if c == hwmediacodec.HEVC {
+		dtyp = gfCodecHEVC
+	}
+	gfTestDecodeStream(t, dtyp, packets, colors, w, h)
+}
+
+func TestGoldfishMediaEncodeH264(t *testing.T) { gfTestEncode(t, hwmediacodec.H264, gfCodecEncH264, 0) }
+func TestGoldfishMediaEncodeHEVC(t *testing.T) { gfTestEncode(t, hwmediacodec.HEVC, gfCodecEncHEVC, 0) }
+func TestGoldfishMediaEncodeRGBA(t *testing.T) { gfTestEncode(t, hwmediacodec.H264, gfCodecEncH264, 1) }
