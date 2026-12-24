@@ -49,7 +49,7 @@ func screenErr(name string, err error) int {
 		fmt.Fprintf(os.Stderr, "%s: container %s has no screen (it needs --device /dev/dri/card0 and to be running)\n", prog(), name)
 		return 1
 	case screen.ErrUnsupported:
-		fmt.Fprintf(os.Stderr, "%s: no viewer on this system yet (macOS only)\n", prog())
+		fmt.Fprintf(os.Stderr, "%s: no viewer on this system yet (macOS and Linux only)\n", prog())
 		return 1
 	}
 	return fail(err)
