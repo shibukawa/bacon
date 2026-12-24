@@ -26,7 +26,7 @@ const fallocBlock = 4096
 // date). A punched hole gives the space back to the host if it can. Collapsing and inserting a range move the data after
 // it.
 func (t *Thread) sysFallocate(fd, mode int, off, n int64) uint64 {
-	f, err := t.getFile(fd)
+	f, err := t.getIOFile(fd)
 	if err != nil {
 		return errno(err)
 	}

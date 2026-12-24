@@ -32,8 +32,8 @@ func TestUntraced(t *testing.T) {
 	u.saw(apiOrigin, []kernel.Sighting{
 		{At: ms(0), From: web, Conn: 7, Method: "GET", Path: "/items"},
 		{Trace: "0af7651916cd43dd8448eb211c80319c", Parent: "b7ad6b7169203331", At: ms(1), From: web, Conn: 8}, // traced: not for untraced
-		{At: ms(2), From: gw, Conn: 9, Method: "POST", Path: "/orders"},              // from outside, never answered
-		{At: ms(3), From: web, Method: "POST", Path: "/shop.Catalog/Get"},            // HTTP/2: no answer known
+		{At: ms(2), From: gw, Conn: 9, Method: "POST", Path: "/orders"},                                        // from outside, never answered
+		{At: ms(3), From: web, Method: "POST", Path: "/shop.Catalog/Get"},                                      // HTTP/2: no answer known
 	})
 	if n := len(tr.byID); n != 1 {
 		t.Fatalf("%d traces before the answers, want the one of HTTP/2", n)
@@ -114,10 +114,10 @@ func TestConnectionRoads(t *testing.T) {
 	a := testAtlas()
 	apiIP, db, web, gw := netip.MustParseAddr("10.89.0.3"), netip.MustParseAddr("10.89.0.4"), netip.MustParseAddr("10.89.0.2"), netip.MustParseAddr(api.GatewayIP)
 	f.add(origin{"shopapi", "api", "shop"}, []kernel.Burst{
-		{Conn: 1, Out: true, Peer: netip.AddrPortFrom(db, 5432)},     // api connected to db
+		{Conn: 1, Out: true, Peer: netip.AddrPortFrom(db, 5432)},      // api connected to db
 		{Conn: 2, Incoming: true, Peer: netip.AddrPortFrom(web, 999)}, // web connected to api
 		{Conn: 3, Incoming: true, Peer: netip.AddrPortFrom(gw, 999)},  // from the host: no place
-		{Conn: 4, Out: true, Peer: netip.AddrPortFrom(apiIP, 80)},       // itself
+		{Conn: 4, Out: true, Peer: netip.AddrPortFrom(apiIP, 80)},     // itself
 	})
 	f.add(origin{"shopdb", "db", "shop"}, []kernel.Burst{{Conn: 1, Incoming: true, Peer: netip.AddrPortFrom(apiIP, 4444)}}) // the same, seen at db
 	v := tr.draw(a, -1, false)

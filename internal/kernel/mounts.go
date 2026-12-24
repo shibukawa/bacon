@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"net"
-	"path"
 	"strconv"
 	"strings"
 
@@ -35,7 +34,11 @@ func (k *Kernel) SetPrivileged(dial func(what string, c net.Conn)) {
 // dynMount is a mount that a program made.
 type dynMount struct {
 	source, target, typ, opts string
-	on, root                  *vfs.Inode
+	on, root                  *vfs.Inode // root is mounted on on (on.Mounted)
+	// bind is a mount --bind: root is a file or directory of another
+	// place. noop is a directory bound on itself, which changes nothing in
+	// the tree: on is the entry.
+	bind, noop bool
 }
 
 func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
@@ -58,27 +61,27 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
+	entry := t.entry()
 	switch {
 	case flags&msRemount != 0 && flags&msBind != 0 && k.Android:
 		return 0 // the flags of a bind mount
-	case flags&msRemount != 0:
-		if n.FS == nil || n.FS.ReadOnly || flags&msRdonly != 0 {
-			k.Unsupported("remount " + p)
+	case flags&msRemount != 0 && flags&msBind != 0:
+		// remount,bind changes the flags of one mount, not of its file
+		// system. There are no mounts apart from their file systems here,
+		// so a bind mount cannot become read-only alone.
+		if flags&msRdonly != 0 && !n.ReadOnly() {
+			k.Unsupported("mount -o remount,bind,ro " + p)
 			return errno(EPERM)
 		}
 		return 0
+	case flags&msRemount != 0:
+		return t.remount(n, p, flags)
 	case flags&msPropagation != 0:
 		return 0 // there is only one mount namespace
-	case flags&msBind != 0 && k.Android:
-		// Android's init and apexd (flattened APEXes) need them. Elsewhere
-		// they stay refused: ".." in one leads to the source's parent.
-		return t.bindMount(opt(source), n)
 	case flags&msBind != 0:
-		k.Unsupported("mount --bind")
-		return errno(EPERM)
+		return t.bindMount(opt(source), n, entry)
 	case flags&msMove != 0:
-		k.Unsupported("mount --move")
-		return errno(EPERM)
+		return t.moveMount(opt(source), n)
 	}
 	if !n.IsDir() {
 		return errno(ENOTDIR)
@@ -90,7 +93,7 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	var root *vfs.Inode
 	switch typ {
 	case "tmpfs", "ramfs":
-		root = tmpfsRoot(opt(data))
+		root = tmpfsRoot(opt(data), k.M.Mem.Size)
 		root.FS.ReadOnly = flags&msRdonly != 0
 	case "proc":
 		root = k.procDir()
@@ -137,11 +140,205 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	return 0
 }
 
-// tmpfsRoot makes a tmpfs with the options that concern its root.
-func tmpfsRoot(opts string) *vfs.Inode {
+// entry is the inode of the directory entry that the last lookup ended at,
+// before what is mounted on it; nil if there is none ("/", "..").
+func (t *Thread) entry() *vfs.Inode {
+	if t.at.dir == nil {
+		return nil
+	}
+	return t.at.dir.Child(t.at.name)
+}
+
+// bindMount shows source at n (mount --bind; with MS_REC the same, as the
+// mounts below source are part of its tree here). MS_RDONLY is ignored, as
+// Linux does: read-only takes a remount.
+func (t *Thread) bindMount(source string, n, entry *vfs.Inode) uint64 {
+	k := t.P.k
+	src, err := t.lookupAt(AT_FDCWD, source, true, 0)
+	if err != nil {
+		return errno(err)
+	}
+	if src.IsDir() != n.IsDir() {
+		return errno(ENOTDIR)
+	}
+	if ms := t.P.mounts.Load(); ms != nil {
+		if src != n {
+			ms.Bind(n, src) // seen by its namespace alone
+		}
+		return 0
+	}
+	if n == k.Root || n == n.Parent || entry == nil {
+		return errno(EBUSY)
+	}
+	m := dynMount{source: source, target: t.walker().Path(n), typ: k.fsType(src), opts: "rw,relatime", on: n, root: src, bind: true}
+	if src.ReadOnly() {
+		m.opts = "ro,relatime"
+	}
+	k.mountMu.Lock()
+	defer k.mountMu.Unlock()
+	if n.Mounted != nil {
+		return errno(EBUSY) // another thread was faster
+	}
+	if src == n { // mount --bind /x /x: a mount, and the same tree
+		m.noop, m.on = true, entry
+	} else {
+		vfs.Bind(n, src)
+	}
+	k.mounts = append(k.mounts, m)
+	return 0
+}
+
+// moveMount moves the mount at source to n (MS_MOVE).
+func (t *Thread) moveMount(source string, n *vfs.Inode) uint64 {
+	k := t.P.k
+	if t.P.mounts.Load() != nil {
+		k.Unsupported("mount --move in a mount namespace of its own")
+		return errno(EPERM)
+	}
+	root, err := t.lookupAt(AT_FDCWD, source, true, 0)
+	if err != nil {
+		return errno(err)
+	}
+	from := t.entry()
+	k.mountMu.Lock()
+	defer k.mountMu.Unlock()
+	i := k.findMount(from, root)
+	if i < 0 {
+		return errno(EINVAL)
+	}
+	m := &k.mounts[i]
+	if root.IsDir() != n.IsDir() {
+		return errno(ENOTDIR)
+	}
+	for d := n; d != nil; d = d.Parent { // not below itself
+		if d == root {
+			return errno(ELOOP)
+		}
+		if d == d.Parent {
+			break
+		}
+	}
+	if n.Mounted != nil {
+		return errno(EBUSY)
+	}
+	if !m.noop {
+		vfs.Unmount(m.on)
+	}
+	m.on, m.noop = n, false
+	if m.bind {
+		vfs.Bind(n, root)
+	} else {
+		vfs.Mount(n, root)
+	}
+	m.target = t.walker().Path(n)
+	return 0
+}
+
+// findMount returns the index in k.mounts of the mount that a lookup found
+// as root at entry, or -1. k.mountMu is held.
+func (k *Kernel) findMount(entry, root *vfs.Inode) int {
+	if entry == nil {
+		return -1
+	}
+	on := vfs.Mountpoint(entry)
+	for i := len(k.mounts) - 1; i >= 0; i-- {
+		m := k.mounts[i]
+		if m.root == root && (m.on == on && !m.noop || m.noop && m.on == entry) {
+			return i
+		}
+	}
+	return -1
+}
+
+// fsType is the file system type that /proc/mounts gives a bind mount of n:
+// that of the mount it is in.
+func (k *Kernel) fsType(n *vfs.Inode) string {
+	k.mountMu.Lock()
+	defer k.mountMu.Unlock()
+	for _, m := range k.mounts {
+		if !m.bind && m.root.FS == n.FS {
+			return m.typ
+		}
+	}
+	switch {
+	case n.FS == k.Root.FS:
+		return "overlay"
+	case n.FS == procFS:
+		return "proc"
+	}
+	return "none"
+}
+
+// remount changes a mount between read-write and read-only (mount -o
+// remount,ro): those that programs made, whose file system is theirs alone.
+// Others take a remount that changes nothing.
+func (t *Thread) remount(n *vfs.Inode, path string, flags uint64) uint64 {
+	k := t.P.k
+	ro := flags&msRdonly != 0
+	k.mountMu.Lock()
+	defer k.mountMu.Unlock()
+	for i := range k.mounts {
+		m := &k.mounts[i]
+		if m.root != n || m.root.FS == nil || m.bind { // a bind mount's file system is another mount's too
+			continue
+		}
+		m.root.FS.ReadOnly = ro
+		rest, _ := strings.CutPrefix(strings.TrimPrefix(m.opts, "ro"), "rw")
+		m.opts = map[bool]string{true: "ro", false: "rw"}[ro] + rest
+		return 0
+	}
+	if n.FS == nil || n.FS.ReadOnly != ro {
+		k.Unsupported("remount " + path)
+		return errno(EPERM)
+	}
+	return 0
+}
+
+// tmpfsSize reads the size= of tmpfs: bytes, with k, m, g or % of mem.
+func tmpfsSize(v string, mem uint64) (int64, bool) {
+	mult := uint64(1)
+	if v == "" {
+		return 0, false
+	}
+	switch v[len(v)-1] {
+	case 'k', 'K':
+		mult = 1 << 10
+	case 'm', 'M':
+		mult = 1 << 20
+	case 'g', 'G':
+		mult = 1 << 30
+	case '%':
+		n, err := strconv.ParseUint(v[:len(v)-1], 10, 32)
+		return int64(mem / 100 * n), err == nil
+	}
+	if mult != 1 {
+		v = v[:len(v)-1]
+	}
+	n, err := strconv.ParseUint(v, 10, 63)
+	return int64(n * mult), err == nil && n*mult/mult == n
+}
+
+// tmpfsRoot makes a tmpfs with the options that concern its root. Its size
+// is size= (or nr_blocks=), else half the memory, as on Linux; size=0 has
+// none.
+func tmpfsRoot(opts string, mem uint64) *vfs.Inode {
 	root := vfs.NewDir(vfs.NewFS(""), 0o1777)
+	root.FS.Root = root
+	root.FS.Limit = int64(mem / 2)
 	for _, o := range strings.Split(opts, ",") {
 		name, v, _ := strings.Cut(o, "=")
+		switch name {
+		case "size":
+			if n, ok := tmpfsSize(v, mem); ok {
+				root.FS.Limit = n
+			}
+			continue
+		case "nr_blocks":
+			if n, ok := tmpfsSize(v, mem); ok {
+				root.FS.Limit = n * 4096
+			}
+			continue
+		}
 		base := 10
 		if name == "mode" {
 			base = 8
@@ -162,34 +359,6 @@ func tmpfsRoot(opts string) *vfs.Inode {
 	return root
 }
 
-// bindMount makes the directory or file src visible at n too. What is
-// mounted below src is seen there as well (MS_REC or not).
-func (t *Thread) bindMount(src string, n *vfs.Inode) uint64 {
-	k := t.P.k
-	from, err := t.lookupAt(AT_FDCWD, src, true, 0)
-	if err != nil {
-		return errno(err)
-	}
-	from = vfs.Crossed(from)
-	if from.IsDir() != n.IsDir() {
-		return errno(ENOTDIR)
-	}
-	if ms := t.P.mounts.Load(); ms != nil {
-		if from != n {
-			ms.Bind(n, from)
-		}
-		return 0
-	}
-	m := dynMount{source: src, target: t.walker().Path(n), typ: "none", opts: "rw,relatime", on: n, root: from}
-	k.mountMu.Lock()
-	defer k.mountMu.Unlock()
-	if from != n && from != vfs.Crossed(n) { // onto itself: a mount point, nothing to see
-		vfs.Bind(n, from)
-	}
-	k.mounts = append(k.mounts, m)
-	return 0
-}
-
 func (t *Thread) sysUmount(target uint64) uint64 {
 	k := t.P.k
 	if !t.capable(capSysAdmin) {
@@ -203,6 +372,7 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
+	entry := t.entry()
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
 	if ms := t.P.mounts.Load(); ms != nil {
@@ -219,21 +389,15 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 		}
 		return 0
 	}
-	at := path.Clean(p) // n is what is mounted, which may be bound in several places
-	match := -1
-	for i, m := range k.mounts {
-		if m.root == n && (match < 0 || m.target == at) {
-			match = i // a directory bound in several places: the one named
-		}
+	i := k.findMount(entry, n)
+	if i < 0 {
+		return errno(EINVAL)
 	}
-	for i, m := range k.mounts {
-		if i == match {
-			vfs.Unmount(m.on)
-			k.mounts = append(k.mounts[:i:i], k.mounts[i+1:]...)
-			return 0
-		}
+	if m := k.mounts[i]; !m.noop {
+		vfs.Unmount(m.on)
 	}
-	return errno(EINVAL)
+	k.mounts = append(k.mounts[:i:i], k.mounts[i+1:]...)
+	return 0
 }
 
 // UnmountAll takes away what programs mounted, at the end of the container:
@@ -241,8 +405,10 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 func (k *Kernel) UnmountAll() {
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
-	for _, m := range k.mounts {
-		vfs.Unmount(m.on)
+	for i := len(k.mounts) - 1; i >= 0; i-- {
+		if m := k.mounts[i]; !m.noop {
+			vfs.Unmount(m.on)
+		}
 	}
 	k.mounts = nil
 }

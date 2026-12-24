@@ -24,15 +24,34 @@ const (
 // WaitQueue lets blocked threads (and epoll) wait for readiness changes.
 type WaitQueue struct {
 	mu      sync.Mutex
-	waiters map[chan struct{}]struct{}
+	waiters map[chan struct{}]waiter
 }
 
-func (q *WaitQueue) Subscribe(ch chan struct{}) {
+// waiter is how a subscriber wants to be woken.
+type waiter struct {
+	// mask is the events that wake it, as the key of a Linux wakeup; 0: all.
+	mask uint32
+	// waiting is set for an exclusive waiter (EPOLLEXCLUSIVE): a wakeup wakes
+	// one of them, one that waits if any does.
+	waiting func() bool
+}
+
+func (q *WaitQueue) Subscribe(ch chan struct{}) { q.subscribe(ch, waiter{}) }
+
+// SubscribeMask subscribes ch to the wakeups for events in mask only.
+func (q *WaitQueue) SubscribeMask(ch chan struct{}, mask uint32) { q.subscribe(ch, waiter{mask: mask}) }
+
+// SubscribeExclusive subscribes ch as an exclusive waiter for mask.
+func (q *WaitQueue) SubscribeExclusive(ch chan struct{}, mask uint32, waiting func() bool) {
+	q.subscribe(ch, waiter{mask, waiting})
+}
+
+func (q *WaitQueue) subscribe(ch chan struct{}, w waiter) {
 	q.mu.Lock()
 	if q.waiters == nil {
-		q.waiters = map[chan struct{}]struct{}{}
+		q.waiters = map[chan struct{}]waiter{}
 	}
-	q.waiters[ch] = struct{}{}
+	q.waiters[ch] = w
 	q.mu.Unlock()
 }
 
@@ -43,11 +62,39 @@ func (q *WaitQueue) Unsubscribe(ch chan struct{}) {
 }
 
 // Notify wakes every subscriber (non-blocking; channels have capacity 1).
-func (q *WaitQueue) Notify() {
+func (q *WaitQueue) Notify() { q.NotifyMask(^uint32(0)) }
+
+// NotifyMask wakes the subscribers for any of the events in mask: those of
+// all events, and of the exclusive ones one, as Linux's wake_up with a key.
+func (q *WaitQueue) NotifyMask(mask uint32) {
 	q.mu.Lock()
-	for ch := range q.waiters {
+	var idle chan struct{} // an exclusive waiter that does not wait now
+	woke := false
+	for ch, w := range q.waiters {
+		if w.mask != 0 && w.mask&mask == 0 {
+			continue
+		}
+		if w.waiting != nil {
+			if woke {
+				continue
+			}
+			if !w.waiting() {
+				if idle == nil {
+					idle = ch
+				}
+				continue
+			}
+			woke = true
+		}
 		select {
 		case ch <- struct{}{}:
+		default:
+		}
+	}
+	if !woke && idle != nil {
+		// None waits: the event is left with one, for its next wait.
+		select {
+		case idle <- struct{}{}:
 		default:
 		}
 	}
@@ -121,6 +168,14 @@ type File struct {
 	// locks is set once the file has had an OFD or flock lock, which go
 	// with the last descriptor.
 	locks atomic.Pointer[lockTable]
+	// Signal-driven I/O (async.go).
+	asyncMu   sync.Mutex
+	own       fileOwner
+	asyncStop chan struct{} // set while O_ASYNC is on
+	// created is set for a file that open made (F_CREATED_QUERY).
+	created bool
+	// leased is set once the file has had a lease (lease.go).
+	leased atomic.Bool
 }
 
 func NewFile(ops FileOps, ino *vfs.Inode, flags int, path string) *File {
@@ -148,6 +203,8 @@ func (f *File) DecRef() {
 		if lt := f.locks.Load(); lt != nil {
 			lt.fileReleased(f)
 		}
+		f.setAsync(nil, 0, false)
+		f.dropLeases()
 		f.Ops.Release()
 		if f.k != nil {
 			ev := uint32(IN_CLOSE_NOWRITE)
@@ -181,8 +238,12 @@ type fdEntry struct {
 
 // FDTable is a process's descriptor table (shared with CLONE_FILES).
 type FDTable struct {
-	mu   sync.Mutex
-	fds  map[int]fdEntry
+	mu  sync.Mutex
+	fds map[int]fdEntry
+	// free is a descriptor below which all are open, so that Install need
+	// not look at them again: a process with a million descriptors open
+	// would take a million steps for each new one. 0 is always right.
+	free int
 	refs atomic.Int32
 	// locks are the file locks of the kernel: closing a descriptor releases
 	// the table's POSIX locks on the file. nil outside a kernel.
@@ -215,11 +276,18 @@ func (t *FDTable) Get(fd int) (*File, error) {
 func (t *FDTable) Install(f *File, min int, cloexec bool, limit int) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for fd := min; fd < limit; fd++ {
+	from := max(min, t.free)
+	for fd := from; fd < limit; fd++ {
 		if _, ok := t.fds[fd]; !ok {
 			t.fds[fd] = fdEntry{f, cloexec}
+			if from == t.free {
+				t.free = fd + 1
+			}
 			return fd, nil
 		}
+	}
+	if from == t.free {
+		t.free = limit
 	}
 	f.DecRef()
 	return -1, EMFILE
@@ -259,6 +327,7 @@ func (t *FDTable) Close(fd int) error {
 	t.mu.Lock()
 	e, ok := t.fds[fd]
 	delete(t.fds, fd)
+	t.free = min(t.free, fd)
 	t.mu.Unlock()
 	if !ok {
 		return EBADF
@@ -279,6 +348,7 @@ func (t *FDTable) CloseRange(lo, hi int, cloexecOnly bool) {
 			}
 			drop = append(drop, e.f)
 			delete(t.fds, fd)
+			t.free = min(t.free, fd)
 		}
 	}
 	t.mu.Unlock()
@@ -329,6 +399,7 @@ func (t *FDTable) Exec() {
 		if e.cloexec {
 			drop = append(drop, e.f)
 			delete(t.fds, fd)
+			t.free = min(t.free, fd)
 		}
 	}
 	t.mu.Unlock()
@@ -345,6 +416,7 @@ func (t *FDTable) Release() {
 	t.mu.Lock()
 	fds := t.fds
 	t.fds = map[int]fdEntry{}
+	t.free = 0
 	t.mu.Unlock()
 	for _, e := range fds {
 		t.drop(e.f)

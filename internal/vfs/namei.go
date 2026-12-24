@@ -18,14 +18,27 @@ func Mount(mountpoint, root *Inode) {
 	treeGen.Add(1)
 }
 
-// Bind makes dir visible at mountpoint as well (mount --bind). dir stays
-// where it is: ".." in it leads to its own parent, and paths in it are
-// named after where it is.
-func Bind(mountpoint, dir *Inode) {
+// Bind shows root, a file or directory of the tree, at mountpoint as well
+// (mount --bind). Unlike Mount it leaves root where it is: its parent stays
+// that of its own place, and ".." from it goes back the way a path came
+// (Walker.walk). Paths of names below it (Walker.Path, getcwd) are those of
+// its own place.
+func Bind(mountpoint, root *Inode) {
 	mountpoint.mu.Lock()
-	mountpoint.Mounted = dir
+	mountpoint.Mounted = root
 	mountpoint.mu.Unlock()
 	treeGen.Add(1)
+}
+
+// Mountpoint returns the inode at which what entry shows is mounted: the
+// last of entry and what is mounted on it whose Mounted is the top, or nil if
+// nothing is mounted on entry.
+func Mountpoint(entry *Inode) *Inode {
+	var on *Inode
+	for n := entry; n.Mounted != nil; n = n.Mounted {
+		on = n
+	}
+	return on
 }
 
 // Unmount detaches what was mounted at mountpoint.
@@ -243,6 +256,9 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 	}
 	var dir *Inode // cur is the entry name in it
 	var name string
+	// up is where ".." goes from the roots of bind mounts that the walk went
+	// into: their own parents are elsewhere.
+	var up map[*Inode]*Inode
 	parts := strings.Split(path, "/")
 	trailingSlash := strings.HasSuffix(path, "/")
 	for i, p := range parts {
@@ -264,6 +280,10 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 			return nil, nil, "", err
 		}
 		if p == ".." {
+			if u, ok := up[cur]; ok && cur != w.cross(w.Root) && cur != w.Root {
+				cur, dir = u, nil
+				continue
+			}
 			cur, dir = w.parent(cur), nil
 			continue
 		}
@@ -273,6 +293,14 @@ func (w Walker) walk(cwd *Inode, path string, follow bool, depth int) (*Inode, *
 		next := cur.Child(p)
 		if next == nil {
 			return nil, nil, "", ENOENT
+		}
+		if next.Mounted != nil || w.Mounts != nil {
+			if top := w.cross(next); top != next && top.Parent != cur && top.IsDir() {
+				if up == nil {
+					up = map[*Inode]*Inode{}
+				}
+				up[top] = cur
+			}
 		}
 		next = w.cross(next)
 		at, atName := cur, p

@@ -274,9 +274,8 @@ func (s *socket) membership(group netip.Addr, join bool) error {
 	if !group.IsMulticast() || s.family == AF_UNIX {
 		return EINVAL
 	}
-	if s.stream() {
-		return EPROTO
-	}
+	// A TCP socket may join too, as in Linux, where it means nothing: what it
+	// accepts does not inherit the groups (CVE-2017-8890, accept02).
 	n := s.k.net()
 	n.mu.Lock()
 	defer n.mu.Unlock()

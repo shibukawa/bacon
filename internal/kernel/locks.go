@@ -64,13 +64,16 @@ type inodeLocks struct {
 	host  hostState
 }
 
+// conflict returns the lock that conflicts with n and starts first: Linux
+// keeps the locks of an owner sorted, and F_GETLK reports the first.
 func (il *inodeLocks) conflict(n *fileLock) *fileLock {
+	var c *fileLock
 	for i := range il.locks {
-		if il.locks[i].conflicts(n) {
-			return &il.locks[i]
+		if l := &il.locks[i]; l.conflicts(n) && (c == nil || l.start < c.start) {
+			c = l
 		}
 	}
-	return nil
+	return c
 }
 
 // release wakes the threads that wait for the file.
@@ -467,7 +470,7 @@ const (
 )
 
 func (t *Thread) sysFlock(fd int, op int) uint64 {
-	f, err := t.getFile(fd)
+	f, err := t.getIOFile(fd)
 	if err != nil {
 		return errno(err)
 	}

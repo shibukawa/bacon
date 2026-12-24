@@ -293,7 +293,7 @@ func (h *HostData) Truncate(size int64) error {
 	if h.private {
 		return h.exclusive(func(f *os.File) error {
 			if err := f.Truncate(size); err != nil {
-				return EIO
+				return hostErr(err)
 			}
 			h.sizeMax.Store(size)
 			h.sizeKnown.Store(true)
@@ -308,7 +308,7 @@ func (h *HostData) Truncate(size int64) error {
 	h.writing(f)
 	defer h.touch(f)
 	if err := f.Truncate(size); err != nil {
-		return EIO
+		return hostErr(err) // EFBIG, ENOSPC
 	}
 	return nil
 }

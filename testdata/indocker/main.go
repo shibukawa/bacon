@@ -115,9 +115,11 @@ func mounts() {
 		fail("second umount: %v", err)
 	}
 	check(syscall.Mount("", "/", "", syscall.MS_SHARED|syscall.MS_REC, ""))
-	if err := syscall.Mount("/mnt", "/tmp", "", syscall.MS_BIND, ""); err != syscall.EPERM {
+	check(syscall.Mount("/mnt", "/tmp", "", syscall.MS_BIND, ""))
+	if _, err := os.Stat("/tmp/a b/below"); err != nil {
 		fail("bind: %v", err)
 	}
+	check(syscall.Unmount("/tmp", 0))
 	if b, _ := os.ReadFile("/proc/mounts"); !strings.Contains(string(b), " /sys/fs/cgroup cgroup2 rw,") {
 		fail("the cgroup is not writable: %s", b)
 	}

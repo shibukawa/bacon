@@ -30,7 +30,13 @@ func errno(err error) uint64 {
 		case mm.ErrExist:
 			e = EEXIST
 		default:
-			e = EIO
+			// A host error with a meaning of its own (the disk full, the
+			// host's descriptors used up) is not an I/O error.
+			if h, ok := vfs.HostErrno(err).(Errno); ok {
+				e = h
+			} else {
+				e = EIO
+			}
 		}
 	}
 	return uint64(-int64(e))
@@ -264,13 +270,21 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_MADVISE:
 		return t.sysMadvise(a0, a1, i(a2))
 	case SYS_MSYNC:
-		const MS_SYNC = 4
+		const MS_ASYNC, MS_INVALIDATE, MS_SYNC = 1, 2, 4
+		if a2&^(MS_ASYNC|MS_INVALIDATE|MS_SYNC) != 0 || a2&(MS_ASYNC|MS_SYNC) == MS_ASYNC|MS_SYNC || a0&4095 != 0 {
+			return errno(EINVAL)
+		}
+		if r := t.mappedRange(a0, a1); r != 0 {
+			return r
+		}
 		if err := p.MM.Sync(a0, a1, a2&MS_SYNC != 0); err != nil {
 			return errno(EIO)
 		}
 		return 0
-	case SYS_MLOCK, SYS_MUNLOCK, SYS_FADVISE64:
-		return 0
+	case SYS_MLOCK, SYS_MUNLOCK: // no page is ever swapped out
+		return t.mappedRange(a0&^4095, a1+a0&4095)
+	case SYS_FADVISE64:
+		return t.sysFadvise(i(a0), int64(a2), i(a3))
 	case SYS_MINCORE:
 		// Every page is reported resident. The vector is written a piece at
 		// a time: its length comes from the guest.
@@ -297,6 +311,13 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_CLOCK_GETTIME:
 		return t.sysClockGettime(i(a0), a1)
 	case SYS_CLOCK_GETRES:
+		switch c := i(a0); {
+		case c >= 0 && c <= 11 && c != 2 && c != 3 && c != 10: // 10 was CLOCK_SGI_CYCLE
+		default:
+			if _, ok, err := t.cpuClockOf(c); !ok || err != nil {
+				return errno(EINVAL)
+			}
+		}
 		if a1 != 0 {
 			var b [16]byte
 			binary.LittleEndian.PutUint64(b[8:], 1)
@@ -506,6 +527,9 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	case SYS_RESTART_SYSCALL:
 		return errno(EINTR)
 	}
+	if r, ok := t.aioSyscall(nr, a0, a1, a2, a3, a4, a5); ok {
+		return r
+	}
 	if r, ok := t.timerSyscall(nr, a0, a1, a2, a3); ok {
 		return r
 	}
@@ -531,6 +555,17 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	return errno(ENOSYS)
 }
 
+// slack is the timer slack of t (PR_GET_TIMERSLACK).
+func (t *Thread) slack() uint64 {
+	if v := t.timerSlack.Load(); v != 0 {
+		return v
+	}
+	if v := t.defaultSlack.Load(); v != 0 {
+		return v
+	}
+	return 50000
+}
+
 func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 	p := t.P
 	const (
@@ -542,6 +577,8 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 		PR_GET_NAME             = 16
 		PR_GET_SECCOMP          = 21
 		PR_SET_SECCOMP          = 22
+		PR_SET_TIMERSLACK       = 29
+		PR_GET_TIMERSLACK       = 30
 		PR_SET_CHILD_SUBREAPER  = 36
 		PR_GET_CHILD_SUBREAPER  = 37
 		PR_SET_VMA              = 0x53564d41
@@ -594,6 +631,14 @@ func (t *Thread) sysPrctl(op int, a1, a2, a3, a4 uint64) uint64 {
 			return 0
 		}
 		return 1
+	case PR_SET_TIMERSLACK:
+		if a1 == 0 {
+			a1 = t.defaultSlack.Load()
+		}
+		t.timerSlack.Store(a1)
+		return 0
+	case PR_GET_TIMERSLACK:
+		return t.slack()
 	case PR_SET_CHILD_SUBREAPER:
 		p.mu.Lock()
 		p.subreaper = a1 != 0
@@ -656,7 +701,7 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 	var shared *mm.SharedObject
 	var unused func() // forgets a file's shared object that nothing maps
 	if flags&mm.MAP_ANONYMOUS == 0 {
-		f, err := t.FDs().Get(fd)
+		f, err := t.getIOFile(fd)
 		if err != nil {
 			return errno(err)
 		}
@@ -753,9 +798,59 @@ func (t *Thread) sysMremap(old, oldSize, newSize uint64, flags int, newAddr uint
 	return na
 }
 
+// mappedRange checks a range of memory that a call works on (whole pages
+// from addr): 0, or ENOMEM where some of it is not mapped or it wraps.
+func (t *Thread) mappedRange(addr, length uint64) uint64 {
+	end := addr + (length+4095)&^4095
+	if end < addr || length > 1<<63 {
+		return errno(ENOMEM)
+	}
+	for va := addr; va < end; {
+		v, ok := t.P.MM.FindVMA(va)
+		if !ok {
+			return errno(ENOMEM)
+		}
+		va = v.End
+	}
+	return 0
+}
+
+func (t *Thread) sysFadvise(fd int, length int64, advice int) uint64 {
+	f, err := t.getFile(fd)
+	if err != nil {
+		return errno(err)
+	}
+	defer f.DecRef()
+	if st, _ := f.Ops.Stat(f); st.Mode&S_IFMT == S_IFIFO {
+		return errno(ESPIPE)
+	}
+	if advice < 0 || advice > 5 || length < 0 { // POSIX_FADV_NORMAL .. POSIX_FADV_NOREUSE
+		return errno(EINVAL)
+	}
+	return 0 // advice only: the host's page cache does the rest
+}
+
+// validMadvise are the values of advice that Linux 6.12 knows.
+func validMadvise(advice int) bool {
+	switch {
+	case advice >= 0 && advice <= 4, advice >= 8 && advice <= 25, advice >= 100 && advice <= 103:
+		return true
+	}
+	return false
+}
+
 func (t *Thread) sysMadvise(addr, length uint64, advice int) uint64 {
 	const MADV_DONTNEED = 4
 	const MADV_FREE = 8
+	if addr&4095 != 0 || !validMadvise(advice) || addr+length < addr {
+		return errno(EINVAL)
+	}
+	if length == 0 {
+		return 0
+	}
+	// As Linux, the parts that are mapped take the advice and a hole
+	// fails it with ENOMEM.
+	r := t.mappedRange(addr, length)
 	switch advice {
 	case MADV_DONTNEED:
 		t.P.MM.DiscardPages(addr, length)
@@ -765,7 +860,7 @@ func (t *Thread) sysMadvise(addr, length uint64, advice int) uint64 {
 		// for them back then: they go now.
 		t.P.MM.FreeAnon(addr, length)
 	}
-	return 0
+	return r
 }
 
 func (t *Thread) sysClockGettime(clock int, ts uint64) uint64 {
@@ -818,7 +913,9 @@ func (t *Thread) sleep(d time.Duration, rem uint64) uint64 {
 			var b [16]byte
 			binary.LittleEndian.PutUint64(b[0:], uint64(left/time.Second))
 			binary.LittleEndian.PutUint64(b[8:], uint64(left%time.Second))
-			t.P.MM.CopyOut(rem, b[:])
+			if t.P.MM.CopyOut(rem, b[:]) != nil {
+				return errno(EFAULT)
+			}
 		}
 		return errno(ERESTARTNOHAND)
 	}
@@ -834,6 +931,10 @@ func (t *Thread) sysNanosleep(req, rem uint64) uint64 {
 }
 
 func (t *Thread) sysClockNanosleep(clock, flags int, req, rem uint64) uint64 {
+	switch clock {
+	case 3, 4, 5, 6: // THREAD_CPUTIME_ID, MONOTONIC_RAW and the COARSE ones
+		return errno(EOPNOTSUPP) // clocks that Linux cannot sleep on
+	}
 	d, err := t.readTimeout(req)
 	if err != nil {
 		return errno(err)

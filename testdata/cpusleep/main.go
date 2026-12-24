@@ -1,7 +1,8 @@
 // Command cpusleep checks clock_nanosleep on CPU clocks: while another
 // thread spins, a sleep on the process's clock, relative or absolute, and
 // one on the spinning thread's clock last until that clock advanced as
-// much; the caller's own thread clock is EINVAL. It prints "ok" or what
+// much; CLOCK_THREAD_CPUTIME_ID is EOPNOTSUPP (Linux has no nsleep for it)
+// and the caller's own thread clock by its ID EINVAL. It prints "ok" or what
 // went wrong.
 package main
 
@@ -53,7 +54,7 @@ func main() {
 	spinner := <-tids
 	const process, thread = 2, 3
 
-	if e := sleep(thread, 0, time.Millisecond); e != syscall.EINVAL {
+	if e := sleep(thread, 0, time.Millisecond); e != syscall.EOPNOTSUPP {
 		fail("CLOCK_THREAD_CPUTIME_ID: %v", e)
 	}
 	if e := sleep(threadClock(unix.Gettid()), 0, time.Millisecond); e != syscall.EINVAL {
