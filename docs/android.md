@@ -352,9 +352,13 @@ on an M3. What it took on top:
   they talk to the host through `/dev/goldfish_address_space`, where bacon decodes with
   hwmediacodec (VideoToolbox on macOS). bacon turns them on with
   `androidboot.qemu.hwcodec.{avcdec,hevcdec}=2`. `codecs.py` keeps H.264 and HEVC in the codec
-  lists, the goldfish HEVC decoder among the decoders; `minigbm.py` lets minigbm scan out NV12
-  (`BO_USE_SCANOUT`), as Chrome asks for its video frames (it patches only the known Android 14
-  library, and leaves any other alone).
+  lists, the goldfish HEVC decoder among the decoders. `minigbm.py` patches only the known Android
+  14 library, and leaves any other alone: minigbm scans out NV12 (`BO_USE_SCANOUT`), as Chrome asks
+  for its video frames; and the flexible YUV format is YV12 for buffers of the CPU and a decoder
+  alone, as the emulator's gralloc has it (NV12 stays for the GPU, the display and cameras). The
+  decoders copy each frame into such a buffer plane by plane, without the layout's column step,
+  for apps that read the frames (MediaCodec's ByteBuffers, ImageReader): into NV12 V went over U.
+  The frames that apps read are those of ffmpeg, byte for byte, in H.264 and HEVC.
 
 Run with the GPU:
 
