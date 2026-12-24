@@ -493,7 +493,7 @@ func (k *Kernel) Checkpoint(w io.Writer, o CheckpointOptions) error {
 	if k.GPU {
 		return errors.New("kernel: a container using the GPU cannot be checkpointed")
 	}
-	if k.Audio != AudioNone || k.Video {
+	if k.Audio != AudioNone || k.Video || k.Cameras {
 		return errors.New("kernel: a container using sound or video devices cannot be checkpointed")
 	}
 	if k.Screen != nil {

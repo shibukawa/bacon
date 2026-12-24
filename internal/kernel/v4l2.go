@@ -66,6 +66,7 @@ func (k *Kernel) setupVideo(dev, sys *vfs.Inode) {
 // CloseVideo ends all codec sessions' access to guest memory. It must run
 // before that goes away.
 func (k *Kernel) CloseVideo() {
+	k.closeCameras()
 	k.mu.Lock()
 	var open []*vidFile
 	for f := range k.video {

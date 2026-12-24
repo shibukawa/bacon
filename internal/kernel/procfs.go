@@ -700,6 +700,9 @@ func (k *Kernel) SetupMounts() {
 	if k.Video {
 		k.setupVideo(dev, sys)
 	}
+	if k.Cameras {
+		k.setupCameras(dev, sys)
+	}
 	if k.GPU {
 		k.setupGPU(dev, sys)
 	}

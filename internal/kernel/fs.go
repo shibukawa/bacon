@@ -268,6 +268,12 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 			return nil, err
 		}
 		return devFile{ops, n}, nil
+	case major == videoMajor && minor < camMaxCameras && len(t.P.k.cams) > 0:
+		ops, err := t.P.k.openCamera(minor)
+		if err != nil {
+			return nil, err
+		}
+		return devFile{ops, n}, nil
 	case major == videoMajor && t.P.k.video != nil:
 		ops, err := t.P.k.openVideo(minor)
 		if err != nil {

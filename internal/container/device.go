@@ -28,6 +28,8 @@ func (s *Spec) AddDevice(dev string) error {
 		s.Audio = max(s.Audio, kernel.AudioOutput)
 	case "/dev/video10", "/dev/video11":
 		s.Video = true
+	case "/dev/video0", "/dev/video1", "/dev/video2", "/dev/video3", "/dev/video4", "/dev/video5", "/dev/video6", "/dev/video7":
+		s.Cameras = true // the host's cameras, as many as it has
 	case "/dev/dri/card0", "/dev/input", "/dev/input/event0", "/dev/input/event1":
 		if s.Screen == nil { // the screen comes with its input, and the reverse
 			m := screen.DefaultMode
