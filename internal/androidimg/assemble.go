@@ -92,6 +92,26 @@ var radioHALs = []string{
 	"etc/vintf/manifest/android.hardware.wifi.hostapd.xml", "etc/vintf/manifest/android.hardware.wifi.supplicant.xml",
 	"etc/permissions/android.hardware.wifi.direct.xml",
 	"etc/permissions/android.hardware.wifi.passpoint.xml", "bin/bt_vhci_forwarder", "etc/init/bt_vhci_forwarder.rc",
+	// No modem either: Cuttlefish's RIL talks to a modem simulator on its
+	// host. Without one it never serves the radio HALs that its manifest
+	// declares, and com.android.phone waits for them at boot
+	// (waitForDeclaredService) until it is killed for not answering (an
+	// ANR), over and over. Without the RIL, its manifest and the telephony
+	// features, Android runs as a tablet without a modem does.
+	"bin/hw/libcuttlefish-rild", "etc/init/rild_cuttlefish.rc", "etc/vintf/manifest/android.hardware.radio@2.1.xml",
+	"etc/permissions/android.hardware.telephony.gsm.xml", "etc/permissions/android.hardware.telephony.ims.xml",
+	"etc/permissions/android.hardware.telephony.satellite.xml",
+}
+
+// No device lock: its service (DeviceLockService) is an APEX system service,
+// which system_server finds in the AndroidManifest.xml of the APEX file, and
+// with flattened APEXes there is none (PackageManager knows no APEX
+// packages). The controller app would crash at every boot on the missing
+// service; the feature that its APEX declares goes with it.
+// framework-devicelock.jar stays: it is in BOOTCLASSPATH.
+var droppedAPEXParts = []string{
+	"system/apex/com.android.devicelock/priv-app",
+	"system/apex/com.android.devicelock/etc/permissions",
 }
 
 // Bootconfig is Cuttlefish's boot parameters without A/B slots (no misc
@@ -190,6 +210,9 @@ func assemble(s *Sources) (*tree, error) {
 	t.write("vendor/etc/fstab.bacon", []byte("tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount\n"))
 	if err := flattenAPEXes(t, s); err != nil {
 		return nil, err
+	}
+	for _, p := range droppedAPEXParts {
+		t.remove(p)
 	}
 	if err := editProps(t); err != nil {
 		return nil, err

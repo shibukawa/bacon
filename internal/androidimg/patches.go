@@ -26,6 +26,14 @@ import (
 //     got the wrong colours. drv_resolve_format_and_use_flags_helper is
 //     written anew in its 128 bytes (testdata/minigbm-resolve.s, made with
 //     llvm-mc -triple=aarch64).
+//   - The rows of dumb buffers are not padded to 64 pixels: drv_dumb_bo_create_ex
+//     rounds the width up (and w22, w8, #~63 -> mov w22, w22; the height is
+//     still rounded), and a buffer 922 pixels wide had rows of 960. bacon's
+//     kernel pads the rows itself as the host's GPU lays out a linear image
+//     (64 bytes on Windows), and the guest's Venus gives gralloc's rows to
+//     the host: a GPU without VK_EXT_image_drm_format_modifier (Windows)
+//     takes only its own, and SystemUI aborted ("failed to do deferred
+//     gralloc buffer bind").
 var minigbmPatches = []struct {
 	off      int
 	old, new string // hex
@@ -35,6 +43,7 @@ var minigbmPatches = []struct {
 	{0x12D00, "28278752610000b928e7a672820000f93f00086be0010054282787522827a7723f00086be0000054282787522807a7723f00086be10100545f047af2e0000054c8c98a522846a672680000b9c0035fd648f87f9206000014084b88524886a672680000b9880040f908f97192880000f9c0035fd6000000000000000000000000",
 		"610000b92827875228e7a6723f00086ba0020054080d08523f00086b40010054080108523f00086b810100545f2040f2e100005442f8729228cb8a522846a672050000145f047af220010054c8c98a522846a672680000b9e80302aa880000f9c0035fd648f87f92fdffff1748f87192094b88524986a672690000b9f8ffff17",
 		"YCBCR_420_888 is YV12 for the CPU"},
+	{0x12414, "16651a12", "f603162a", "rows are not padded to 64 pixels"},
 }
 
 // patchMinigbm patches the library b; one that is not the one expected is
