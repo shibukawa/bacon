@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"math/rand"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -188,8 +189,10 @@ func gfTestDecode(t *testing.T, c hwmediacodec.Codec, typ uint8, opts ...hwmedia
 	gfTestDecodeStream(t, typ, aus, colors, w, h)
 }
 
-// gfTestDecodeStream decodes aus (frame i of the colour colors[i], with the
-// timestamp i*33333) in two decoders at once, and checks the pictures.
+// gfTestDecodeStream decodes aus (frame i of the colour colors[i]) in two
+// decoders at once, and checks the pictures. Picture i has the i-th
+// smallest timestamp of the encoder's: i*33333 from VideoToolbox, one frame
+// later from Media Foundation's encoder when it makes B-frames.
 func gfTestDecodeStream(t *testing.T, typ uint8, aus []hwmediacodec.Packet, colors [][3]byte, w, h int) {
 	if !hostCodecs()[typ] {
 		t.Skipf("the host has no hardware for codec type %d (%s)", typ, strings.Join(hostCodecs().names(), ","))
@@ -201,6 +204,11 @@ func gfTestDecodeStream(t *testing.T, typ uint8, aus []hwmediacodec.Packet, colo
 		}
 	}
 	t.Logf("%d access units, %d before one of an earlier picture", len(aus), reordered)
+	pts := make([]uint64, len(aus))
+	for i, au := range aus {
+		pts[i] = uint64(au.PTS)
+	}
+	slices.Sort(pts)
 	m := newGfMedia(t.Logf, nil)
 	defer m.close()
 	mem := make(gfTestMem, gfTestBlock)
@@ -214,11 +222,20 @@ func gfTestDecodeStream(t *testing.T, typ uint8, aus []hwmediacodec.Packet, colo
 		go func() {
 			defer wg.Done()
 			var got []*gfImage
-			for _, au := range aus {
+			first := 0 // access units sent before the first picture came
+			for i, au := range aus {
 				g.decode(au.Data, uint64(au.PTS))
 				if img := g.getImage(-1); img != nil {
+					if len(got) == 0 {
+						first = i + 1
+					}
 					got = append(got, img)
 				}
+			}
+			// Codec2 has four H.264 frames on their way to bacon's
+			// decoder, and waits for a picture before it sends more.
+			if typ == gfCodecH264 && (first == 0 || first > 4) {
+				t.Errorf("slot %d: the first picture came after %d access units", g.slot, first)
 			}
 			early := len(got)
 			g.send(gfOpFlush, g.handle)
@@ -234,8 +251,8 @@ func gfTestDecodeStream(t *testing.T, typ uint8, aus []hwmediacodec.Packet, colo
 					t.Errorf("slot %d: picture %d is %dx%d", g.slot, i, img.w, img.h)
 					continue
 				}
-				if img.pts != uint64(i)*33333 {
-					t.Errorf("slot %d: picture %d has pts %d", g.slot, i, img.pts)
+				if img.pts != pts[i] {
+					t.Errorf("slot %d: picture %d has pts %d, not %d", g.slot, i, img.pts, pts[i])
 				}
 				checkPlanes(t, img, colors[i])
 			}

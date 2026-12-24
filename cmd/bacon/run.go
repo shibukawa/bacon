@@ -720,14 +720,20 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 			return 125
 		}
 	}
+	gpuLabel := ""
 	for _, l := range o.label {
-		if k, v, _ := strings.Cut(l, "="); k == "bacon.screen" {
+		k, v, _ := strings.Cut(l, "=")
+		switch k {
+		case "bacon.screen":
 			if err := spec.SetScreen(v); err != nil {
 				fmt.Fprintln(os.Stderr, "bacon:", err)
 				return 125
 			}
+		case "bacon.gpu":
+			gpuLabel = v
 		}
 	}
+	spec.AndroidGPU(gpuLabel)
 	if o.strace {
 		spec.Trace = os.Stderr
 	}

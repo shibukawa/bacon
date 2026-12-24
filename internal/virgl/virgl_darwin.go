@@ -360,3 +360,11 @@ func Unref(res uint32) {
 	defer callMu.Unlock()
 	vr.unref(res)
 }
+
+// ImportGPUMemory is for Windows, where virglrenderer imports the screen's
+// buffers as the GPU's memory.
+func ImportGPUMemory(uint32, uintptr, uint32, uint64, [16]byte) error { return ErrUnavailable }
+
+// ImportsScreens reports whether virglrenderer imports the screen's buffers
+// for Venus: macOS's does (ImportShm).
+func ImportsScreens() bool { _, err := Locate(); return err == nil }

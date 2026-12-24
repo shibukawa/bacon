@@ -72,7 +72,7 @@ func TestPatchMinigbm(t *testing.T) {
 		copy(b[p.off:], old)
 	}
 	out, said, err := patchMinigbm(b)
-	if err != nil || len(said) != 2 {
+	if err != nil || len(said) != len(minigbmPatches) {
 		t.Fatal(said, err)
 	}
 	for _, p := range minigbmPatches {

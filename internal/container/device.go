@@ -7,6 +7,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/kernel"
 	"github.com/shibukawa/bacon/internal/screen"
+	"github.com/shibukawa/bacon/internal/virgl"
 )
 
 // AddDevice adds a device in the syntax of docker run --device:
@@ -81,4 +82,22 @@ func (c *Container) setupAudio() error {
 		return err
 	}
 	return c.K.ServePulse()
+}
+
+// AndroidGPU gives an Android container with a screen the host's GPU, as
+// --gpus all does, where bacon can: ANGLE, so SurfaceFlinger and the apps,
+// then draw with Venus on the host's Vulkan instead of SwiftShader on the
+// CPU. The label bacon.gpu=off (label is its value) keeps SwiftShader.
+func (s *Spec) AndroidGPU(label string) {
+	if s.GPU || !s.Android || s.Screen == nil || !kernel.GPUSupported {
+		return
+	}
+	switch strings.ToLower(label) {
+	case "off", "false", "0", "no":
+		return
+	}
+	if !virgl.ImportsScreens() {
+		return // no virglrenderer beside bacon, or one that cannot draw windows
+	}
+	s.GPU = true
 }

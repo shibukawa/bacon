@@ -472,8 +472,9 @@ func (d *kmsDevice) newBuffer(width, height, pitch uint32, size uint64) (*kmsBuf
 	newBuffer := screen.NewBuffer
 	if d.k.GPU {
 		// The render node imports them (PRIME), for Venus to draw into:
-		// their memory must be what the render server can map.
-		newBuffer = screen.NewShmBuffer
+		// their memory must be what the GPU can have (shared memory that
+		// the render server maps on macOS, the GPU's own on Windows).
+		newBuffer = screen.NewGPUBuffer
 	}
 	sb, err := newBuffer(width, height, pitch, size)
 	if err == nil {
@@ -956,14 +957,17 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		if w == 0 || h == 0 || w > 8192 || h > 8192 || bpp == 0 || bpp > 32 || bpp%8 != 0 || le.Uint32(b[12:]) != 0 {
 			return EINVAL
 		}
-		// Rows of 256 bytes; of 16 where the GPU draws into the buffers
-		// (Venus on MoltenVK), whose linear images have rows of that
-		// alignment: an imported buffer must have the rows of the image.
+		// Rows of 256 bytes; where the GPU draws into the buffers (Venus),
+		// those of its linear images (16 bytes on MoltenVK, 64 on Adreno):
+		// an imported buffer must have the rows of the image.
 		align := uint32(256)
 		if d.k.GPU {
-			align = 16
+			align = screen.GPUPitchAlign
 		}
 		pitch := (w*bpp/8 + align - 1) &^ (align - 1)
+		if kmsDebug {
+			fmt.Fprintf(os.Stderr, "kms: create dumb %dx%d bpp %d: pitch %d\n", w, h, bpp, pitch)
+		}
 		buf, err := d.newBuffer(pitch/4, h, pitch, uint64(pitch)*uint64(h)) // rows of 4-byte pixels for the IOSurface
 		if err != nil {
 			return err
