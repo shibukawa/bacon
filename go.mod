@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/ebitengine/purego v0.11.1
+	github.com/ebitengine/purego v0.11.2
 	github.com/goccy/go-json v0.12.0
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/klauspost/compress v1.20.5
@@ -71,6 +71,7 @@ require (
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
 	github.com/shibukawa/go-treeshake v0.1.0 // indirect
+	github.com/shibukawa/hwcamera v0.1.1-0.20261122132006-738e0cb7533b // indirect
 	github.com/shibukawa/hwmediacodec/mediaformat v0.1.0 // indirect
 	github.com/shibukawa/tinygodriver v1.3.8 // indirect
 	github.com/shibumi/go-pathspec v1.3.0 // indirect
