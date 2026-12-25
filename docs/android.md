@@ -548,8 +548,8 @@ of build 17174556) make `android:34-hybrid-x86_64` (`bacon android pull` on an x
 elsewhere; it pins both downloads by SHA-256), and it boots to the home screen on Linux with KVM (`sys.boot_completed` within 90 s
 on an AMD laptop), shown by the Linux viewer; touches and keys work. SwiftShader draws it, or with
 `--gpus all` the host's GPU: `ANGLE (AMD, Vulkan 1.3.354 (Virtio-GPU Venus (AMD Radeon 880M
-Graphics (RADV STRIX1))))`, with bacon-contrib's Venus for x86_64 (`mesa-android/build.sh VERSION
-x86_64`; the pull adds none until a release is pinned, nor bacon's Codec2 HAL), and Chrome
+Graphics (RADV STRIX1))))`, with bacon-contrib's Venus for x86_64 (`mesa-android-26.3.3-d5382544707e08d6`, which the pull
+adds; not yet bacon's Codec2 HAL), and Chrome
 plays H.264 through `c2.goldfish.h264.decoder` on VA-API (the host needs `libva2`). What it took:
 
 - `MAP_32BIT` (`internal/mm`): ART maps what it keeps in 32 bits (its low_4gb maps) with it on
