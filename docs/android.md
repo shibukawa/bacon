@@ -475,9 +475,16 @@ on an M3. What it took on top:
   without `--device /dev/video0`. A camera that gives no frame in 5 s fails (EIO), as one that
   macOS does not allow; macOS asks once, for bacon's shim (by its own Info.plist), and keeps the
   answer for a build signed with a lasting identity (an ad-hoc signed build asks again). JPEG
-  stills are gralloc's BLOBs, dumb buffers of bytes. AOSP's Camera app shows the preview (in a
-  portrait view, stretched: the frames are landscape) and saves its photos into the shared
-  storage.
+  stills are gralloc's BLOBs, dumb buffers of bytes. The cameras are a phone's: the back one's
+  sensor is at 90 degrees, the front one's at 270 (the HAL says so), and apps turn the frames by
+  that and the device's rotation. The host's camera does not turn with the device, so bacon
+  turns its frames as such a sensor would see them, by the screen's rotation (`bacon android
+  rotate`): on a portrait screen it opens the host's portrait mode (macOS has both) and turns
+  it a quarter, uncropped; on a landscape one the landscape mode as it is, or turned over
+  (reverse landscape); a host without a portrait mode is cropped to the aspect. AOSP's Camera
+  app shows the preview upright and unstretched either way and saves its photos into the shared
+  storage. Its photos say their orientation by the accelerometer, which the example sensor HAL
+  holds still: a landscape photo is upright, but its EXIF says portrait.
 
 - Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
   volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No
@@ -485,8 +492,13 @@ on an M3. What it took on top:
   the daemon.
 
 - Microphone: with `--device /dev/snd`, the ranchu audio HAL records from ALSA's capture device,
-  which bacon feeds from the host's microphone through hwcamera's audio package. A host without
-  a microphone has no capture device. macOS asks once for the microphone too.
+  which bacon feeds from the host's microphone through hwcamera's audio package. macOS asks once
+  for the microphone too. A host without a microphone (or `--device /dev/snd/pcmC0D0p`, playback
+  only) has no capture device, and Android is a device without one: the kernel gives it the
+  vendor SKU `nomic` (`androidboot.product.vendor.sku`), for which the pull adds
+  `vendor/etc/permissions/sku_nomic` (no `android.hardware.microphone`) and
+  `vendor/etc/audio/sku_nomic` (the vendor's audio policy, without its built-in microphone), so
+  that apps see no microphone rather than record silence. The same image serves both.
 
 Run with the GPU:
 

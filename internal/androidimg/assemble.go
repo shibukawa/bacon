@@ -235,6 +235,7 @@ func assemble(s *Sources) (*tree, error) {
 	// There are no block devices: /data is a tmpfs that mount_all mounts
 	// (androidboot.fstab_suffix=bacon), unencrypted, which lets zygote start.
 	t.write("vendor/etc/fstab.bacon", []byte("tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount\n"))
+	addNoMic(t, s.logf)
 	if err := flattenAPEXes(t, s); err != nil {
 		return nil, err
 	}
