@@ -42,7 +42,7 @@ func TestEnsureExe(t *testing.T) {
 	}
 	ensure := func(name string) string {
 		t.Helper()
-		p, err := ensureExe(root, self, name)
+		p, err := ensureExe(root, self, name, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,5 +77,28 @@ func TestEnsureExe(t *testing.T) {
 	after, _ := os.Stat(b)
 	if !os.SameFile(before, after) {
 		t.Error("copy was not reused")
+	}
+}
+
+// StableExe keeps its path across builds: the directory of the version, not
+// of the build, which Exe's own leave alone.
+func TestStableExe(t *testing.T) {
+	root := t.TempDir()
+	p1, err := StableExe(root, "android", "1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, "bin", "v1.2.3"); filepath.Dir(p1) != want {
+		t.Errorf("%s, not in %s", p1, want)
+	}
+	if _, err := Exe(root, "other"); err != nil {
+		t.Fatal(err)
+	}
+	p2, err := StableExe(root, "android", "1.2.3")
+	if err != nil || p2 != p1 {
+		t.Errorf("%s, %v; first %s", p2, err, p1)
+	}
+	if _, err := os.Stat(p1); err != nil {
+		t.Errorf("Exe removed it: %v", err)
 	}
 }

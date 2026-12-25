@@ -22,11 +22,15 @@ func inodeStat(n *vfs.Inode) Stat {
 		dev = n.FS.Dev
 	}
 	size := n.Size()
-	return Stat{
+	s := Stat{
 		Dev: dev, Ino: n.Ino, Mode: n.Mode, Nlink: n.Nlink, UID: n.UID, GID: n.GID,
 		Rdev: n.Rdev, Size: size, Blksize: 4096, Blocks: (size + 511) / 512,
 		Atime: timeNs(n.Atime), Mtime: timeNs(n.Mtime), Ctime: timeNs(n.Ctime),
 	}
+	if fn := fuseNodeOf(n); fn != nil {
+		fn.stat(&s) // the daemon's inode number and blocks
+	}
+	return s
 }
 
 // ---- regular files ----

@@ -72,6 +72,7 @@ type Spec struct {
 	MemFS       bool              // keep the writable layer in memory; discard on stop
 	Audio       kernel.AudioMode  // set by AddDevice
 	Video       bool              // set by AddDevice
+	Cameras     bool              // the host's cameras; set by AddDevice
 	Android     bool              // what Android expects of the kernel (binder, selinuxfs); set by AddDevice
 	// Screen is the display, /dev/dri/card0 with /dev/input (set by
 	// AddDevice); nil: none. Viewers find it by the container's ID
@@ -311,6 +312,7 @@ func (c *Container) boot() error {
 	k.Audio = spec.Audio
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
+	k.Cameras = spec.Cameras
 	k.Android = spec.Android
 	if spec.Screen != nil {
 		c.screen = screen.NewServer(*spec.Screen)

@@ -405,6 +405,14 @@ func (c *Creds) prctl(op int, a1, a2, a3, a4 uint64) (ret uint64, ok bool) {
 
 // access checks the permission bits of n.
 func (c *Creds) access(n *vfs.Inode, want uint32) error {
+	if fn := fuseNodeOf(n); fn != nil && !fn.c.defaultPerms {
+		// The daemon decides, but for running a file that may not run,
+		// as in Linux.
+		if want&1 != 0 && n.IsReg() && n.Mode&0o111 == 0 {
+			return EACCES
+		}
+		return nil
+	}
 	bits := n.Mode & 7
 	if n.UID == c.FSUID {
 		bits = n.Mode >> 6 & 7

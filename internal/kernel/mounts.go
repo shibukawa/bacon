@@ -91,6 +91,7 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	}
 	typ := opt(fstype)
 	var root *vfs.Inode
+	var fc *fuseConn
 	switch typ {
 	case "tmpfs", "ramfs":
 		root = tmpfsRoot(opt(data), k.M.Mem.Size)
@@ -108,12 +109,22 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	case "securityfs", "debugfs", "tracefs", "mqueue", "hugetlbfs", "configfs":
 		root = vfs.NewDir(vfs.NewFS(""), 0o755)
 	default:
+		if (typ == "fuse" || strings.HasPrefix(typ, "fuse.")) && k.hasFuse() {
+			if root, fc, err = t.fuseMount(opt(data)); err != nil {
+				return errno(err)
+			}
+			root.FS.ReadOnly = flags&msRdonly != 0
+			break
+		}
 		k.Unsupported("mount -t " + typ)
 		return errno(ENODEV)
 	}
 	m := dynMount{source: opt(source), target: t.walker().Path(n), typ: typ, opts: "rw,relatime", on: n, root: root}
 	if flags&msRdonly != 0 {
 		m.opts = "ro,relatime"
+	}
+	if fc != nil {
+		m.opts = fuseMountOpts(flags, fc)
 	}
 	if m.source == "" {
 		m.source = "none"
@@ -133,6 +144,9 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 		return 0
 	}
 	if n.Mounted != nil {
+		if fc != nil {
+			fc.abort()
+		}
 		return errno(EBUSY) // another thread was faster
 	}
 	vfs.Mount(n, root)
@@ -387,16 +401,26 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 		}) {
 			return errno(EINVAL)
 		}
+		if c := fuseRoot(n); c != nil && c.ns == ms {
+			c.abort() // the mount of the connection
+		}
 		return 0
 	}
 	i := k.findMount(entry, n)
 	if i < 0 {
 		return errno(EINVAL)
 	}
-	if m := k.mounts[i]; !m.noop {
+	m := k.mounts[i]
+	if !m.noop {
 		vfs.Unmount(m.on)
 	}
 	k.mounts = append(k.mounts[:i:i], k.mounts[i+1:]...)
+	if c := fuseRoot(m.root); c != nil && !m.bind && c.ns == nil {
+		// Its daemon's reads end with ENODEV, what waits for it with
+		// ENOTCONN, as in Linux, which sends no DESTROY for fuse (only
+		// for fuseblk): libfuse calls the daemon's destroy itself.
+		c.abort()
+	}
 	return 0
 }
 
@@ -408,8 +432,12 @@ func (k *Kernel) UnmountAll() {
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
 	for i := len(k.mounts) - 1; i >= 0; i-- {
-		if m := k.mounts[i]; !m.noop {
+		m := k.mounts[i]
+		if !m.noop {
 			vfs.Unmount(m.on)
+		}
+		if c := fuseRoot(m.root); c != nil && !m.bind {
+			c.abort()
 		}
 	}
 	k.mounts = nil

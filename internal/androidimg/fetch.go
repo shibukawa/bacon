@@ -52,9 +52,17 @@ var Codec2 = Download{
 	SHA256: "eb3002a2778cb8918e3861c73cc48dfae3cc503f377ffb32c19435309c537c7f",
 }
 
-// Release is what an image of Android 14 for an ABI is made of. Venus and
-// the Codec2 HAL are nil where bacon-contrib has no build for the ABI yet
-// (x86_64: SwiftShader alone, and goldfish's decoders).
+// Camera is bacon's camera HAL, from bacon-contrib (camera-android): AOSP's
+// external camera provider, on the host's cameras that bacon serves as
+// /dev/videoN.
+var Camera = Download{
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-14-fe953b78fa33749e/camera-android-14-fe953b78fa33749e-arm64.tar.gz",
+	SHA256: "5e30d3cdcfdf8404d3b442ee036688ce42af74fa4ce85ea46ad0dea52774404d",
+}
+
+// Release is what an image of Android 14 for an ABI is made of. Venus, the
+// Codec2 HAL and the camera HAL are nil where bacon-contrib has no build for
+// the ABI yet (x86_64: SwiftShader alone, goldfish's decoders, no camera).
 type Release struct {
 	ABI        string // arm64-v8a, x86_64
 	Arch       string // the image's: arm64, amd64
@@ -62,6 +70,7 @@ type Release struct {
 	Cuttlefish Download
 	Venus      *Download
 	Codec2     *Download
+	Camera     *Download
 }
 
 // Tag is how the images of the release are named: android:34-hybrid-TAG.
@@ -77,7 +86,7 @@ func (r Release) Tag() string {
 func Android14(goarch string) (Release, error) {
 	switch goarch {
 	case "arm64":
-		return Release{ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: Cuttlefish14, Venus: &Venus, Codec2: &Codec2}, nil
+		return Release{ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera}, nil
 	case "amd64":
 		return Release{ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: Cuttlefish14x86}, nil
 	}
@@ -96,9 +105,9 @@ var (
 	}
 )
 
-// Codec2Files are the files of the release in file, by their paths in the
-// vendor partition (bin/hw/..., etc/...).
-func Codec2Files(file string) (map[string][]byte, error) {
+// VendorFiles are the files of a release of bacon-contrib's HALs in file,
+// by their paths in the vendor partition (bin/hw/..., etc/...).
+func VendorFiles(file string) (map[string][]byte, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err

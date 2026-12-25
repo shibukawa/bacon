@@ -64,6 +64,7 @@ type Kernel struct {
 
 	Audio   AudioMode // provide /dev/snd; set before SetupMounts
 	Video   bool      // provide the codec devices; set before SetupMounts
+	Cameras bool      // provide the host's cameras (/dev/videoN); set before SetupMounts
 	Android bool      // provide what Android expects: binder, selinuxfs; set before SetupMounts
 	// Screen is the display (/dev/dri/card0) and its input devices
 	// (/dev/input); nil: none. Set before SetupMounts.
@@ -144,6 +145,8 @@ type Kernel struct {
 	nf          *netfilter             // iptables' tables: see netfilter()
 	bpfs        *bpfState              // bpf(2): see bpf()
 	video       map[*vidFile]struct{}  // open codec devices; nil without video
+	cams        []camInfo              // the host's cameras, /dev/video0 on (v4l2cam.go)
+	camFiles    map[*camFile]struct{}  // open cameras
 }
 
 // NewKernel creates a kernel for a container whose root is root.

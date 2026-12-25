@@ -88,6 +88,8 @@ type Inode struct {
 
 	Host string // backing host path (bind mounts); "" for virtual nodes
 	FS   *FS
+	// Remote is the state of a file of a Remote file system (FS.Remote).
+	Remote RemoteNode
 	// Of a file in a bind mount:
 	host     hostState // of a regular file, as last seen
 	hostMode bool      // the mode is stored on the host
@@ -187,6 +189,9 @@ type FS struct {
 	hostMu   sync.Mutex               // see lockHost
 	renameMu sync.Mutex               // renames between two directories in memory, see lockHost
 	hostSync atomic.Pointer[hostSync] // of the watcher of the bind mount, for Recheck
+
+	// Remote, if set, serves the files (FUSE): see Remote.
+	Remote Remote
 }
 
 // CloseFiles closes the host files backing fs. They are reopened on use, so
@@ -375,6 +380,10 @@ func (n *Inode) HostChild(name string) *Inode {
 
 // Child looks up one name in a directory (no mount crossing).
 func (n *Inode) Child(name string) *Inode {
+	if r := n.remote(); r != nil && n.IsDir() {
+		c, _ := r.Lookup(nil, n, name)
+		return c
+	}
 	n.mu.Lock()
 	n.load()
 	c := n.children[name]
@@ -454,6 +463,8 @@ func (n *Inode) RemoveChild(name string) *Inode {
 // Size returns the file size.
 func (n *Inode) Size() int64 {
 	switch {
+	case n.Remote != nil:
+		return n.Remote.Size()
 	case n.Data != nil:
 		return n.Data.Size()
 	case n.IsSymlink():

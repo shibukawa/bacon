@@ -728,7 +728,18 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 			}
 			name = f.Path
 			f.Inode.SetMapped()
-			if typ == mm.MAP_PRIVATE {
+			if ff, ok := f.Ops.(*fuseFile); ok {
+				snap, err := t.fuseMmap(ff, typ, prot, off, length)
+				if err != nil {
+					return errno(err)
+				}
+				if typ == mm.MAP_PRIVATE {
+					backing = snap
+				} else {
+					shared = mm.NewSharedObject(p.k.M.Mem, snap)
+					defer shared.Release() // the mapping keeps it
+				}
+			} else if typ == mm.MAP_PRIVATE {
 				backing = inodeReader{p.k, f.Inode}
 			} else {
 				shared = p.k.sharedObjectFor(f)

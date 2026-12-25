@@ -463,10 +463,35 @@ on an M3. What it took on top:
   them itself. Chrome then plays H.264 through `c2.bacon.avc.decoder` (Snapdragon X2: AVC and
   AV1 decoders, AVC and HEVC encoders; HEVC decoding needs the "HEVC Video Extensions").
 
+- Cameras: with `--device /dev/video0`, `/dev/video0` and `/dev/video1` are the host's camera
+  (hwcamera: its default one, macOS's chosen in Control Center, or its first that is not virtual)
+  as Android's back and front ones: V4L2 capture devices as a USB camera's, with motion JPEG
+  frames of its landscape modes up to 1080p, whose bus_info tells the facing (`bacon:back`). A
+  phone has both, and apps look for them; a Mac's iPhone camera gives pictures only when the
+  iPhone is at hand, and is left out. bacon's camera HAL (bacon-contrib's `camera-android`:
+  AOSP's external camera provider, as `ICameraProvider/internal/0`, with the facing and a session
+  that stops all of its threads; pinned in `internal/androidimg`) serves them, and the pull takes
+  out the emulator's provider and its made-up cameras: no camera on a host without one or
+  without `--device /dev/video0`. A camera that gives no frame in 5 s fails (EIO), as one that
+  macOS does not allow; macOS asks once, for bacon's shim (by its own Info.plist), and keeps the
+  answer for a build signed with a lasting identity (an ad-hoc signed build asks again). JPEG
+  stills are gralloc's BLOBs, dumb buffers of bytes. AOSP's Camera app shows the preview (in a
+  portrait view, stretched: the frames are landscape) and saves its photos into the shared
+  storage.
+
+- Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
+  volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No
+  passthrough nor FUSE-BPF (their ioctls are ENOTTY), so MediaProvider reads and writes through
+  the daemon.
+
+- Microphone: with `--device /dev/snd`, the ranchu audio HAL records from ALSA's capture device,
+  which bacon feeds from the host's microphone through hwcamera's audio package. A host without
+  a microphone has no capture device. macOS asks once for the microphone too.
+
 Run with the GPU:
 
     bacon run -d --name android --privileged --device /dev/binder \
-      --device /dev/dri/card0 --device /dev/snd android:34-hybrid-arm64 /system/bin/sh -c \
+      --device /dev/dri/card0 --device /dev/snd --device /dev/video0 android:34-hybrid-arm64 /system/bin/sh -c \
       'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
 
 `dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,
@@ -562,7 +587,7 @@ Left on x86_64: Chrome's sandboxed renderers die and restart now and
 then; toybox's `grep -iE` with bytes above 0x7f in its input faults in bionic's regex at random
 (x86_64's char is signed, an index goes negative; arm64's is unsigned), Android's own bug.
 
-Left: no external storage (FUSE); devicelockcontroller fails to start; then adbd and the other
+Left: devicelockcontroller fails to start; then adbd and the other
 `bacon android` commands.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on

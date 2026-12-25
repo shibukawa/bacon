@@ -1,9 +1,11 @@
 package kernel
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/shibukawa/bacon/internal/audio"
 	. "github.com/shibukawa/bacon/internal/linux"
@@ -52,10 +54,20 @@ const (
 
 // setupAudio creates /dev/snd.
 func (k *Kernel) setupAudio(dev *vfs.Inode) {
-	host := &audio.Host{Logf: func(f string, a ...any) { k.Unsupported(fmt.Sprintf(f, a...)) }}
+	logf := func(f string, a ...any) { k.Unsupported(fmt.Sprintf(f, a...)) }
+	// The microphone through hwcamera; playback (and what the host plays)
+	// through bacon's own.
+	host := &audio.Mic{Backend: &audio.Host{Logf: logf}, Logf: logf}
+	mode := k.Audio
+	if mode == AudioAll && len(hostMicrophones()) == 0 {
+		// A host without a microphone: the card has no capture device, as
+		// a machine without one.
+		logf("audio: the host has no microphone")
+		mode = AudioOutput
+	}
 	k.snd = &sndCard{
-		k: k, mode: k.Audio, backend: host, open: map[*sndPCM]struct{}{},
-		pulse: &pulse.Server{Backend: host, Record: k.Audio == AudioAll, Hostname: k.Hostname},
+		k: k, mode: mode, backend: host, open: map[*sndPCM]struct{}{},
+		pulse: &pulse.Server{Backend: host, Record: mode == AudioAll, Hostname: k.Hostname},
 	}
 	dir := vfs.NewInode(dev.FS, S_IFDIR|0o755)
 	dev.SetChild("snd", dir)
@@ -67,9 +79,16 @@ func (k *Kernel) setupAudio(dev *vfs.Inode) {
 	}
 	add("controlC0", sndControl)
 	add("pcmC0D0p", sndPlayback)
-	if k.Audio == AudioAll {
+	if mode == AudioAll {
 		add("pcmC0D0c", sndCapture)
 	}
+}
+
+// hostMicrophones are the host's microphones; tests replace it.
+var hostMicrophones = func() []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return audio.Microphones(ctx)
 }
 
 // ServePulse starts the PulseAudio server on PulseSocket, whose directory

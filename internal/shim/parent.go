@@ -121,6 +121,9 @@ type Process struct {
 type Label struct {
 	Exe  string   // see procname.Exe
 	Args []string // additional arguments, ignored by the process
+	// Version, when set, puts the program at a path of that version
+	// (procname.StableExe) instead of one of the build.
+	Version string
 }
 
 // Launch starts the process for container id, whose files are in the image
@@ -130,6 +133,9 @@ func Launch(root, id string, keep bool, l Label) (*Shim, error) {
 	argv := Command
 	if len(argv) == 0 {
 		exe, err := procname.Exe(root, l.Exe)
+		if l.Version != "" {
+			exe, err = procname.StableExe(root, l.Exe, l.Version)
+		}
 		if err != nil {
 			return nil, err
 		}

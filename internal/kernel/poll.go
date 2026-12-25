@@ -379,7 +379,7 @@ func noPoll(f *File) bool {
 		ops = d.FileOps
 	}
 	switch ops.(type) {
-	case *regFile, *dirFile, devNull, *devNull, devZero, *devZero, devFull, *devFull:
+	case *regFile, *dirFile, *fuseFile, *fuseDir, devNull, *devNull, devZero, *devZero, devFull, *devFull:
 		return true
 	case *genFile:
 		if !strings.HasPrefix(f.Path, "/proc/") || strings.HasPrefix(f.Path, "/proc/sys/") {

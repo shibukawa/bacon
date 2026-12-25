@@ -90,7 +90,7 @@ func (t *Thread) sysSplice(infd int, offIn uint64, outfd int, offOut uint64, cou
 			if o.typ != SOCK_STREAM {
 				return errno(EINVAL)
 			}
-		case *regFile, *genFile, devFile:
+		case *regFile, *genFile, devFile, *fuseFile:
 		default:
 			return errno(EINVAL)
 		}
@@ -133,6 +133,10 @@ func (t *Thread) sysSplice(infd int, offIn uint64, outfd int, offOut uint64, cou
 				return errno(err)
 			}
 			advance(offIn, off+int64(n))
+		} else if fd := fuseDevOf(in); fd != nil {
+			if n, err = fd.read(t, in, b, int(min(count, 1<<30))); err != nil {
+				return errno(err)
+			}
 		} else if s, ok := in.Ops.(*socket); ok && nonblock {
 			// Linux passes SPLICE_F_NONBLOCK on to the socket, as
 			// MSG_DONTWAIT.
