@@ -56,8 +56,8 @@ var Codec2 = Download{
 // external camera provider, on the host's cameras that bacon serves as
 // /dev/videoN.
 var Camera = Download{
-	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-14-fe953b78fa33749e/camera-android-14-fe953b78fa33749e-arm64.tar.gz",
-	SHA256: "5e30d3cdcfdf8404d3b442ee036688ce42af74fa4ce85ea46ad0dea52774404d",
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-14-8476a0d2e6527c63/camera-android-14-8476a0d2e6527c63-arm64.tar.gz",
+	SHA256: "8f18bfbd943481c3309b132aa14e788822f5c86aaa42bba20905f723a2de37b2",
 }
 
 // Release is what an image of Android 14 for an ABI is made of. Venus, the
