@@ -153,6 +153,31 @@ func TestForkKeepsLayout(t *testing.T) {
 	}
 }
 
+// /proc/PID/smaps_rollup takes a process's mappings, then their pages: the
+// process may end in between (Android's ActivityManager reads it of apps
+// that it kills).
+func TestPageStatsAfterRelease(t *testing.T) {
+	_, as := newAS(t)
+	const rw = mm.PROT_READ | mm.PROT_WRITE
+	addr, err := as.Mmap(0, 4*4096, rw, mm.MAP_PRIVATE|mm.MAP_ANONYMOUS, nil, 0, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := as.CopyOut(addr, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	vmas := as.VMAs()
+	if rss, _ := as.PageStats(addr, addr+4*4096); rss != 1 {
+		t.Fatalf("rss %d, want 1", rss)
+	}
+	as.Release()
+	for _, v := range vmas {
+		if rss, shared := as.PageStats(v.Start, v.End); rss != 0 || shared != 0 {
+			t.Fatalf("after Release: rss %d shared %d", rss, shared)
+		}
+	}
+}
+
 // An object nobody else owns goes away with its last mapping.
 func TestSharedObjectLifetime(t *testing.T) {
 	const size = 8 * 4096
