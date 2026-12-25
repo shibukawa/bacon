@@ -54,7 +54,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shibukawa/bacon/internal/video"
 	"github.com/shibukawa/hwmediacodec"
 )
 
@@ -97,9 +96,10 @@ type gfMem interface {
 	WriteAt(p []byte, off uint64) error
 }
 
-// gfRender draws an NV12 picture (tightly packed) into the buffer the guest
-// named by a color buffer id. It reports whether there is such a buffer.
-type gfRender func(id uint32, w, h int, nv12 []byte) bool
+// gfRender draws a decoded NV12 picture (of even size, rows of the frame's
+// strides) into the buffer the guest named by a color buffer id. It reports
+// whether there is such a buffer.
+type gfRender func(id uint32, f *hwmediacodec.Frame) bool
 
 // gfMedia is the Media sub-device of one open file: its decoders, by the
 // handle the host gave them.
@@ -151,10 +151,26 @@ const (
 	gfDepthMaxHEVC = 8
 )
 
+// gfFrame is a decoded picture as the decoder gave it out: the decoders'
+// frames are in memory of their own pools, not the GPU's, so holding them
+// back for reordering costs nothing, and the picture is copied once, into
+// the guest, when it goes out.
 type gfFrame struct {
-	w, h int
-	pts  uint64
-	nv12 []byte
+	pts uint64
+	f   *hwmediacodec.Frame
+}
+
+// release gives the picture's memory back to the decoder.
+func (p gfFrame) release() {
+	if p.f != nil {
+		p.f.Release()
+	}
+}
+
+func releaseFrames(fs []gfFrame) {
+	for _, p := range fs {
+		p.release()
+	}
 }
 
 func newGfMedia(logf func(string, ...any), render gfRender) *gfMedia {
@@ -276,27 +292,29 @@ func (m *gfMedia) handle(mem gfMem, size, metadata uint64) {
 			ret(neg(gfErrNoFrame))
 			return
 		}
-		f := d.frames[0]
+		pic := d.frames[0]
 		d.frames[0] = gfFrame{}
 		d.frames = d.frames[1:]
-		n := f.w * f.h * 3 / 2
-		if cb <= 0 || m.render == nil || !m.render(uint32(cb), f.w, f.h, f.nv12) {
+		defer pic.release()
+		f := pic.f
+		n := f.Width * f.Height * 3 / 2
+		if cb <= 0 || m.render == nil || !m.render(uint32(cb), f) {
 			off := param(1)
 			if off > size-base || uint64(n) > size-base-off {
-				m.warn("big", "a picture of %dx%d does not fit in the guest's memory", f.w, f.h)
+				m.warn("big", "a picture of %dx%d does not fit in the guest's memory", f.Width, f.Height)
 				ret(neg(gfErrNoFrame))
 				return
 			}
 			if len(d.frame) != n {
 				d.frame = make([]byte, n)
 			}
-			nv12ToGuestI420(d.frame, f.nv12, f.w, f.h)
+			frameToGuestI420(d.frame, f)
 			if mem.WriteAt(d.frame, base+off) != nil {
 				ret(neg(gfErrNoFrame))
 				return
 			}
 		}
-		ret(uint64(n), uint64(f.w), uint64(f.h), f.pts,
+		ret(uint64(n), uint64(f.Width), uint64(f.Height), pic.pts,
 			gfColorUnspecified, gfRangeLimited, gfColorUnspecified, gfColorUnspecified)
 	case gfOpFlush:
 		d.flush(m)
@@ -349,6 +367,8 @@ func (d *gfDecoder) close() {
 		d.dec = nil
 	}
 	d.ordered = false
+	releaseFrames(d.frames)
+	releaseFrames(d.held)
 	d.frames, d.held, d.out, d.depth = nil, nil, false, d.startDepth()
 }
 
@@ -424,19 +444,17 @@ func (d *gfDecoder) collect(m *gfMedia) bool {
 	}
 }
 
-// keep packs a picture (of an even size, as the guest copies it) and queues
-// it for GetImage.
+// keep queues a picture for GetImage, cut to an even size (as the guest
+// copies it). The frame is the decoder's until it goes out.
 func (d *gfDecoder) keep(m *gfMedia, f *hwmediacodec.Frame) {
-	defer f.Release()
 	w, h := f.Width&^1, f.Height&^1
-	if w < 2 || h < 2 || w > 8192 || h > 8192 || f.Format != hwmediacodec.NV12 || len(f.Planes) < 2 {
+	if w < 2 || h < 2 || w > 8192 || h > 8192 || f.Format != hwmediacodec.NV12 || !nv12Fits(f, w, h) {
 		m.warn("size", "%v: a picture of %dx%d is not supported", d.codec, f.Width, f.Height)
+		f.Release()
 		return
 	}
-	nv12 := make([]byte, w*h*3/2)
 	f.Width, f.Height = w, h
-	video.PackNV12(nv12, f)
-	pic := gfFrame{w: w, h: h, pts: uint64(f.PTS), nv12: nv12}
+	pic := gfFrame{pts: uint64(f.PTS), f: f}
 	if d.out && pic.pts < d.last {
 		// Late: it goes out now, and the next ones wait longer.
 		max := gfDepthMaxH264
@@ -467,6 +485,7 @@ func (d *gfDecoder) keep(m *gfMedia, f *hwmediacodec.Frame) {
 // give queues a picture for GetImage.
 func (d *gfDecoder) give(pic gfFrame) {
 	if len(d.frames) >= gfMaxFrames {
+		d.frames[0].release()
 		d.frames[0] = gfFrame{}
 		d.frames = d.frames[1:] // the guest does not take them
 	}
@@ -495,14 +514,34 @@ func (d *gfDecoder) flush(m *gfMedia) {
 	d.out = false // the stream may start again, from its beginning
 }
 
-// nv12ToGuestI420 lays out a tightly packed NV12 picture as the guest
-// copies it from (C2GoldfishAvcDec::copyImageData): Y, then U at w*h and V
-// at w*h*5/4, rows of w/2.
-func nv12ToGuestI420(dst, src []byte, w, h int) {
-	y := w * h
-	copy(dst[:y], src[:y])
-	u, v, uv := dst[y:y+y/4], dst[y*5/4:y*5/4+y/4], src[y:y+y/2]
-	for i := range u {
-		u[i], v[i] = uv[2*i], uv[2*i+1]
+// nv12Fits reports whether f's two planes hold a picture of w x h.
+func nv12Fits(f *hwmediacodec.Frame, w, h int) bool {
+	if len(f.Planes) < 2 || len(f.Strides) < 2 {
+		return false
+	}
+	for p, rows := range []int{h, h / 2} {
+		s := f.Strides[p]
+		if s < w || len(f.Planes[p]) < s*(rows-1)+w {
+			return false
+		}
+	}
+	return true
+}
+
+// frameToGuestI420 lays out an NV12 picture as the guest copies it from
+// (C2GoldfishAvcDec::copyImageData): Y, then U at w*h and V at w*h*5/4,
+// rows of w/2.
+func frameToGuestI420(dst []byte, f *hwmediacodec.Frame) {
+	w, h := f.Width, f.Height
+	for r := 0; r < h; r++ {
+		copy(dst[r*w:(r+1)*w], f.Planes[0][r*f.Strides[0]:])
+	}
+	y, cw := w*h, w/2
+	for r := 0; r < h/2; r++ {
+		uv := f.Planes[1][r*f.Strides[1] : r*f.Strides[1]+w]
+		u, v := dst[y+r*cw:y+(r+1)*cw], dst[y*5/4+r*cw:y*5/4+(r+1)*cw]
+		for i := range u {
+			u[i], v[i] = uv[2*i], uv[2*i+1]
+		}
 	}
 }
