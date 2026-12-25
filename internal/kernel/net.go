@@ -163,6 +163,8 @@ type sockAddr struct {
 	ap     netip.AddrPort
 	path   string // unix (abstract names start with \x00)
 	raw    []byte
+	// vsock
+	cid, port uint32
 }
 
 func parseSockaddr(b []byte) (sockAddr, error) {
@@ -193,6 +195,10 @@ func parseSockaddr(b []byte) (sockAddr, error) {
 			}
 		} else {
 			sa.path = cstring(p)
+		}
+	case AF_VSOCK:
+		if err := parseVsockAddr(b, &sa); err != nil {
+			return sa, err
 		}
 	case AF_UNSPEC:
 	default:
@@ -796,6 +802,8 @@ func (t *Thread) sysSocket(family, typ, proto int) uint64 {
 		}
 	case AF_NETLINK:
 		return t.newNetlink(typ, proto, flags)
+	case AF_VSOCK:
+		return t.newVsock(typ, flags)
 	case afPacket:
 		return t.newPacketSock(typ, proto, flags)
 	case 15: // AF_KEY
@@ -902,6 +910,9 @@ func (t *Thread) sysBind(fd int, addr, alen uint64) uint64 {
 	if err != nil {
 		return errno(err)
 	}
+	if s.family == AF_VSOCK {
+		return bindVsock(s, sa)
+	}
 	n := t.P.k.net()
 	shared := s.family != AF_UNIX && n.sharedHas(s, sa.ap) // may take a moment
 	s.mu.Lock()
@@ -980,6 +991,9 @@ func (t *Thread) sysListen(fd, backlog int) uint64 {
 		return errno(err)
 	}
 	defer f.DecRef()
+	if s.family == AF_VSOCK {
+		return listenVsock(s)
+	}
 	if !s.stream() {
 		return errno(EOPNOTSUPP)
 	}
@@ -1186,6 +1200,8 @@ func (t *Thread) sysConnect(fd int, addr, alen uint64) uint64 {
 	switch s.family {
 	case AF_UNIX:
 		return t.connectUnix(s, sa)
+	case AF_VSOCK:
+		return t.connectVsock(s, sa)
 	case AF_INET, AF_INET6:
 		if !s.stream() {
 			if sa.family == AF_UNSPEC {
@@ -2455,6 +2471,8 @@ func (t *Thread) sysGetsockname(fd int, addr, lenp uint64, peer bool) uint64 {
 	var b []byte
 	if fam == AF_UNIX {
 		b = encodeSockaddr(AF_UNIX, netip.AddrPort{}, sa.path)
+	} else if fam == AF_VSOCK {
+		b = encodeVsockAddr(sa)
 	} else {
 		ap := sa.ap
 		if !ap.IsValid() {

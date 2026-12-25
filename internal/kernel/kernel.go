@@ -50,7 +50,9 @@ type Kernel struct {
 	NewTap func(from netip.Addr) Tap
 
 	hostConns sync.Map // net.Conn of sockets with a read loop, see CloseHost
-	served    sync.Map // *vfs.Inode -> its *socket, of ServeUnix; see CloseHost
+	vsockMu   sync.Mutex
+	vsock     map[uint32]func(net.Conn) // the host's vsock ports, see ServeVsock
+	served    sync.Map                  // *vfs.Inode -> its *socket, of ServeUnix; see CloseHost
 
 	watchUntil atomic.Int64  // ns after watchEpoch; 0: not watched
 	flows      atomic.Uint64 // numbers of the connections in Burst
