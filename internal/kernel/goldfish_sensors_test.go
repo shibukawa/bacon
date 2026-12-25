@@ -62,8 +62,26 @@ func TestGoldfishSensors(t *testing.T) {
 	until("sync")
 	rot.Store(1) // ROTATION_90: turned a quarter counterclockwise
 	close(ch)
-	if m := until("acceleration"); m != "acceleration:9.80665:0:0" {
-		t.Errorf("landscape: %q", m)
+	// The turn: a quarter counterclockwise in gfTurnTime, then still.
+	var between, spun bool
+	for {
+		m := recv()
+		if strings.HasPrefix(m, "gyroscope:") && m != "gyroscope:0:0:0" {
+			spun = spun || m == "gyroscope:0:0:5.23599" // π/2 in 0.3 s
+		}
+		if !strings.HasPrefix(m, "acceleration:") {
+			continue
+		}
+		if m == "acceleration:9.80665:0:0" {
+			break
+		}
+		between = true
+	}
+	if !between || !spun {
+		t.Errorf("no turn: between %v, spun %v", between, spun)
+	}
+	if m := until("gyroscope"); m != "gyroscope:0:0:0" {
+		t.Errorf("still turning: %q", m)
 	}
 }
 
@@ -94,6 +112,9 @@ func TestGfSensorValues(t *testing.T) {
 	}
 	if got := gfSensorValues(1)[4]; got != "magnetic:5.9:0:-48.4" {
 		t.Errorf("magnetic, turned: %s", got)
+	}
+	if got := gfMotion(45, -1)[:3]; got[0] != "acceleration:6.93435:6.93435:0" || got[2] != "gyroscope:0:0:-1" {
+		t.Errorf("halfway, turning clockwise: %q", got)
 	}
 }
 

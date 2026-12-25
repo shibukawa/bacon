@@ -25,10 +25,12 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // qemuPipePort is the host's vsock port of the emulator's qemu pipes. Each
@@ -134,21 +136,58 @@ func (s *gfSensors) serve(r *bufio.Reader, w io.Writer) {
 	}
 }
 
-// report sends the values, and again whenever the device is turned.
+// The device turns as a hand turns it: in gfTurnTime, through the angles
+// between, with the gyroscope feeling it.
+const (
+	gfTurnTime  = 300 * time.Millisecond
+	gfTurnSteps = 15
+)
+
+// report sends the values, and again whenever the device is turned: the
+// turn, then where it stopped.
 func (s *gfSensors) report(done <-chan struct{}) {
+	angle := 90 * float64(s.rotation()&3) // counterclockwise, in degrees
 	for {
 		turned := s.turned()
-		for _, m := range gfSensorValues(s.rotation()) {
-			if s.send(m) != nil {
-				return
-			}
+		if !s.sendAll(gfMotion(angle, 0)) {
+			return
 		}
 		select {
 		case <-done:
 			return
 		case <-turned:
 		}
+		to := 90 * float64(s.rotation()&3)
+		d := math.Mod(to-angle+360, 360) // the shorter way; half a turn counterclockwise
+		if d > 180 {
+			d -= 360
+		}
+		spin := d * math.Pi / 180 / gfTurnTime.Seconds() // rad/s about z, counterclockwise
+		tick := time.NewTicker(gfTurnTime / gfTurnSteps)
+		for i := 1; i < gfTurnSteps && d != 0; i++ {
+			select {
+			case <-done:
+				tick.Stop()
+				return
+			case <-tick.C:
+			}
+			if !s.sendAll(gfMotion(angle+d*float64(i)/gfTurnSteps, spin)) {
+				tick.Stop()
+				return
+			}
+		}
+		tick.Stop()
+		angle = to
 	}
+}
+
+func (s *gfSensors) sendAll(msgs []string) bool {
+	for _, m := range msgs {
+		if s.send(m) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *gfSensors) send(msg string) error {
@@ -158,28 +197,31 @@ func (s *gfSensors) send(msg string) error {
 	return err
 }
 
-// gfSensorValues are the messages of the sensors' values for a device turned
-// rotation quarters counterclockwise (Android's ROTATION_90 is 1): its axes
-// are the screen's in its natural (portrait) orientation, x to the right, y
-// up, z out of the screen. Upright, gravity is felt along +y; turned a
-// quarter counterclockwise, along +x.
-func gfSensorValues(rotation int) []string {
-	turn := func(x, y float64) (float64, float64) { // the device's axes turned
-		for range rotation & 3 {
-			x, y = y, 0-x // 0-x: no -0
-		}
-		return x, y
-	}
-	ax, ay := turn(0, gravity)
-	mx, my := turn(0, magneticY)
+// gfSensorValues are the messages of the sensors' values for a device that
+// stands turned rotation quarters counterclockwise (Android's ROTATION_90 is
+// 1).
+func gfSensorValues(rotation int) []string { return gfMotion(90*float64(rotation&3), 0) }
+
+// gfMotion are the sensors' values for a device turned angle degrees
+// counterclockwise, turning at spin rad/s. Its axes are the screen's in its
+// natural (portrait) orientation, x to the right, y up, z out of the
+// screen: upright, gravity is felt along +y; turned a quarter
+// counterclockwise, along +x; turning counterclockwise, the gyroscope's z
+// is positive.
+func gfMotion(angle, spin float64) []string {
+	sin, cos := math.Sincos(angle * math.Pi / 180)
+	clean := func(f float64) float64 { return math.Round(f*1e5)/1e5 + 0 } // no 1e-17, no -0
+	ax, ay := clean(gravity*sin), clean(gravity*cos)
+	mx, my := clean(magneticY*sin), clean(magneticY*cos)
+	spin = clean(spin)
 	v := func(name string, x, y, z float64) string {
 		return fmt.Sprintf("%s:%g:%g:%g", name, x, y, z)
 	}
 	return []string{
 		v("acceleration", ax, ay, 0),
 		v("acceleration-uncalibrated", ax, ay, 0),
-		v("gyroscope", 0, 0, 0),
-		v("gyroscope-uncalibrated", 0, 0, 0),
+		v("gyroscope", 0, 0, spin),
+		v("gyroscope-uncalibrated", 0, 0, spin),
 		v("magnetic", mx, my, magneticZ),
 		v("magnetic-uncalibrated", mx, my, magneticZ),
 		"temperature:25",
