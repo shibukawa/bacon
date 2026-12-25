@@ -34,8 +34,9 @@ const (
 
 // camMode is a frame size that a camera offers, with its frame rates.
 type camMode struct {
-	w, h  int
-	rates []float64 // highest first
+	w, h     int
+	rates    []float64 // highest first
+	portrait bool      // the camera has the mode turned (h by w): it is taken so, uncropped
 }
 
 // camInfo is a camera of the host.
@@ -73,7 +74,12 @@ var hostCameras = func() []camInfo {
 		return nil
 	}
 	c := camInfo{id: pick.ID, name: pick.Name}
-	seen := map[[2]int]bool{}
+	seen, tall := map[[2]int]bool{}, map[[2]int]bool{}
+	for _, m := range pick.Modes {
+		if m.Height > m.Width {
+			tall[[2]int{m.Width, m.Height}] = true
+		}
+	}
 	for _, m := range pick.Modes {
 		if m.Width < m.Height || m.Width*m.Height > camMaxPixels || m.Width%16 != 0 || seen[[2]int{m.Width, m.Height}] {
 			continue
@@ -83,7 +89,7 @@ var hostCameras = func() []camInfo {
 		if len(rates) == 0 {
 			rates = []float64{30}
 		}
-		c.modes = append(c.modes, camMode{m.Width, m.Height, rates})
+		c.modes = append(c.modes, camMode{m.Width, m.Height, rates, tall[[2]int{m.Height, m.Width}]})
 	}
 	sort.Slice(c.modes, func(i, j int) bool { return c.modes[i].w*c.modes[i].h > c.modes[j].w*c.modes[j].h })
 	if len(c.modes) == 0 {
@@ -634,7 +640,15 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 		}
 	})
 	defer first.Stop()
-	cam, err := openHostCamera(ctx, f.cam.id, w, h, rate)
+	// A portrait picture where apps show the frames turned (the device
+	// upright): the camera's portrait mode where it has one (a Mac's:
+	// 1080x1920), else the middle of its landscape one; the landscape mode
+	// as it is where they show them as they are (the device on its side).
+	ow, oh := w, h
+	if m, ok := f.mode(w, h); ok && m.portrait && camTurn(f.cam.facing == "front", f.rotation())&1 != 0 {
+		ow, oh = h, w
+	}
+	cam, err := openHostCamera(ctx, f.cam.id, ow, oh, rate)
 	if err != nil {
 		f.report("camera: " + f.cam.name + ": " + err.Error())
 		f.fail()
@@ -663,7 +677,7 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 			fr.Release()
 			continue
 		}
-		toYCbCr(img, fr)
+		toDisplay(img, fr, w, h, camTurn(f.cam.facing == "front", f.rotation()))
 		fr.Release()
 		out.Reset()
 		if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: camQuality}); err != nil {
@@ -694,9 +708,26 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 	}
 }
 
-// toYCbCr points img at frame's NV12 planes, the chroma split in two.
-func toYCbCr(img *image.YCbCr, fr *hwcamera.Frame) {
-	w, h := fr.Width, fr.Height
+// camTurn is how many quarter turns clockwise apps turn the frames of a
+// camera for the screen, with the device turned rot quarter turns
+// counterclockwise (Android's Surface.ROTATION_*): the sensor's orientation
+// (a back camera's 90 degrees, a front one's 270: bacon's camera HAL says
+// so) less the device's for a back camera, and plus it for a front one.
+func camTurn(front bool, rot int) int {
+	if front {
+		return (3 + rot) & 3
+	}
+	return (1 - rot) & 3
+}
+
+// toDisplay puts into img, of w by h (the mode, landscape), the picture of
+// frame that apps show upright when they turn it turn quarter turns
+// clockwise: what a phone's camera gives, whose sensor turns with the
+// device, of a webcam that does not. The display is h by w for an odd turn
+// (portrait) and w by h for an even one; it shows the part of the frame of
+// its shape, the whole frame where the shapes are the same (nearest
+// pixels).
+func toDisplay(img *image.YCbCr, fr *hwcamera.Frame, w, h, turn int) {
 	cw, ch := (w+1)/2, (h+1)/2
 	if img.Rect.Dx() != w || img.Rect.Dy() != h {
 		*img = image.YCbCr{
@@ -704,17 +735,55 @@ func toYCbCr(img *image.YCbCr, fr *hwcamera.Frame) {
 			YStride: w, CStride: cw, SubsampleRatio: image.YCbCrSubsampleRatio420, Rect: image.Rect(0, 0, w, h),
 		}
 	}
-	ys, uvs := fr.Strides[0], fr.Strides[1]
-	for y := range h {
-		copy(img.Y[y*w:y*w+w], fr.Planes[0][y*ys:])
+	dw, dh := w, h
+	if turn&1 != 0 {
+		dw, dh = h, w
 	}
-	for y := range ch {
-		row := fr.Planes[1][y*uvs:]
-		cb, cr := img.Cb[y*cw:y*cw+cw], img.Cr[y*cw:y*cw+cw]
-		for x := range cw {
-			cb[x], cr[x] = row[2*x], row[2*x+1]
+	fw, fh := fr.Width, fr.Height
+	cropW, cropH := min(fw, fh*dw/dh), min(fh, fw*dh/dw)
+	offX, offY := (fw-cropW)/2, (fh-cropH)/2
+	// The display's point of the buffer's (bx, by), the buffer turned turn
+	// quarter turns clockwise.
+	src := func(bx, by int) (int, int) {
+		var dx, dy int
+		switch turn & 3 {
+		case 0:
+			dx, dy = bx, by
+		case 1:
+			dx, dy = h-1-by, bx
+		case 2:
+			dx, dy = w-1-bx, h-1-by
+		case 3:
+			dx, dy = by, w-1-bx
+		}
+		return offX + dx*cropW/dw, offY + dy*cropH/dh
+	}
+	ys, uvs := fr.Strides[0], fr.Strides[1]
+	yp, uvp := fr.Planes[0], fr.Planes[1]
+	for by := range h {
+		row := img.Y[by*w : by*w+w]
+		for bx := range w {
+			sx, sy := src(bx, by)
+			row[bx] = yp[sy*ys+sx]
 		}
 	}
+	for by := range ch {
+		cb, cr := img.Cb[by*cw:by*cw+cw], img.Cr[by*cw:by*cw+cw]
+		for bx := range cw {
+			sx, sy := src(min(2*bx, w-1), min(2*by, h-1))
+			at := sy/2*uvs + sx/2*2
+			cb[bx], cr[bx] = uvp[at], uvp[at+1]
+		}
+	}
+}
+
+// rotation is how the device is turned now (the viewer's, as bacon
+// android rotate sets it).
+func (f *camFile) rotation() int {
+	if f.k == nil || f.k.Screen == nil {
+		return 0
+	}
+	return f.k.Screen.Rotation()
 }
 
 func (f *camFile) report(msg string) {
