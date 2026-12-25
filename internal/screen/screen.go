@@ -207,6 +207,7 @@ type Server struct {
 	closed  bool
 	stop    func()
 	rot     int
+	rotCh   chan struct{} // closed when rot changes, see RotationChange
 }
 
 // Rotation is how the device is turned (Rotation0...).
@@ -214,6 +215,16 @@ func (s *Server) Rotation() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.rot
+}
+
+// RotationChange is closed when the device is turned next.
+func (s *Server) RotationChange() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rotCh == nil {
+		s.rotCh = make(chan struct{})
+	}
+	return s.rotCh
 }
 
 // modeData is the mode message: the mode and the rotation.
@@ -421,6 +432,10 @@ func (s *Server) received(v *viewer, id int32, data []byte) {
 		r := int(le.Uint32(data)) & 3
 		s.mu.Lock()
 		s.rot = r
+		if s.rotCh != nil {
+			close(s.rotCh)
+			s.rotCh = nil
+		}
 		for _, x := range s.viewers {
 			x.sendLocked(msgRotate, le.AppendUint32(nil, uint32(r)), nil)
 		}

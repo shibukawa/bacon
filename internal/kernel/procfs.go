@@ -735,6 +735,7 @@ func (k *Kernel) SetupMounts() {
 		k.setupAshmem(dev)
 		k.setupDmaHeaps(dev)
 		k.setupGoldfishAS(dev)
+		k.setupQemuPipes()
 		k.setupSELinux(sys)
 		sys.Child("class").SetChild("net", k.sysClassNet())
 	}

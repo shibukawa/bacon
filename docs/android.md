@@ -483,8 +483,19 @@ on an M3. What it took on top:
   it a quarter, uncropped; on a landscape one the landscape mode as it is, or turned over
   (reverse landscape); a host without a portrait mode is cropped to the aspect. AOSP's Camera
   app shows the preview upright and unstretched either way and saves its photos into the shared
-  storage. Its photos say their orientation by the accelerometer, which the example sensor HAL
-  holds still: a landscape photo is upright, but its EXIF says portrait.
+  storage, whose EXIF orientation follows the accelerometer (below).
+
+- Sensors: the SDK emulator's (`android.hardware.sensors@2.1-impl.ranchu` under AOSP's multihal,
+  in place of Cuttlefish's example HAL, whose readings never change, and its hinge). The HAL asks
+  the emulator over vsock: bacon's kernel has `AF_VSOCK` stream sockets in Android containers,
+  whose connections to the host's ports (CID 2) host code serves (`Kernel.ServeVsock`); port 5000
+  is the emulator's qemu pipes, of which bacon has `qemud:sensors` (`goldfish_sensors.go`). The
+  device stands still, held as its screen is turned: gravity and the magnetic field turn with
+  `bacon android rotate` (accelerometer (0, 9.81, 0) upright, (9.81, 0, 0) at 90 degrees), and
+  are sent again when it turns; the others read a quiet room. Apps that ask the accelerometer how
+  the device is held (the Camera app's photos) agree with the screen; the screen itself still
+  follows `user_rotation`, not the accelerometer. Other vsock ports refuse the connection, and a
+  socket that listens (Cuttlefish's adb proxy) waits for no one.
 
 - Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
   volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No
