@@ -39,6 +39,7 @@ const qemuPipePort = 5000
 
 // setupQemuPipes serves the emulator's pipes that bacon has.
 func (k *Kernel) setupQemuPipes() {
+	k.loc() // viewers can say where the device is before the GPS is read
 	k.ServeVsock(qemuPipePort, k.serveQemuPipe)
 }
 
@@ -54,6 +55,8 @@ func (k *Kernel) serveQemuPipe(c net.Conn) {
 	case "pipe:qemud:sensors":
 		s := &gfSensors{rotation: k.screenRotation, turned: k.screenTurned}
 		s.serve(r, c)
+	case "pipe:qemud:gps":
+		k.serveGPS(c)
 	default:
 		k.Unsupported("qemu pipe " + name)
 	}

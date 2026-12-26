@@ -50,6 +50,8 @@ type Kernel struct {
 	NewTap func(from netip.Addr) Tap
 
 	hostConns sync.Map // net.Conn of sockets with a read loop, see CloseHost
+	locOnce   sync.Once
+	location  *location // where the device is, see goldfish_gps.go
 	vsockMu   sync.Mutex
 	vsock     map[uint32]func(net.Conn) // the host's vsock ports, see ServeVsock
 	served    sync.Map                  // *vfs.Inode -> its *socket, of ServeUnix; see CloseHost

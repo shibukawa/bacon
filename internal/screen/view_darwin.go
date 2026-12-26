@@ -75,6 +75,10 @@ type view struct {
 	tools objc.ID // the toolbar: a window beside it, its child
 	cur   uint32  // the buffer's ID, or 0
 
+	loc    Location   // where the device is
+	maps   *mapServer // the map's page, once it was opened
+	mapWin objc.ID
+
 	mu       sync.Mutex
 	surfaces map[uint32]Added
 	todo     []any // for the main thread
@@ -137,7 +141,7 @@ func View(name, title string, o Options) error {
 	mainQueue = q
 	mainCallback = purego.NewCallback(func(uintptr) { theView.runTodo() })
 
-	v := &view{c: c, o: o, mode: c.Mode, rot: c.Rotation, surfaces: map[uint32]Added{}, swapped: -1}
+	v := &view{c: c, o: o, mode: c.Mode, rot: c.Rotation, loc: c.Location, surfaces: map[uint32]Added{}, swapped: -1}
 	theView = v
 	if err := v.setup(title); err != nil {
 		return err
@@ -190,6 +194,11 @@ func (v *view) runTodo() {
 			m()
 		case Rotated:
 			v.turn(m.Rotation)
+		case Located:
+			v.loc = m.Location
+			if v.maps != nil {
+				v.maps.located(m.Location)
+			}
 		case Closed:
 			v.app.Send(selTerminate, objc.ID(0))
 			return
@@ -613,6 +622,40 @@ func (v *view) shutdown() {
 	}
 }
 
+// openMap shows the map of where the device is (locmap.go), in a window of
+// its own with a web view; again, it comes to the front.
+func (v *view) openMap() {
+	if v.mapWin != 0 {
+		v.mapWin.Send(objc.RegisterName("makeKeyAndOrderFront:"), objc.ID(0))
+		return
+	}
+	if _, err := purego.Dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		return
+	}
+	if v.maps == nil {
+		m, err := startMap(v.loc, v.c.SetLocation)
+		if err != nil {
+			return
+		}
+		v.maps = m
+	}
+	const style = 1 | 2 | 4 | 8 // titled, closable, miniaturizable, resizable
+	frame := nsRect{Size: nsSize{W: 720, H: 560}}
+	win := objc.ID(objc.GetClass("NSWindow")).Send(selAlloc).Send(objc.RegisterName("initWithContentRect:styleMask:backing:defer:"),
+		frame, style, 2, false)
+	win.Send(objc.RegisterName("setTitle:"), nsString("Location"))
+	win.Send(objc.RegisterName("setReleasedWhenClosed:"), false)
+	conf := objc.ID(objc.GetClass("WKWebViewConfiguration")).Send(objc.RegisterName("new"))
+	web := objc.ID(objc.GetClass("WKWebView")).Send(selAlloc).Send(objc.RegisterName("initWithFrame:configuration:"), frame, conf)
+	web.Send(objc.RegisterName("setAutoresizingMask:"), uint64(2|16)) // width and height sizable
+	u := objc.ID(objc.GetClass("NSURL")).Send(objc.RegisterName("URLWithString:"), nsString(v.maps.URL))
+	web.Send(objc.RegisterName("loadRequest:"), objc.ID(objc.GetClass("NSURLRequest")).Send(objc.RegisterName("requestWithURL:"), u))
+	win.Send(objc.RegisterName("setContentView:"), web)
+	win.Send(objc.RegisterName("center"))
+	win.Send(objc.RegisterName("makeKeyAndOrderFront:"), objc.ID(0))
+	v.mapWin = win
+}
+
 // rotate turns the device a quarter left (+1) or right (-1).
 func (v *view) rotate(by int) {
 	r := (v.rot + by + 4) % 4
@@ -634,6 +677,7 @@ var toolbarItems = []struct{ action, symbol, short string }{
 	{"Back", "arrowtriangle.backward.fill", "Back"},
 	{"Home", "circle.fill", "Home"},
 	{"Overview", "square.fill", "Apps"},
+	{"Location…", "location.fill", "GPS"},
 	{"Shut Down…", "xmark.octagon.fill", "Off"},
 }
 
@@ -757,6 +801,8 @@ var deviceActions = func() []deviceAction {
 		{},
 		{title: "Rotate Left", key: "\uf702", mods: cmd, do: func(v *view) { v.rotate(1) }},
 		{title: "Rotate Right", key: "\uf703", mods: cmd, do: func(v *view) { v.rotate(-1) }},
+		{},
+		{title: "Location…", key: "l", mods: cmd, do: func(v *view) { v.openMap() }},
 		{},
 		{title: "Shut Down…", do: func(v *view) { v.shutdown() }},
 	}

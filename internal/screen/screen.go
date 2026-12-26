@@ -135,6 +135,9 @@ const (
 	msgInput  = 3 // Data: events
 	msgBye    = 4 // also screen -> viewer: the screen goes
 	msgRotate = 5 // Data: u32 rotation that the viewer asks for (also screen -> viewer: it is now)
+	// Data: a Location that the viewer asks for (Host: the host's; also
+	// screen -> viewer: where the device is now).
+	msgLocation = 6
 
 	// screen -> viewer
 	msgMode   = 10 // Data: width, height, DPI, refresh, rotation. Ports: where the viewer sends to.
@@ -198,6 +201,10 @@ type Server struct {
 	OnRotate func(rotation int)
 	// OnShow sees each frame as it is shown (for tests).
 	OnShow func(*Frame)
+	// OnLocation sees each location that a viewer asks for: a place, or
+	// Host to follow the host's. Whoever owns the location says where the
+	// device is then (SetLocation). Set before Listen.
+	OnLocation func(Location)
 
 	mu      sync.Mutex
 	viewers []*viewer
@@ -208,6 +215,7 @@ type Server struct {
 	stop    func()
 	rot     int
 	rotCh   chan struct{} // closed when rot changes, see RotationChange
+	loc     Location
 }
 
 // Rotation is how the device is turned (Rotation0...).
@@ -227,9 +235,11 @@ func (s *Server) RotationChange() <-chan struct{} {
 	return s.rotCh
 }
 
-// modeData is the mode message: the mode and the rotation.
+// modeData is the mode message: the mode, the rotation and the location
+// (after the 20 bytes of the first viewers).
 func (s *Server) modeData() []byte {
-	return append(putMode(s.Mode), le.AppendUint32(nil, uint32(s.Rotation()))...)
+	b := append(putMode(s.Mode), le.AppendUint32(nil, uint32(s.Rotation()))...)
+	return putLocation(b, s.Location())
 }
 
 type frameWait struct {
@@ -442,6 +452,10 @@ func (s *Server) received(v *viewer, id int32, data []byte) {
 		s.mu.Unlock()
 		if f := s.OnRotate; f != nil {
 			f(r)
+		}
+	case msgLocation:
+		if l, ok := getLocation(data); ok && s.OnLocation != nil {
+			s.OnLocation(l)
 		}
 	case msgBye:
 		s.removeViewer(v)

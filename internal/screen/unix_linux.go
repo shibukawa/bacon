@@ -228,7 +228,8 @@ func (s *Server) serveConn(c *conn, done chan struct{}) {
 // Client is a viewer's connection to a screen.
 type Client struct {
 	Mode     Mode
-	Rotation int // how the device was turned when it connected (Rotated tells changes)
+	Rotation int      // how the device was turned when it connected (Rotated tells changes)
+	Location Location // where the device was when it connected (Located tells changes)
 
 	c      *conn
 	gone   atomic.Bool
@@ -276,6 +277,9 @@ func Dial(name string) (*Client, error) {
 	if len(data) >= 20 {
 		c.Rotation = int(le.Uint32(data[16:])) & 3
 	}
+	if l, ok := getLocation(data[min(len(data), 20):]); ok {
+		c.Location = l
+	}
 	unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{})
 	return c, nil
 }
@@ -312,6 +316,11 @@ func (c *Client) Next() any {
 				closeAll(files)
 				return Rotated{Rotation: int(le.Uint32(data)) & 3}
 			}
+		case msgLocation:
+			if l, ok := getLocation(data); ok {
+				closeAll(files)
+				return Located{l}
+			}
 		case msgBye:
 			closeAll(files)
 			return Closed{}
@@ -336,6 +345,12 @@ func (c *Client) Shown(seq uint64) error { return c.send(msgShown, le.AppendUint
 // tells every viewer (Rotated).
 func (c *Client) Rotate(rotation int) error {
 	return c.send(msgRotate, le.AppendUint32(nil, uint32(rotation&3)))
+}
+
+// SetLocation asks for the device to be at l, or where the host is
+// (l.Host): the screen tells every viewer (Located).
+func (c *Client) SetLocation(l Location) error {
+	return c.send(msgLocation, putLocation(nil, l))
 }
 
 // Input sends input.
