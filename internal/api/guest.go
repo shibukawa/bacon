@@ -116,15 +116,16 @@ func (d *Daemon) dialed(c *Ctr, what string, conn *duplex.Conn) {
 	d.guests.pass(guestConn{conn, c})
 }
 
-// hasLocation reports whether c was given the host's location (--device
-// /dev/gnss0).
+// hasLocation reports whether c was given the host's location: --device
+// /dev/gnss0, or Android without the label bacon.location=off
+// (container.Spec.AndroidDevices).
 func (c *Ctr) hasLocation() bool {
 	for _, d := range c.Host.Devices {
 		if container.IsLocationDevice(d.PathOnHost) {
 			return true
 		}
 	}
-	return false
+	return c.android() && !container.LabelOff(c.Config.Labels[container.LabelLocation])
 }
 
 func (l *guestListener) pass(c guestConn) {

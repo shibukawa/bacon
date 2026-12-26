@@ -27,3 +27,29 @@ func TestAddDevice(t *testing.T) {
 		}
 	}
 }
+
+func TestAndroidDevices(t *testing.T) {
+	var plain Spec
+	plain.AndroidDevices(nil)
+	if plain.Screen != nil || plain.Audio != kernel.AudioNone || plain.Cameras || plain.Location {
+		t.Errorf("a container without binder got devices: %+v", plain)
+	}
+	var s Spec
+	if err := s.AddDevice("/dev/binder"); err != nil {
+		t.Fatal(err)
+	}
+	s.AndroidDevices(nil)
+	if s.Screen == nil || s.Audio != kernel.AudioAll || !s.Cameras || !s.Location {
+		t.Errorf("android without labels: screen %v audio %d cameras %v location %v", s.Screen, s.Audio, s.Cameras, s.Location)
+	}
+	var off Spec
+	off.AddDevice("/dev/binder")
+	off.AddDevice("/dev/snd/pcmC0D0p")
+	off.AndroidDevices(map[string]string{LabelScreen: "off", LabelSound: "off", LabelCamera: "no", LabelLocation: "false"})
+	if off.Screen != nil || off.Audio != kernel.AudioOutput || off.Cameras || off.Location {
+		t.Errorf("android with labels off: screen %v audio %d cameras %v location %v", off.Screen, off.Audio, off.Cameras, off.Location)
+	}
+	if err := off.SetScreen("off"); err != nil {
+		t.Error(err)
+	}
+}
