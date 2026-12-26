@@ -487,7 +487,9 @@ on an M3. What it took on top:
   answer for a build signed with a lasting identity (an ad-hoc signed build asks again). JPEG
   stills are gralloc's BLOBs, dumb buffers of bytes. AOSP's Camera app shows the preview (in a
   portrait view, stretched: the frames are landscape) and saves its photos into the shared
-  storage.
+  storage. On Windows the container's process may not open the camera (its restricted token:
+  Media Foundation's activation fails with `0x8007000e`), so bacon serve opens it and sends the
+  container JPEG frames, one for each that the container asks for (`container/media.go`).
 
 - Location: in an Android container (or with `--device /dev/gnss0`), Android's GPS is where the host is (hwsensor: Core
   Location, GeoClue, Windows.Devices.Geolocation). Cuttlefish's GNSS HAL
@@ -507,7 +509,9 @@ on an M3. What it took on top:
 
 - Microphone: with sound (an Android container, or `--device /dev/snd`), the ranchu audio HAL records from ALSA's capture device,
   which bacon feeds from the host's microphone through hwcamera's audio package. A host without
-  a microphone has no capture device. macOS asks once for the microphone too.
+  a microphone has no capture device. macOS asks once for the microphone too. On Windows bacon
+  serve records, as it opens the camera (WASAPI fails under the restricted token too), and sends
+  the container the samples.
 
 Run with the GPU:
 

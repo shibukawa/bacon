@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/shibukawa/bacon/internal/audio"
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/mm"
 	"github.com/shibukawa/bacon/internal/screen"
@@ -74,6 +75,11 @@ type Kernel struct {
 	// HostLocation gives the host's fixes to f until ctx ends; location.Watch
 	// if nil. Set before SetupMounts.
 	HostLocation func(ctx context.Context, f func(location.Fix)) error
+	// MicHost opens the microphone for /dev/snd's capture device, and
+	// CameraHost the cameras, where this process may not (Windows' restricted
+	// token). nil: this process opens them. Set before SetupMounts.
+	MicHost    audio.MicHost
+	CameraHost CameraHost
 	// Screen is the display (/dev/dri/card0) and its input devices
 	// (/dev/input); nil: none. Set before SetupMounts.
 	Screen *screen.Server

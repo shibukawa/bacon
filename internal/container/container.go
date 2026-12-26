@@ -118,6 +118,10 @@ type Spec struct {
 	// LocationDial connects to the server for the host's location, with
 	// Location (location.go).
 	LocationDial func(net.Conn) `json:"-"`
+	// CameraDial and MicDial connect to the server for the host's camera
+	// and microphone (media.go); nil: the container's process opens them.
+	CameraDial func(net.Conn) `json:"-"`
+	MicDial    func(net.Conn) `json:"-"`
 	// Privileged is docker run --privileged, besides Caps. HostDial is
 	// kernel.Kernel.HostDial for such containers.
 	Privileged bool                             `json:",omitempty"`
@@ -317,6 +321,12 @@ func (c *Container) boot() error {
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
 	k.Cameras = spec.Cameras
+	if spec.Cameras && spec.CameraDial != nil {
+		k.CameraHost = cameraThrough{spec.CameraDial}
+	}
+	if spec.Audio == kernel.AudioAll && spec.MicDial != nil {
+		k.MicHost = micThrough{spec.MicDial}
+	}
 	k.Location = spec.Location
 	if spec.Location && spec.LocationDial != nil {
 		k.HostLocation = dialLocation(spec.LocationDial)

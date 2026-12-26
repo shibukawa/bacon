@@ -101,12 +101,22 @@ func (d *Daemon) dialed(c *Ctr, what string, conn *duplex.Conn) {
 	if c.dialedNested(what, conn) {
 		return
 	}
-	if what == shim.DialLocation {
-		if c.hasLocation() {
-			go container.ServeLocation(conn)
-		} else {
-			conn.Close()
-		}
+	var serve func(net.Conn)
+	switch {
+	case what == shim.DialLocation && c.hasLocation():
+		serve = container.ServeLocation
+	case what == shim.DialCamera && c.gives(container.IsCameraDevice, container.LabelCamera):
+		serve = container.ServeCamera
+	case what == shim.DialMic && c.gives(container.IsMicDevice, container.LabelSound):
+		serve = container.ServeMic
+	}
+	if serve != nil {
+		go serve(conn)
+		return
+	}
+	switch what {
+	case shim.DialLocation, shim.DialCamera, shim.DialMic:
+		conn.Close()
 		return
 	}
 	if what != shim.DialDocker || d.guests == nil {
@@ -120,12 +130,19 @@ func (d *Daemon) dialed(c *Ctr, what string, conn *duplex.Conn) {
 // /dev/gnss0, or Android without the label bacon.location=off
 // (container.Spec.AndroidDevices).
 func (c *Ctr) hasLocation() bool {
+	return c.gives(container.IsLocationDevice, container.LabelLocation)
+}
+
+// gives reports whether c has a device of the host: by --device (isDev), or
+// as an Android container without label set to off
+// (container.Spec.AndroidDevices).
+func (c *Ctr) gives(isDev func(string) bool, label string) bool {
 	for _, d := range c.Host.Devices {
-		if container.IsLocationDevice(d.PathOnHost) {
+		if isDev(d.PathOnHost) {
 			return true
 		}
 	}
-	return c.android() && !container.LabelOff(c.Config.Labels[container.LabelLocation])
+	return c.android() && !container.LabelOff(c.Config.Labels[label])
 }
 
 func (l *guestListener) pass(c guestConn) {

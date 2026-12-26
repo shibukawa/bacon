@@ -12,6 +12,8 @@ import (
 const (
 	DialDocker   = "docker"   // the Docker Engine API
 	DialLocation = "location" // the host's location (container.ServeLocation)
+	DialCamera   = "camera"   // the host's camera (container.ServeCamera)
+	DialMic      = "mic"      // the host's microphone (container.ServeMic)
 )
 
 // dialID marks the IDs of connections: the child makes them, and they must
