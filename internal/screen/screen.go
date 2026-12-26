@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -160,6 +161,10 @@ type Options struct {
 	// OnShutdown ends the device at once, after the user said so (the
 	// viewer's Shut Down): the screen then goes, and the viewer with it.
 	OnShutdown func()
+	// Log gets what the viewer does with the input methods and the
+	// clipboards, a line each: what happens, not what is typed or copied
+	// (BACON_TRACE_IME adds that, and prints it). Optional.
+	Log io.Writer
 }
 
 // Hardware keys of the device that viewers press, as Linux's codes.

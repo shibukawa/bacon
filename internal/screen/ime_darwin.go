@@ -15,8 +15,11 @@ package screen
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
+	"os"
 	"structs"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
@@ -42,14 +45,35 @@ var (
 	selSetStringForTyp = objc.RegisterName("setString:forType:")
 )
 
+// imeTrace (BACON_TRACE_IME) adds what is typed and copied to the log of
+// the input methods (Options.Log), and prints it.
+var imeTrace = os.Getenv("BACON_TRACE_IME") != ""
+
+// imeLog writes what happens to the viewer's log (Options.Log). text is
+// what was typed or copied: only with BACON_TRACE_IME, which also prints the
+// line.
+func (v *view) imeLog(text, f string, a ...any) {
+	line := time.Now().Format("2006-01-02 15:04:05.000 ") + "ime: " + fmt.Sprintf(f, a...)
+	if imeTrace && text != "" {
+		line += fmt.Sprintf(" %q", text)
+	}
+	if v.o.Log != nil {
+		fmt.Fprintln(v.o.Log, line)
+	}
+	if imeTrace {
+		fmt.Fprintln(os.Stderr, "bacon: "+line)
+	}
+}
+
 // imeState is what the viewer knows of the device's editor.
 type imeState struct {
-	focus   bool       // the device has an editor
-	cursor  [4]float32 // where its cursor is, in pixels of the screen (as turned)
-	marked  string     // what macOS's input method composes
-	raw     bool       // the key being handled is no text: it goes as it is
-	down    map[uint16]bool
-	pbCount int64 // the Mac's clipboard's change count, last seen
+	focus        bool       // the device has an editor
+	cursor       [4]float32 // where its cursor is, in pixels of the screen (as turned)
+	marked       string     // what macOS's input method composes
+	raw          bool       // the key being handled is no text: it goes as it is
+	down         map[uint16]bool
+	pbCount      int64 // the Mac's clipboard's change count, last seen
+	noPasteboard bool  // said once
 }
 
 // imeMethods are NSTextInputClient's methods, for the view's class.
@@ -125,11 +149,13 @@ func utf16Len(s string) int {
 }
 
 func (v *view) setMarked(s string) {
+	v.imeLog(s, "compose: %d characters", utf16Len(s))
 	v.ime.marked = s
 	v.c.SendIME(append([]byte{IMECompose}, s...))
 }
 
 func (v *view) commit(s string) {
+	v.imeLog(s, "commit: %d characters", utf16Len(s))
 	v.ime.marked = ""
 	if s != "" {
 		v.c.SendIME(append([]byte{IMECommit}, s...))
@@ -155,7 +181,15 @@ func (v *view) imeKey(e objc.ID, down bool, code uint16) bool {
 	}
 	v.syncClipboard()
 	v.ime.raw = false
-	took := objc.Send[bool](v.nv.Send(selInputContext), selHandleEvent, e)
+	ctx := v.nv.Send(selInputContext)
+	if ctx == 0 {
+		v.imeLog("", "a key: the view has no input context")
+		return false
+	}
+	took := objc.Send[bool](ctx, selHandleEvent, e)
+	if imeTrace { // each key: when one typed, with BACON_TRACE_IME only
+		v.imeLog("", "a key: the input method took it %v, as it is %v", took, v.ime.raw)
+	}
 	if !took || v.ime.raw {
 		v.ime.down[code] = true
 		return false
@@ -176,6 +210,7 @@ func (v *view) imeMessage(m IMEMessage) {
 			}
 		}
 		v.ime.focus = focus
+		v.imeLog("", "the device's editor: %v", focus)
 		v.syncClipboard()
 	case IMECursor:
 		if len(m.Data) >= 16 {
@@ -184,6 +219,7 @@ func (v *view) imeMessage(m IMEMessage) {
 			}
 		}
 	case IMEClip:
+		v.imeLog(string(m.Data), "the device's clipboard: %d bytes", len(m.Data))
 		pb := objc.ID(objc.GetClass("NSPasteboard")).Send(selGeneral)
 		pb.Send(selClearContents)
 		pb.Send(selSetStringForTyp, nsString(string(m.Data)), nsString("public.utf8-plain-text"))
@@ -195,12 +231,21 @@ func (v *view) imeMessage(m IMEMessage) {
 func (v *view) syncClipboard() {
 	pb := objc.ID(objc.GetClass("NSPasteboard")).Send(selGeneral)
 	n := objc.Send[int64](pb, selChangeCount)
+	if pb == 0 {
+		if !v.ime.noPasteboard {
+			v.ime.noPasteboard = true
+			v.imeLog("", "no pasteboard: the viewer is not in the user's login session (started by a daemon, an agent, SSH?)")
+		}
+		return
+	}
 	if n == v.ime.pbCount {
 		return
 	}
 	v.ime.pbCount = n
 	if s := pb.Send(selStringForType, nsString("public.utf8-plain-text")); s != 0 {
-		v.c.SendIME(append([]byte{IMEClipSet}, nsText(s)...))
+		t := nsText(s)
+		v.imeLog(t, "the Mac's clipboard to the device: %d bytes", len(t))
+		v.c.SendIME(append([]byte{IMEClipSet}, t...))
 	}
 }
 
