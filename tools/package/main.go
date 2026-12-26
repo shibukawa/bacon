@@ -95,12 +95,12 @@ func contrib(args []string) error {
 
 // The release of bacon-contrib with virglrenderer, for Vulkan with --gpus, and
 // the SHA-256 that its SHA256SUMS says. Linux takes the distribution's.
-const virglRelease = "virglrenderer-1.3.0-6"
+const virglRelease = "virglrenderer-1.3.0-7"
 
 var virglPackages = map[string]dockercli.Package{
-	"windows/arm64": {File: virglRelease + "-windows-arm64.zip", SHA256: "848e9bcde7eeaa16e3f33a4c6a7050854d0e9fe7b9be03d340c513de222ac6a1"},
-	"windows/amd64": {File: virglRelease + "-windows-x64.zip", SHA256: "6c91f5ed9b5dcdbd33fcb2b07bafc00f82b6908b8aa162b67d1fda2eb8bcddbe"},
-	"darwin/arm64":  {File: virglRelease + "-macos-arm64.tar.gz", SHA256: "2dd51f3de04465c6a5b8a358369f3bc282794430537a782d09bf9dcc10dc169f"},
+	"windows/arm64": {File: virglRelease + "-windows-arm64.zip", SHA256: "ec8e155c330c8581fae0154754d421d570f5a4095416855d1bd123a5930734a0"},
+	"windows/amd64": {File: virglRelease + "-windows-x64.zip", SHA256: "f2f3534bfe3263415349b1451c27e3706f9c4810fa8c559ff957609a392fe1eb"},
+	"darwin/arm64":  {File: virglRelease + "-macos-arm64.tar.gz", SHA256: "d7de6ee4eb621f56013f770cbf3a00ceaffad587c329c08de192fc94de3754f7"},
 }
 
 // virglrenderer puts the package into a new directory: virglrenderer.dll on

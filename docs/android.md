@@ -401,7 +401,9 @@ on an M3. What it took on top:
   Windows -> the GPU's Vulkan driver (`virglrenderer-1.3.0-5` and later, with its `1001-windows-screen-buffers.patch`;
   `1.3.0-6` adds `1002-windows-adreno-shared-memory.patch`: on Adreno, importing a buffer that
   another device is drawing into, or freeing one that another device still uses, stalls the whole
-  GPU, so virglrenderer waits for those devices and defers such frees). Without, SwiftShader
+  GPU, so virglrenderer waits for those devices and defers such frees; `1.3.0-7` fixes 1001's
+  answer to `vkGetMemoryResourcePropertiesMESA`, whose result was left unset, so that apps'
+  swapchains failed now and then). Without, SwiftShader
   stays.
 - An Android container with a screen gets the GPU without `--gpus all` where bacon can serve it
   (`Spec.AndroidGPU`): on macOS, and on Windows with a `virglrenderer.dll` that imports screen
