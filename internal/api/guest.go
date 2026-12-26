@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/shibukawa/bacon/internal/apisock"
+	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/shim"
 )
@@ -100,11 +101,30 @@ func (d *Daemon) dialed(c *Ctr, what string, conn *duplex.Conn) {
 	if c.dialedNested(what, conn) {
 		return
 	}
+	if what == shim.DialLocation {
+		if c.hasLocation() {
+			go container.ServeLocation(conn)
+		} else {
+			conn.Close()
+		}
+		return
+	}
 	if what != shim.DialDocker || d.guests == nil {
 		conn.Close()
 		return
 	}
 	d.guests.pass(guestConn{conn, c})
+}
+
+// hasLocation reports whether c was given the host's location (--device
+// /dev/gnss0).
+func (c *Ctr) hasLocation() bool {
+	for _, d := range c.Host.Devices {
+		if container.IsLocationDevice(d.PathOnHost) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *guestListener) pass(c guestConn) {

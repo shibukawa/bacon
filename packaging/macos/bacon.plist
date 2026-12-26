@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Put into bacon's __TEXT,__info_plist by build.sh (go run ./tools/package
      infoplist), so that macOS can ask for the microphone and for recording
-     system audio when bacon itself is the responsible process (bacon serve
-     started by launchd, bacon service). -->
+     system audio (and for the camera and the location) when bacon itself is
+     the responsible process (bacon serve started by launchd, bacon service). -->
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key><string>io.github.shibukawa.bacon</string>
@@ -11,5 +11,7 @@
 	<key>NSMicrophoneUsageDescription</key><string>Containers that record sound get it from the microphone.</string>
 	<key>NSAudioCaptureUsageDescription</key><string>Containers that record what the Mac plays (the PulseAudio monitor source) get it from all apps.</string>
 	<key>NSCameraUsageDescription</key><string>Containers with the cameras (Android's apps among them) get their pictures from the Mac's cameras.</string>
+	<key>NSLocationUsageDescription</key><string>Android containers with the location device (--device /dev/gnss0) get the Mac's place as their GPS.</string>
+	<key>NSLocationWhenInUseUsageDescription</key><string>Android containers with the location device (--device /dev/gnss0) get the Mac's place as their GPS.</string>
 </dict>
 </plist>

@@ -22,6 +22,10 @@ func (s *Spec) AddDevice(dev string) error {
 	if path.Clean(guest) != path.Clean(host) {
 		return fmt.Errorf("device %s: cannot appear under another path", dev)
 	}
+	if IsLocationDevice(host) {
+		s.Location = true // the host's location, for Android's GNSS HAL (location.go)
+		return nil
+	}
 	switch path.Clean(host) {
 	case "/dev/snd", "/dev/snd/pcmC0D0c":
 		s.Audio = kernel.AudioAll

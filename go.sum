@@ -248,6 +248,8 @@ github.com/shibukawa/hwmediacodec v0.6.1 h1:JICXd5j27R7+RC53pzIuGtYKv9d90QpuPTB1
 github.com/shibukawa/hwmediacodec v0.6.1/go.mod h1:Qe6s/No7kpNRuCKymzgomho6YfBDA2tGmkWdU331jAA=
 github.com/shibukawa/hwmediacodec/mediaformat v0.1.0 h1:azmDMdanCUEsE1RDRqwc+y5T2kmkN/fow2pc9aDrU88=
 github.com/shibukawa/hwmediacodec/mediaformat v0.1.0/go.mod h1:JV6fvV8c+DDmpjJSC5HaezBuKQKoX/m28KYrTTGC3Zc=
+github.com/shibukawa/hwsensor v0.0.0-20261226035300-6ea75f73519e h1:f7stkFbvPmpYi7LcmY2/ipbtWlY3+974lWqxw38X4BU=
+github.com/shibukawa/hwsensor v0.0.0-20261226035300-6ea75f73519e/go.mod h1:RPntxLyxtyuI2zP8eanAE+RWRl0c+zGVl5M6NxguZcQ=
 github.com/shibukawa/misa77-go v0.1.0 h1:ww7oF1KfNbUUhV5Iki2mAo1z3VOCQDWtKNMawxc9FEg=
 github.com/shibukawa/misa77-go v0.1.0/go.mod h1:QXCoSITOnCcmJXvrDln22ZWBo8UWQS0OrC07HJTCkfo=
 github.com/shibukawa/tinygodriver v1.3.8 h1:FLB1iWJImSfyN4QfRZcL1l1IaInxZGMttnpKWElaMVk=

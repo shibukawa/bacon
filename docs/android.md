@@ -484,6 +484,17 @@ on an M3. What it took on top:
   portrait view, stretched: the frames are landscape) and saves its photos into the shared
   storage.
 
+- Location: with `--device /dev/gnss0`, Android's GPS is where the host is (hwsensor: Core
+  Location, GeoClue, Windows.Devices.Geolocation). Cuttlefish's GNSS HAL
+  (`android.hardware.gnss-service.example`) asks `/dev/gnss1`, which its init links to
+  `/dev/hvc7`, once a second (`CMD_GET_LOCATION`), and bacon answers with the host's last fix as a
+  `Fix,GPS,...` line. bacon serve asks the host, from the first time the HAL opens the device on,
+  and sends the container its fixes: Windows does not tell a container's process (its restricted
+  token) where the computer is. Without the device, or until the host gives a fix, the HAL reports
+  its made-up place in Mountain View. Windows asks no question: Settings > Privacy & security >
+  Location must let desktop apps have it; macOS asks once, for bacon (its Info.plist says why).
+  Google Maps then shows the host's place.
+
 - Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
   volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No
   passthrough nor FUSE-BPF (their ioctls are ENOTTY), so MediaProvider reads and writes through
@@ -496,7 +507,7 @@ on an M3. What it took on top:
 Run with the GPU:
 
     bacon run -d --name android --privileged --device /dev/binder \
-      --device /dev/dri/card0 --device /dev/snd --device /dev/video0 android:34-hybrid-arm64 /system/bin/sh -c \
+      --device /dev/dri/card0 --device /dev/snd --device /dev/video0 --device /dev/gnss0 android:34-hybrid-arm64 /system/bin/sh -c \
       'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
 
 `dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,

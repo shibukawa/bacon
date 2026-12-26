@@ -3,6 +3,7 @@
 package kernel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/shibukawa/bacon/internal/vfs"
 	"github.com/shibukawa/bacon/internal/vm"
 	"github.com/shibukawa/bacon/internal/winevent"
+	"github.com/shibukawa/hwsensor/location"
 )
 
 // Kernel is one container's kernel instance.
@@ -66,6 +68,12 @@ type Kernel struct {
 	Video   bool      // provide the codec devices; set before SetupMounts
 	Cameras bool      // provide the host's cameras (/dev/videoN); set before SetupMounts
 	Android bool      // provide what Android expects: binder, selinuxfs; set before SetupMounts
+	// Location provides the host's location to Android (/dev/hvc7, gnss.go);
+	// set before SetupMounts.
+	Location bool
+	// HostLocation gives the host's fixes to f until ctx ends; location.Watch
+	// if nil. Set before SetupMounts.
+	HostLocation func(ctx context.Context, f func(location.Fix)) error
 	// Screen is the display (/dev/dri/card0) and its input devices
 	// (/dev/input); nil: none. Set before SetupMounts.
 	Screen *screen.Server
@@ -146,6 +154,7 @@ type Kernel struct {
 	bpfs        *bpfState              // bpf(2): see bpf()
 	video       map[*vidFile]struct{}  // open codec devices; nil without video
 	cams        []camInfo              // the host's cameras, /dev/video0 on (v4l2cam.go)
+	gnss        *gnssSource            // the host's location, with Location (gnss.go)
 	camFiles    map[*camFile]struct{}  // open cameras
 }
 
