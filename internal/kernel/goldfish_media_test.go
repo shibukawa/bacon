@@ -307,12 +307,13 @@ func TestGoldfishMediaColorBuffer(t *testing.T) {
 	const w, h = 128, 96
 	aus := gfTestStream(t, hwmediacodec.H264, w, h, [][3]byte{gfTestColors[0], gfTestColors[0]})
 	var rendered []uint32
-	m := newGfMedia(t.Logf, func(id uint32, rw, rh int, nv12 []byte) bool {
-		if rw != w || rh != h || len(nv12) != w*h*3/2 {
-			t.Errorf("render %dx%d, %d bytes", rw, rh, len(nv12))
+	m := newGfMedia(t.Logf, func(id uint32, f *hwmediacodec.Frame) bool {
+		if f.Width != w || f.Height != h || !nv12Fits(f, w, h) {
+			t.Errorf("render %dx%d, strides %v", f.Width, f.Height, f.Strides)
 		}
-		if !near(nv12[w*h+w], gfTestColors[0][1]) || !near(nv12[w*h+w+1], gfTestColors[0][2]) {
-			t.Errorf("render: chroma %d %d", nv12[w*h+w], nv12[w*h+w+1])
+		uv := f.Planes[1][f.Strides[1]:]
+		if !near(uv[0], gfTestColors[0][1]) || !near(uv[1], gfTestColors[0][2]) {
+			t.Errorf("render: chroma %d %d", uv[0], uv[1])
 		}
 		rendered = append(rendered, id)
 		return id == 7
@@ -480,3 +481,24 @@ func gfTestEncode(t *testing.T, c hwmediacodec.Codec, typ uint8, format uint64) 
 func TestGoldfishMediaEncodeH264(t *testing.T) { gfTestEncode(t, hwmediacodec.H264, gfCodecEncH264, 0) }
 func TestGoldfishMediaEncodeHEVC(t *testing.T) { gfTestEncode(t, hwmediacodec.HEVC, gfCodecEncHEVC, 0) }
 func TestGoldfishMediaEncodeRGBA(t *testing.T) { gfTestEncode(t, hwmediacodec.H264, gfCodecEncH264, 1) }
+
+// A frame whose rows are longer than the picture (the decoder's strides)
+// goes to the guest packed, as I420.
+func TestGoldfishMediaStrides(t *testing.T) {
+	const w, h, ys, cs = 4, 2, 8, 6
+	f := &hwmediacodec.Frame{Width: w, Height: h, Format: hwmediacodec.NV12,
+		Planes:  [][]byte{[]byte("abcd....efgh...."), []byte("1234..")},
+		Strides: []int{ys, cs}}
+	if !nv12Fits(f, w, h) {
+		t.Fatal("does not fit")
+	}
+	dst := make([]byte, w*h*3/2)
+	frameToGuestI420(dst, f)
+	if got, want := string(dst), "abcdefgh1324"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	f.Planes[1] = f.Planes[1][:3]
+	if nv12Fits(f, w, h) {
+		t.Error("a short chroma plane fits")
+	}
+}

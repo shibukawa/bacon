@@ -26,6 +26,7 @@ import (
 	"github.com/shibukawa/bacon/internal/vfs"
 	"github.com/shibukawa/bacon/internal/virgl"
 	"github.com/shibukawa/bacon/internal/vm"
+	"github.com/shibukawa/hwmediacodec"
 )
 
 const (
@@ -1813,11 +1814,13 @@ func (f *kmsFile) waitVblank(t *Thread, b []byte) error {
 	return nil
 }
 
-// videoFrame writes a decoded picture (NV12, tightly packed) into the dumb
-// buffer that RESOURCE_INFO named res, as minigbm lays out NV12 in a dumb
-// buffer: rows of the buffer's pitch, the chroma after h of them. It
-// reports false if there is no such buffer or the picture does not fit.
-func (d *kmsDevice) videoFrame(res uint32, w, h int, nv12 []byte) bool {
+// videoFrame writes a decoded picture (NV12, its planes as the decoder gave
+// them) into the dumb buffer that RESOURCE_INFO named res, as minigbm lays
+// out NV12 in a dumb buffer: rows of the buffer's pitch, the chroma after h
+// of them. It reports false if there is no such buffer or the picture does
+// not fit.
+func (d *kmsDevice) videoFrame(res uint32, f *hwmediacodec.Frame) bool {
+	w, h := f.Width, f.Height
 	d.mu.Lock()
 	var buf *kmsBuffer
 	for _, b := range d.bufs {
@@ -1839,16 +1842,26 @@ func (d *kmsDevice) videoFrame(res uint32, w, h int, nv12 []byte) bool {
 		d.mu.Unlock()
 	}()
 	pitch := int(buf.pitch)
-	if pitch < w || uint64(pitch)*uint64(h+h/2) > buf.size || len(nv12) < w*h*3/2 {
+	if pitch < w || uint64(pitch)*uint64(h+h/2) > buf.size || !nv12Fits(f, w, h) {
 		return false
 	}
-	if pitch == w {
-		return buf.obj.WriteAt(nv12[:w*h*3/2], 0) == nil
-	}
-	for r := 0; r < h+h/2; r++ {
-		if buf.obj.WriteAt(nv12[r*w:(r+1)*w], uint64(r*pitch)) != nil {
-			return false
+	off := 0
+	for p, rows := range []int{h, h / 2} {
+		src, s := f.Planes[p], f.Strides[p]
+		if s == pitch {
+			// One write for the plane: what is past w in a row lands in
+			// the buffer's own padding.
+			if buf.obj.WriteAt(src[:s*(rows-1)+w], uint64(off)) != nil {
+				return false
+			}
+		} else {
+			for r := 0; r < rows; r++ {
+				if buf.obj.WriteAt(src[r*s:r*s+w], uint64(off+r*pitch)) != nil {
+					return false
+				}
+			}
 		}
+		off += rows * pitch
 	}
 	return true
 }
