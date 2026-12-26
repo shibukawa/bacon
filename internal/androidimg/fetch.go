@@ -272,3 +272,32 @@ func VenusLibrary(file string) ([]byte, error) {
 		}
 	}
 }
+
+// StaleDownloads are the files in dir (where Fetch puts them) that no
+// release of either processor needs any more: bacon-contrib's HALs that were
+// pinned before, partial downloads. The SDK's and Cuttlefish's images of
+// both stay, so that a pull for the other processor does not fetch them
+// again.
+func StaleDownloads(dir string) []string {
+	keep := map[string]bool{}
+	for _, arch := range []string{"arm64", "amd64"} {
+		rel, err := Android14(arch)
+		if err != nil {
+			continue
+		}
+		for _, d := range []*Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
+			if d != nil {
+				keep[d.File()] = true
+				keep[d.File()+".sha256"] = true
+			}
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && !keep[e.Name()] {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out
+}

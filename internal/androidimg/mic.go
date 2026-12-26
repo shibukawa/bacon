@@ -40,7 +40,7 @@ func addNoMic(t *tree, logf func(string, ...any)) {
 		if t.get(p) != nil {
 			return
 		}
-		e :=&entry{mode: etc.mode, uid: etc.uid, gid: etc.gid, mtime: etc.mtime, xattrs: maps.Clone(etc.xattrs)}
+		e := &entry{mode: etc.mode, uid: etc.uid, gid: etc.gid, mtime: etc.mtime, xattrs: maps.Clone(etc.xattrs)}
 		t.m[clean(p)] = e
 	}
 	write := func(p string, b []byte) {

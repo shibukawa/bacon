@@ -298,11 +298,18 @@ Cuttlefish's partitions out of its sparse `super.img` (EROFS), makes them 64-bit
 tmpfs. It downloads both zips (pinned by SHA-256; the SDK's once its license is agreed to) and
 makes the image in about 50 s:
 
-    bacon android pull --accept-license     # android:34-hybrid-arm64
-    bacon run -d --name android --privileged --device /dev/binder --device /dev/dri/card0 \
-      --device /dev/snd android:34-hybrid-arm64 /system/bin/sh -c \
-      'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
+    bacon android pull --accept-license     # android:34 (and android:34-hybrid-arm64)
+    bacon run -d --name android android:34
     bacon android view android
+
+Nothing else is to be asked for. A container of an image that the pull made (its label
+`io.github.shibukawa.bacon.android`, or Android's environment for older ones) gets what a phone
+has: binder and root's privileges (init needs both), the screen and its touch panel, the GPU,
+sound (with the microphone if the host has one), the host's cameras, the sensors and the GPS; its
+command is init (`androidimg.InitCmd`). Labels turn parts off: `bacon.gpu=off`, `bacon.audio=off`
+(or `output`: no microphone), `bacon.camera=off`. A pull removes what earlier pulls left: the
+Android images that lost their name to it (unless a container uses them), and the downloads that
+no release needs any more (the SDK's and Cuttlefish's zips of both processors stay).
 
 With `--device /dev/binder --device /dev/dri/card0 --privileged`, the boot animation shows (Google's,
 from SDK's product), drawn by SwiftShader through bacon's KMS. What it took on top: the KMS driver
@@ -491,11 +498,27 @@ on an M3. What it took on top:
   whose connections to the host's ports (CID 2) host code serves (`Kernel.ServeVsock`); port 5000
   is the emulator's qemu pipes, of which bacon has `qemud:sensors` (`goldfish_sensors.go`). The
   device stands still, held as its screen is turned: gravity and the magnetic field turn with
-  `bacon android rotate` (accelerometer (0, 9.81, 0) upright, (9.81, 0, 0) at 90 degrees), and
-  are sent again when it turns; the others read a quiet room. Apps that ask the accelerometer how
+  `bacon android rotate` (accelerometer (0, 9.81, 0) upright, (9.81, 0, 0) at 90 degrees),
+  through the angles between in 0.3 s, the shorter way, with the gyroscope feeling the turn
+  (about z); the others read a quiet room. Apps that ask the accelerometer how
   the device is held (the Camera app's photos) agree with the screen; the screen itself still
   follows `user_rotation`, not the accelerometer. Other vsock ports refuse the connection, and a
   socket that listens (Cuttlefish's adb proxy) waits for no one.
+
+- Location: the SDK emulator's GNSS HAL (`android.hardware.gnss-service.ranchu`, in place of
+  Cuttlefish's example), which reads NMEA from the emulator's qemu pipe `qemud:gps`; bacon writes
+  `$GPGGA` and `$GPRMC` each second (`goldfish_gps.go`). The device is where the host is
+  ([hwsensor](https://github.com/shibukawa/hwsensor)'s `location`: Core Location, GeoClue,
+  Windows's Geolocator), watched only while Android reads the GPS, or at a place that was set:
+  `bacon android location NAME LAT LON [ALT]` (`host` to follow the host again; no place: where it
+  is), or the viewer's map (Device > Location…, Cmd-L, on macOS: a window with a web view of
+  Leaflet and OpenStreetMap's tiles, which the viewer's process serves on its loopback port, under
+  a random token, and fetches through itself: tiles kept a week in the user's cache, Nominatim's
+  search at most once a second). The screen's protocol carries it (`screen.Location`, in the mode
+  message and msgLocation), as it carries the rotation. macOS asks once, for bacon (its Info.plist's
+  NSLocationUsageDescription; the plist fills the room the linker leaves before the code to 3
+  bytes, so a longer one needs the packaging tool to make room). Until the host has said where it
+  is, there is no fix.
 
 - Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
   volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No
@@ -511,11 +534,10 @@ on an M3. What it took on top:
   `vendor/etc/audio/sku_nomic` (the vendor's audio policy, without its built-in microphone), so
   that apps see no microphone rather than record silence. The same image serves both.
 
-Run with the GPU:
+Run (the GPU, the sound, the cameras and the rest come without options; `--label bacon.gpu=off`
+for SwiftShader):
 
-    bacon run -d --name android --privileged --device /dev/binder \
-      --device /dev/dri/card0 --device /dev/snd --device /dev/video0 android:34-hybrid-arm64 /system/bin/sh -c \
-      'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
+    bacon run -d --name android android:34
 
 `dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,
 and Chrome plays H.264 through `c2.goldfish.h264.decoder`. The image made by `bacon android pull`

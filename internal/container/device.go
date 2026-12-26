@@ -58,6 +58,58 @@ func (s *Spec) SetScreen(v string) error {
 	return nil
 }
 
+// IsAndroid tells an image that bacon android pull made: by its label, or,
+// for those made before it had one, by Android's environment.
+func IsAndroid(labels map[string]string, env []string) bool {
+	if _, ok := labels["io.github.shibukawa.bacon.android"]; ok { // androidimg.Label
+		return true
+	}
+	for _, e := range env {
+		if e == "ANDROID_ROOT=/system" {
+			return true
+		}
+	}
+	return false
+}
+
+// AndroidDefaults gives a container of Android what a phone has, without
+// options: binder and root's privileges (init needs both), the screen and
+// its touch panel, sound (and the microphone, if the host has one), and the
+// host's cameras; the GPU follows (AndroidGPU), the sensors and the GPS
+// come with Android anyway. Labels turn parts off: bacon.audio=off (or
+// output, without the microphone), bacon.camera=off, bacon.gpu=off.
+func (s *Spec) AndroidDefaults(labels map[string]string) error {
+	off := func(label string) bool {
+		switch strings.ToLower(labels[label]) {
+		case "off", "false", "0", "no":
+			return true
+		}
+		return false
+	}
+	devs := []string{"/dev/binder", "/dev/dri/card0"}
+	switch a := strings.ToLower(labels["bacon.audio"]); {
+	case off("bacon.audio"):
+	case a == "output":
+		devs = append(devs, "/dev/snd/pcmC0D0p")
+	default:
+		devs = append(devs, "/dev/snd")
+	}
+	if !off("bacon.camera") {
+		devs = append(devs, "/dev/video0")
+	}
+	for _, d := range devs {
+		if err := s.AddDevice(d); err != nil {
+			return err
+		}
+	}
+	caps, err := kernel.ContainerCaps(true, nil, nil)
+	if err != nil {
+		return err
+	}
+	s.Caps, s.Privileged = &caps, true
+	return nil
+}
+
 // serveDocker makes the sockets of the Docker Engine API. As in Docker Desktop
 // they belong to root, and only its group may connect as well.
 func (c *Container) serveDocker() error {
