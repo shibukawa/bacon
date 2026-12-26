@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/androidimg"
 	"github.com/shibukawa/bacon/internal/home"
+	"github.com/shibukawa/bacon/internal/image"
 	"golang.org/x/term"
 )
 
@@ -32,7 +34,8 @@ func androidPull(args []string) int {
 		}
 	}
 	rel, relErr := androidimg.Android14(arch)
-	name := fs.String("name", "android:34-hybrid-"+rel.Tag(), "the image to make")
+	defaultName := "android:34-hybrid-" + rel.Tag()
+	name := fs.String("name", defaultName, "the image to make (the default is also android:34, for this computer's processor)")
 	fs.String("arch", runtime.GOARCH, "the processor of the image: arm64 or amd64 (x86_64)")
 	keep := fs.Bool("keep", false, "keep the unpacked images (several GB) for the next pull")
 	verbose := fs.BoolP("verbose", "v", false, "tell each APEX and patch")
@@ -113,8 +116,51 @@ func androidPull(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	if *name == defaultName && arch == runtime.GOARCH {
+		// The one to run: bacon run android:34.
+		im.Names = append(im.Names, image.NormalizeName("android:34"))
+		if err := store.SetNames(im); err != nil {
+			return fail(err)
+		}
+	}
 	fmt.Printf("%s %s\n", *name, strings.TrimPrefix(im.ID, "sha256:")[:12])
+	cleanAndroid(filepath.Join(dir, "dl"))
 	return 0
+}
+
+// cleanAndroid removes what earlier pulls left: the Android images that
+// lost their name to a newer pull (and that no container uses; bacon
+// serve's prune decides), and the downloads that no release needs.
+func cleanAndroid(dl string) {
+	var pruned struct {
+		ImagesDeleted  []map[string]string
+		SpaceReclaimed int64
+	}
+	filters := url.QueryEscape(`{"label":["` + androidimg.Label + `"]}`)
+	if err := mustEngine().do("POST", "/images/prune?filters="+filters, nil, &pruned); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: the old Android images stay: %v\n", prog(), err)
+	} else if n := countDeleted(pruned.ImagesDeleted); n > 0 {
+		fmt.Fprintf(os.Stderr, "removed %d old Android image(s), %s\n", n, humanSize(pruned.SpaceReclaimed))
+	}
+	var freed int64
+	for _, f := range androidimg.StaleDownloads(dl) {
+		if st, err := os.Stat(f); err == nil && os.Remove(f) == nil {
+			freed += st.Size()
+		}
+	}
+	if freed > 0 {
+		fmt.Fprintf(os.Stderr, "removed old downloads, %s\n", humanSize(freed))
+	}
+}
+
+func countDeleted(d []map[string]string) int {
+	n := 0
+	for _, m := range d {
+		if _, ok := m["Deleted"]; ok {
+			n++
+		}
+	}
+	return n
 }
 
 // progress shows how far a step is, on one line of a terminal.

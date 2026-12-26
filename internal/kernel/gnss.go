@@ -17,6 +17,11 @@ package kernel
 // never want the location asks the host nothing: through bacon serve
 // (HostLocation, package container's location.go), as a container's own
 // process may not ask Windows.
+//
+// A place can be set instead of the host's (bacon android location, the
+// viewer's map: screen.Location, through the screen's protocol): the HAL
+// gets it, and the host is not asked while it is set. The viewers are told
+// where the device is.
 
 import (
 	"context"
@@ -27,6 +32,7 @@ import (
 	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/screen"
 	"github.com/shibukawa/bacon/internal/vfs"
 	"github.com/shibukawa/hwsensor/location"
 )
@@ -48,6 +54,9 @@ type gnssSource struct {
 	has     bool
 	started bool
 	cancel  context.CancelFunc
+	opened  bool                  // the HAL wants the location
+	place   *location.Fix         // set by hand, in place of the host's
+	publish func(screen.Location) // tells the viewers; nil without a screen
 }
 
 func (k *Kernel) setupGNSS(dev *vfs.Inode) {
@@ -64,14 +73,24 @@ func (k *Kernel) setupGNSS(dev *vfs.Inode) {
 			k.Unsupported(msg)
 			fmt.Fprintf(os.Stderr, "bacon: %s\n", msg)
 		}}
+		if k.Screen != nil {
+			k.gnss.publish = k.Screen.SetLocation
+			k.Screen.OnLocation = k.gnss.setPlace
+			k.Screen.SetLocation(k.gnss.now())
+		}
 	}
 }
 
-// start asks the host from now on, until stop.
+// start asks the host from now on, until stop, unless a place is set.
 func (s *gnssSource) start() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.started {
+	s.opened = true
+	s.startLocked()
+}
+
+func (s *gnssSource) startLocked() {
+	if s.started || s.place != nil {
 		return
 	}
 	s.started = true
@@ -83,6 +102,7 @@ func (s *gnssSource) start() {
 			err := s.watch(ctx, func(f location.Fix) {
 				s.mu.Lock()
 				s.fix, s.has = f, true
+				s.publishLocked()
 				s.mu.Unlock()
 			})
 			if ctx.Err() != nil {
@@ -103,16 +123,68 @@ func (s *gnssSource) start() {
 func (s *gnssSource) stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cancel != nil {
-		s.cancel()
-	}
+	s.stopLocked()
 }
 
-// current is the last fix, if there is one.
+func (s *gnssSource) stopLocked() {
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	s.started = false
+}
+
+// current is the place set, or the host's last fix, if there is one.
 func (s *gnssSource) current() (location.Fix, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.place != nil {
+		f := *s.place
+		f.Time = time.Now()
+		return f, true
+	}
 	return s.fix, s.has
+}
+
+// setPlace is where the device is to be: a place, or where the host is
+// (l.Host).
+func (s *gnssSource) setPlace(l screen.Location) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l.Host {
+		s.place = nil
+		if s.opened {
+			s.startLocked()
+		}
+	} else {
+		s.place = &location.Fix{Latitude: l.Lat, Longitude: l.Lon, Altitude: l.Alt, HasAltitude: true, Accuracy: 5}
+		s.stopLocked() // the host is not asked for nothing
+	}
+	s.publishLocked()
+}
+
+// now is where the device is, for the viewers.
+func (s *gnssSource) now() screen.Location {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nowLocked()
+}
+
+func (s *gnssSource) nowLocked() screen.Location {
+	if p := s.place; p != nil {
+		return screen.Location{Known: true, Lat: p.Latitude, Lon: p.Longitude, Alt: p.Altitude}
+	}
+	l := screen.Location{Host: true, Known: s.has, Lat: s.fix.Latitude, Lon: s.fix.Longitude}
+	if s.fix.HasAltitude {
+		l.Alt = s.fix.Altitude
+	}
+	return l
+}
+
+func (s *gnssSource) publishLocked() {
+	if s.publish != nil {
+		go s.publish(s.nowLocked())
+	}
 }
 
 // gnssLine is the HAL's answer for f, with its end mark.

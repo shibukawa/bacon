@@ -16,8 +16,18 @@ var imageEnv = []string{
 	"ANDROID_I18N_ROOT=/apex/com.android.i18n", "ANDROID_TZDATA_ROOT=/apex/com.android.tzdata",
 }
 
+// InitCmd is the images' command: Android's init, from its second stage
+// (selinux_setup: there is no first-stage ramdisk), after making the
+// directories that the first stage would have.
+var InitCmd = []string{"/system/bin/sh", "-c", "mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup"}
+
+// Label marks the images that Build makes (its value is Android's version),
+// so that the old ones can be told apart: bacon android pull prunes those
+// that lost their name to a newer pull.
+const Label = "io.github.shibukawa.bacon.android"
+
 // Build assembles the root file system of s into one layer of store and
-// saves it as the image name (android:34-hybrid-arm64).
+// saves it as the image name (android:34-hybrid-arm64), with Label.
 func Build(s *Sources, store *image.Store, name string, progress func(done, total int64)) (*image.Image, error) {
 	t, err := assemble(s)
 	if err != nil {
@@ -33,7 +43,8 @@ func Build(s *Sources, store *image.Store, name string, progress func(done, tota
 		cfg.Architecture = "amd64"
 	}
 	cfg.Config.Env = imageEnv
-	cfg.Config.Cmd = []string{"/system/bin/sh"}
+	cfg.Config.Cmd = InitCmd
+	cfg.Config.Labels = map[string]string{Label: "14"}
 	cfg.RootFS.Type = "layers"
 	cfg.RootFS.DiffIDs = []string{diffID}
 	cfg.Created = time.Now().UTC().Format(time.RFC3339)

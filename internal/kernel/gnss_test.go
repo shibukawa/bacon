@@ -8,6 +8,7 @@ import (
 	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/screen"
 	"github.com/shibukawa/hwsensor/location"
 )
 
@@ -93,5 +94,42 @@ func TestGNSSFix(t *testing.T) {
 	g.Write(nil, file, []byte("CMD_GET_LOC"))
 	if g.Readiness(POLLIN) != 0 {
 		t.Error("answered half a command")
+	}
+}
+
+// A place set by hand (the viewer's map, bacon android location) is the
+// HAL's fix in place of the host's, and the host is not asked while it is.
+func TestGNSSPlace(t *testing.T) {
+	watching := make(chan bool, 8)
+	src := &gnssSource{logf: t.Logf, watch: func(ctx context.Context, f func(location.Fix)) error {
+		watching <- true
+		f(location.Fix{Latitude: 1, Longitude: 2})
+		<-ctx.Done()
+		watching <- false
+		return ctx.Err()
+	}}
+	src.publish = func(screen.Location) {} // a screen to tell
+	defer src.stop()
+	src.start()
+	if !<-watching {
+		t.Fatal("the host is not asked")
+	}
+	src.setPlace(screen.Location{Lat: 35.681236, Lon: 139.767125, Alt: 3})
+	if <-watching {
+		t.Fatal("the host is still asked")
+	}
+	f, ok := src.current()
+	if !ok || f.Latitude != 35.681236 || f.Longitude != 139.767125 || f.Altitude != 3 || f.Time.IsZero() {
+		t.Errorf("the place: %+v %v", f, ok)
+	}
+	if l := src.now(); l.Host || !l.Known || l.Lat != 35.681236 {
+		t.Errorf("the viewers': %+v", l)
+	}
+	src.setPlace(screen.Location{Host: true})
+	if !<-watching {
+		t.Fatal("the host is not asked again")
+	}
+	if l := src.now(); !l.Host {
+		t.Errorf("not the host's: %+v", l)
 	}
 }

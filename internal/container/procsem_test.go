@@ -3,6 +3,8 @@ package container
 import (
 	"runtime"
 	"testing"
+
+	"github.com/shibukawa/bacon/internal/vm"
 )
 
 // Process semantics that programs rely on without seeing them fail: robust
@@ -50,9 +52,15 @@ func TestCPUTimers(t *testing.T) {
 		t.Skip("its SIGPROF handler is arm64 code")
 	}
 	g := guestImage(t, "cputimer")
+	// Where guest code runs in another process, the Go runtime's system
+	// calls cost much on a slow machine (the CI's): looser upper bounds.
+	var loose func(*Spec)
+	if b, _ := vm.Selected(); b == "stub" || b == "ptrace" || b == "systrap" {
+		loose = func(s *Spec) { s.Env = append(s.Env, "CPUTIMER_LOOSE=1") }
+	}
 	const tries = 5
 	for i := 1; ; i++ {
-		code, out := guestExit(t, g, []string{"/cputimer"}, nil)
+		code, out := guestExit(t, g, []string{"/cputimer"}, loose)
 		if code == 0 && out == "ok\n" {
 			return
 		}

@@ -99,6 +99,35 @@ func (s *Spec) SetScreen(v string) error {
 	return nil
 }
 
+// IsAndroid tells an image that bacon android pull made: by its label, or,
+// for those made before it had one, by Android's environment.
+func IsAndroid(labels map[string]string, env []string) bool {
+	if _, ok := labels["io.github.shibukawa.bacon.android"]; ok { // androidimg.Label
+		return true
+	}
+	for _, e := range env {
+		if e == "ANDROID_ROOT=/system" {
+			return true
+		}
+	}
+	return false
+}
+
+// AndroidImage gives a container of an Android image (IsAndroid) binder
+// and root's privileges, which Android's init needs, without options; with
+// binder, AndroidDevices gives it the rest of a phone.
+func (s *Spec) AndroidImage() error {
+	if err := s.AddDevice("/dev/binder"); err != nil {
+		return err
+	}
+	caps, err := kernel.ContainerCaps(true, nil, nil)
+	if err != nil {
+		return err
+	}
+	s.Caps, s.Privileged = &caps, true
+	return nil
+}
+
 // serveDocker makes the sockets of the Docker Engine API. As in Docker Desktop
 // they belong to root, and only its group may connect as well.
 func (c *Container) serveDocker() error {

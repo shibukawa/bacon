@@ -31,11 +31,33 @@ func infoPlist(args []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := addInfoPlist(b, data)
+	out, err := addInfoPlist(b, compactPlist(data))
 	if err != nil {
 		return fmt.Errorf("%s: %w", prog, err)
 	}
 	return os.WriteFile(prog, out, 0o755)
+}
+
+// compactPlist is an Info.plist without its comments and the white space
+// between its elements: the room it goes into is about 1.2 KB, and the
+// comments are for people reading the file.
+func compactPlist(b []byte) []byte {
+	for {
+		i := bytes.Index(b, []byte("<!--"))
+		if i < 0 {
+			break
+		}
+		j := bytes.Index(b[i:], []byte("-->"))
+		if j < 0 {
+			break
+		}
+		b = append(b[:i:i], b[i+j+3:]...)
+	}
+	var out []byte
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		out = append(out, bytes.TrimSpace(line)...)
+	}
+	return append(out, '\n')
 }
 
 const (

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Location</title>
+<link rel="stylesheet" href="leaflet.css">
+<style>
+  html, body { margin: 0; height: 100%; font: 13px -apple-system, "Segoe UI", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #bar { display: flex; gap: 6px; align-items: center; padding: 6px; border-bottom: 1px solid #ccc; }
+  #q { flex: 1; padding: 4px 6px; }
+  #map { flex: 1; }
+  #status { padding: 4px 8px; border-top: 1px solid #ccc; color: #444; }
+  #results { position: absolute; top: 40px; left: 6px; right: 6px; z-index: 1000; background: #fff;
+             border: 1px solid #aaa; max-height: 50%; overflow: auto; display: none; }
+  #results div { padding: 5px 8px; cursor: pointer; }
+  #results div:hover { background: #eef; }
+  @media (prefers-color-scheme: dark) {
+    body, #results { background: #222; color: #ddd; } #status { color: #aaa; }
+    #results div:hover { background: #335; }
+  }
+</style>
+</head>
+<body>
+<div id="bar">
+  <input id="q" placeholder="A place, an address, or a latitude, longitude" autofocus>
+  <button id="search">Search</button>
+  <button id="host" title="Be where this computer is">Use This Computer's Location</button>
+</div>
+<div id="results"></div>
+<div id="map"></div>
+<div id="status">…</div>
+<script src="leaflet.js"></script>
+<script>
+"use strict";
+const map = L.map("map", { zoomControl: true }).setView([35.681236, 139.767125], 13);
+L.tileLayer("tile/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+}).addTo(map);
+const marker = L.marker([0, 0], { draggable: true });
+let first = true;
+
+function post(body) {
+  return fetch("location", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+function setAt(lat, lon) {
+  lon = ((lon + 180) % 360 + 360) % 360 - 180;
+  post({ lat, lon });
+}
+map.on("click", e => setAt(e.latlng.lat, e.latlng.lng));
+marker.on("dragend", () => { const p = marker.getLatLng(); setAt(p.lat, p.lng); });
+document.getElementById("host").onclick = () => post({ host: true });
+
+const status = document.getElementById("status");
+function show(l) {
+  const where = l.known ? `${l.lat.toFixed(6)}, ${l.lon.toFixed(6)}` : "not known yet";
+  status.textContent = l.host ? `This computer's location: ${where}` : `Set: ${where}`;
+  if (!l.known) { marker.remove(); return; }
+  marker.setLatLng([l.lat, l.lon]).addTo(map);
+  if (first) { map.setView([l.lat, l.lon], 15); first = false; }
+  else if (!map.getBounds().contains(marker.getLatLng())) map.panTo([l.lat, l.lon]);
+}
+new EventSource("events").onmessage = e => show(JSON.parse(e.data));
+
+const q = document.getElementById("q"), results = document.getElementById("results");
+async function search() {
+  const text = q.value.trim();
+  results.style.display = "none";
+  const m = text.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (m) { const lat = +m[1], lon = +m[2]; map.setView([lat, lon], 15); setAt(lat, lon); return; }
+  if (!text) return;
+  const r = await fetch("search?q=" + encodeURIComponent(text));
+  if (!r.ok) { status.textContent = "Search: " + (await r.text()); return; }
+  const found = await r.json();
+  results.replaceChildren();
+  if (!found.length) { status.textContent = "Search: nothing found"; return; }
+  for (const f of found) {
+    const d = document.createElement("div");
+    d.textContent = f.display_name;
+    d.onclick = () => {
+      results.style.display = "none";
+      const lat = +f.lat, lon = +f.lon;
+      map.setView([lat, lon], 16);
+      setAt(lat, lon);
+    };
+    results.appendChild(d);
+  }
+  results.style.display = "block";
+}
+document.getElementById("search").onclick = search;
+q.addEventListener("keydown", e => { if (e.key === "Enter") search(); if (e.key === "Escape") results.style.display = "none"; });
+</script>
+</body>
+</html>

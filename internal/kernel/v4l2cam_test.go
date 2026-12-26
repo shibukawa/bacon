@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"image"
 	"image/jpeg"
 	"math/rand"
 	"testing"
@@ -34,7 +35,7 @@ func (c *camFake) Read(ctx context.Context) (*hwcamera.Frame, error) {
 func (c *camFake) Close() error { return nil }
 
 var camTestInfo = camInfo{id: "fake", name: "Fake Camera", facing: "front", modes: []camMode{
-	{1280, 720, []float64{30, 15}}, {640, 480, []float64{30}},
+	{1280, 720, []float64{30, 15}, false}, {640, 480, []float64{30}, false},
 }}
 
 func newCamTest(t *testing.T) *camFile {
@@ -275,5 +276,83 @@ func TestCameraSilent(t *testing.T) {
 	}
 	if d := time.Since(start); d < camFirstFrame-time.Second {
 		t.Errorf("failed after %v", d)
+	}
+}
+
+// A mark at the top middle of the webcam's picture is at the top middle of
+// what apps show: the buffer turned 90 degrees clockwise (back) or
+// counterclockwise (front).
+func TestCameraPortrait(t *testing.T) {
+	const w, h = 64, 36
+	y := make([]byte, w*h)
+	for sy := 0; sy < 3; sy++ {
+		for sx := w/2 - 1; sx <= w/2; sx++ {
+			y[sy*w+sx] = 255
+		}
+	}
+	uv := bytes.Repeat([]byte{128, 128}, w*h/4)
+	fr := &hwcamera.Frame{Width: w, Height: h, Format: hwcamera.NV12, Planes: [][]byte{y, uv}, Strides: []int{w, w}}
+	for _, front := range []bool{false, true} {
+		img := &image.YCbCr{}
+		toDisplay(img, fr, w, h, camTurn(front, 0))
+		// The display is h wide and w high; its top middle is (h/2, 0).
+		var bx, by int
+		if front {
+			bx, by = w-1, h/2 // dx = by, dy = w-1-bx
+		} else {
+			bx, by = 0, h-1-h/2 // dx = h-1-by, dy = bx
+		}
+		if got := img.Y[by*w+bx]; got != 255 {
+			t.Errorf("front %v: the buffer's (%d, %d) is %d, not the mark", front, bx, by, got)
+		}
+		if got := img.Y[(h-1-by)*w+(w-1-bx)]; got == 255 {
+			t.Errorf("front %v: the mark is at the opposite end too", front)
+		}
+	}
+}
+
+// A camera's portrait frame (h by w) is turned whole: its corner is the
+// display's corner, nothing is cropped.
+func TestCameraPortraitMode(t *testing.T) {
+	const w, h = 64, 36 // the mode; the frame is 36 by 64
+	y := make([]byte, h*w)
+	y[0] = 255 // the frame's top left
+	uv := bytes.Repeat([]byte{128, 128}, w*h/4)
+	fr := &hwcamera.Frame{Width: h, Height: w, Format: hwcamera.NV12, Planes: [][]byte{y, uv}, Strides: []int{h, h}}
+	for _, front := range []bool{false, true} {
+		img := &image.YCbCr{}
+		toDisplay(img, fr, w, h, camTurn(front, 0))
+		// The display's top left (0, 0) is the buffer's (0, h-1) for the
+		// back camera, (w-1, 0) for the front one.
+		bx, by := 0, h-1
+		if front {
+			bx, by = w-1, 0
+		}
+		if got := img.Y[by*w+bx]; got != 255 {
+			t.Errorf("front %v: the buffer's (%d, %d) is %d, not the frame's corner", front, bx, by, got)
+		}
+	}
+}
+
+// On its side the device shows the frames as they are (back, turned left)
+// or turned over (turned right): the webcam's picture, whole, upright.
+func TestCameraLandscape(t *testing.T) {
+	const w, h = 64, 36
+	y := make([]byte, w*h)
+	y[0] = 255 // the picture's top left
+	uv := bytes.Repeat([]byte{128, 128}, w*h/4)
+	fr := &hwcamera.Frame{Width: w, Height: h, Format: hwcamera.NV12, Planes: [][]byte{y, uv}, Strides: []int{w, w}}
+	for _, c := range []struct {
+		rot    int
+		bx, by int // where the display's top left is in the buffer
+	}{{1, 0, 0}, {3, w - 1, h - 1}} {
+		if got := camTurn(false, c.rot); got != (1-c.rot)&3 {
+			t.Fatalf("turn %d", got)
+		}
+		img := &image.YCbCr{}
+		toDisplay(img, fr, w, h, camTurn(false, c.rot))
+		if got := img.Y[c.by*w+c.bx]; got != 255 {
+			t.Errorf("rotation %d: the buffer's (%d, %d) is %d, not the corner", c.rot, c.bx, c.by, got)
+		}
 	}
 }

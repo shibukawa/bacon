@@ -30,7 +30,7 @@ func TestRotate(t *testing.T) {
 			t.Errorf("viewer %d told %v", i, told[i])
 		}
 	}
-	if d := s.modeData(); len(d) != 20 || le.Uint32(d[16:]) != Rotation90 {
+	if d := s.modeData(); len(d) < 20 || le.Uint32(d[16:]) != Rotation90 {
 		t.Errorf("mode message %x", d)
 	}
 }

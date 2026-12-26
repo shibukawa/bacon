@@ -26,6 +26,10 @@ func TestInfoPlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(prog)
+	plist = compactPlist(plist)
+	if bytes.Contains(plist, []byte("<!--")) || bytes.Contains(plist, []byte("\n\t")) || !bytes.Contains(plist, []byte("<key>NSCameraUsageDescription</key>")) {
+		t.Errorf("compacted: %s", plist)
+	}
 	out, err := addInfoPlist(b, plist)
 	if err != nil {
 		t.Fatal(err)

@@ -16,11 +16,12 @@ type Client struct {
 // Dial reports that there are no viewers here.
 func Dial(name string) (*Client, error) { return nil, ErrUnsupported }
 
-func (c *Client) Next() any                { return Closed{} }
-func (c *Client) Shown(seq uint64) error   { return ErrUnsupported }
-func (c *Client) Input(evs ...Event) error { return ErrUnsupported }
-func (c *Client) Rotate(int) error         { return ErrUnsupported }
-func (c *Client) Close()                   {}
+func (c *Client) Next() any                  { return Closed{} }
+func (c *Client) Shown(seq uint64) error     { return ErrUnsupported }
+func (c *Client) Input(evs ...Event) error   { return ErrUnsupported }
+func (c *Client) Rotate(int) error           { return ErrUnsupported }
+func (c *Client) SetLocation(Location) error { return ErrUnsupported }
+func (c *Client) Close()                     {}
 
 // Release does nothing.
 func Release(surface uintptr) {}
