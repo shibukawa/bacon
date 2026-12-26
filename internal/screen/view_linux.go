@@ -115,7 +115,7 @@ func View(name, title string, o Options) error {
 	defer v.r.destroy()
 	defer v.freeBuffers()
 	if os.Getenv("BACON_DEBUG") != "" {
-		fmt.Fprintf(os.Stderr, "bacon: viewer on %s (host memory import: %v), XInput 2.%d\n", v.r.name, v.r.hostImport, x.xiMinor)
+		fmt.Fprintf(os.Stderr, "bacon: viewer on %s (import of host memory: %v, of dma-bufs: %v), XInput 2.%d\n", v.r.name, v.r.hostImport, v.r.dmabufImport, x.xiMinor)
 	}
 	efd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
@@ -243,7 +243,12 @@ func (v *view) message(m any) {
 		b := &viewBuf{a: m}
 		b.host, b.size = Memory(m.Surface)
 		if b.host != 0 {
-			b.imp = v.r.importBuffer(b.host, b.size)
+			if isDmabuf(int(m.Surface)) {
+				b.imp = v.r.importDmabuf(int(m.Surface), b.size)
+			}
+			if b.imp == nil {
+				b.imp = v.r.importBuffer(b.host, b.size)
+			}
 		}
 		v.bufs[m.ID] = b
 	case Forget:
@@ -986,4 +991,10 @@ func valuators(b []byte) map[uint16]float64 {
 		valAt += 8
 	}
 	return out
+}
+
+// isDmabuf reports whether fd is a dma-buf (the GPU's memory), not a memfd.
+func isDmabuf(fd int) bool {
+	var st unix.Stat_t
+	return unix.Fstat(fd, &st) == nil && st.Mode&unix.S_IFMT != unix.S_IFREG
 }

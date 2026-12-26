@@ -126,7 +126,7 @@ binary. It only puts buffers on the screen and reads input.
 |---|---|---|---|
 | macOS | NSWindow, layer-backed NSView | `layer.contents = IOSurface`, no copy | each dumb buffer is an IOSurface; its Mach port goes to the viewer, which finds the screen as a service in the login's bootstrap namespace (`bootstrap_check_in`, named after the container's ID) |
 | Windows | HWND, the screen a child window | Vulkan swapchain; a GPU copy per frame into a texture, from the buffer's memory (GPU memory, or the section where the GPU has `VK_EXT_external_memory_host`), else through a staging buffer | each dumb buffer is a section, or with the GPU Vulkan memory exported as a Win32 handle; the viewer finds the screen as a named pipe (named after the container's ID) and duplicates each section's handle from the screen's process, which is confined and cannot open the viewer's |
-| Linux | X11 window through xcb (Xwayland on Wayland) | Vulkan: the GPU copies the buffer, imported as host memory (`VK_EXT_external_memory_host`), into a texture; amdgpu imports no shared memory, so there a staging buffer | each dumb buffer is a memfd; it goes over SCM_RIGHTS on a Unix socket of the abstract namespace named after the container's ID, either side checking that the other is the same user |
+| Linux | X11 window through xcb (Xwayland on Wayland) | Vulkan: the GPU copies the buffer into a texture, imported as a dma-buf (`VK_EXT_external_memory_dma_buf`: the GPU's buffers of containers with the GPU) or as host memory (`VK_EXT_external_memory_host`), else through a staging buffer (amdgpu imports no shared memory) | each dumb buffer is a memfd, or with the GPU a dma-buf of GBM; it goes over SCM_RIGHTS on a Unix socket of the abstract namespace named after the container's ID, either side checking that the other is the same user |
 
 Rendering:
 
@@ -548,9 +548,11 @@ of build 17174556) make `android:34-hybrid-x86_64` (`bacon android pull` on an x
 elsewhere; it pins both downloads by SHA-256), and it boots to the home screen on Linux with KVM (`sys.boot_completed` within 90 s
 on an AMD laptop), shown by the Linux viewer; touches and keys work. SwiftShader draws it, or with
 `--gpus all` the host's GPU: `ANGLE (AMD, Vulkan 1.3.354 (Virtio-GPU Venus (AMD Radeon 880M
-Graphics (RADV STRIX1))))`, with bacon-contrib's Venus for x86_64 (`mesa-android-26.3.3-d5382544707e08d6`, which the pull
-adds; not yet bacon's Codec2 HAL), and Chrome
-plays H.264 through `c2.goldfish.h264.decoder` on VA-API (the host needs `libva2`). What it took:
+Graphics (RADV STRIX1))))`, with bacon-contrib's Venus for x86_64 (`mesa-android-26.3.3-d5382544707e08d6`).
+The pull adds bacon's Codec2 HAL and camera HAL for x86_64 too (`codec2-android-14-35f0b0d0a677f037`,
+`camera-android-14-f011baf44055b2e9`): `androidboot.bacon.codecs` is `avcdec,hevcdec,av1dec,avcenc,hevcenc`
+there (hwmediacodec on VA-API; the host needs `libva2`), and Chrome plays H.264 through
+`c2.bacon.avc.decoder`. What it took:
 
 - `MAP_32BIT` (`internal/mm`): ART maps what it keeps in 32 bits (its low_4gb maps) with it on
   x86-64, and took the low half of the high address bacon gave: zygote crashed in its first class
@@ -583,9 +585,14 @@ With the GPU on Linux:
   signaled, and SurfaceFlinger waited for its first one for ever (compute programs, which poll the
   GPU's feedback, did not notice).
 
-Left on x86_64: Chrome's sandboxed renderers die and restart now and
-then; toybox's `grep -iE` with bytes above 0x7f in its input faults in bionic's regex at random
-(x86_64's char is signed, an index goes negative; arm64's is unsigned), Android's own bug.
+Chrome's sandboxed renderers die and are restarted now and then (ActivityManager says "Scheduling
+restart of crashed service"): they are not crashes. Chrome closes the channel of a renderer it no
+longer needs (a spare one, one that a navigation replaced), which exits by itself (`ExitChildProcess`,
+status 0, no signal), and ActivityManager, which still had it bound, calls that a crash.
+
+Left on x86_64: toybox's `grep -iE` with bytes above 0x7f in its input faults in bionic's regex at
+random (x86_64's char is signed, an index goes negative; arm64's is unsigned), Android's own bug:
+not bacon's to fix. `grep -E` without `-i` does not.
 
 Left: devicelockcontroller fails to start; then adbd and the other
 `bacon android` commands.
