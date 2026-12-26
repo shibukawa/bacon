@@ -174,7 +174,7 @@ jobs:
     # built without cgo, as the installer builds it; the stub and the Core
     # Audio library come from bacon-contrib. The sound card is not used
     # without BACON_TEST_AUDIO.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     env:
       BACON_HOME: ${{ github.workspace }}/.bacon-home
