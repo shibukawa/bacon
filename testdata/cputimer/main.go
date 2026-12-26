@@ -13,6 +13,12 @@
 // many signals as that one did while the program computed. On a quiet host
 // that is what the fixed numbers were.
 //
+// With CPUTIMER_LOOSE set, the upper bounds are twice as high and a few
+// signals may come while the program sleeps: where guest code runs in a
+// process of its own (bacon's stub, ptrace, systrap) on a slow machine, each
+// of the Go runtime's system calls costs much, and its threads' time (in the
+// kernel, counted as CPU time) adds up to more than the work.
+//
 // It runs on arm64 only: the SIGPROF handler is machine code (Go's own
 // takes SIGPROF for its profiler).
 package main
@@ -159,7 +165,7 @@ func profile() {
 	ref.stop()
 	n := samples(buf.Bytes())
 	want := int(spent / (10 * time.Millisecond))
-	if n < min(want, came)/2 || n > want*3/2 {
+	if n < min(want, came)/2 || n > upper(want*3/2) {
 		fail("a CPU profile of %v of CPU time has %d samples, want about %d (%d signals of a wall-clock timer came)", spent, n, want, came)
 	}
 }
@@ -320,7 +326,7 @@ func itimers() {
 	idle := profs.Load() - n
 	setitimer(itimerProf, 0, 0)
 	restore()
-	if int(n) < min(30, came)/2 || n > 45 {
+	if int(n) < min(30, came)/2 || int(n) > upper(45) {
 		fail("ITIMER_PROF fired %d times in 300 ms of work at 100 Hz (%d signals of a wall-clock timer came)", n, came)
 	}
 	if idle > 2 {
@@ -340,7 +346,7 @@ func itimers() {
 	setitimer(itimerVirtual, 0, 0)
 	signal.Stop(vt)
 	// Signals that do not queue may merge even on a quiet host: a third.
-	if nv < min(15, came)/3 || nv > 25 {
+	if nv < min(15, came)/3 || int(nv) > upper(25) {
 		fail("ITIMER_VIRTUAL fired %d times in 300 ms of work at 50 Hz (%d signals of a wall-clock timer came)", nv, came)
 	}
 	if idleV > 1 {
@@ -407,7 +413,7 @@ func posixTimers() {
 	time.Sleep(300 * time.Millisecond)
 	_, idle := count()
 	syscall.Syscall(syscall.SYS_TIMER_DELETE, uintptr(pid), 0, 0)
-	if n < min(15, came)/3 || n > 25 || idle > 1 {
+	if n < min(15, came)/3 || int(n) > upper(25) || int(idle) > asleep {
 		fail("CLOCK_PROCESS_CPUTIME_ID at 50 Hz: %d in 300 ms of work, %d asleep (%d signals of a wall-clock timer came)", n, idle, came)
 	}
 
@@ -441,7 +447,7 @@ func posixTimers() {
 	came = <-done
 	n = 0
 	settle(func() int { more, _ := count(); n += more; return n })
-	if n < min(15, came)/3 || n > 25 {
+	if n < min(15, came)/3 || int(n) > upper(25) {
 		fail("CLOCK_THREAD_CPUTIME_ID at 50 Hz: %d in 300 ms of its work (%d signals of a wall-clock timer came)", n, came)
 	}
 	syscall.Syscall(syscall.SYS_TIMER_DELETE, uintptr(tid), 0, 0)
@@ -450,4 +456,18 @@ func posixTimers() {
 func fail(format string, args ...any) {
 	fmt.Printf(format+"\n", args...)
 	os.Exit(1)
+}
+
+// loose is CPUTIMER_LOOSE: CPU time counts more than the work.
+var loose = os.Getenv("CPUTIMER_LOOSE") != ""
+
+// asleep is how many signals may come while the program sleeps.
+var asleep = map[bool]int{false: 1, true: 5}[loose]
+
+// upper is an upper bound, twice as high with CPUTIMER_LOOSE.
+func upper(n int) int {
+	if loose {
+		return 2 * n
+	}
+	return n
 }
