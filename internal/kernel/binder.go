@@ -129,7 +129,8 @@ type binderProc struct {
 	byNode                         map[*binderNode]*binderRef
 	threads                        map[int]*binderThread
 	todo                           []*binderWork
-	waiting                        []*binderThread // looper threads waiting for work of the process
+	delivered                      map[uint64]*binderDeath // BR_DEAD_BINDERs read, by cookie, until BC_DEAD_BINDER_DONE
+	waiting                        []*binderThread         // looper threads waiting for work of the process
 	maxThreads, requested, started int
 	dead                           bool
 	q                              WaitQueue
@@ -173,8 +174,10 @@ type binderRef struct {
 }
 
 type binderDeath struct {
-	cookie uint64
-	sent   bool
+	cookie  uint64
+	sent    bool // BR_DEAD_BINDER is queued or was read
+	done    bool // BC_DEAD_BINDER_DONE came for it
+	cleared bool // BC_CLEAR_DEATH_NOTIFICATION came between the two
 }
 
 // binderBuffer is a part of a receive buffer holding one transaction.
@@ -221,6 +224,7 @@ type binderWork struct {
 	cmd         uint32
 	txn         *binderTxn
 	ptr, cookie uint64
+	death       *binderDeath // of a BR_DEAD_BINDER
 }
 
 var (
@@ -532,7 +536,9 @@ func (pr *binderProc) write(t *Thread, buf, size uint64, done *uint64) error {
 				}
 				d.update(n, nil)
 			}
-		case bcAcquireResult, bcDeadBinderDone:
+		case bcDeadBinderDone:
+			pr.deadBinderDone(th, ble.Uint64(arg[:]))
+		case bcAcquireResult:
 		case bcAttemptAcquire:
 			err = EINVAL
 		case bcRegisterLooper:
@@ -551,16 +557,11 @@ func (pr *binderProc) write(t *Thread, buf, size uint64, done *uint64) error {
 				r.death = &binderDeath{cookie: ble.Uint64(arg[4:])}
 				if r.node.proc == nil {
 					r.death.sent = true
-					pr.enqueue(&binderWork{cmd: brDeadBinder, cookie: r.death.cookie})
+					pr.enqueue(&binderWork{cmd: brDeadBinder, cookie: r.death.cookie, death: r.death})
 				}
 			}
 		case bcClearDeath:
-			r := pr.refs[ble.Uint32(arg[:])]
-			cookie := ble.Uint64(arg[4:])
-			if r != nil && r.death != nil && r.death.cookie == cookie {
-				r.death = nil
-				th.enqueue(&binderWork{cmd: brClearDeathDone, cookie: cookie})
-			}
+			pr.clearDeath(th, pr.refs[ble.Uint32(arg[:])], ble.Uint64(arg[4:]))
 		default:
 			err = EINVAL
 		}
@@ -577,6 +578,52 @@ func (pr *binderProc) write(t *Thread, buf, size uint64, done *uint64) error {
 		// just died, with the releases of its references after the reply.
 	}
 	return nil
+}
+
+// The end of a death notification, as Linux has it. libbinder keeps the
+// proxy (the cookie) alive until BR_CLEAR_DEATH_NOTIFICATION_DONE, and runs
+// a BR_DEAD_BINDER on the proxy as it is, until BC_DEAD_BINDER_DONE. A clear
+// that comes after the death was sent waits for that done: else the proxy
+// could be freed between the read of BR_DEAD_BINDER and its obituary, which
+// then locks a destroyed mutex (the Codec2 HAL aborted so when its client
+// was killed).
+
+// clearDeath handles BC_CLEAR_DEATH_NOTIFICATION of r's notification.
+func (pr *binderProc) clearDeath(th *binderThread, r *binderRef, cookie uint64) {
+	if r == nil || r.death == nil || r.death.cookie != cookie {
+		return
+	}
+	dt := r.death
+	r.death = nil
+	if dt.sent && !dt.done {
+		dt.cleared = true // BC_DEAD_BINDER_DONE answers it
+		return
+	}
+	th.enqueue(&binderWork{cmd: brClearDeathDone, cookie: cookie})
+}
+
+// deathRead notes a BR_DEAD_BINDER that a thread read.
+func (pr *binderProc) deathRead(w *binderWork) {
+	if w.cmd != brDeadBinder || w.death == nil {
+		return
+	}
+	if pr.delivered == nil {
+		pr.delivered = map[uint64]*binderDeath{}
+	}
+	pr.delivered[w.death.cookie] = w.death
+}
+
+// deadBinderDone handles BC_DEAD_BINDER_DONE.
+func (pr *binderProc) deadBinderDone(th *binderThread, cookie uint64) {
+	dt := pr.delivered[cookie]
+	if dt == nil {
+		return
+	}
+	delete(pr.delivered, cookie)
+	dt.done = true
+	if dt.cleared {
+		th.enqueue(&binderWork{cmd: brClearDeathDone, cookie: cookie})
+	}
 }
 
 // node returns the process's node for ptr, made if it is new.
@@ -1146,6 +1193,7 @@ loop:
 			put(w.cmd, w.ptr, w.cookie)
 		case brDeadBinder, brClearDeathDone:
 			put(w.cmd, w.cookie)
+			pr.deathRead(w)
 		default:
 			put(w.cmd)
 		}
@@ -1294,7 +1342,7 @@ func (pr *binderProc) Release() {
 		for r := range n.refs {
 			if r.death != nil && !r.death.sent && !r.proc.dead {
 				r.death.sent = true
-				r.proc.enqueue(&binderWork{cmd: brDeadBinder, cookie: r.death.cookie})
+				r.proc.enqueue(&binderWork{cmd: brDeadBinder, cookie: r.death.cookie, death: r.death})
 			}
 		}
 	}

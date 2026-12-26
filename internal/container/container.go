@@ -73,6 +73,7 @@ type Spec struct {
 	Audio       kernel.AudioMode  // set by AddDevice
 	Video       bool              // set by AddDevice
 	Cameras     bool              // the host's cameras; set by AddDevice
+	Location    bool              // the host's location, for Android; set by AddDevice
 	Android     bool              // what Android expects of the kernel (binder, selinuxfs); set by AddDevice
 	// Screen is the display, /dev/dri/card0 with /dev/input (set by
 	// AddDevice); nil: none. Viewers find it by the container's ID
@@ -114,6 +115,13 @@ type Spec struct {
 	// Docker Engine API, which Docker answers.
 	DockerSockets []string       `json:",omitempty"`
 	Docker        func(net.Conn) `json:"-"`
+	// LocationDial connects to the server for the host's location, with
+	// Location (location.go).
+	LocationDial func(net.Conn) `json:"-"`
+	// CameraDial and MicDial connect to the server for the host's camera
+	// and microphone (media.go); nil: the container's process opens them.
+	CameraDial func(net.Conn) `json:"-"`
+	MicDial    func(net.Conn) `json:"-"`
 	// Privileged is docker run --privileged, besides Caps. HostDial is
 	// kernel.Kernel.HostDial for such containers.
 	Privileged bool                             `json:",omitempty"`
@@ -313,6 +321,16 @@ func (c *Container) boot() error {
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
 	k.Cameras = spec.Cameras
+	if spec.Cameras && spec.CameraDial != nil {
+		k.CameraHost = cameraThrough{spec.CameraDial}
+	}
+	if spec.Audio == kernel.AudioAll && spec.MicDial != nil {
+		k.MicHost = micThrough{spec.MicDial}
+	}
+	k.Location = spec.Location
+	if spec.Location && spec.LocationDial != nil {
+		k.HostLocation = dialLocation(spec.LocationDial)
+	}
 	k.Android = spec.Android
 	if spec.Screen != nil {
 		c.screen = screen.NewServer(*spec.Screen)

@@ -46,19 +46,74 @@ type camInfo struct {
 	modes    []camMode
 }
 
-// hostCameras is the host's camera, as Android's back and front cameras: a
-// phone has both, and apps look for them, while a computer has one (its
-// webcam) that is worth it. The camera is the system's default (macOS: the
-// one chosen in Control Center), or the first that is not virtual; others,
-// an iPhone's that gives pictures only when it is at hand among them, are
-// left out. Its landscape modes of up to 1080p, largest first. Tests
-// replace it.
-var hostCameras = func() []camInfo {
+// CameraInfo is the host's camera that bacon gives, with its landscape
+// modes of up to 1080p, largest first.
+type CameraInfo struct {
+	ID, Name string
+	Modes    []CameraMode
+}
+
+// CameraMode is a frame size, with its frame rates (highest first).
+type CameraMode struct {
+	W, H     int
+	Rates    []float64
+	Portrait bool // the camera has it turned too (H by W)
+}
+
+// CameraHost has the host's camera, for a process that may not open it
+// (Kernel.CameraHost): bacon serve, on Windows.
+type CameraHost interface {
+	// Camera is HostCamera there; ok is false without one.
+	Camera(ctx context.Context) (c CameraInfo, ok bool, err error)
+	// Open starts the camera id at a mode of its.
+	Open(ctx context.Context, id string, w, h int, rate float64) (JPEGCamera, error)
+}
+
+// JPEGCamera gives a camera's frames as JPEG (CameraJPEG).
+type JPEGCamera interface {
+	// Next puts the next frame into out.
+	Next(ctx context.Context, out *bytes.Buffer) error
+	Close() error
+}
+
+// hostCameras is the host's camera (of host, or else HostCamera), as
+// Android's back and front cameras: a phone has both, and apps look for them,
+// while a computer has one (its webcam) that is worth it. Tests replace it.
+var hostCameras = func(host CameraHost) []camInfo {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	var hc CameraInfo
+	var ok bool
+	if host != nil {
+		hc, ok, _ = host.Camera(ctx)
+	} else {
+		hc, ok = HostCamera(ctx)
+	}
+	if !ok || len(hc.Modes) == 0 {
+		return nil
+	}
+	c := camInfo{id: hc.ID, name: hc.Name}
+	for _, m := range hc.Modes {
+		if len(m.Rates) > 0 {
+			c.modes = append(c.modes, camMode{m.W, m.H, m.Rates, m.Portrait})
+		}
+	}
+	if len(c.modes) == 0 {
+		return nil
+	}
+	back, front := c, c
+	back.facing, front.facing = "back", "front"
+	return []camInfo{back, front}
+}
+
+// HostCamera is the camera that bacon gives: the system's default (macOS:
+// the one chosen in Control Center), or the first that is not virtual;
+// others, an iPhone's that gives pictures only when it is at hand among them,
+// are left out.
+func HostCamera(ctx context.Context) (CameraInfo, bool) {
 	devs, err := hwcamera.Devices(ctx)
 	if err != nil {
-		return nil
+		return CameraInfo{}, false
 	}
 	var pick *hwcamera.DeviceInfo
 	for i := range devs {
@@ -71,9 +126,9 @@ var hostCameras = func() []camInfo {
 		}
 	}
 	if pick == nil {
-		return nil
+		return CameraInfo{}, false
 	}
-	c := camInfo{id: pick.ID, name: pick.Name}
+	c := CameraInfo{ID: pick.ID, Name: pick.Name}
 	seen, tall := map[[2]int]bool{}, map[[2]int]bool{}
 	for _, m := range pick.Modes {
 		if m.Height > m.Width {
@@ -89,15 +144,10 @@ var hostCameras = func() []camInfo {
 		if len(rates) == 0 {
 			rates = []float64{30}
 		}
-		c.modes = append(c.modes, camMode{m.Width, m.Height, rates, tall[[2]int{m.Height, m.Width}]})
+		c.Modes = append(c.Modes, CameraMode{W: m.Width, H: m.Height, Rates: rates, Portrait: tall[[2]int{m.Height, m.Width}]})
 	}
-	sort.Slice(c.modes, func(i, j int) bool { return c.modes[i].w*c.modes[i].h > c.modes[j].w*c.modes[j].h })
-	if len(c.modes) == 0 {
-		return nil
-	}
-	back, front := c, c
-	back.facing, front.facing = "back", "front"
-	return []camInfo{back, front}
+	sort.Slice(c.Modes, func(i, j int) bool { return c.Modes[i].W*c.Modes[i].H > c.Modes[j].W*c.Modes[j].H })
+	return c, len(c.Modes) > 0
 }
 
 // camSource gives a camera's frames.
@@ -113,7 +163,7 @@ var openHostCamera = func(ctx context.Context, id string, w, h int, rate float64
 
 // setupCameras creates /dev/videoN for each of the host's cameras.
 func (k *Kernel) setupCameras(dev, sys *vfs.Inode) {
-	k.cams = hostCameras()
+	k.cams = hostCameras(k.CameraHost)
 	if len(k.cams) == 0 {
 		k.Unsupported("camera: the host has no camera")
 		return
@@ -640,36 +690,55 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 		}
 	})
 	defer first.Stop()
+	failed := func(err error) {
+		if ctx.Err() == nil {
+			f.report("camera: " + f.cam.name + ": " + err.Error())
+			f.fail()
+		}
+	}
+	var out bytes.Buffer
+	if host := f.k.CameraHost; host != nil {
+		cam, err := host.Open(ctx, f.cam.id, w, h, rate)
+		if err != nil {
+			failed(err)
+			<-ctx.Done()
+			return
+		}
+		defer cam.Close()
+		for {
+			out.Reset()
+			if err := cam.Next(ctx, &out); err != nil {
+				failed(err)
+				return
+			}
+			got.Store(true)
+			f.deliver(out.Bytes())
+		}
+	}
 	// A portrait picture where apps show the frames turned (the device
 	// upright): the camera's portrait mode where it has one (a Mac's:
 	// 1080x1920), else the middle of its landscape one; the landscape mode
 	// as it is where they show them as they are (the device on its side).
+	// (Frames that bacon serve sends, above, are not turned.)
 	ow, oh := w, h
 	if m, ok := f.mode(w, h); ok && m.portrait && camTurn(f.cam.facing == "front", f.rotation())&1 != 0 {
 		ow, oh = h, w
 	}
 	cam, err := openHostCamera(ctx, f.cam.id, ow, oh, rate)
 	if err != nil {
-		f.report("camera: " + f.cam.name + ": " + err.Error())
-		f.fail()
+		failed(err)
 		<-ctx.Done()
 		return
 	}
 	defer cam.Close()
 	img := &image.YCbCr{SubsampleRatio: image.YCbCrSubsampleRatio420}
-	var out bytes.Buffer
 	for {
 		fr, err := cam.Read(ctx)
-		if err == nil {
-			got.Store(true)
-		}
 		if err != nil {
-			if ctx.Err() == nil {
-				f.report("camera: " + f.cam.name + ": " + err.Error())
-				f.fail()
-			}
+			failed(err)
 			return
 		}
+		got.Store(true)
 		f.mu.Lock()
 		want := len(f.queued) > 0
 		f.mu.Unlock()
@@ -677,34 +746,71 @@ func (f *camFile) capture(ctx context.Context, w, h int, rate float64, done chan
 			fr.Release()
 			continue
 		}
+		out.Reset()
 		toDisplay(img, fr, w, h, camTurn(f.cam.facing == "front", f.rotation()))
 		fr.Release()
-		out.Reset()
-		if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: camQuality}); err != nil {
+		err = jpeg.Encode(&out, img, &jpeg.Options{Quality: camQuality})
+		if err != nil {
 			continue
 		}
-		now := monotonicNow()
-		f.mu.Lock()
-		if !f.on || len(f.queued) == 0 {
-			f.mu.Unlock()
-			continue
-		}
-		buf := f.queued[0]
-		if out.Len() > int(buf.size) || buf.mem.WriteAt(out.Bytes(), 0) != nil {
-			f.mu.Unlock()
-			continue // the frame is dropped; the buffer waits for the next
-		}
-		f.queued = f.queued[1:]
-		buf.used = uint32(out.Len())
-		le := binary.LittleEndian
-		le.PutUint64(buf.time[:], uint64(now/time.Second))
-		le.PutUint64(buf.time[8:], uint64(now%time.Second/time.Microsecond))
-		buf.seq = f.seq
-		f.seq++
-		buf.state = bufFilled
-		f.filled = append(f.filled, buf)
+		f.deliver(out.Bytes())
+	}
+}
+
+// CameraJPEG encodes an NV12 frame as JPEG into out, through img, which it
+// keeps for the next frame.
+func CameraJPEG(out *bytes.Buffer, img *image.YCbCr, fr *hwcamera.Frame) error {
+	toYCbCr(img, fr)
+	return jpeg.Encode(out, img, &jpeg.Options{Quality: camQuality})
+}
+
+// deliver puts a frame, JPEG, into the next queued buffer; without one, or
+// with one too small, the frame is dropped, as a USB camera's are.
+func (f *camFile) deliver(frame []byte) {
+	now := monotonicNow()
+	f.mu.Lock()
+	if !f.on || len(f.queued) == 0 {
 		f.mu.Unlock()
-		f.q.Notify()
+		return
+	}
+	buf := f.queued[0]
+	if len(frame) > int(buf.size) || buf.mem.WriteAt(frame, 0) != nil {
+		f.mu.Unlock()
+		return // the frame is dropped; the buffer waits for the next
+	}
+	f.queued = f.queued[1:]
+	buf.used = uint32(len(frame))
+	le := binary.LittleEndian
+	le.PutUint64(buf.time[:], uint64(now/time.Second))
+	le.PutUint64(buf.time[8:], uint64(now%time.Second/time.Microsecond))
+	buf.seq = f.seq
+	f.seq++
+	buf.state = bufFilled
+	f.filled = append(f.filled, buf)
+	f.mu.Unlock()
+	f.q.Notify()
+}
+
+// toYCbCr points img at frame's NV12 planes, the chroma split in two.
+func toYCbCr(img *image.YCbCr, fr *hwcamera.Frame) {
+	w, h := fr.Width, fr.Height
+	cw, ch := (w+1)/2, (h+1)/2
+	if img.Rect.Dx() != w || img.Rect.Dy() != h {
+		*img = image.YCbCr{
+			Y: make([]byte, w*h), Cb: make([]byte, cw*ch), Cr: make([]byte, cw*ch),
+			YStride: w, CStride: cw, SubsampleRatio: image.YCbCrSubsampleRatio420, Rect: image.Rect(0, 0, w, h),
+		}
+	}
+	ys, uvs := fr.Strides[0], fr.Strides[1]
+	for y := range h {
+		copy(img.Y[y*w:y*w+w], fr.Planes[0][y*ys:])
+	}
+	for y := range ch {
+		row := fr.Planes[1][y*uvs:]
+		cb, cr := img.Cb[y*cw:y*cw+cw], img.Cr[y*cw:y*cw+cw]
+		for x := range cw {
+			cb[x], cr[x] = row[2*x], row[2*x+1]
+		}
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/shibukawa/bacon/internal/apisock"
+	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/duplex"
 	"github.com/shibukawa/bacon/internal/shim"
 )
@@ -100,11 +101,48 @@ func (d *Daemon) dialed(c *Ctr, what string, conn *duplex.Conn) {
 	if c.dialedNested(what, conn) {
 		return
 	}
+	var serve func(net.Conn)
+	switch {
+	case what == shim.DialLocation && c.hasLocation():
+		serve = container.ServeLocation
+	case what == shim.DialCamera && c.gives(container.IsCameraDevice, container.LabelCamera):
+		serve = container.ServeCamera
+	case what == shim.DialMic && c.gives(container.IsMicDevice, container.LabelSound):
+		serve = container.ServeMic
+	}
+	if serve != nil {
+		go serve(conn)
+		return
+	}
+	switch what {
+	case shim.DialLocation, shim.DialCamera, shim.DialMic:
+		conn.Close()
+		return
+	}
 	if what != shim.DialDocker || d.guests == nil {
 		conn.Close()
 		return
 	}
 	d.guests.pass(guestConn{conn, c})
+}
+
+// hasLocation reports whether c was given the host's location: --device
+// /dev/gnss0, or Android without the label bacon.location=off
+// (container.Spec.AndroidDevices).
+func (c *Ctr) hasLocation() bool {
+	return c.gives(container.IsLocationDevice, container.LabelLocation)
+}
+
+// gives reports whether c has a device of the host: by --device (isDev), or
+// as an Android container without label set to off
+// (container.Spec.AndroidDevices).
+func (c *Ctr) gives(isDev func(string) bool, label string) bool {
+	for _, d := range c.Host.Devices {
+		if isDev(d.PathOnHost) {
+			return true
+		}
+	}
+	return c.android() && !container.LabelOff(c.Config.Labels[label])
 }
 
 func (l *guestListener) pass(c guestConn) {

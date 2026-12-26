@@ -17,5 +17,7 @@
 	<key>NSMicrophoneUsageDescription</key><string>Containers that record sound get it from the microphone.</string>
 	<key>NSAudioCaptureUsageDescription</key><string>Containers that record what the Mac plays (the PulseAudio monitor source) get it from all apps.</string>
 	<key>NSCameraUsageDescription</key><string>Containers with the cameras (Android's apps among them) get their pictures from the Mac's cameras.</string>
+	<key>NSLocationUsageDescription</key><string>Android containers get the Mac's place as their GPS.</string>
+	<key>NSLocationWhenInUseUsageDescription</key><string>Android containers get the Mac's place as their GPS.</string>
 </dict>
 </plist>

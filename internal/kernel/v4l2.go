@@ -67,6 +67,9 @@ func (k *Kernel) setupVideo(dev, sys *vfs.Inode) {
 // before that goes away.
 func (k *Kernel) CloseVideo() {
 	k.closeCameras()
+	if k.gnss != nil {
+		k.gnss.stop() // not guest memory, but the host's service goes with the container
+	}
 	k.mu.Lock()
 	var open []*vidFile
 	for f := range k.video {

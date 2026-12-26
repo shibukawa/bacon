@@ -736,6 +736,9 @@ func (k *Kernel) SetupMounts() {
 		k.setupDmaHeaps(dev)
 		k.setupGoldfishAS(dev)
 		k.setupQemuPipes()
+		if k.Location {
+			k.setupGNSS(dev)
+		}
 		k.setupSELinux(sys)
 		sys.Child("class").SetChild("net", k.sysClassNet())
 	}

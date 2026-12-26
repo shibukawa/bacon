@@ -2094,6 +2094,11 @@ func (as *AddressSpace) RSS() int {
 func (as *AddressSpace) PageStats(start, end uint64) (rss, shared int) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
+	// A process that exits meanwhile (/proc/PID/smaps of it) has no tables
+	// any more.
+	if as.released.Load() {
+		return 0, 0
+	}
 	var pas []uint64
 	as.tables.Range(start, end, func(va, d uint64) {
 		pas = append(pas, pt.OA(d))

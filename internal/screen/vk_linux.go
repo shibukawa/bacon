@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"golang.org/x/sys/unix"
 )
 
 // The viewer's Vulkan: a swapchain on the X window, and two textures that a
@@ -86,6 +87,8 @@ const (
 	stXcbSurface           = 1000005000
 	stExternalBuffer       = 1000072000
 	stImportHostPointer    = 1000178000
+	stImportMemoryFd       = 1000074000
+	stMemoryFdProps        = 1000074001
 	stHostPointerProps     = 1000178001
 	stExternalMemHostProps = 1000178002
 
@@ -121,6 +124,7 @@ const (
 	shaderFragment     = 0x10
 	descCombined       = 1
 	handleHostAlloc    = 0x80
+	handleDmabuf       = 0x200 // VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
 	deviceCPU          = 4
 	extentUndefined    = ^uint32(0)
 	poolResetCommand   = 2
@@ -567,6 +571,14 @@ type vkImportHostPointerInfo struct {
 	Host       uintptr
 }
 
+type vkImportMemoryFdInfo struct {
+	_          structs.HostLayout
+	SType      uint32
+	Next       unsafe.Pointer
+	HandleType uint32
+	FD         int32
+}
+
 type vkExternalBufferCreateInfo struct {
 	_           structs.HostLayout
 	SType       uint32
@@ -734,6 +746,7 @@ type vkFuncs struct {
 	FreeMemory                        func(dev uintptr, mem uint64, alloc uintptr)
 	MapMemory                         func(dev uintptr, mem, off, size uint64, flags uint32, p *uintptr) int32
 	GetMemoryHostPointerPropertiesEXT func(dev uintptr, handle uint32, host uintptr, props unsafe.Pointer) int32
+	GetMemoryFdPropertiesKHR          func(dev uintptr, handle uint32, fd int32, props unsafe.Pointer) int32
 	CreateCommandPool                 func(dev uintptr, info unsafe.Pointer, alloc uintptr, p *uint64) int32
 	DestroyCommandPool                func(dev uintptr, p uint64, alloc uintptr)
 	AllocateCommandBuffers            func(dev uintptr, info unsafe.Pointer, cmds *uintptr) int32
@@ -770,7 +783,7 @@ func (f *vkFuncs) load(get func(name string) uintptr, global bool) error {
 		}
 		p := get("vk" + name)
 		if p == 0 {
-			if name == "GetMemoryHostPointerPropertiesEXT" || name == "GetPhysicalDeviceProperties2" {
+			if name == "GetMemoryHostPointerPropertiesEXT" || name == "GetPhysicalDeviceProperties2" || name == "GetMemoryFdPropertiesKHR" {
 				continue
 			}
 			return fmt.Errorf("vk%s is missing", name)
@@ -858,9 +871,10 @@ type renderer struct {
 	surf   uint64
 	name   string // the device's
 
-	memTypes   []uint32 // property flags
-	hostImport bool
-	hostAlign  uint64
+	memTypes     []uint32 // property flags
+	hostImport   bool
+	dmabufImport bool // VK_EXT_external_memory_dma_buf
+	hostAlign    uint64
 
 	format, colorSpace uint32 // the swapchain's
 	transform, alpha   uint32
@@ -1065,6 +1079,10 @@ func (r *renderer) makeDevice() error {
 			r.hostImport, r.hostAlign = true, a
 			exts = append(exts, "VK_EXT_external_memory_host")
 		}
+	}
+	if de := r.deviceExtensions(r.pd); de["VK_KHR_external_memory_fd"] && de["VK_EXT_external_memory_dma_buf"] {
+		r.dmabufImport = true
+		exts = append(exts, "VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf")
 	}
 	prio := []float32{1}
 	q := &vkDeviceQueueCreateInfo{SType: stQueueInfo, Family: r.family, Count: 1, Priorities: unsafe.Pointer(&prio[0])}
@@ -1388,6 +1406,50 @@ func (r *renderer) importBuffer(host uintptr, size uint64) *hostBuf {
 	imp := &vkImportHostPointerInfo{SType: stImportHostPointer, HandleType: handleHostAlloc, Host: host}
 	ai := &vkMemoryAllocateInfo{SType: stMemAlloc, Next: unsafe.Pointer(imp), Size: size, Type: uint32(mt)}
 	if r.f.AllocateMemory(r.dev, unsafe.Pointer(ai), 0, &b.mem) != vkSuccess || r.f.BindBufferMemory(r.dev, b.buf, b.mem, 0) != vkSuccess {
+		r.freeBuffer(b)
+		return nil
+	}
+	return b
+}
+
+// importDmabuf makes a buffer of the dma-buf fd of size bytes (a frame's
+// buffer that is the GPU's: those of containers with the GPU on Linux), nil
+// if the driver cannot. The GPU reads it in place: AMD's imports no shared
+// memory of the host, but takes dma-bufs. fd stays the caller's.
+func (r *renderer) importDmabuf(fd int, size uint64) *hostBuf {
+	if !r.dmabufImport || r.f.GetMemoryFdPropertiesKHR == nil || size == 0 {
+		return nil
+	}
+	props := &vkHostPointerProperties{SType: stMemoryFdProps}
+	if r.f.GetMemoryFdPropertiesKHR(r.dev, handleDmabuf, int32(fd), unsafe.Pointer(props)) != vkSuccess {
+		return nil
+	}
+	ext := &vkExternalBufferCreateInfo{SType: stExternalBuffer, HandleTypes: handleDmabuf}
+	bi := &vkBufferCreateInfo{SType: stBuffer, Next: unsafe.Pointer(ext), Size: size, Usage: usageTransferSrc}
+	b := &hostBuf{size: size}
+	if r.f.CreateBuffer(r.dev, unsafe.Pointer(bi), 0, &b.buf) != vkSuccess {
+		return nil
+	}
+	var req vkMemoryRequirements
+	r.f.GetBufferMemoryRequirements(r.dev, b.buf, unsafe.Pointer(&req))
+	mt := r.memType(req.TypeBits&props.TypeBits, 0)
+	if mt < 0 || req.Size > size {
+		r.freeBuffer(b)
+		return nil
+	}
+	dup, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		r.freeBuffer(b)
+		return nil
+	}
+	imp := &vkImportMemoryFdInfo{SType: stImportMemoryFd, HandleType: handleDmabuf, FD: int32(dup)}
+	ai := &vkMemoryAllocateInfo{SType: stMemAlloc, Next: unsafe.Pointer(imp), Size: size, Type: uint32(mt)}
+	if r.f.AllocateMemory(r.dev, unsafe.Pointer(ai), 0, &b.mem) != vkSuccess {
+		unix.Close(dup) // the driver takes it only when it succeeds
+		r.freeBuffer(b)
+		return nil
+	}
+	if r.f.BindBufferMemory(r.dev, b.buf, b.mem, 0) != vkSuccess {
 		r.freeBuffer(b)
 		return nil
 	}

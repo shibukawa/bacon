@@ -65,8 +65,6 @@ var cuttlefishHALs = []string{
 	// on its back); and the hinge it has, which a phone has not.
 	"bin/hw/android.hardware.sensors-service.example", "etc/init/sensors-default.rc",
 	"etc/vintf/manifest/sensors-default.xml", "etc/permissions/android.hardware.sensor.hinge_angle.xml",
-	// AOSP's example GNSS, which is always at the same place.
-	"bin/hw/android.hardware.gnss-service.example", "etc/init/gnss-default.rc", "etc/vintf/manifest/gnss-default.xml",
 }
 
 // The software ones of the SDK's vendor that take their place.
@@ -94,10 +92,6 @@ var sdkHALs = []string{
 	"bin/hw/android.hardware.sensors-service.multihal", "etc/init/android.hardware.sensors-service-multihal.rc",
 	"etc/vintf/manifest/android.hardware.sensors-multihal.xml", "etc/sensors/hals.conf",
 	"lib64/hw/android.hardware.sensors@2.1-impl.ranchu.so",
-	// The emulator's GNSS, which bacon serves as the emulator does (its
-	// qemu pipe qemud:gps): where the host is, or a place that was set.
-	"bin/hw/android.hardware.gnss-service.ranchu", "etc/init/android.hardware.gnss-service.ranchu.rc",
-	"etc/vintf/manifest/android.hardware.gnss-service.ranchu.xml",
 }
 
 // No Wi-Fi and no Bluetooth: Cuttlefish's come from its host (a virtual

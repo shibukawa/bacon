@@ -578,8 +578,10 @@ func TestSpans(t *testing.T) {
 		t.Errorf("%d spans: %+v", len(spans), spans)
 	}
 	for _, s := range spans {
-		// 300 µs of work could not be measured with a coarse clock.
-		if d := time.Duration(s.End - s.Start); d < 300*time.Microsecond || d > 50*time.Millisecond || d%time.Millisecond == 0 {
+		// 300 µs of work could not be measured with a coarse clock. It may
+		// take much longer on a busy host: macOS CI runs the guest in the
+		// stub process of a VM, where one took 126 ms.
+		if d := time.Duration(s.End - s.Start); d < 300*time.Microsecond || d > time.Second || d%time.Millisecond == 0 {
 			t.Errorf("span of %v", d)
 		}
 		if off := time.Since(time.Unix(0, s.End)); off < -20*time.Millisecond || off > time.Minute {

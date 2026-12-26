@@ -60,9 +60,8 @@ var Camera = Download{
 	SHA256: "8f18bfbd943481c3309b132aa14e788822f5c86aaa42bba20905f723a2de37b2",
 }
 
-// Release is what an image of Android 14 for an ABI is made of. Venus, the
-// Codec2 HAL and the camera HAL are nil where bacon-contrib has no build for
-// the ABI yet (x86_64: SwiftShader alone, goldfish's decoders, no camera).
+// Release is what an image of Android 14 for an ABI is made of: the same for
+// arm64 and x86_64, each of bacon-contrib's builds for the ABI.
 type Release struct {
 	ABI        string // arm64-v8a, x86_64
 	Arch       string // the image's: arm64, amd64
@@ -88,7 +87,7 @@ func Android14(goarch string) (Release, error) {
 	case "arm64":
 		return Release{ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera}, nil
 	case "amd64":
-		return Release{ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: Cuttlefish14x86}, nil
+		return Release{ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: Cuttlefish14x86, Venus: &VenusX86, Codec2: &Codec2X86, Camera: &CameraX86}, nil
 	}
 	return Release{}, fmt.Errorf("no Android image for %s", goarch)
 }
@@ -102,6 +101,21 @@ var (
 	Cuttlefish14x86 = Download{
 		URL:    "https://ci.android.com/builds/submitted/17174556/aosp_cf_x86_64_phone-userdebug/latest/raw/aosp_cf_x86_64_phone-img-17174556.zip",
 		SHA256: "69fe39e8c791fff4820c90f535822c50416c64dd008a60276a55497d13605537",
+	}
+	// bacon's Codec2 HAL and camera HAL for x86_64: video on the host's
+	// hardware (hwmediacodec, VA-API on Linux), the host's cameras.
+	Codec2X86 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-14-35f0b0d0a677f037/codec2-android-14-35f0b0d0a677f037-x86_64.tar.gz",
+		SHA256: "82fa6aa544b126989bfdb886be82d3e6240107e080fc799a90308de5a7e8085e",
+	}
+	CameraX86 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-14-f011baf44055b2e9/camera-android-14-f011baf44055b2e9-x86_64.tar.gz",
+		SHA256: "11ddac1a45a4fd54232631b8cad6d28807db2311533097b3f5522e711d9c20bb",
+	}
+	// Venus for x86_64: Android draws on the host's GPU with --gpus.
+	VenusX86 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/mesa-android-26.3.3-d5382544707e08d6/mesa-android-26.3.3-d5382544707e08d6-x86_64.tar.gz",
+		SHA256: "a94e73529fdc24ef427813d028d2ec44061e06cb95aa0c33e63fb8be0ef167d7",
 	}
 )
 

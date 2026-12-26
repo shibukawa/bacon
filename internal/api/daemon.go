@@ -469,11 +469,12 @@ func (c *Ctr) spec() (container.Spec, error) {
 		}
 	}
 	if container.IsAndroid(c.Image.Config.Config.Labels, c.Image.Config.Config.Env) {
-		if err := spec.AndroidDefaults(cfg.Labels); err != nil {
+		if err := spec.AndroidImage(); err != nil {
 			return spec, badRequest(err.Error())
 		}
 	}
-	if err := spec.SetScreen(cfg.Labels["bacon.screen"]); err != nil {
+	spec.AndroidDevices(cfg.Labels)
+	if err := spec.SetScreen(cfg.Labels[container.LabelScreen]); err != nil {
 		return spec, badRequest(err.Error())
 	}
 	spec.AndroidGPU(cfg.Labels["bacon.gpu"])

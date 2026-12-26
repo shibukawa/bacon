@@ -126,7 +126,7 @@ binary. It only puts buffers on the screen and reads input.
 |---|---|---|---|
 | macOS | NSWindow, layer-backed NSView | `layer.contents = IOSurface`, no copy | each dumb buffer is an IOSurface; its Mach port goes to the viewer, which finds the screen as a service in the login's bootstrap namespace (`bootstrap_check_in`, named after the container's ID) |
 | Windows | HWND, the screen a child window | Vulkan swapchain; a GPU copy per frame into a texture, from the buffer's memory (GPU memory, or the section where the GPU has `VK_EXT_external_memory_host`), else through a staging buffer | each dumb buffer is a section, or with the GPU Vulkan memory exported as a Win32 handle; the viewer finds the screen as a named pipe (named after the container's ID) and duplicates each section's handle from the screen's process, which is confined and cannot open the viewer's |
-| Linux | X11 window through xcb (Xwayland on Wayland) | Vulkan: the GPU copies the buffer, imported as host memory (`VK_EXT_external_memory_host`), into a texture; amdgpu imports no shared memory, so there a staging buffer | each dumb buffer is a memfd; it goes over SCM_RIGHTS on a Unix socket of the abstract namespace named after the container's ID, either side checking that the other is the same user |
+| Linux | X11 window through xcb (Xwayland on Wayland) | Vulkan: the GPU copies the buffer into a texture, imported as a dma-buf (`VK_EXT_external_memory_dma_buf`: the GPU's buffers of containers with the GPU) or as host memory (`VK_EXT_external_memory_host`), else through a staging buffer (amdgpu imports no shared memory) | each dumb buffer is a memfd, or with the GPU a dma-buf of GBM; it goes over SCM_RIGHTS on a Unix socket of the abstract namespace named after the container's ID, either side checking that the other is the same user |
 
 Rendering:
 
@@ -303,11 +303,12 @@ makes the image in about 50 s:
     bacon android view android
 
 Nothing else is to be asked for. A container of an image that the pull made (its label
-`io.github.shibukawa.bacon.android`, or Android's environment for older ones) gets what a phone
-has: binder and root's privileges (init needs both), the screen and its touch panel, the GPU,
-sound (with the microphone if the host has one), the host's cameras, the sensors and the GPS; its
-command is init (`androidimg.InitCmd`). Labels turn parts off: `bacon.gpu=off`, `bacon.audio=off`
-(or `output`: no microphone), `bacon.camera=off`. A pull removes what earlier pulls left: the
+`io.github.shibukawa.bacon.android`, or Android's environment for older ones) gets binder and
+root's privileges (init needs both, `Spec.AndroidImage`), and with binder what a phone has
+(`Spec.AndroidDevices`, below): the screen and its touch panel, the GPU, sound (with the
+microphone if the host has one), the host's cameras and its location; the sensors come with
+Android. Its command is init (`androidimg.InitCmd`). Labels turn parts off: `bacon.gpu=off`,
+`bacon.screen=off`, `bacon.sound=off`, `bacon.camera=off`, `bacon.location=off`. A pull removes what earlier pulls left: the
 Android images that lost their name to it (unless a container uses them), and the downloads that
 no release needs any more (the SDK's and Cuttlefish's zips of both processors stay).
 
@@ -405,8 +406,18 @@ on an M3. What it took on top:
   `/vendor/lib64/hw`. With the GPU, bacon adds `androidboot.hardware.vulkan=virtio` to the
   bootconfig, and ANGLE (so SurfaceFlinger and the apps' GLES) runs on Venus -> virglrenderer ->
   MoltenVK -> Metal (`virglrenderer-1.3.0-4` and later; its macOS patches in bacon-contrib), or on
-  Windows -> the GPU's Vulkan driver (`virglrenderer-1.3.0-5` and later, with its `1001-windows-screen-buffers.patch`). Without, SwiftShader
+  Windows -> the GPU's Vulkan driver (`virglrenderer-1.3.0-5` and later, with its `1001-windows-screen-buffers.patch`;
+  `1.3.0-6` adds `1002-windows-adreno-shared-memory.patch`: on Adreno, importing a buffer that
+  another device is drawing into, or freeing one that another device still uses, stalls the whole
+  GPU, so virglrenderer waits for those devices and defers such frees; `1.3.0-7` fixes 1001's
+  answer to `vkGetMemoryResourcePropertiesMESA`, whose result was left unset, so that apps'
+  swapchains failed now and then). Without, SwiftShader
   stays.
+- An Android container (`--device /dev/binder`) has what a phone has without more `--device`
+  (`Spec.AndroidDevices`): the screen with its input (`/dev/dri/card0`), sound and the microphone
+  (`/dev/snd`), the host's cameras (`/dev/video0`) and its location (`/dev/gnss0`). The labels
+  `bacon.screen=off`, `bacon.sound=off`, `bacon.camera=off` and `bacon.location=off` leave one out
+  (`-l bacon.location=off`); its `--device` brings it all the same.
 - An Android container with a screen gets the GPU without `--gpus all` where bacon can serve it
   (`Spec.AndroidGPU`): on macOS, and on Windows with a `virglrenderer.dll` that imports screen
   buffers (`virgl_renderer_resource_import_win32`). Only the render node, not `/dev/dxg`. The
@@ -470,7 +481,7 @@ on an M3. What it took on top:
   them itself. Chrome then plays H.264 through `c2.bacon.avc.decoder` (Snapdragon X2: AVC and
   AV1 decoders, AVC and HEVC encoders; HEVC decoding needs the "HEVC Video Extensions").
 
-- Cameras: with `--device /dev/video0`, `/dev/video0` and `/dev/video1` are the host's camera
+- Cameras: in an Android container (or with `--device /dev/video0`), `/dev/video0` and `/dev/video1` are the host's camera
   (hwcamera: its default one, macOS's chosen in Control Center, or its first that is not virtual)
   as Android's back and front ones: V4L2 capture devices as a USB camera's, with motion JPEG
   frames of its landscape modes up to 1080p, whose bus_info tells the facing (`bacon:back`). A
@@ -479,7 +490,7 @@ on an M3. What it took on top:
   AOSP's external camera provider, as `ICameraProvider/internal/0`, with the facing and a session
   that stops all of its threads; pinned in `internal/androidimg`) serves them, and the pull takes
   out the emulator's provider and its made-up cameras: no camera on a host without one or
-  without `--device /dev/video0`. A camera that gives no frame in 5 s fails (EIO), as one that
+  with `bacon.camera=off`. A camera that gives no frame in 5 s fails (EIO), as one that
   macOS does not allow; macOS asks once, for bacon's shim (by its own Info.plist), and keeps the
   answer for a build signed with a lasting identity (an ad-hoc signed build asks again). JPEG
   stills are gralloc's BLOBs, dumb buffers of bytes. The cameras are a phone's: the back one's
@@ -491,6 +502,10 @@ on an M3. What it took on top:
   (reverse landscape); a host without a portrait mode is cropped to the aspect. AOSP's Camera
   app shows the preview upright and unstretched either way and saves its photos into the shared
   storage, whose EXIF orientation follows the accelerometer (below).
+  On Windows the container's process may not open the camera (its restricted token: Media
+  Foundation's activation fails with `0x8007000e`), so bacon serve opens it and sends the
+  container JPEG frames, one for each that the container asks for (`container/media.go`); those
+  are not turned with the device.
 
 - Sensors: the SDK emulator's (`android.hardware.sensors@2.1-impl.ranchu` under AOSP's multihal,
   in place of Cuttlefish's example HAL, whose readings never change, and its hinge). The HAL asks
@@ -505,34 +520,38 @@ on an M3. What it took on top:
   follows `user_rotation`, not the accelerometer. Other vsock ports refuse the connection, and a
   socket that listens (Cuttlefish's adb proxy) waits for no one.
 
-- Location: the SDK emulator's GNSS HAL (`android.hardware.gnss-service.ranchu`, in place of
-  Cuttlefish's example), which reads NMEA from the emulator's qemu pipe `qemud:gps`; bacon writes
-  `$GPGGA` and `$GPRMC` each second (`goldfish_gps.go`). The device is where the host is
-  ([hwsensor](https://github.com/shibukawa/hwsensor)'s `location`: Core Location, GeoClue,
-  Windows's Geolocator), watched only while Android reads the GPS, or at a place that was set:
-  `bacon android location NAME LAT LON [ALT]` (`host` to follow the host again; no place: where it
-  is), or the viewer's map (Device > Location…, Cmd-L, on macOS: a window with a web view of
-  Leaflet and OpenStreetMap's tiles, which the viewer's process serves on its loopback port, under
-  a random token, and fetches through itself: tiles kept a week in the user's cache, Nominatim's
-  search at most once a second). The screen's protocol carries it (`screen.Location`, in the mode
-  message and msgLocation), as it carries the rotation. macOS asks once, for bacon (its Info.plist's
-  NSLocationUsageDescription; the plist fills the room the linker leaves before the code to 3
-  bytes, so a longer one needs the packaging tool to make room). Until the host has said where it
-  is, there is no fix.
+- Location: in an Android container (or with `--device /dev/gnss0`), Android's GPS is where the
+  host is (hwsensor: Core Location, GeoClue, Windows.Devices.Geolocation), or at a place that was
+  set. Cuttlefish's GNSS HAL (`android.hardware.gnss-service.example`) asks `/dev/gnss1`, which its
+  init links to `/dev/hvc7`, once a second (`CMD_GET_LOCATION`), and bacon answers with the host's
+  last fix as a `Fix,GPS,...` line. bacon serve asks the host, from the first time the HAL opens the
+  device on, and sends the container its fixes: Windows does not tell a container's process (its
+  restricted token) where the computer is. With `bacon.location=off`, or until the host gives a fix,
+  the HAL reports its made-up place in Mountain View. Windows asks no question: Settings > Privacy &
+  security > Location must let desktop apps have it; macOS asks once, for bacon (its Info.plist says
+  why). Google Maps then shows the host's place. A place can be set instead, and the host is not
+  asked while it is: `bacon android location NAME LAT LON [ALT]` (`host` to follow the host again;
+  no place: where it is), or the viewer's map (Device > Location…, Cmd-L, on macOS: a window with a
+  web view of Leaflet and OpenStreetMap's tiles, which the viewer's process serves on its loopback
+  port, under a random token, and fetches through itself: tiles kept a week in the user's cache,
+  Nominatim's search at most once a second). The screen's protocol carries the location
+  (`screen.Location`, in the mode message and msgLocation), as it carries the rotation.
 
 - Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
   volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No
   passthrough nor FUSE-BPF (their ioctls are ENOTTY), so MediaProvider reads and writes through
   the daemon.
 
-- Microphone: with `--device /dev/snd`, the ranchu audio HAL records from ALSA's capture device,
-  which bacon feeds from the host's microphone through hwcamera's audio package. macOS asks once
-  for the microphone too. A host without a microphone (or `--device /dev/snd/pcmC0D0p`, playback
-  only) has no capture device, and Android is a device without one: the kernel gives it the
-  vendor SKU `nomic` (`androidboot.product.vendor.sku`), for which the pull adds
-  `vendor/etc/permissions/sku_nomic` (no `android.hardware.microphone`) and
-  `vendor/etc/audio/sku_nomic` (the vendor's audio policy, without its built-in microphone), so
-  that apps see no microphone rather than record silence. The same image serves both.
+- Microphone: with sound (an Android container, or `--device /dev/snd`), the ranchu audio HAL
+  records from ALSA's capture device, which bacon feeds from the host's microphone through
+  hwcamera's audio package. macOS asks once for the microphone too. On Windows bacon serve records,
+  as it opens the camera (WASAPI fails under the restricted token too), and sends the container the
+  samples. A host without a microphone (or `--device /dev/snd/pcmC0D0p`, playback only) has no
+  capture device, and Android is a device without one: the kernel gives it the vendor SKU `nomic`
+  (`androidboot.product.vendor.sku`), for which the pull adds `vendor/etc/permissions/sku_nomic`
+  (no `android.hardware.microphone`) and `vendor/etc/audio/sku_nomic` (the vendor's audio policy,
+  without its built-in microphone), so that apps see no microphone rather than record silence. The
+  same image serves both.
 
 Run (the GPU, the sound, the cameras and the rest come without options; `--label bacon.gpu=off`
 for SwiftShader):
@@ -593,9 +612,11 @@ of build 17174556) make `android:34-hybrid-x86_64` (`bacon android pull` on an x
 elsewhere; it pins both downloads by SHA-256), and it boots to the home screen on Linux with KVM (`sys.boot_completed` within 90 s
 on an AMD laptop), shown by the Linux viewer; touches and keys work. SwiftShader draws it, or with
 `--gpus all` the host's GPU: `ANGLE (AMD, Vulkan 1.3.354 (Virtio-GPU Venus (AMD Radeon 880M
-Graphics (RADV STRIX1))))`, with bacon-contrib's Venus for x86_64 (`mesa-android/build.sh VERSION
-x86_64`; the pull adds none until a release is pinned, nor bacon's Codec2 HAL), and Chrome
-plays H.264 through `c2.goldfish.h264.decoder` on VA-API (the host needs `libva2`). What it took:
+Graphics (RADV STRIX1))))`, with bacon-contrib's Venus for x86_64 (`mesa-android-26.3.3-d5382544707e08d6`).
+The pull adds bacon's Codec2 HAL and camera HAL for x86_64 too (`codec2-android-14-35f0b0d0a677f037`,
+`camera-android-14-f011baf44055b2e9`): `androidboot.bacon.codecs` is `avcdec,hevcdec,av1dec,avcenc,hevcenc`
+there (hwmediacodec on VA-API; the host needs `libva2`), and Chrome plays H.264 through
+`c2.bacon.avc.decoder`. What it took:
 
 - `MAP_32BIT` (`internal/mm`): ART maps what it keeps in 32 bits (its low_4gb maps) with it on
   x86-64, and took the low half of the high address bacon gave: zygote crashed in its first class
@@ -628,9 +649,14 @@ With the GPU on Linux:
   signaled, and SurfaceFlinger waited for its first one for ever (compute programs, which poll the
   GPU's feedback, did not notice).
 
-Left on x86_64: Chrome's sandboxed renderers die and restart now and
-then; toybox's `grep -iE` with bytes above 0x7f in its input faults in bionic's regex at random
-(x86_64's char is signed, an index goes negative; arm64's is unsigned), Android's own bug.
+Chrome's sandboxed renderers die and are restarted now and then (ActivityManager says "Scheduling
+restart of crashed service"): they are not crashes. Chrome closes the channel of a renderer it no
+longer needs (a spare one, one that a navigation replaced), which exits by itself (`ExitChildProcess`,
+status 0, no signal), and ActivityManager, which still had it bound, calls that a crash.
+
+Left on x86_64: toybox's `grep -iE` with bytes above 0x7f in its input faults in bionic's regex at
+random (x86_64's char is signed, an index goes negative; arm64's is unsigned), Android's own bug:
+not bacon's to fix. `grep -E` without `-i` does not.
 
 Left: devicelockcontroller fails to start; then adbd and the other
 `bacon android` commands.
