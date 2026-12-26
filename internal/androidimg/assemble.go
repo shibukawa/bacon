@@ -28,6 +28,7 @@ type Sources struct {
 	Venus                      []byte            // Mesa's vulkan.virtio.so, or nil
 	Codec2                     map[string][]byte // bacon's Codec2 HAL, by path in vendor, or nil
 	Camera                     map[string][]byte // bacon's camera HAL, by path in vendor, or nil
+	IME                        map[string][]byte // bacon's input method, by path in vendor, or nil
 	ABI                        string            // arm64-v8a ("" too) or x86_64
 	Log                        func(format string, args ...any)
 }
@@ -257,6 +258,11 @@ func assemble(s *Sources) (*tree, error) {
 	}
 	if s.Codec2 != nil {
 		if err := addCodec2(t, s.Codec2); err != nil {
+			return nil, err
+		}
+	}
+	if s.IME != nil {
+		if err := addIME(t, s.IME); err != nil {
 			return nil, err
 		}
 	}

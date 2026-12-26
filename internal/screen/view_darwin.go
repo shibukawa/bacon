@@ -75,6 +75,7 @@ type view struct {
 	tools objc.ID // the toolbar: a window beside it, its child
 	cur   uint32  // the buffer's ID, or 0
 
+	ime    imeState   // the device's editor (ime_darwin.go)
 	loc    Location   // where the device is
 	maps   *mapServer // the map's page, once it was opened
 	mapWin objc.ID
@@ -194,6 +195,8 @@ func (v *view) runTodo() {
 			m()
 		case Rotated:
 			v.turn(m.Rotation)
+		case IMEMessage:
+			v.imeMessage(m)
 		case Located:
 			v.loc = m.Location
 			if v.maps != nil {
@@ -389,7 +392,11 @@ func viewClass() (objc.Class, error) {
 func registerClasses() {
 	classOnce.Do(func() {
 		yes := func(objc.ID, objc.SEL) bool { return true }
-		theViewClass, classErr = objc.RegisterClass("BaconScreenView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
+		var protocols []*objc.Protocol
+		if p := objc.GetProtocol("NSTextInputClient"); p != nil {
+			protocols = append(protocols, p) // macOS's input methods give it their text
+		}
+		theViewClass, classErr = objc.RegisterClass("BaconScreenView", objc.GetClass("NSView"), protocols, nil, append([]objc.MethodDef{
 			{Cmd: objc.RegisterName("acceptsFirstResponder"), Fn: yes},
 			{Cmd: objc.RegisterName("isFlipped"), Fn: yes},
 			{Cmd: objc.RegisterName("acceptsFirstMouse:"), Fn: func(objc.ID, objc.SEL, objc.ID) bool { return true }},
@@ -403,13 +410,14 @@ func registerClasses() {
 			{Cmd: objc.RegisterName("keyDown:"), Fn: func(_ objc.ID, _ objc.SEL, e objc.ID) { theView.key(e, true) }},
 			{Cmd: objc.RegisterName("keyUp:"), Fn: func(_ objc.ID, _ objc.SEL, e objc.ID) { theView.key(e, false) }},
 			{Cmd: objc.RegisterName("flagsChanged:"), Fn: func(_ objc.ID, _ objc.SEL, e objc.ID) { theView.flagsChanged(e) }},
-		})
+		}, imeMethods()...))
 		if classErr != nil {
 			return
 		}
 		defs := []objc.MethodDef{
 			{Cmd: objc.RegisterName("applicationShouldTerminateAfterLastWindowClosed:"), Fn: func(objc.ID, objc.SEL, objc.ID) bool { return true }},
 			{Cmd: objc.RegisterName("windowDidResize:"), Fn: func(objc.ID, objc.SEL, objc.ID) { theView.layout(); theView.placeToolbar() }},
+			{Cmd: objc.RegisterName("windowDidBecomeKey:"), Fn: func(objc.ID, objc.SEL, objc.ID) { theView.syncClipboard() }},
 		}
 		for _, a := range deviceActions {
 			if a.title != "" {
@@ -829,6 +837,9 @@ func (v *view) key(e objc.ID, down bool) {
 		return // with Command: the viewer's, not the guest's
 	}
 	code := uint16(objc.Send[uint64](e, selKeyCode))
+	if v.imeKey(e, down, code) {
+		return // macOS's input method took it: text for the device's editor
+	}
 	if lk := macKeys[code]; lk != 0 {
 		kind := uint8(KeyUp)
 		if down {

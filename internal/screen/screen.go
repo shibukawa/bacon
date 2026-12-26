@@ -138,6 +138,9 @@ const (
 	// Data: a Location that the viewer asks for (Host: the host's; also
 	// screen -> viewer: where the device is now).
 	msgLocation = 6
+	// Data: a message of the input method (ime.go): to the device's (viewer
+	// -> screen), or from it (screen -> viewer).
+	msgIME = 7
 
 	// screen -> viewer
 	msgMode   = 10 // Data: width, height, DPI, refresh, rotation. Ports: where the viewer sends to.
@@ -205,6 +208,9 @@ type Server struct {
 	// Host to follow the host's. Whoever owns the location says where the
 	// device is then (SetLocation). Set before Listen.
 	OnLocation func(Location)
+	// OnIME gets the viewers' messages to the input method in the device
+	// (ime.go). Set before Listen.
+	OnIME func([]byte)
 
 	mu      sync.Mutex
 	viewers []*viewer
@@ -216,6 +222,8 @@ type Server struct {
 	rot     int
 	rotCh   chan struct{} // closed when rot changes, see RotationChange
 	loc     Location
+
+	imeFocus, imeCursor []byte // the input method's last, for viewers that come later
 }
 
 // Rotation is how the device is turned (Rotation0...).
@@ -390,6 +398,7 @@ func (s *Server) addViewer(v *viewer) bool {
 	if s.cur != nil {
 		v.showLocked(s.seq, s.cur)
 	}
+	s.imeStateLocked(v)
 	return true
 }
 
@@ -452,6 +461,10 @@ func (s *Server) received(v *viewer, id int32, data []byte) {
 		s.mu.Unlock()
 		if f := s.OnRotate; f != nil {
 			f(r)
+		}
+	case msgIME:
+		if s.OnIME != nil && len(data) > 0 {
+			s.OnIME(append([]byte(nil), data...))
 		}
 	case msgLocation:
 		if l, ok := getLocation(data); ok && s.OnLocation != nil {

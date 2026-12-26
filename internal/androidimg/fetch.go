@@ -60,6 +60,13 @@ var Camera = Download{
 	SHA256: "8f18bfbd943481c3309b132aa14e788822f5c86aaa42bba20905f723a2de37b2",
 }
 
+// IME is bacon's input method, from bacon-contrib (ime-android): the text of
+// the computer's input methods and both clipboards. Java: one for both ABIs.
+var IME = Download{
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/ime-android-14-f1e1f0aad9dbbc6b/ime-android-14-f1e1f0aad9dbbc6b.tar.gz",
+	SHA256: "19ecab391235632010609f103da16737ab06b4c6edb483fbfa70409cccd65219",
+}
+
 // Release is what an image of Android 14 for an ABI is made of: the same for
 // arm64 and x86_64, each of bacon-contrib's builds for the ABI.
 type Release struct {
@@ -70,6 +77,7 @@ type Release struct {
 	Venus      *Download
 	Codec2     *Download
 	Camera     *Download
+	IME        *Download
 }
 
 // Tag is how the images of the release are named: android:34-hybrid-TAG.
@@ -85,9 +93,9 @@ func (r Release) Tag() string {
 func Android14(goarch string) (Release, error) {
 	switch goarch {
 	case "arm64":
-		return Release{ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera}, nil
+		return Release{ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera, IME: &IME}, nil
 	case "amd64":
-		return Release{ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: Cuttlefish14x86, Venus: &VenusX86, Codec2: &Codec2X86, Camera: &CameraX86}, nil
+		return Release{ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: Cuttlefish14x86, Venus: &VenusX86, Codec2: &Codec2X86, Camera: &CameraX86, IME: &IME}, nil
 	}
 	return Release{}, fmt.Errorf("no Android image for %s", goarch)
 }
@@ -144,9 +152,9 @@ func VendorFiles(file string) (map[string][]byte, error) {
 		if h.Typeflag != tar.TypeReg {
 			continue
 		}
-		// <package>/bin/hw/..., <package>/etc/...; not the licenses
+		// <package>/bin/hw/..., <package>/etc/..., <package>/app/...; not the licenses
 		_, rel, ok := strings.Cut(h.Name, "/")
-		if !ok || !(strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "etc/")) {
+		if !ok || !(strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "etc/") || strings.HasPrefix(rel, "app/")) {
 			continue
 		}
 		var b bytes.Buffer
@@ -299,7 +307,7 @@ func StaleDownloads(dir string) []string {
 		if err != nil {
 			continue
 		}
-		for _, d := range []*Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
+		for _, d := range []*Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.IME} {
 			if d != nil {
 				keep[d.File()] = true
 				keep[d.File()+".sha256"] = true
