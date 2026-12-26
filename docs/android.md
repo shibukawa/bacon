@@ -299,8 +299,8 @@ tmpfs. It downloads both zips (pinned by SHA-256; the SDK's once its license is 
 makes the image in about 50 s:
 
     bacon android pull --accept-license     # android:34-hybrid-arm64
-    bacon run -d --name android --privileged --device /dev/binder --device /dev/dri/card0 \
-      --device /dev/snd android:34-hybrid-arm64 /system/bin/sh -c \
+    bacon run -d --name android --privileged --device /dev/binder android:34-hybrid-arm64 \
+      /system/bin/sh -c \
       'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
     bacon android view android
 
@@ -405,6 +405,11 @@ on an M3. What it took on top:
   answer to `vkGetMemoryResourcePropertiesMESA`, whose result was left unset, so that apps'
   swapchains failed now and then). Without, SwiftShader
   stays.
+- An Android container (`--device /dev/binder`) has what a phone has without more `--device`
+  (`Spec.AndroidDevices`): the screen with its input (`/dev/dri/card0`), sound and the microphone
+  (`/dev/snd`), the host's cameras (`/dev/video0`) and its location (`/dev/gnss0`). The labels
+  `bacon.screen=off`, `bacon.sound=off`, `bacon.camera=off` and `bacon.location=off` leave one out
+  (`-l bacon.location=off`); its `--device` brings it all the same.
 - An Android container with a screen gets the GPU without `--gpus all` where bacon can serve it
   (`Spec.AndroidGPU`): on macOS, and on Windows with a `virglrenderer.dll` that imports screen
   buffers (`virgl_renderer_resource_import_win32`). Only the render node, not `/dev/dxg`. The
@@ -468,7 +473,7 @@ on an M3. What it took on top:
   them itself. Chrome then plays H.264 through `c2.bacon.avc.decoder` (Snapdragon X2: AVC and
   AV1 decoders, AVC and HEVC encoders; HEVC decoding needs the "HEVC Video Extensions").
 
-- Cameras: with `--device /dev/video0`, `/dev/video0` and `/dev/video1` are the host's camera
+- Cameras: in an Android container (or with `--device /dev/video0`), `/dev/video0` and `/dev/video1` are the host's camera
   (hwcamera: its default one, macOS's chosen in Control Center, or its first that is not virtual)
   as Android's back and front ones: V4L2 capture devices as a USB camera's, with motion JPEG
   frames of its landscape modes up to 1080p, whose bus_info tells the facing (`bacon:back`). A
@@ -477,26 +482,41 @@ on an M3. What it took on top:
   AOSP's external camera provider, as `ICameraProvider/internal/0`, with the facing and a session
   that stops all of its threads; pinned in `internal/androidimg`) serves them, and the pull takes
   out the emulator's provider and its made-up cameras: no camera on a host without one or
-  without `--device /dev/video0`. A camera that gives no frame in 5 s fails (EIO), as one that
+  with `bacon.camera=off`. A camera that gives no frame in 5 s fails (EIO), as one that
   macOS does not allow; macOS asks once, for bacon's shim (by its own Info.plist), and keeps the
   answer for a build signed with a lasting identity (an ad-hoc signed build asks again). JPEG
   stills are gralloc's BLOBs, dumb buffers of bytes. AOSP's Camera app shows the preview (in a
   portrait view, stretched: the frames are landscape) and saves its photos into the shared
-  storage.
+  storage. On Windows the container's process may not open the camera (its restricted token:
+  Media Foundation's activation fails with `0x8007000e`), so bacon serve opens it and sends the
+  container JPEG frames, one for each that the container asks for (`container/media.go`).
+
+- Location: in an Android container (or with `--device /dev/gnss0`), Android's GPS is where the host is (hwsensor: Core
+  Location, GeoClue, Windows.Devices.Geolocation). Cuttlefish's GNSS HAL
+  (`android.hardware.gnss-service.example`) asks `/dev/gnss1`, which its init links to
+  `/dev/hvc7`, once a second (`CMD_GET_LOCATION`), and bacon answers with the host's last fix as a
+  `Fix,GPS,...` line. bacon serve asks the host, from the first time the HAL opens the device on,
+  and sends the container its fixes: Windows does not tell a container's process (its restricted
+  token) where the computer is. With `bacon.location=off`, or until the host gives a fix, the HAL reports
+  its made-up place in Mountain View. Windows asks no question: Settings > Privacy & security >
+  Location must let desktop apps have it; macOS asks once, for bacon (its Info.plist says why).
+  Google Maps then shows the host's place.
 
 - Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
   volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No
   passthrough nor FUSE-BPF (their ioctls are ENOTTY), so MediaProvider reads and writes through
   the daemon.
 
-- Microphone: with `--device /dev/snd`, the ranchu audio HAL records from ALSA's capture device,
+- Microphone: with sound (an Android container, or `--device /dev/snd`), the ranchu audio HAL records from ALSA's capture device,
   which bacon feeds from the host's microphone through hwcamera's audio package. A host without
-  a microphone has no capture device. macOS asks once for the microphone too.
+  a microphone has no capture device. macOS asks once for the microphone too. On Windows bacon
+  serve records, as it opens the camera (WASAPI fails under the restricted token too), and sends
+  the container the samples.
 
 Run with the GPU:
 
-    bacon run -d --name android --privileged --device /dev/binder \
-      --device /dev/dri/card0 --device /dev/snd --device /dev/video0 android:34-hybrid-arm64 /system/bin/sh -c \
+    bacon run -d --name android --privileged --device /dev/binder android:34-hybrid-arm64 \
+      /system/bin/sh -c \
       'mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup'
 
 `dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,

@@ -238,6 +238,9 @@ func (t *Thread) openDevice(n *vfs.Inode, flags int) (FileOps, error) {
 	if major == 10 && minor == fuseMinor && t.P.k.hasFuse() {
 		return devFile{&fuseDev{k: t.P.k}, n}, nil
 	}
+	if major == hvcMajor && minor == gnssMinor && t.P.k.gnss != nil {
+		return devFile{t.P.k.openGNSS(), n}, nil
+	}
 	if major == dmaHeapMajor && int(minor) < len(dmaHeapNames) && t.P.k.Android {
 		return devFile{&dmaHeapFile{k: t.P.k}, n}, nil
 	}

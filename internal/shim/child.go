@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -364,6 +365,13 @@ func (s *server) run(m message) {
 			return nil
 		}
 		sp.Docker = func(c net.Conn) { s.dials.dial(DialDocker, c) }
+		sp.LocationDial = func(c net.Conn) { s.dials.dial(DialLocation, c) }
+		if runtime.GOOS == "windows" {
+			// The restricted token may open neither (see container/media.go);
+			// on macOS the shim has its own permission for them.
+			sp.CameraDial = func(c net.Conn) { s.dials.dial(DialCamera, c) }
+			sp.MicDial = func(c net.Conn) { s.dials.dial(DialMic, c) }
+		}
 		sp.HostDial = s.dials.dial
 		if m.Start.Spans || m.Start.ForwardTo != "" {
 			s.receive(m.Start)

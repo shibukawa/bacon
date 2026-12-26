@@ -10,7 +10,10 @@ import (
 // What a container can connect to, see Shim.OnDial. Privileged ones also have
 // the kinds of package nest.
 const (
-	DialDocker = "docker" // the Docker Engine API
+	DialDocker   = "docker"   // the Docker Engine API
+	DialLocation = "location" // the host's location (container.ServeLocation)
+	DialCamera   = "camera"   // the host's camera (container.ServeCamera)
+	DialMic      = "mic"      // the host's microphone (container.ServeMic)
 )
 
 // dialID marks the IDs of connections: the child makes them, and they must

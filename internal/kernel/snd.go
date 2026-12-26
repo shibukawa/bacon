@@ -57,9 +57,9 @@ func (k *Kernel) setupAudio(dev *vfs.Inode) {
 	logf := func(f string, a ...any) { k.Unsupported(fmt.Sprintf(f, a...)) }
 	// The microphone through hwcamera; playback (and what the host plays)
 	// through bacon's own.
-	host := &audio.Mic{Backend: &audio.Host{Logf: logf}, Logf: logf}
+	host := &audio.Mic{Backend: &audio.Host{Logf: logf}, Host: k.MicHost, Logf: logf}
 	mode := k.Audio
-	if mode == AudioAll && len(hostMicrophones()) == 0 {
+	if mode == AudioAll && len(hostMicrophones(k.MicHost)) == 0 {
 		// A host without a microphone: the card has no capture device, as
 		// a machine without one.
 		logf("audio: the host has no microphone")
@@ -84,11 +84,15 @@ func (k *Kernel) setupAudio(dev *vfs.Inode) {
 	}
 }
 
-// hostMicrophones are the host's microphones; tests replace it.
-var hostMicrophones = func() []string {
+// hostMicrophones are the host's microphones, of host (nil: this process's);
+// tests replace it.
+var hostMicrophones = func(host audio.MicHost) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return audio.Microphones(ctx)
+	if host == nil {
+		host = audio.HostMic{}
+	}
+	return host.Microphones(ctx)
 }
 
 // ServePulse starts the PulseAudio server on PulseSocket, whose directory

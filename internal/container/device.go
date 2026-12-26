@@ -22,6 +22,10 @@ func (s *Spec) AddDevice(dev string) error {
 	if path.Clean(guest) != path.Clean(host) {
 		return fmt.Errorf("device %s: cannot appear under another path", dev)
 	}
+	if IsLocationDevice(host) {
+		s.Location = true // the host's location, for Android's GNSS HAL (location.go)
+		return nil
+	}
 	switch path.Clean(host) {
 	case "/dev/snd", "/dev/snd/pcmC0D0c":
 		s.Audio = kernel.AudioAll
@@ -44,10 +48,47 @@ func (s *Spec) AddDevice(dev string) error {
 	return nil
 }
 
+// Labels that keep a device out of an Android container, with "off" as their
+// value (AndroidDevices). bacon.screen is also the screen's size (SetScreen).
+const (
+	LabelScreen   = "bacon.screen"
+	LabelSound    = "bacon.sound"
+	LabelCamera   = "bacon.camera"
+	LabelLocation = "bacon.location"
+)
+
+// LabelOff reports whether the value of a label turns its device off.
+func LabelOff(v string) bool {
+	switch strings.ToLower(v) {
+	case "off", "false", "0", "no", "none":
+		return true
+	}
+	return false
+}
+
+// AndroidDevices gives an Android container (--device /dev/binder) what a
+// phone has without more --device: the screen with its input, sound and the
+// microphone, the host's cameras and its location. The labels above, set to
+// off, leave one out; a --device of it brings it all the same.
+func (s *Spec) AndroidDevices(labels map[string]string) {
+	if !s.Android {
+		return
+	}
+	if s.Screen == nil && !LabelOff(labels[LabelScreen]) {
+		m := screen.DefaultMode
+		s.Screen = &m
+	}
+	if s.Audio == kernel.AudioNone && !LabelOff(labels[LabelSound]) {
+		s.Audio = kernel.AudioAll
+	}
+	s.Cameras = s.Cameras || !LabelOff(labels[LabelCamera])
+	s.Location = s.Location || !LabelOff(labels[LabelLocation])
+}
+
 // SetScreen sets the size of the screen that /dev/dri/card0 brings, from
 // the label bacon.screen (screen.ParseMode); an empty v keeps the phone's.
 func (s *Spec) SetScreen(v string) error {
-	if v == "" || s.Screen == nil {
+	if v == "" || LabelOff(v) || s.Screen == nil {
 		return nil
 	}
 	m, err := screen.ParseMode(v, *s.Screen)
@@ -94,8 +135,7 @@ func (s *Spec) AndroidGPU(label string) {
 	if s.GPU || !s.Android || s.Screen == nil || !kernel.GPUSupported {
 		return
 	}
-	switch strings.ToLower(label) {
-	case "off", "false", "0", "no":
+	if LabelOff(label) {
 		return
 	}
 	if !virgl.ImportsScreens() {
