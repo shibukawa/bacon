@@ -175,7 +175,8 @@ jobs:
     # Audio library come from bacon-contrib. The sound card is not used
     # without BACON_TEST_AUDIO.
     runs-on: macos-26
-    timeout-minutes: 20
+    # About 11 minutes of building (go-treeshake) and 7 of tests on macos-26.
+    timeout-minutes: 30
     env:
       BACON_HOME: ${{ github.workspace }}/.bacon-home
       # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
