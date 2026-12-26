@@ -128,6 +128,7 @@ func (s *Server) serveViewer(to mach.Port, done chan struct{}) {
 type Client struct {
 	Mode     Mode
 	Rotation int       // how the device was turned when it connected (Rotated tells changes)
+	Location Location  // where the device was when it connected (Located tells changes)
 	in       mach.Port // ours
 	out      mach.Port // the screen's port for us
 }
@@ -162,6 +163,9 @@ func Dial(name string) (*Client, error) {
 	c := &Client{Mode: mode, in: in, out: m.Ports[0]}
 	if len(m.Data) >= 20 {
 		c.Rotation = int(le.Uint32(m.Data[16:])) & 3
+	}
+	if l, ok := getLocation(m.Data[min(len(m.Data), 20):]); ok {
+		c.Location = l
 	}
 	return c, nil
 }
@@ -206,6 +210,10 @@ func (c *Client) Next() any {
 			if len(m.Data) >= 4 {
 				return Rotated{Rotation: int(le.Uint32(m.Data)) & 3}
 			}
+		case msgLocation:
+			if l, ok := getLocation(m.Data); ok {
+				return Located{l}
+			}
 		case msgBye:
 			return Closed{}
 		}
@@ -226,6 +234,12 @@ func (c *Client) Shown(seq uint64) error {
 // tells every viewer (Rotated).
 func (c *Client) Rotate(rotation int) error {
 	return mach.SendMsg(c.out, &mach.Msg{ID: msgRotate, Data: le.AppendUint32(nil, uint32(rotation&3))}, 1000)
+}
+
+// SetLocation asks for the device to be at l, or where the host is
+// (l.Host): the screen tells every viewer (Located).
+func (c *Client) SetLocation(l Location) error {
+	return mach.SendMsg(c.out, &mach.Msg{ID: msgLocation, Data: putLocation(nil, l)}, 1000)
 }
 
 // Input sends input.

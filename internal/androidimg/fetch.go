@@ -56,8 +56,8 @@ var Codec2 = Download{
 // external camera provider, on the host's cameras that bacon serves as
 // /dev/videoN.
 var Camera = Download{
-	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-14-fe953b78fa33749e/camera-android-14-fe953b78fa33749e-arm64.tar.gz",
-	SHA256: "5e30d3cdcfdf8404d3b442ee036688ce42af74fa4ce85ea46ad0dea52774404d",
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-14-8476a0d2e6527c63/camera-android-14-8476a0d2e6527c63-arm64.tar.gz",
+	SHA256: "8f18bfbd943481c3309b132aa14e788822f5c86aaa42bba20905f723a2de37b2",
 }
 
 // Release is what an image of Android 14 for an ABI is made of: the same for
@@ -285,4 +285,33 @@ func VenusLibrary(file string) ([]byte, error) {
 			return b.Bytes(), nil
 		}
 	}
+}
+
+// StaleDownloads are the files in dir (where Fetch puts them) that no
+// release of either processor needs any more: bacon-contrib's HALs that were
+// pinned before, partial downloads. The SDK's and Cuttlefish's images of
+// both stay, so that a pull for the other processor does not fetch them
+// again.
+func StaleDownloads(dir string) []string {
+	keep := map[string]bool{}
+	for _, arch := range []string{"arm64", "amd64"} {
+		rel, err := Android14(arch)
+		if err != nil {
+			continue
+		}
+		for _, d := range []*Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
+			if d != nil {
+				keep[d.File()] = true
+				keep[d.File()+".sha256"] = true
+			}
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && !keep[e.Name()] {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	return out
 }

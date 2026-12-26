@@ -61,6 +61,10 @@ var cuttlefishHALs = []string{
 	"etc/permissions/android.hardware.hardware_keystore.rust-keymint.xml",
 	"bin/hw/android.hardware.boot-service.default", "etc/init/android.hardware.boot-service.default.rc",
 	"etc/vintf/manifest/android.hardware.boot-service.default.xml",
+	// AOSP's example sensors, which read the same for ever (the device lies
+	// on its back); and the hinge it has, which a phone has not.
+	"bin/hw/android.hardware.sensors-service.example", "etc/init/sensors-default.rc",
+	"etc/vintf/manifest/sensors-default.xml", "etc/permissions/android.hardware.sensor.hinge_angle.xml",
 }
 
 // The software ones of the SDK's vendor that take their place.
@@ -82,6 +86,12 @@ var sdkHALs = []string{
 	"etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml",
 	"etc/seccomp_policy/android.hardware.media.c2@1.2-default-seccomp_policy",
 	"etc/media_codecs.xml", "etc/media_codecs_google_video.xml",
+	// The emulator's sensors, under AOSP's multihal, which bacon serves as
+	// the emulator does (its qemu pipe qemud:sensors, on vsock): gravity
+	// turns with the screen.
+	"bin/hw/android.hardware.sensors-service.multihal", "etc/init/android.hardware.sensors-service-multihal.rc",
+	"etc/vintf/manifest/android.hardware.sensors-multihal.xml", "etc/sensors/hals.conf",
+	"lib64/hw/android.hardware.sensors@2.1-impl.ranchu.so",
 }
 
 // No Wi-Fi and no Bluetooth: Cuttlefish's come from its host (a virtual
@@ -235,6 +245,7 @@ func assemble(s *Sources) (*tree, error) {
 	// There are no block devices: /data is a tmpfs that mount_all mounts
 	// (androidboot.fstab_suffix=bacon), unencrypted, which lets zygote start.
 	t.write("vendor/etc/fstab.bacon", []byte("tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount\n"))
+	addNoMic(t, s.logf)
 	if err := flattenAPEXes(t, s); err != nil {
 		return nil, err
 	}

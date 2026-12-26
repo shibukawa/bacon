@@ -115,7 +115,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 			// image as vendor_boot would bring them.
 			m["bootconfig"] = genFileNode(func() []byte {
 				b, _ := k.readFile("/bootconfig")
-				return mediaBootconfig(k.gpuBootconfig(b), hostCodecs())
+				return k.micBootconfig(mediaBootconfig(k.gpuBootconfig(b), hostCodecs()))
 			})
 			m["config.gz"] = genFileNode(k.kernelConfig)
 		}
@@ -735,6 +735,7 @@ func (k *Kernel) SetupMounts() {
 		k.setupAshmem(dev)
 		k.setupDmaHeaps(dev)
 		k.setupGoldfishAS(dev)
+		k.setupQemuPipes()
 		if k.Location {
 			k.setupGNSS(dev)
 		}

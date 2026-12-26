@@ -84,6 +84,21 @@ func (k *Kernel) setupAudio(dev *vfs.Inode) {
 	}
 }
 
+// noMicSKU is the vendor SKU of an Android without a microphone, whose
+// configuration the image has (androidimg.NoMicSKU): no
+// android.hardware.microphone, no built-in microphone in the audio policy.
+const noMicSKU = "nomic"
+
+// micBootconfig is Android's bootconfig as the sound card has it: without a
+// capture device (a host without a microphone, or a container that may not
+// record), Android is a device without a microphone.
+func (k *Kernel) micBootconfig(b []byte) []byte {
+	if k.snd != nil && k.snd.mode == AudioAll {
+		return b
+	}
+	return withBootParam(b, "androidboot.product.vendor.sku", noMicSKU)
+}
+
 // hostMicrophones are the host's microphones, of host (nil: this process's);
 // tests replace it.
 var hostMicrophones = func(host audio.MicHost) []string {

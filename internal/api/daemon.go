@@ -468,6 +468,11 @@ func (c *Ctr) spec() (container.Spec, error) {
 			return spec, badRequest(err.Error())
 		}
 	}
+	if container.IsAndroid(c.Image.Config.Config.Labels, c.Image.Config.Config.Env) {
+		if err := spec.AndroidImage(); err != nil {
+			return spec, badRequest(err.Error())
+		}
+	}
 	spec.AndroidDevices(cfg.Labels)
 	if err := spec.SetScreen(cfg.Labels[container.LabelScreen]); err != nil {
 		return spec, badRequest(err.Error())

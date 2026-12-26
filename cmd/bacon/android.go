@@ -14,12 +14,13 @@ import (
 
 // cmdAndroid is bacon android: view shows the screen of a container that
 // has one (--device /dev/dri/card0); key presses its hardware buttons and
-// rotate turns it, as the viewer's Device menu does; install, launch and
+// rotate turns it, as the viewer's Device menu does; location says where it
+// is, as the viewer's map does; install, launch and
 // logcat do what adb's install, shell monkey and logcat do; pull makes the
 // image from Google's and AOSP's downloads.
 func cmdAndroid(args []string) int {
 	usage := func() int {
-		fmt.Fprintln(os.Stderr, "Usage:  bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android pull [--accept-license] [34]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
+		fmt.Fprintln(os.Stderr, "Usage:  bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]\n        bacon android pull [--accept-license] [34]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
 		return 2
 	}
 	if len(args) == 0 {
@@ -32,6 +33,8 @@ func cmdAndroid(args []string) int {
 		return androidKey(args[1:])
 	case "rotate":
 		return androidRotate(args[1:])
+	case "location":
+		return androidLocation(args[1:])
 	case "pull":
 		return androidPull(args[1:])
 	case "install":
@@ -179,6 +182,68 @@ func androidRotate(args []string) int {
 		return fail(err)
 	}
 	return 0
+}
+
+// androidLocation says where the device is (degrees, and meters above the
+// sea), or that it is where the host is (host); without either, it tells
+// where it is.
+func androidLocation(args []string) int {
+	fs := newFlags("android location")
+	parseFlags(fs, "android location", args, "CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]")
+	if fs.NArg() < 1 || fs.NArg() > 4 {
+		fmt.Fprintf(os.Stderr, "%s android location requires a container, and host or a latitude and a longitude.\n", prog())
+		return 1
+	}
+	name := fs.Arg(0)
+	_, svc, err := androidScreen(name)
+	if err != nil {
+		return fail(err)
+	}
+	c, err := screen.Dial(svc)
+	if err != nil {
+		return screenErr(name, err)
+	}
+	defer c.Close()
+	switch {
+	case fs.NArg() == 1:
+		fmt.Println(describeLocation(c.Location))
+		return 0
+	case fs.NArg() == 2 && strings.EqualFold(fs.Arg(1), "host"):
+		return failIf(c.SetLocation(screen.Location{Host: true}))
+	case fs.NArg() == 2:
+		break
+	default:
+		var v [3]float64
+		for i := 1; i < fs.NArg(); i++ {
+			if v[i-1], err = strconv.ParseFloat(fs.Arg(i), 64); err != nil {
+				break
+			}
+		}
+		if err == nil && v[0] >= -90 && v[0] <= 90 && v[1] >= -180 && v[1] <= 180 {
+			return failIf(c.SetLocation(screen.Location{Known: true, Lat: v[0], Lon: v[1], Alt: v[2]}))
+		}
+	}
+	fmt.Fprintf(os.Stderr, "%s: a location is host, or a latitude (-90...90) and a longitude (-180...180) in degrees, and an altitude in meters\n", prog())
+	return 1
+}
+
+func failIf(err error) int {
+	if err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+// describeLocation is where the device is, for people.
+func describeLocation(l screen.Location) string {
+	where := "not known yet"
+	if l.Known {
+		where = fmt.Sprintf("%.6f, %.6f, %.0f m", l.Lat, l.Lon, l.Alt)
+	}
+	if l.Host {
+		return "the host's: " + where
+	}
+	return where
 }
 
 // setAndroidRotation tells Android how the device is turned: the rotation
