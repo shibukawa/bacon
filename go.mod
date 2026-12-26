@@ -15,7 +15,7 @@ require (
 	github.com/shibukawa/bdf v0.2.4
 	github.com/shibukawa/hwcamera v0.1.1-0.20261122132006-738e0cb7533b
 	github.com/shibukawa/hwmediacodec v0.6.1
-	github.com/shibukawa/hwsensor v0.0.0-20261226133506-36403b157153
+	github.com/shibukawa/hwsensor v0.1.0
 	github.com/shibukawa/misa77-go v0.1.0
 	github.com/spf13/pflag v1.1.0
 	github.com/tonistiigi/dchapes-mode v0.0.0-20250318174251-73d941a28323
