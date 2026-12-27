@@ -549,8 +549,16 @@ on an M3. What it took on top:
   editor go to Android's keyboard as they are. The clipboards follow each other: the Mac's goes to
   Android when the viewer comes to the front or Android's editor changes, Android's comes to the Mac
   when it changes (Android lets the input method in use read it in the background). There is no
-  keyboard on the screen. The viewers of Linux and Windows do not take their input methods' text
-  yet: their keys go to Android's keyboard as before.
+  keyboard on the screen. The Linux viewer (`screen/ime_linux.go`) does the same with IBus, over
+  D-Bus (`screen/ibus_linux.go`): IBus's own bus (`IBUS_ADDRESS`, or the address file that
+  ibus-daemon writes for the display), else IBus's portal on the session bus, which Fcitx 5 serves
+  too. While Android has an editor, keys go to IBus (`ProcessKeyEvent`, with keysyms from X's
+  keyboard mapping, `screen/keysym_linux.go`); its preedit goes to Android as composed text, what it
+  commits as text, and keys it does not take to Android's keyboard as they are. Without IBus, keys
+  go to Android's keyboard as before. The clipboard is X's CLIPBOARD selection (Xwayland's on
+  Wayland, `screen/clip_linux.go`): asked for when the window gets the keyboard or Android's editor
+  changes; Android's is the window's to give while no other client takes it. The Windows viewer does
+  not take its input methods' text yet: its keys go to Android's keyboard as before.
 
 - Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
   volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No

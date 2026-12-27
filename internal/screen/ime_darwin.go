@@ -15,11 +15,8 @@ package screen
 
 import (
 	"encoding/binary"
-	"fmt"
 	"math"
-	"os"
 	"structs"
-	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
@@ -45,25 +42,8 @@ var (
 	selSetStringForTyp = objc.RegisterName("setString:forType:")
 )
 
-// imeTrace (BACON_TRACE_IME) adds what is typed and copied to the log of
-// the input methods (Options.Log), and prints it.
-var imeTrace = os.Getenv("BACON_TRACE_IME") != ""
-
-// imeLog writes what happens to the viewer's log (Options.Log). text is
-// what was typed or copied: only with BACON_TRACE_IME, which also prints the
-// line.
-func (v *view) imeLog(text, f string, a ...any) {
-	line := time.Now().Format("2006-01-02 15:04:05.000 ") + "ime: " + fmt.Sprintf(f, a...)
-	if imeTrace && text != "" {
-		line += fmt.Sprintf(" %q", text)
-	}
-	if v.o.Log != nil {
-		fmt.Fprintln(v.o.Log, line)
-	}
-	if imeTrace {
-		fmt.Fprintln(os.Stderr, "bacon: "+line)
-	}
-}
+// imeLog writes what happens to the viewer's log (imeLogTo).
+func (v *view) imeLog(text, f string, a ...any) { imeLogTo(v.o.Log, text, f, a...) }
 
 // imeState is what the viewer knows of the device's editor.
 type imeState struct {

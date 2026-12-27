@@ -5,6 +5,13 @@ package screen
 // input method in the device. Types 1 to 99 go to the device: text (composed,
 // committed, deleted) and the computer's clipboard; 100 and up come from it.
 
+import (
+	"fmt"
+	"io"
+	"os"
+	"time"
+)
+
 // Types of the input method's messages.
 const (
 	IMECompose = 1   // UTF-8: text being composed
@@ -56,4 +63,24 @@ func getIME(d []byte) (IMEMessage, bool) {
 		return IMEMessage{}, false
 	}
 	return IMEMessage{Type: d[0], Data: append([]byte(nil), d[1:]...)}, true
+}
+
+// imeTrace (BACON_TRACE_IME) adds what is typed and copied to the log of
+// the input methods (Options.Log), and prints it.
+var imeTrace = os.Getenv("BACON_TRACE_IME") != ""
+
+// imeLogTo writes a line of what a viewer does with the computer's input
+// methods and clipboards to w (Options.Log, may be nil). text is what was
+// typed or copied: only with BACON_TRACE_IME, which also prints the line.
+func imeLogTo(w io.Writer, text, f string, a ...any) {
+	line := time.Now().Format("2006-01-02 15:04:05.000 ") + "ime: " + fmt.Sprintf(f, a...)
+	if imeTrace && text != "" {
+		line += fmt.Sprintf(" %q", text)
+	}
+	if w != nil {
+		fmt.Fprintln(w, line)
+	}
+	if imeTrace {
+		fmt.Fprintln(os.Stderr, "bacon: "+line)
+	}
 }
