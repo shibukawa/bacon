@@ -29,6 +29,7 @@ import (
 
 // Kernel is one container's kernel instance.
 type Kernel struct {
+	ns nsFiles // /proc/PID/ns (nsfs.go)
 	// pipeMax is /proc/sys/fs/pipe-max-size as written; 0: pipeMaxDefault.
 	pipeMax     atomic.Int64
 	M           *vm.Machine

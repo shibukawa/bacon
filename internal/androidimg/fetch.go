@@ -60,19 +60,20 @@ var Camera = Download{
 	SHA256: "8f18bfbd943481c3309b132aa14e788822f5c86aaa42bba20905f723a2de37b2",
 }
 
-// Release is what an image of Android 14 for an ABI is made of: the same for
+// Release is what an image of an Android for an ABI is made of: the same for
 // arm64 and x86_64, each of bacon-contrib's builds for the ABI.
 type Release struct {
+	API        int    // the SDK's level: 34 (Android 14), 37 (Android 17)
 	ABI        string // arm64-v8a, x86_64
 	Arch       string // the image's: arm64, amd64
 	SDK        Download
-	Cuttlefish Download
+	Cuttlefish *Download // nil: the SDK's vendor
 	Venus      *Download
 	Codec2     *Download
 	Camera     *Download
 }
 
-// Tag is how the images of the release are named: android:34-hybrid-TAG.
+// Tag is how the images of the release are named: android:API-hybrid-TAG.
 func (r Release) Tag() string {
 	if r.ABI == "x86_64" {
 		return "x86_64"
@@ -80,16 +81,42 @@ func (r Release) Tag() string {
 	return "arm64"
 }
 
-// Android14 is the release of Android 14 for the host's processor (GOARCH):
-// arm64 or amd64.
-func Android14(goarch string) (Release, error) {
-	switch goarch {
-	case "arm64":
-		return Release{ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera}, nil
-	case "amd64":
-		return Release{ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: Cuttlefish14x86, Venus: &VenusX86, Codec2: &Codec2X86, Camera: &CameraX86}, nil
+// Name is the image's: android:34-hybrid-x86_64.
+func (r Release) Name() string { return fmt.Sprintf("android:%d-hybrid-%s", r.API, r.Tag()) }
+
+// Short is the image's other name, on the host's processor: android:34.
+func (r Release) Short() string { return fmt.Sprintf("android:%d", r.API) }
+
+// APIs are the releases there are, the default first.
+var APIs = []int{34, 37}
+
+// ReleaseOf is the release of Android of the SDK's level api (34, 37) for
+// the host's processor (GOARCH): arm64 or amd64.
+func ReleaseOf(api int, goarch string) (Release, error) {
+	switch {
+	case api == 34 && goarch == "arm64":
+		return Release{API: 34, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: &Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera}, nil
+	case api == 34 && goarch == "amd64":
+		return Release{API: 34, ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: &Cuttlefish14x86, Venus: &VenusX86, Codec2: &Codec2X86, Camera: &CameraX86}, nil
+	case api == 37 && goarch == "amd64":
+		// The SDK's image alone: its vendor runs graphics in the guest
+		// (minigbm, the composer on DRM, the system's ANGLE). bacon-contrib's
+		// HALs are Android 14's: not yet.
+		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86}, nil
+	case api == 37:
+		return Release{}, fmt.Errorf("no image of Android 17 for %s yet (x86_64 only)", goarch)
 	}
-	return Release{}, fmt.Errorf("no Android image for %s", goarch)
+	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d (there are 34, Android 14, and 37, Android 17)", api)
+}
+
+// Android14 is the release of Android 14 for goarch.
+func Android14(goarch string) (Release, error) { return ReleaseOf(34, goarch) }
+
+// What android:37-hybrid-x86_64 is made of: the SDK's Android 17 image with
+// Google APIs, vendor too (64-bit only).
+var SDK37x86 = Download{
+	URL:    "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-37.0_r08.zip",
+	SHA256: "75ed072b88f9bb7edde0e3d22427deddbdad8be168b058a79269b55de40f6f25",
 }
 
 // The same builds for x86_64 (Linux hosts with KVM).
@@ -294,15 +321,17 @@ func VenusLibrary(file string) ([]byte, error) {
 // again.
 func StaleDownloads(dir string) []string {
 	keep := map[string]bool{}
-	for _, arch := range []string{"arm64", "amd64"} {
-		rel, err := Android14(arch)
-		if err != nil {
-			continue
-		}
-		for _, d := range []*Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
-			if d != nil {
-				keep[d.File()] = true
-				keep[d.File()+".sha256"] = true
+	for _, api := range APIs {
+		for _, arch := range []string{"arm64", "amd64"} {
+			rel, err := ReleaseOf(api, arch)
+			if err != nil {
+				continue
+			}
+			for _, d := range []*Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
+				if d != nil {
+					keep[d.File()] = true
+					keep[d.File()+".sha256"] = true
+				}
 			}
 		}
 	}

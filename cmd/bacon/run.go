@@ -163,7 +163,7 @@ func cmdRun(args []string) int {
 				return code
 			}
 		} else if isAndroidName(ref) {
-			fmt.Fprintf(os.Stderr, "%s: %s is not an image of a registry: bacon android pull makes android:34 on this computer\n"+
+			fmt.Fprintf(os.Stderr, "%s: %s is not an image of a registry: bacon android pull makes android:34 (and android:37) on this computer\n"+
 				"(bacon android run makes it if it is not here, and starts and shows it)\n", prog(), ref)
 			return 125
 		} else if err := e.pull(ref, o.platform); err != nil {

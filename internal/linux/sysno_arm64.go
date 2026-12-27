@@ -127,6 +127,7 @@ const (
 	SYS_WAITID                 = 95
 	SYS_SET_TID_ADDRESS        = 96
 	SYS_UNSHARE                = 97
+	SYS_SETNS                  = 268
 	SYS_FUTEX                  = 98
 	SYS_SET_ROBUST_LIST        = 99
 	SYS_GET_ROBUST_LIST        = 100

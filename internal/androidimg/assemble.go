@@ -160,6 +160,42 @@ func Bootconfig(vendorBoot []byte) []byte {
 	return b.Bytes()
 }
 
+// SDKBootconfig is what the emulator says at boot to the SDK's vendor
+// (Android 17's, which runs graphics in the guest: minigbm, the composer on
+// DRM, ANGLE of the system), with bacon's: its fstab (/data on tmpfs).
+// bacon adds what depends on the container (the GPU's Vulkan, the codecs).
+func SDKBootconfig() []byte {
+	var b bytes.Buffer
+	for _, l := range []string{
+		"androidboot.hardware=ranchu", "androidboot.fstab_suffix=bacon", "androidboot.lcd_density=320",
+		// init.ranchu.rc reads ro.boot.hardwareegl.
+		"androidboot.hardwareegl=angle", "androidboot.hardware.egl=angle", "androidboot.hardware.vulkan=pastel",
+		"androidboot.hardware.gralloc=minigbm", "androidboot.hardware.hwcomposer=ranchu",
+		"androidboot.hardware.hwcomposer.mode=client", "androidboot.hardware.hwcomposer.display_finder_mode=drm",
+		"androidboot.opengles.version=196609", "androidboot.debug.hwui.renderer=skiagl",
+		"androidboot.serialno=BACON0001", "androidboot.verifiedbootstate=orange",
+	} {
+		b.WriteString(l + "\n")
+	}
+	return b.Bytes()
+}
+
+// cuttlefishVendor puts the SDK's HALs in Cuttlefish's vendor in place of
+// those that talk to Cuttlefish's host.
+func cuttlefishVendor(t *tree, s *Sources) error {
+	for _, f := range cuttlefishHALs {
+		t.remove("vendor/" + f)
+	}
+	if err := t.copyFrom("vendor", s.SDKVendor, false, sdkHALs...); err != nil {
+		return fmt.Errorf("the SDK's vendor: %w", err)
+	}
+	// Their libraries: those of the SDK's vendor that the other has not.
+	if err := t.copyFrom("vendor", s.SDKVendor, true, "lib64"); err != nil {
+		return fmt.Errorf("the SDK's vendor: %w", err)
+	}
+	return nil
+}
+
 // assemble makes the root file system.
 func assemble(s *Sources) (*tree, error) {
 	t := newTree()
@@ -171,15 +207,10 @@ func assemble(s *Sources) (*tree, error) {
 			return nil, fmt.Errorf("%s: %w", p.dir, err)
 		}
 	}
-	for _, f := range cuttlefishHALs {
-		t.remove("vendor/" + f)
-	}
-	if err := t.copyFrom("vendor", s.SDKVendor, false, sdkHALs...); err != nil {
-		return nil, fmt.Errorf("the SDK's vendor: %w", err)
-	}
-	// Their libraries: those of the SDK's vendor that the other has not.
-	if err := t.copyFrom("vendor", s.SDKVendor, true, "lib64"); err != nil {
-		return nil, fmt.Errorf("the SDK's vendor: %w", err)
+	if s.ODM != nil { // Cuttlefish's vendor, with some of the SDK's
+		if err := cuttlefishVendor(t, s); err != nil {
+			return nil, err
+		}
 	}
 	for _, name := range []string{"media_codecs.xml", "media_codecs_google_video.xml"} {
 		if err := t.edit("vendor/etc/"+name, func(x string) string { return editCodecs(name, x) }); err != nil {
@@ -200,9 +231,11 @@ func assemble(s *Sources) (*tree, error) {
 		}
 		t.write(lib, b)
 	}
-	t.remove("odm")
-	if err := t.addFS("odm", s.ODM); err != nil {
-		return nil, fmt.Errorf("odm: %w", err)
+	if s.ODM != nil {
+		t.remove("odm")
+		if err := t.addFS("odm", s.ODM); err != nil {
+			return nil, fmt.Errorf("odm: %w", err)
+		}
 	}
 	for _, f := range radioHALs {
 		t.remove("vendor/" + f)
@@ -226,10 +259,17 @@ func assemble(s *Sources) (*tree, error) {
 			}
 		}
 	}
-	t.write("bootconfig", Bootconfig(s.VendorBootconfig))
 	// There are no block devices: /data is a tmpfs that mount_all mounts
 	// (androidboot.fstab_suffix=bacon), unencrypted, which lets zygote start.
-	t.write("vendor/etc/fstab.bacon", []byte("tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount\n"))
+	const fstab = "tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount\n"
+	t.write("vendor/etc/fstab.bacon", []byte(fstab))
+	if s.ODM != nil {
+		t.write("bootconfig", Bootconfig(s.VendorBootconfig))
+	} else {
+		// The emulator's vendor mounts fstab.ranchu, whatever the suffix.
+		t.write("bootconfig", SDKBootconfig())
+		t.write("vendor/etc/fstab.ranchu", []byte(fstab))
+	}
 	addNoMic(t, s.logf)
 	addTimeZone(t)
 	if err := flattenAPEXes(t, s); err != nil {
@@ -262,8 +302,11 @@ func assemble(s *Sources) (*tree, error) {
 		// (ro.hardware.vulkan=virtio; SwiftShader stays for the others).
 		p := "vendor/lib64/hw/vulkan.virtio.so"
 		t.write(p, s.Venus)
-		if sib := t.get("vendor/lib64/hw/vulkan.pastel.so"); sib != nil {
-			t.get(p).xattrs = sib.xattrs
+		for _, sib := range []string{"vendor/lib64/hw/vulkan.pastel.so", "vendor/lib64/hw/vulkan.ranchu.so"} {
+			if e := t.get(sib); e != nil {
+				t.get(p).xattrs = e.xattrs
+				break
+			}
 		}
 	}
 	return t, nil

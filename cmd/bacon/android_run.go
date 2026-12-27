@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/shibukawa/bacon/internal/androidimg"
 	"github.com/shibukawa/bacon/internal/screen"
 )
 
@@ -79,30 +82,44 @@ func ensureAndroidImage(e *engine, ref string, accept bool) int {
 	} else if he := (*httpError)(nil); !errors.As(err, &he) || he.code != 404 {
 		return fail(err)
 	}
-	if !isPulledAndroid(ref) {
+	api, arch, ok := pulledAndroid(ref)
+	if !ok {
 		return 0 // bacon run pulls it from its registry
 	}
 	fmt.Fprintf(os.Stderr, "%s is not here yet: making it (bacon android pull)\n", ref)
-	var args []string
+	args := []string{strconv.Itoa(api)}
 	if accept {
 		args = append(args, "--accept-license")
 	}
-	if arch, ok := strings.CutPrefix(strings.TrimPrefix(ref, "android:"), "34-hybrid-"); ok {
-		switch arch {
-		case "x86_64":
-			args = append(args, "--arch", "amd64")
-		default:
-			args = append(args, "--arch", arch)
-		}
+	switch arch {
+	case "":
+	case "x86_64":
+		args = append(args, "--arch", "amd64")
+	default:
+		args = append(args, "--arch", arch)
 	}
 	return androidPull(args)
 }
 
 // isPulledAndroid reports whether ref names an image that bacon android
-// pull makes, which no registry has: android:34 and android:34-hybrid-ARCH.
-func isPulledAndroid(ref string) bool {
-	ref = strings.TrimPrefix(ref, "docker.io/library/")
-	return ref == "android:34" || ref == "android:34-hybrid-arm64" || ref == "android:34-hybrid-x86_64"
+// pull makes, which no registry has: android:34 and android:34-hybrid-ARCH
+// (and those of the other levels).
+func isPulledAndroid(ref string) bool { _, _, ok := pulledAndroid(ref); return ok }
+
+// pulledAndroid is the level and processor (arm64, x86_64; "" for the
+// host's) of an image that bacon android pull makes.
+func pulledAndroid(ref string) (api int, arch string, ok bool) {
+	tag, found := strings.CutPrefix(strings.TrimPrefix(ref, "docker.io/library/"), "android:")
+	if !found {
+		return 0, "", false
+	}
+	level, arch, _ := strings.Cut(tag, "-hybrid-")
+	api, err := strconv.Atoi(level)
+	if err != nil || !slices.Contains(androidimg.APIs, api) || (arch != "" && arch != "arm64" && arch != "x86_64") ||
+		strings.Contains(tag, "-") && !strings.Contains(tag, "-hybrid-") {
+		return 0, "", false
+	}
+	return api, arch, true
 }
 
 // isAndroidName reports whether ref is android, of any tag, without a

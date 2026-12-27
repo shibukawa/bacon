@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,15 +35,21 @@ func androidPull(args []string) int {
 			arch = args[i+1]
 		}
 	}
-	rel, relErr := androidimg.Android14(arch)
-	defaultName := "android:34-hybrid-" + rel.Tag()
-	name := fs.String("name", defaultName, "the image to make (the default is also android:34, for this computer's processor)")
+	api := androidimg.APIs[0]
+	for _, a := range args { // the release: its level, the one argument
+		if n, err := strconv.Atoi(a); err == nil {
+			api = n
+		}
+	}
+	rel, relErr := androidimg.ReleaseOf(api, arch)
+	defaultName := rel.Name()
+	name := fs.String("name", defaultName, "the image to make (the default is also android:LEVEL, for this computer's processor)")
 	fs.String("arch", runtime.GOARCH, "the processor of the image: arm64 or amd64 (x86_64)")
 	keep := fs.Bool("keep", false, "keep the unpacked images (several GB) for the next pull")
 	verbose := fs.BoolP("verbose", "v", false, "tell each APEX and patch")
-	parseFlags(fs, "android pull", args, "[OPTIONS] [34]")
-	if fs.NArg() > 1 || fs.NArg() == 1 && fs.Arg(0) != "34" {
-		fmt.Fprintf(os.Stderr, "%s android pull: only Android 14 (34) for now\n", prog())
+	parseFlags(fs, "android pull", args, "[OPTIONS] [34|37]")
+	if _, err := strconv.Atoi(fs.Arg(0)); fs.NArg() > 1 || fs.NArg() == 1 && err != nil {
+		fmt.Fprintf(os.Stderr, "%s android pull takes at most 1 argument: the SDK's level, 34 (Android 14, the default) or 37 (Android 17)\n", prog())
 		return 1
 	}
 	store := openStore()
@@ -69,7 +76,7 @@ func androidPull(args []string) int {
 		return f, err
 	}
 	var files []string
-	for _, d := range []*androidimg.Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
+	for _, d := range []*androidimg.Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
 		f, err := fetch(d)
 		if err != nil {
 			return fail(err)
@@ -113,7 +120,7 @@ func androidPull(args []string) int {
 	}
 	if *name == defaultName && arch == runtime.GOARCH {
 		// The one to run: bacon run android:34.
-		im.Names = append(im.Names, image.NormalizeName("android:34"))
+		im.Names = append(im.Names, image.NormalizeName(rel.Short()))
 		if err := store.SetNames(im); err != nil {
 			return fail(err)
 		}

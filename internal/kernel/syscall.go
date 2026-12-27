@@ -522,6 +522,8 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		}
 		p.k.Unsupported("unshare")
 		return errno(EPERM)
+	case SYS_SETNS:
+		return t.setns(i(a0), a1)
 	case SYS_IO_URING_SETUP:
 		return errno(ENOSYS)
 	case SYS_RESTART_SYSCALL:

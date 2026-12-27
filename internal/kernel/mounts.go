@@ -104,6 +104,12 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 			root = k.cgroupDir()
 		}
 		root.FS.ReadOnly = flags&msRdonly != 0
+	case "cgroup":
+		if !k.Android {
+			k.Unsupported("mount -t cgroup")
+			return errno(ENODEV)
+		}
+		root = cgroupV1Root()
 	case "bpf":
 		root = k.newBpfFS()
 	case "securityfs", "debugfs", "tracefs", "mqueue", "hugetlbfs", "configfs":
@@ -276,7 +282,8 @@ func (k *Kernel) fsType(n *vfs.Inode) string {
 	}
 	switch {
 	case n.FS == k.Root.FS:
-		return "overlay"
+		_, typ := k.rootFS()
+		return typ
 	case n.FS == procFS:
 		return "proc"
 	}
@@ -518,4 +525,30 @@ func (t *Thread) cgroupRmdir(dir *vfs.Inode, name string) (err error, ok bool) {
 		}
 	}
 	return nil, true
+}
+
+// rootFS is what /proc/mounts says the root is: overlayfs, as with Docker,
+// but for Android a device's root (/dev/root, ext4). Android 16 and later
+// remount each overlayfs mount at boot (overlay_remounter, for adb remount):
+// init aborted on the root, which cannot be unmounted.
+func (k *Kernel) rootFS() (source, typ string) {
+	if k.Android {
+		return "/dev/root", "ext4"
+	}
+	return "overlay", "overlay"
+}
+
+// cgroupV1Root is a hierarchy of cgroup v1 (Android's blkio, cpu and cpuset
+// in /dev): directories and files that programs make and write, which
+// control nothing. Android 16 and later stop setting up cgroups at the
+// first controller that does not mount (the hierarchy of cgroup v2 under
+// /sys/fs/cgroup/system with it), and then start no service.
+func cgroupV1Root() *vfs.Inode {
+	root := vfs.NewDir(vfs.NewFS(""), 0o755)
+	root.FS.Root = root
+	root.FS.Limit = 1 << 20
+	for _, name := range []string{"tasks", "cgroup.procs"} {
+		root.SetChild(name, vfs.NewInode(root.FS, S_IFREG|0o644))
+	}
+	return root
 }

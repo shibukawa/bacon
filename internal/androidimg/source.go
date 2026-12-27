@@ -104,7 +104,8 @@ func (o *Opened) Close() error {
 }
 
 // OpenSources opens the SDK's system image zip (sdkZip) and Cuttlefish's
-// image zip (cfZip), expanding the images bacon reads into work.
+// image zip (cfZip), expanding the images bacon reads into work. Without
+// cfZip ("": Android 17) the SDK's vendor is the image's too.
 func OpenSources(sdkZip, cfZip, work string, progress func(string, int64, int64)) (*Sources, *Opened, error) {
 	o := &Opened{}
 	s, err := openSources(o, sdkZip, cfZip, work, progress)
@@ -164,6 +165,10 @@ func openSources(o *Opened, sdkZip, cfZip, work string, progress func(string, in
 	}
 	if s.SDKVendor, err = openFS(vdisk, "vendor"); err != nil {
 		return nil, err
+	}
+	if cfZip == "" {
+		s.Vendor = s.SDKVendor
+		return s, nil
 	}
 
 	cf, err := zip.OpenReader(cfZip)

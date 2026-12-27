@@ -50,8 +50,9 @@ func (k *Kernel) mountInfos() []MountInfo {
 	if k.Privileged {
 		sys = "rw"
 	}
+	rootSrc, rootType := k.rootFS()
 	out := append([]MountInfo{
-		{"overlay", "/", "overlay", root},
+		{rootSrc, "/", rootType, root},
 		{"proc", "/proc", "proc", "rw,nosuid,nodev,noexec,relatime"},
 		{"tmpfs", "/dev", "tmpfs", "rw,nosuid,size=65536k,mode=755"},
 		{"devpts", "/dev/pts", "devpts", "rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666"},

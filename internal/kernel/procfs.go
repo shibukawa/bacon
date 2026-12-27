@@ -348,10 +348,10 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 		// kernel without user namespaces.
 		m["ns"] = dirNode(func() map[string]*vfs.Inode {
 			nm := map[string]*vfs.Inode{}
-			for i, ns := range []string{"ipc", "mnt", "net", "pid", "uts"} {
-				l := symNode(func() string { return fmt.Sprintf("%s:[%d]", ns, 4026532000+i) })
+			for _, ns := range nsTypes {
+				l := k.nsLink(p, ns.name)
 				l.Guard = guard
-				nm[ns] = l
+				nm[ns.name] = l
 			}
 			return own(nm)
 		})
