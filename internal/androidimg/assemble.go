@@ -28,6 +28,7 @@ type Sources struct {
 	Venus                      []byte            // Mesa's vulkan.virtio.so, or nil
 	Codec2                     map[string][]byte // bacon's Codec2 HAL, by path in vendor, or nil
 	Camera                     map[string][]byte // bacon's camera HAL, by path in vendor, or nil
+	Vulkan                     map[string][]byte // SwiftShader (lib64/hw/vulkan.pastel.so), by path in vendor, or nil
 	ABI                        string            // arm64-v8a ("" too) or x86_64
 	Log                        func(format string, args ...any)
 }
@@ -173,6 +174,7 @@ func SDKBootconfig() []byte {
 		"androidboot.hardware.gralloc=minigbm", "androidboot.hardware.hwcomposer=ranchu",
 		"androidboot.hardware.hwcomposer.mode=client", "androidboot.hardware.hwcomposer.display_finder_mode=drm",
 		"androidboot.opengles.version=196609", "androidboot.debug.hwui.renderer=skiagl",
+		"androidboot.qemu.cpuvulkan.version=4202496", // Vulkan 1.2 of SwiftShader
 		"androidboot.serialno=BACON0001", "androidboot.verifiedbootstate=orange",
 		// For bacon's kernel: its display is to call itself virtio-gpu,
 		// as the emulator's composer takes no other.
@@ -310,6 +312,9 @@ func assemble(s *Sources) (*tree, error) {
 		if err := addCamera(t, s.Camera); err != nil {
 			return nil, err
 		}
+	}
+	if s.Vulkan != nil {
+		addVulkan(t, s.Vulkan)
 	}
 	if s.Venus != nil {
 		// Mesa's Venus for Cuttlefish's graphics: Vulkan on the host's GPU,
@@ -621,22 +626,23 @@ func apexManifest(b []byte) (string, uint64, error) {
 // manifest and codec list with those of theirs, and media_codecs.xml
 // includes the list first, so that its decoders come before the others.
 func addCodec2(t *tree, files map[string][]byte) error {
-	like := func(p string) string {
+	// The emulator's Codec2 service: Android 14's (HIDL) or 17's (AIDL).
+	like := func(p string) []string {
 		switch {
 		case strings.HasPrefix(p, "bin/hw/"):
-			return "vendor/bin/hw/android.hardware.media.c2@1.0-service-goldfish"
+			return []string{"vendor/bin/hw/android.hardware.media.c2@1.0-service-goldfish", "vendor/bin/hw/android.hardware.media.c2-service-goldfish"}
 		case strings.HasPrefix(p, "etc/init/"):
-			return "vendor/etc/init/android.hardware.media.c2@1.0-service-goldfish.rc"
+			return []string{"vendor/etc/init/android.hardware.media.c2@1.0-service-goldfish.rc", "vendor/etc/init/android.hardware.media.c2-service-goldfish.rc"}
 		case strings.HasPrefix(p, "etc/vintf/"):
-			return "vendor/etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml"
+			return []string{"vendor/etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml", "vendor/etc/vintf/manifest/android.hardware.media.c2-service-goldfish.xml"}
 		}
-		return "vendor/etc/media_codecs.xml"
+		return []string{"vendor/etc/media_codecs.xml"}
 	}
 	var list string
 	for p, b := range files {
-		model := t.get(like(p))
+		model := t.first(like(p)...)
 		if model == nil {
-			return fmt.Errorf("codec2: no %s to take the attributes of %s from", like(p), p)
+			return fmt.Errorf("codec2: no %s to take the attributes of %s from", like(p)[0], p)
 		}
 		dst := "vendor/" + p
 		t.write(dst, b)
@@ -722,4 +728,23 @@ func addRC(t *tree, name, rc string) {
 	t.write(p, []byte(rc))
 	e := t.get(p)
 	e.xattrs = map[string][]byte{"security.selinux": []byte("u:object_r:vendor_configs_file:s0\x00")}
+}
+
+// addVulkan puts SwiftShader into vendor: Vulkan on the CPU, which ANGLE
+// draws with in containers without the GPU (ro.hardware.vulkan=pastel; the
+// SDK's vendor has the emulator's alone, for its host). Its files take the
+// owners and labels of the vendor's Vulkan driver and libraries.
+func addVulkan(t *tree, files map[string][]byte) {
+	for p, b := range files {
+		model := t.first("vendor/lib64/hw/vulkan.ranchu.so", "vendor/lib64/hw/vulkan.pastel.so")
+		if !strings.HasPrefix(p, "lib64/hw/") {
+			model = t.first("vendor/lib64/libminigbm_gralloc.so", "vendor/lib64/libcutils.so")
+		}
+		dst := "vendor/" + p
+		t.write(dst, b)
+		if model != nil {
+			e := t.get(dst)
+			e.mode, e.uid, e.gid, e.xattrs = model.mode, model.uid, model.gid, model.xattrs
+		}
+	}
 }

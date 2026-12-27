@@ -182,6 +182,16 @@ func (t *tree) edit(p string, fn func(string) string) error {
 	return nil
 }
 
+// first is the first of the files ps that there is, or nil.
+func (t *tree) first(ps ...string) *entry {
+	for _, p := range ps {
+		if e := t.get(p); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
 // mkdir makes the directory p, root's, if there is nothing there.
 func (t *tree) mkdir(p string) {
 	if t.get(p) == nil {

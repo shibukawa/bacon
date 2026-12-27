@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,9 +27,9 @@ func androidRun(args []string) int {
 		fmt.Fprintf(os.Stderr, "%s android run takes at most 1 argument.\n", prog())
 		return 1
 	}
-	ref := "android:34"
+	ref := "android:17"
 	if fs.NArg() == 1 {
-		ref = fs.Arg(0)
+		ref = canonicalAndroid(fs.Arg(0))
 	}
 	e := mustEngine()
 	var c struct {
@@ -82,12 +81,12 @@ func ensureAndroidImage(e *engine, ref string, accept bool) int {
 	} else if he := (*httpError)(nil); !errors.As(err, &he) || he.code != 404 {
 		return fail(err)
 	}
-	api, arch, ok := pulledAndroid(ref)
+	version, arch, ok := pulledAndroid(ref)
 	if !ok {
 		return 0 // bacon run pulls it from its registry
 	}
 	fmt.Fprintf(os.Stderr, "%s is not here yet: making it (bacon android pull)\n", ref)
-	args := []string{strconv.Itoa(api)}
+	args := []string{strconv.Itoa(version)}
 	if accept {
 		args = append(args, "--accept-license")
 	}
@@ -102,24 +101,25 @@ func ensureAndroidImage(e *engine, ref string, accept bool) int {
 }
 
 // isPulledAndroid reports whether ref names an image that bacon android
-// pull makes, which no registry has: android:34 and android:34-hybrid-ARCH
-// (and those of the other levels).
+// pull makes, which no registry has: android:17 and android:17-ARCH (and
+// those of the other versions; their SDK's levels, android:34, as the
+// images were named before).
 func isPulledAndroid(ref string) bool { _, _, ok := pulledAndroid(ref); return ok }
 
-// pulledAndroid is the level and processor (arm64, x86_64; "" for the
+// pulledAndroid is the version and processor (arm64, x86_64; "" for the
 // host's) of an image that bacon android pull makes.
-func pulledAndroid(ref string) (api int, arch string, ok bool) {
+func pulledAndroid(ref string) (version int, arch string, ok bool) {
 	tag, found := strings.CutPrefix(strings.TrimPrefix(ref, "docker.io/library/"), "android:")
 	if !found {
 		return 0, "", false
 	}
-	level, arch, _ := strings.Cut(tag, "-hybrid-")
-	api, err := strconv.Atoi(level)
-	if err != nil || !slices.Contains(androidimg.APIs, api) || (arch != "" && arch != "arm64" && arch != "x86_64") ||
-		strings.Contains(tag, "-") && !strings.Contains(tag, "-hybrid-") {
+	num, arch, _ := strings.Cut(tag, "-")
+	arch = strings.TrimPrefix(arch, "hybrid-")
+	n, err := strconv.Atoi(num)
+	if err != nil || androidimg.VersionOf(n) == 0 || arch != "" && arch != "arm64" && arch != "x86_64" {
 		return 0, "", false
 	}
-	return api, arch, true
+	return n, arch, true
 }
 
 // isAndroidName reports whether ref is android, of any tag, without a
@@ -151,4 +151,19 @@ func waitScreen(name string, limit time.Duration) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// canonicalAndroid is the name that the pull gives the image that ref
+// names, if it names one by an older name (android:34-hybrid-x86_64,
+// android:34): android:14-x86_64, android:14. Other refs stay.
+func canonicalAndroid(ref string) string {
+	n, arch, ok := pulledAndroid(ref)
+	if !ok {
+		return ref
+	}
+	name := "android:" + strconv.Itoa(androidimg.VersionOf(n))
+	if arch != "" {
+		name += "-" + arch
+	}
+	return name
 }

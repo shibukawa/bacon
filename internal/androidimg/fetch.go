@@ -23,7 +23,7 @@ type Download struct {
 // File is its name in the download directory.
 func (d Download) File() string { return filepath.Base(strings.SplitN(d.URL, "?", 2)[0]) }
 
-// What android:34-hybrid-arm64 is made of.
+// What android:14-arm64 is made of.
 var (
 	// The SDK's Android 14 system image with Google APIs, for arm64 (the
 	// Android SDK's license: each user downloads it from Google).
@@ -63,6 +63,7 @@ var Camera = Download{
 // Release is what an image of an Android for an ABI is made of: the same for
 // arm64 and x86_64, each of bacon-contrib's builds for the ABI.
 type Release struct {
+	Version    int    // Android's: 14, 17
 	API        int    // the SDK's level: 34 (Android 14), 37 (Android 17)
 	ABI        string // arm64-v8a, x86_64
 	Arch       string // the image's: arm64, amd64
@@ -71,9 +72,10 @@ type Release struct {
 	Venus      *Download
 	Codec2     *Download
 	Camera     *Download
+	Vulkan     *Download // SwiftShader, for containers without the GPU (the SDK's vendor has none)
 }
 
-// Tag is how the images of the release are named: android:API-hybrid-TAG.
+// Tag is how the images of the release are named: android:VERSION-TAG.
 func (r Release) Tag() string {
 	if r.ABI == "x86_64" {
 		return "x86_64"
@@ -81,18 +83,43 @@ func (r Release) Tag() string {
 	return "arm64"
 }
 
-// Name is the image's: android:34-hybrid-x86_64.
-func (r Release) Name() string { return fmt.Sprintf("android:%d-hybrid-%s", r.API, r.Tag()) }
+// Name is the image's: android:17-x86_64.
+func (r Release) Name() string { return fmt.Sprintf("android:%d-%s", r.Version, r.Tag()) }
 
-// Short is the image's other name, on the host's processor: android:34.
-func (r Release) Short() string { return fmt.Sprintf("android:%d", r.API) }
+// Short is the image's other name, on the host's processor: android:17.
+func (r Release) Short() string { return fmt.Sprintf("android:%d", r.Version) }
 
-// APIs are the releases there are, the default first.
-var APIs = []int{34, 37}
+// Versions are the releases there are, by Android's version, the default
+// first.
+var Versions = []int{17, 14}
 
-// ReleaseOf is the release of Android of the SDK's level api (34, 37) for
-// the host's processor (GOARCH): arm64 or amd64.
-func ReleaseOf(api int, goarch string) (Release, error) {
+// apis are the SDK's levels of the versions.
+var apis = map[int]int{14: 34, 17: 37}
+
+// VersionOf is the version of Android that n names: a version (14, 17) or
+// the SDK's level of one (34, 37); 0 for none.
+func VersionOf(n int) int {
+	for v, api := range apis {
+		if n == v || n == api {
+			return v
+		}
+	}
+	return 0
+}
+
+// ReleaseOf is the release of Android version (14, 17; or the SDK's level,
+// 34, 37) for the host's processor (GOARCH): arm64 or amd64.
+func ReleaseOf(version int, goarch string) (Release, error) {
+	v := VersionOf(version)
+	if v == 0 {
+		return Release{}, fmt.Errorf("no image of Android %d (there are 14 and 17)", version)
+	}
+	r, err := releaseOf(apis[v], goarch)
+	r.Version = v
+	return r, err
+}
+
+func releaseOf(api int, goarch string) (Release, error) {
 	switch {
 	case api == 34 && goarch == "arm64":
 		return Release{API: 34, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: &Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera}, nil
@@ -106,13 +133,13 @@ func ReleaseOf(api int, goarch string) (Release, error) {
 	case api == 37:
 		return Release{}, fmt.Errorf("no image of Android 17 for %s yet (x86_64 only)", goarch)
 	}
-	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d (there are 34, Android 14, and 37, Android 17)", api)
+	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d", api)
 }
 
 // Android14 is the release of Android 14 for goarch.
-func Android14(goarch string) (Release, error) { return ReleaseOf(34, goarch) }
+func Android14(goarch string) (Release, error) { return ReleaseOf(14, goarch) }
 
-// What android:37-hybrid-x86_64 is made of: the SDK's Android 17 image with
+// What android:17-x86_64 is made of: the SDK's Android 17 image with
 // Google APIs, vendor too (64-bit only).
 var SDK37x86 = Download{
 	URL:    "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-37.0_r08.zip",
@@ -321,13 +348,13 @@ func VenusLibrary(file string) ([]byte, error) {
 // again.
 func StaleDownloads(dir string) []string {
 	keep := map[string]bool{}
-	for _, api := range APIs {
+	for _, v := range Versions {
 		for _, arch := range []string{"arm64", "amd64"} {
-			rel, err := ReleaseOf(api, arch)
+			rel, err := ReleaseOf(v, arch)
 			if err != nil {
 				continue
 			}
-			for _, d := range []*Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
+			for _, d := range []*Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.Vulkan} {
 				if d != nil {
 					keep[d.File()] = true
 					keep[d.File()+".sha256"] = true

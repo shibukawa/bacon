@@ -35,21 +35,21 @@ func androidPull(args []string) int {
 			arch = args[i+1]
 		}
 	}
-	api := androidimg.APIs[0]
-	for _, a := range args { // the release: its level, the one argument
+	version := androidimg.Versions[0]
+	for _, a := range args { // the release: Android's version, the one argument
 		if n, err := strconv.Atoi(a); err == nil {
-			api = n
+			version = n
 		}
 	}
-	rel, relErr := androidimg.ReleaseOf(api, arch)
+	rel, relErr := androidimg.ReleaseOf(version, arch)
 	defaultName := rel.Name()
-	name := fs.String("name", defaultName, "the image to make (the default is also android:LEVEL, for this computer's processor)")
+	name := fs.String("name", defaultName, "the image to make (the default is also android:VERSION, for this computer's processor)")
 	fs.String("arch", runtime.GOARCH, "the processor of the image: arm64 or amd64 (x86_64)")
 	keep := fs.Bool("keep", false, "keep the unpacked images (several GB) for the next pull")
 	verbose := fs.BoolP("verbose", "v", false, "tell each APEX and patch")
-	parseFlags(fs, "android pull", args, "[OPTIONS] [34|37]")
+	parseFlags(fs, "android pull", args, "[OPTIONS] [17|14]")
 	if _, err := strconv.Atoi(fs.Arg(0)); fs.NArg() > 1 || fs.NArg() == 1 && err != nil {
-		fmt.Fprintf(os.Stderr, "%s android pull takes at most 1 argument: the SDK's level, 34 (Android 14, the default) or 37 (Android 17)\n", prog())
+		fmt.Fprintf(os.Stderr, "%s android pull takes at most 1 argument: Android's version, 17 (the default) or 14\n", prog())
 		return 1
 	}
 	store := openStore()
@@ -76,7 +76,15 @@ func androidPull(args []string) int {
 		return f, err
 	}
 	var files []string
-	for _, d := range []*androidimg.Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
+	// $BACON_ANDROID_CODEC2, _CAMERA and _VULKAN: a package of bacon-contrib
+	// that was built here, in place of the release's (to try it).
+	local := []string{"", "", "", "BACON_ANDROID_CODEC2", "BACON_ANDROID_CAMERA", "BACON_ANDROID_VULKAN"}
+	for i, d := range []*androidimg.Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.Vulkan} {
+		if f := os.Getenv(local[i]); local[i] != "" && f != "" {
+			fmt.Fprintf(os.Stderr, "%s: %s\n", local[i], f)
+			files = append(files, f)
+			continue
+		}
 		f, err := fetch(d)
 		if err != nil {
 			return fail(err)
@@ -109,6 +117,11 @@ func androidPull(args []string) int {
 			return fail(err)
 		}
 	}
+	if files[5] != "" {
+		if src.Vulkan, err = androidimg.VendorFiles(files[5]); err != nil {
+			return fail(err)
+		}
+	}
 	if *verbose {
 		src.Log = func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 	}
@@ -119,7 +132,7 @@ func androidPull(args []string) int {
 		return fail(err)
 	}
 	if *name == defaultName && arch == runtime.GOARCH {
-		// The one to run: bacon run android:34.
+		// The one to run: bacon run android:17.
 		im.Names = append(im.Names, image.NormalizeName(rel.Short()))
 		if err := store.SetNames(im); err != nil {
 			return fail(err)
