@@ -9,6 +9,12 @@ import "sync"
 type Mounts struct {
 	mu sync.RWMutex
 	m  map[*Inode]*Inode // mount point -> what is mounted; nil: unmounted here
+
+	// Shared is set for a namespace whose mounts are all's but under the
+	// directories that its maker made private (the kernel decides which):
+	// as with Linux's shared propagation, in the namespaces of Android's
+	// init.
+	Shared bool
 }
 
 func NewMounts() *Mounts { return &Mounts{m: map[*Inode]*Inode{}} }

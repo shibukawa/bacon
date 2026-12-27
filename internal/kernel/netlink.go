@@ -85,9 +85,10 @@ func (t *Thread) newNetlink(typ, proto, flags int) uint64 {
 	// get NETLINK_KOBJECT_UEVENT for ueventd, on which no device comes.
 	// And NETLINK_GENERIC, with nlctrl and no other family: a kernel
 	// without cfg80211 (wificond asks for nl80211, which says there is no
-	// Wi-Fi).
+	// Wi-Fi). And NETLINK_XFRM, of a kernel that keeps no IPsec state:
+	// Android 17's netd stops without the socket.
 	const netlinkUevent = 15
-	android := t.P.k.Android && (proto == netlinkUevent || proto == netlinkGeneric)
+	android := t.P.k.Android && (proto == netlinkUevent || proto == netlinkGeneric || proto == netlinkXfrm)
 	if proto != 0 && proto != netlinkSockDiag && !(proto == 12 && t.P.k.Privileged) && !android {
 		t.P.k.Unsupported("netlink protocol " + itoa(proto))
 		return errno(EPROTONOSUPPORT)
@@ -168,6 +169,24 @@ func (nl *netlinkSock) handle(t *Thread, req []byte) {
 	}
 	if nl.proto == netlinkGeneric {
 		nl.genl(req)
+		return
+	}
+	if nl.proto == netlinkXfrm {
+		// No security associations nor policies: dumps are empty, and the
+		// rest (netd flushes them) is done.
+		for len(req) >= 16 {
+			l := int(binary.LittleEndian.Uint32(req[0:]))
+			if l < 16 || l > len(req) {
+				break
+			}
+			h := req[:l]
+			if binary.LittleEndian.Uint16(h[6:])&nlmFDump == nlmFDump {
+				nl.push(nlmsg(nlmsgDone, 0, binary.LittleEndian.Uint32(h[8:]), nl.pid, make([]byte, 4)))
+			} else {
+				nl.push(nl.nlError(h, 0))
+			}
+			req = req[min((l+3)&^3, len(req)):]
+		}
 		return
 	}
 	if nl.proto == netlinkSockDiag {
@@ -596,6 +615,7 @@ func (nl *netlinkSock) getsockopt(level, name int) []byte {
 }
 
 const (
+	netlinkXfrm    = 6
 	netlinkGeneric = 16
 	genlIDCtrl     = 16 // GENL_ID_CTRL, nlctrl's family
 	nlmsgError     = 2

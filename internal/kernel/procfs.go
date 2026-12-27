@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"fmt"
+	"hash/fnv"
 	"runtime"
 	"sort"
 	"strconv"
@@ -371,16 +372,37 @@ func (k *Kernel) pidDir(p *Process) *vfs.Inode {
 			tm := map[string]*vfs.Inode{}
 			p.mu.Lock()
 			for tid, t := range p.threads {
-				tm[itoa(tid)] = dirNode(func() map[string]*vfs.Inode { return files(t) })
+				td := dirNode(func() map[string]*vfs.Inode { return stableInos(files(t), tid) })
+				td.Ino = procIno(tid, "")
+				tm[itoa(tid)] = td
 			}
 			p.mu.Unlock()
 			return own(tm)
 		})
 		m["task"].UID, m["task"].GID = p.Creds.EUID, p.Creds.EGID
-		return m
+		return stableInos(m, p.PID)
 	})
 	d.UID, d.GID = p.Creds.EUID, p.Creds.EGID
+	d.Ino = procIno(p.PID, "")
 	return d
+}
+
+// procIno is the inode number of /proc/ID/name ("" for /proc/ID), the same
+// whenever its node is made again (on each access): bionic's realpath
+// checks that the path it read from /proc/self/fd/N is the file it opened
+// by the inode numbers, and failed with ENOENT for /proc/self/fd (Android
+// 17's prng_seeder then hung, and KeyMint waiting for its entropy).
+func procIno(id int, name string) uint64 {
+	h := fnv.New32a()
+	h.Write([]byte(name))
+	return 1<<62 | uint64(uint32(id))<<24 | uint64(h.Sum32()&0xffffff)
+}
+
+func stableInos(m map[string]*vfs.Inode, id int) map[string]*vfs.Inode {
+	for name, n := range m {
+		n.Ino = procIno(id, name)
+	}
+	return m
 }
 
 func nulJoin(ss []string) []byte {
@@ -735,6 +757,12 @@ func (k *Kernel) SetupMounts() {
 			}
 		}
 		k.setupKmsg(dev)
+		// What Android's first stage makes, which bacon has not.
+		for _, d := range []string{"socket", "dm-user"} {
+			if dev.Child(d) == nil {
+				dev.SetChild(d, vfs.NewInode(dev.FS, S_IFDIR|0o755))
+			}
+		}
 		k.setupBinder(dev)
 		k.setupAshmem(dev)
 		k.setupDmaHeaps(dev)

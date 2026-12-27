@@ -109,7 +109,7 @@ func TestEditPropsX86(t *testing.T) {
 	tr := newTree()
 	tr.write("system/build.prop", nil)
 	tr.write("vendor/build.prop", []byte("ro.vendor.product.cpu.abilist=x86_64,x86\nro.vendor.product.cpu.abilist32=x86\n"))
-	if err := editProps(tr, "x86_64"); err != nil {
+	if err := editProps(tr, "x86_64", true); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := tr.read("vendor/build.prop"); !strings.HasPrefix(string(v), "ro.vendor.product.cpu.abilist=x86_64\n") || strings.Contains(string(v), "abilist32") {
@@ -122,7 +122,7 @@ func TestEditProps(t *testing.T) {
 	tr.write("system/build.prop", []byte("ro.system.build.fingerprint=google/sdk/emu:14\n"))
 	tr.write("vendor/build.prop", []byte("ro.apex.updatable=true\nro.vendor.product.cpu.abilist=arm64-v8a,armeabi-v7a\nro.vendor.product.cpu.abilist32=armeabi-v7a\nro.zygote=zygote64_32\nro.vendor.build.fingerprint=cf/aosp/vsoc:14"))
 	tr.write("product/etc/build.prop", []byte("ro.product.x=1\n"))
-	if err := editProps(tr, "arm64-v8a"); err != nil {
+	if err := editProps(tr, "arm64-v8a", true); err != nil {
 		t.Fatal(err)
 	}
 	v, _ := tr.read("vendor/build.prop")

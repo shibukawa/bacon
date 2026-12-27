@@ -688,6 +688,42 @@ Left on x86_64: toybox's `grep -iE` with bytes above 0x7f in its input faults in
 random (x86_64's char is signed, an index goes negative; arm64's is unsigned), Android's own bug:
 not bacon's to fix. `grep -E` without `-i` does not.
 
+### Android 17 (x86_64)
+
+`bacon android pull 37` makes `android:37-hybrid-x86_64` (and `android:37`) of the SDK's Android 17
+image with Google APIs (`x86_64-37.0_r08.zip`), vendor too: the emulator's vendor runs graphics in
+the guest now (minigbm, the ranchu composer on DRM, the system's ANGLE), so no Cuttlefish build
+is needed (`androidimg.ReleaseOf`; 34 stays the default). It boots to the home screen on the
+host's GPU (`sys.boot_completed` within 100 s), with Google Play services. bacon-contrib's Codec2
+and camera HALs are Android 14's (not in it yet), and there is no software Vulkan yet: without
+the GPU ANGLE has nothing to draw with. What it took:
+
+- APEXes: Android 15 and later's apexd takes no flattened APEXes. The image keeps the APEX files,
+  and apexd activates them as on a device: loop devices (made on demand, with nodes in
+  `/dev/block`; `loop.go`) and read-only ext4 and EROFS mounts of them (`blockfs.go`, read with
+  `internal/androidfs`). No device-mapper: apexd mounts pre-installed APEXes without verity.
+- Mount namespaces: init's `unshare(CLONE_NEWNS)` makes its bootstrap and default namespaces,
+  which share their mounts but under `/apex` and `/linkerconfig` (as Linux's shared propagation
+  with those private): the processes started first have the bootstrap APEXes and linker
+  configuration, the rest all. `/proc/PID/ns/*` open as the namespace, and `setns` joins it.
+  `bacon exec` runs in the default namespace.
+- Paths: `/proc/self/fd/N` of an `O_PATH` descriptor (and of one opened through a magic link)
+  reads the path the links led to, which bionic's `realpath` and the linker take the program's
+  path from (Android 14's `/apex/NAME` links to flattened APEXes stay under `/apex`, as bind
+  mounts would); per-process `/proc` entries keep their inode numbers, which `realpath` checks.
+- Boot: the root is a device's in `/proc/mounts` (`overlay_remounter` remounted overlayfs and
+  aborted), cgroup v1 mounts take (init stopped at the first controller), init starts without a
+  shell (the shell's linker is in an APEX), `/dev/ashmem<boot_id>`.
+- eBPF and netd: the kernel says it is 6.1.57 (NetBpfLoad's least), programs report a JIT
+  length, local storage maps (`sk_storage`) and maps made without `CAP_BPF` once bpfloader set
+  `kernel.unprivileged_bpf_disabled` to 0. bacon runs no BPF programs: netd checks its cgroup
+  sockopt programs with an option of theirs (`0xad01d01`), which the kernel answers as they would
+  (a socket's storage). `NETLINK_XFRM` answers as a kernel without IPsec state.
+- The image: `bacon-ranchu.rc` sets the composer's modes (`ro.vendor.hwcomposer.*`) and the
+  density from the boot parameters; the display calls itself `virtio_gpu` for the emulator's
+  composer (`androidboot.bacon.drm`); no Thread radio (its simulated HAL made system_server crash
+  without a TUN device).
+
 Left: devicelockcontroller fails to start; then adbd and the other
 `bacon android` commands.
 

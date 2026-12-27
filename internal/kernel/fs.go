@@ -550,6 +550,17 @@ func (t *Thread) openPath(dirfd int, p string, flags int, mode uint32) (f *File,
 			return nil, false, err
 		}
 	}
+	if n.FS != procFS && (flags&O_PATH != 0 || strings.HasPrefix(abs, "/proc/")) {
+		// The path of what the symbolic links led to, which
+		// /proc/self/fd/N reads as on Linux: bionic's realpath opens with
+		// O_PATH and reads it, and Android's linker took
+		// /proc/self/exe for the path of the program, which no section
+		// of its configuration was for.
+		if real := t.resolvedPath(dirfd, p, n); real != "" && !strings.HasPrefix(abs, "/apex/") {
+			abs = t.underApex(real, n)
+		}
+
+	}
 	f, err = t.openInode(n, flags, abs)
 	if err == ENOENT && n.Host != "" {
 		if dir, name, child, perr := t.parentAt(dirfd, p); perr == nil && child == n && stale(dir, name, n) {
@@ -2733,4 +2744,43 @@ func (t *Thread) sysCopyFileRange(infd int, offIn uint64, outfd int, offOut uint
 	writeOff(offIn, in, ro)
 	writeOff(offOut, out, wo)
 	return total
+}
+
+// resolvedPath is the path of n, which a lookup of p just found: that of a
+// directory (which knows its parent), or of the directory where the lookup
+// ended and the name there; "" if neither is known.
+func (t *Thread) resolvedPath(dirfd int, p string, n *vfs.Inode) string {
+	if strings.HasPrefix(p, "/proc/") {
+		// A magic link (/proc/self/exe, cwd): what it reads as.
+		if l, err := t.lookupAt(dirfd, p, false, 0); err == nil && l.Magic != nil && l.GenLink != nil {
+			if s := l.GenLink(); strings.HasPrefix(s, "/") {
+				return s
+			}
+		}
+	}
+	if n.IsDir() {
+		return t.walker().Path(n)
+	}
+	if d := t.at.dir; d != nil && t.at.name != "" {
+		if c := d.Child(t.at.name); c == n || c != nil && c.Mounted == n {
+			return path.Join(t.walker().Path(d), t.at.name)
+		}
+	}
+	return ""
+}
+
+// underApex is real, a path of n, as under /apex if it is a flattened APEX's
+// (/system/apex/NAME/...) that /apex/NAME shows. Android 14's image has
+// them so (/apex/NAME a link to it), where apexd bind-mounts them on a
+// device: paths stay under /apex, and Android's linker takes an APEX's
+// programs' configuration by them. (Paths under /apex stay as they are.)
+func (t *Thread) underApex(real string, n *vfs.Inode) string {
+	rest, ok := strings.CutPrefix(real, "/system/apex/")
+	if !ok || !t.P.k.Android {
+		return real
+	}
+	if m, err := t.lookupAt(AT_FDCWD, "/apex/"+rest, true, 0); err == nil && m == n {
+		return "/apex/" + rest
+	}
+	return real
 }

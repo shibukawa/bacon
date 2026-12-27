@@ -182,6 +182,13 @@ func (t *tree) edit(p string, fn func(string) string) error {
 	return nil
 }
 
+// mkdir makes the directory p, root's, if there is nothing there.
+func (t *tree) mkdir(p string) {
+	if t.get(p) == nil {
+		t.m[clean(p)] = &entry{mode: fs.ModeDir | 0o755, mtime: time.Unix(0, 0)}
+	}
+}
+
 // symlink makes p a symbolic link to target, root's.
 func (t *tree) symlink(p, target string) {
 	t.m[clean(p)] = &entry{mode: fs.ModeSymlink | 0o777, link: target, mtime: time.Unix(0, 0)}

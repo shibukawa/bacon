@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -614,8 +615,14 @@ func (f *kmsFile) ioctl(t *Thread, nr uint32, b []byte) error {
 		le.PutUint32(b[8:], 0)
 		// The name of Linux's virtual KMS driver, which this is too:
 		// minigbm (Android's gralloc) takes dumb buffers from drivers it
-		// knows by name, vkms among them.
-		for i, s := range []string{"vkms", "20261222", "bacon display (virtual KMS)"} {
+		// knows by name, vkms among them. The emulator's composer (Android
+		// 17's SDK vendor) takes only virtio-gpu's, which images that
+		// have it ask for (androidboot.bacon.drm).
+		name := "vkms"
+		if t.P.k.bootParam("androidboot.bacon.drm") == "virtio_gpu" {
+			name = "virtio_gpu"
+		}
+		for i, s := range []string{name, "20261222", "bacon display (virtual KMS)"} {
 			lenOff, ptrOff := 16+16*i, 24+16*i
 			if n := le.Uint64(b[lenOff:]); n > 0 && le.Uint64(b[ptrOff:]) != 0 {
 				c := []byte(s)
@@ -1901,4 +1908,19 @@ func (x *kmsDmabuf) Mmap(off, length uint64) (*mm.SharedObject, uint64, error) {
 		return nil, 0, EINVAL
 	}
 	return x.buf.obj, off, nil
+}
+
+// bootParam is a boot parameter of Android's image (/bootconfig), "" if it
+// has none.
+func (k *Kernel) bootParam(name string) string {
+	k.bootParamsOnce.Do(func() {
+		k.bootParams = map[string]string{}
+		b, _ := k.readFile("/bootconfig")
+		for _, l := range strings.Split(string(b), "\n") {
+			if key, v, ok := strings.Cut(l, "="); ok {
+				k.bootParams[strings.TrimSpace(key)] = strings.Trim(strings.TrimSpace(v), `"`)
+			}
+		}
+	})
+	return k.bootParams[name]
 }

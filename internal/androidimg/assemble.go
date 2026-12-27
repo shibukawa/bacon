@@ -174,6 +174,9 @@ func SDKBootconfig() []byte {
 		"androidboot.hardware.hwcomposer.mode=client", "androidboot.hardware.hwcomposer.display_finder_mode=drm",
 		"androidboot.opengles.version=196609", "androidboot.debug.hwui.renderer=skiagl",
 		"androidboot.serialno=BACON0001", "androidboot.verifiedbootstate=orange",
+		// For bacon's kernel: its display is to call itself virtio-gpu,
+		// as the emulator's composer takes no other.
+		"androidboot.bacon.drm=virtio_gpu",
 	} {
 		b.WriteString(l + "\n")
 	}
@@ -269,11 +272,23 @@ func assemble(s *Sources) (*tree, error) {
 		// The emulator's vendor mounts fstab.ranchu, whatever the suffix.
 		t.write("bootconfig", SDKBootconfig())
 		t.write("vendor/etc/fstab.ranchu", []byte(fstab))
+		addRC(t, "bacon-ranchu.rc", ranchuRC)
+		for _, p := range sdkDroppedAPEXes {
+			t.remove(p)
+		}
 	}
 	addNoMic(t, s.logf)
 	addTimeZone(t)
-	if err := flattenAPEXes(t, s); err != nil {
-		return nil, err
+	t.mkdir("mnt/vendor") // the first stage's (InitCmd)
+	t.mkdir("mnt/product")
+	// Android 14's apexd takes flattened APEXes, which bacon makes (it had
+	// no loop devices); Android 15 and later's only the APEX files, which
+	// it mounts from loop devices.
+	flat := s.ODM != nil
+	if flat {
+		if err := flattenAPEXes(t, s); err != nil {
+			return nil, err
+		}
 	}
 	// After the APEXes are flattened: x86_64's says the features in one
 	// (com.android.hardware.core_permissions).
@@ -283,7 +298,7 @@ func assemble(s *Sources) (*tree, error) {
 	for _, p := range droppedAPEXParts {
 		t.remove(p)
 	}
-	if err := editProps(t, s.abi()); err != nil {
+	if err := editProps(t, s.abi(), flat); err != nil {
 		return nil, err
 	}
 	if s.Codec2 != nil {
@@ -324,7 +339,7 @@ func deleteLines(s string, drop func(string) bool) string {
 }
 
 // editProps changes the build properties as bacon runs Android.
-func editProps(t *tree, abi string) error {
+func editProps(t *tree, abi string, flatAPEXes bool) error {
 	abilist := regexp.MustCompile(`(?m)^(ro\.[a-z]*\.product\.cpu\.abilist)=.*$`)
 	abilist32 := regexp.MustCompile(`(?m)^ro\.[a-z]*\.product\.cpu\.abilist32=.*(\n|$)`)
 	fingerprint := regexp.MustCompile(`(?m)^(ro\.[a-z]*\.build\.fingerprint)=.*$`)
@@ -338,7 +353,7 @@ func editProps(t *tree, abi string) error {
 	}
 	for _, p := range []string{"vendor/build.prop", "odm/etc/build.prop"} {
 		err := t.edit(p, func(x string) string {
-			if p == "vendor/build.prop" {
+			if p == "vendor/build.prop" && flatAPEXes {
 				// Flattened APEXes, which apexd bind-mounts (there are no
 				// loop devices).
 				x = regexp.MustCompile(`(?m)^ro\.apex\.updatable=true$`).ReplaceAllString(x, "ro.apex.updatable=false")
@@ -682,9 +697,29 @@ const timeZoneRC = `on property:ro.persistent_properties.ready=true && property:
     setprop persist.sys.timezone ${ro.boot.bacon.timezone}
 `
 
-func addTimeZone(t *tree) {
-	const p = "vendor/etc/init/bacon-timezone.rc"
-	t.write(p, []byte(timeZoneRC))
+func addTimeZone(t *tree) { addRC(t, "bacon-timezone.rc", timeZoneRC) }
+
+// sdkDroppedAPEXes are the SDK's vendor's APEXes of hardware that bacon
+// has not: Thread (the simulated radio's HAL, and its feature), which
+// system_server would make a TUN interface for, and crash at boot without.
+var sdkDroppedAPEXes = []string{
+	"vendor/apex/com.android.hardware.threadnetwork-simulation-rcp.apex",
+}
+
+// ranchuRC sets for the SDK's vendor (Android 17's) what the emulator's
+// would have from the emulator, or Cuttlefish's set from its boot
+// parameters: graphics in the guest (the composer finds the display on DRM
+// and composes on the client side, through ANGLE) and the screen's density.
+const ranchuRC = `on early-init
+    setprop ro.vendor.hwcomposer.mode ${ro.boot.hardware.hwcomposer.mode}
+    setprop ro.vendor.hwcomposer.display_finder_mode ${ro.boot.hardware.hwcomposer.display_finder_mode}
+    setprop ro.sf.lcd_density ${ro.boot.lcd_density}
+`
+
+// addRC adds an init script of bacon's to vendor.
+func addRC(t *tree, name, rc string) {
+	p := "vendor/etc/init/" + name
+	t.write(p, []byte(rc))
 	e := t.get(p)
 	e.xattrs = map[string][]byte{"security.selinux": []byte("u:object_r:vendor_configs_file:s0\x00")}
 }

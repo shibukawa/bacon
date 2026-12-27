@@ -28,6 +28,8 @@ type nsFiles struct {
 	mu    sync.Mutex
 	other map[string]*vfs.Inode      // all but mnt
 	mnt   map[*vfs.Mounts]*vfs.Inode // nil: the one of all
+	boot  *vfs.Mounts                // init's bootstrap namespace, which stands for the one of all once init made it
+	def   *vfs.Mounts                // init's default namespace
 	next  uint64
 }
 
@@ -40,6 +42,7 @@ func (k *Kernel) nsInode(p *Process, name string) *vfs.Inode {
 		s.other, s.mnt, s.next = map[string]*vfs.Inode{}, map[*vfs.Mounts]*vfs.Inode{}, nsFirstIno+uint64(len(nsTypes))
 		for i, t := range nsTypes {
 			n := vfs.NewInode(procFS, S_IFREG|0o444)
+			n.Gen = func() []byte { return nil } // opens, reads nothing
 			n.Ino = nsFirstIno + uint64(i)
 			s.other[t.name] = n
 		}
@@ -48,12 +51,13 @@ func (k *Kernel) nsInode(p *Process, name string) *vfs.Inode {
 		return s.other[name]
 	}
 	ms := p.mounts.Load()
-	if ms == nil {
+	if ms == nil || ms == s.boot {
 		return s.other["mnt"]
 	}
 	n := s.mnt[ms]
 	if n == nil {
 		n = vfs.NewInode(procFS, S_IFREG|0o444)
+		n.Gen = func() []byte { return nil }
 		n.Ino = s.next
 		s.next++
 		s.mnt[ms] = n
@@ -87,7 +91,7 @@ func (t *Thread) setns(fd int, nstype uint64) uint64 {
 				if !t.capable(capSysAdmin) {
 					return errno(EPERM)
 				}
-				t.P.mounts.Store(nil)
+				t.P.mounts.Store(k.ns.boot) // nil until init made it
 			}
 			return 0
 		}
