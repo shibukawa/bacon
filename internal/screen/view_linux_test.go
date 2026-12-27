@@ -184,18 +184,19 @@ func TestView(t *testing.T) {
 	if e := next("scroll's end"); e.Kind != TouchUp {
 		t.Fatalf("scroll's end %+v", e)
 	}
-	// A pinch out: two fingers that go apart.
+	// A pinch in: two fingers that come together (out, they could leave a
+	// small screen on a display of scale 2, and stop at its edges).
 	on(func() {
 		v.gesturePinch(xiPinchBegin, float64(mid.X), float64(mid.Y), 0, 0, 1, false)
-		v.gesturePinch(xiPinchUpdate, float64(mid.X), float64(mid.Y), 0, 0, 2, false)
-		v.gesturePinch(xiPinchEnd, float64(mid.X), float64(mid.Y), 0, 0, 2, false)
+		v.gesturePinch(xiPinchUpdate, float64(mid.X), float64(mid.Y), 0, 0, 0.3, false)
+		v.gesturePinch(xiPinchEnd, float64(mid.X), float64(mid.Y), 0, 0, 0.3, false)
 	})
 	var evs []Event
 	for range 6 {
 		evs = append(evs, next("pinch"))
 	}
 	if evs[0].Kind != TouchDown || evs[1].Kind != TouchDown || evs[0].Slot != 0 || evs[1].Slot != 1 ||
-		evs[2].Kind != TouchMove || evs[3].Kind != TouchMove || evs[3].X-evs[2].X <= evs[1].X-evs[0].X ||
+		evs[2].Kind != TouchMove || evs[3].Kind != TouchMove || evs[3].X-evs[2].X >= evs[1].X-evs[0].X ||
 		evs[4].Kind != TouchUp || evs[5].Kind != TouchUp {
 		t.Fatalf("pinch: %+v", evs)
 	}

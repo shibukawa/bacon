@@ -76,6 +76,8 @@ type view struct {
 	scrolls map[uint16]map[uint16]scrollClass
 	lastVal map[[2]uint16]float64 // scroll valuators, by device and number
 
+	aspect [2]int // the window's aspect that the window manager was told
+
 	keys map[uint8]bool   // the guest's keys that are down, by X key code
 	held map[uint8]uint16 // hardware keys of shortcuts that are down
 }
@@ -107,6 +109,7 @@ func View(name, title string, o Options) error {
 	v.scrolls = x.scrollClasses()
 	w, h := v.initialSize()
 	v.win = x.createWindow(title, w, h, px(toolWidth+120, v.scale), toolbarHeight(v.scale))
+	v.setHints(h)
 	defer x.destroyWindow(x.conn, v.win)
 	v.relayout(w, h)
 	if v.r, err = newRenderer(x.conn, v.win); err != nil {
@@ -370,7 +373,28 @@ func (v *view) turn(rot int) {
 		v.x.resize(v.win, w, h)
 		// Until the window is that size, the screen fits in the one it is.
 	}
+	v.setHints(v.lay.screen.Dx()) // the screen's height turned
 	v.relayout(v.lay.w, v.lay.h)
+}
+
+// setHints tells the window manager the window's smallest size and its
+// aspect at height h: the screen's, turned, beside the toolbar. Mutter
+// applies an aspect to the whole window, without the base size that ICCCM
+// subtracts first, and the toolbar's width does not grow with the window: so
+// the aspect is that of the window of height h, told again as it changes.
+func (v *view) setHints(h int) {
+	sw, sh := v.mode.Width, v.mode.Height
+	if v.rot%2 == 1 {
+		sw, sh = sh, sw
+	}
+	tw := px(toolWidth, v.scale)
+	h = max(h, 1)
+	w := int(math.Round(float64(h)*float64(sw)/float64(sh))) + tw
+	if [2]int{w, h} == v.aspect {
+		return
+	}
+	v.aspect = [2]int{w, h}
+	v.x.setSizeHints(v.win, px(toolWidth+120, v.scale), toolbarHeight(v.scale), w, h, tw)
 }
 
 // rotate turns the device a quarter left (+1) or right (-1).
@@ -873,6 +897,7 @@ func (v *view) handle(typ uint8, b []byte) {
 		}
 		if w, h := int(le.Uint16(b[20:])), int(le.Uint16(b[22:])); w != v.lay.w || h != v.lay.h {
 			v.relayout(w, h)
+			v.setHints(h)
 		}
 	case xClientMessage:
 		if le.Uint32(b[8:]) == v.x.atom("WM_PROTOCOLS") && le.Uint32(b[12:]) == v.x.atom("WM_DELETE_WINDOW") {
