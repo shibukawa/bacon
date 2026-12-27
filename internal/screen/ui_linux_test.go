@@ -44,9 +44,9 @@ func TestPaint(t *testing.T) {
 	if b := l.buttons[0]; alpha(b.Min.X-px(8, 1.5)-2, b.Min.Y+b.Dy()/2) == 0 {
 		t.Error("no tooltip left of the button")
 	}
-	u.dialog = true
+	u.dialog, u.dlg = true, shutdownDialog
 	img = paint(&l, &u)
-	box, _, buttons := dialogRects(&l)
+	box, _, buttons := dialogRects(&l, &u.dlg)
 	if alpha(box.Min.X+box.Dx()/2, box.Min.Y+box.Dy()/2) != 255 || alpha(5, 5) == 0 {
 		t.Error("dialog not drawn, or the screen not dimmed")
 	}

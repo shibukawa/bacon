@@ -26,6 +26,7 @@ func TestView(t *testing.T) {
 	const w, h = 200, 400
 	name := fmt.Sprintf("com.github.shibukawa.bacon.screen.viewtest.%d", os.Getpid())
 	s := NewServer(Mode{Width: w, Height: h, DPI: 160, Refresh: 60})
+	s.Devices = func() []string { return []string{"GPU: none", "sound: speaker"} }
 	input := make(chan Event, 256)
 	s.OnInput = func(e Event) { input <- e }
 	if err := s.Listen(name); err != nil {
@@ -175,6 +176,21 @@ func TestView(t *testing.T) {
 	if e := next("home up"); e.Kind != KeyUp || e.Code != KeyHome {
 		t.Fatalf("home up %+v", e)
 	}
+	// Devices: a dialog of what the screen said, which Enter closes.
+	var dlg dialogBox
+	on(func() {
+		v.key(23+8, true, xControl|xShift) // Ctrl+Shift+I
+		dlg = v.ui.dlg
+		v.key(28+8, true, 0)
+	})
+	if dlg.title != "Devices" || len(dlg.text) != 2 || dlg.text[1] != "sound: speaker" {
+		t.Errorf("devices' dialog %+v", dlg)
+	}
+	on(func() {
+		if v.ui.dialog {
+			t.Error("Enter did not close the dialog")
+		}
+	})
 	// The touchpad scrolls down: a finger that goes up, and leaves.
 	on(func() { v.scroll(0, 1.5, float64(mid.X), float64(mid.Y), false, false) })
 	down, move := next("scroll down"), next("scroll move")

@@ -397,12 +397,14 @@ on an M3. What it took on top:
 - The viewer on Linux (`internal/screen/view_linux.go`, `vk_linux.go`, `xcb_linux.go`): an X window
   through libxcb (purego), Xwayland on a Wayland desktop, drawn with Vulkan: a quad of the screen's
   texture, turned as the device is, and one of the viewer's own picture over it (the toolbar on the
-  right of the window, its tooltips, the dialog of Shut Down; `ui_linux.go`). The shaders are
+  right of the window, its tooltips, its dialogs (Shut Down; Devices, what the device has of the
+host's, as the screen says); `ui_linux.go`). The shaders are
   `internal/screen/shaders`, their SPIR-V committed beside them. Each draw waits for the GPU, and
   then the frame is shown: its buffer is the guest's again. The first GPU that can present on the
   window is used (Mesa's device-select layer orders them), else lavapipe. The toolbar's hardware keys
   are down for as long as the mouse's button is (a long press of power is one); its shortcuts are
-  Ctrl+Shift with P, Up, Down, Backspace, H, O, Left and Right, which do not reach Android. Input
+  Ctrl+Shift with P, Up, Down, Backspace, H, O, Left and Right, L (Location: the map) and I
+  (Devices), which do not reach Android. Input
   through XInput 2 where the server has it: the touchpad's scrolling is a finger that drags (ended
   120 ms after the last motion, as X tells no end), a wheel's notch a short swipe, a pinch (XI 2.4)
   or Ctrl with the wheel two fingers, a swipe of three fingers back or forward, touch screens their
@@ -553,7 +555,7 @@ on an M3. What it took on top:
   why). Google Maps then shows the host's place. A place can be set instead, and the host is not
   asked while it is: `bacon android location NAME LAT LON [ALT]` (`host` to follow the host again;
   no place: where it is), or the viewer's map (Device > Location…, Cmd-L, on macOS: a window with a
-  web view of Leaflet and OpenStreetMap's tiles, which the viewer's process serves on its loopback
+  web view; on Linux the toolbar's pin, Ctrl+Shift+L: the user's browser, through xdg-open; of Leaflet and OpenStreetMap's tiles, which the viewer's process serves on its loopback
   port, under a random token, and fetches through itself: tiles kept a week in the user's cache,
   Nominatim's search at most once a second). The screen's protocol carries the location
   (`screen.Location`, in the mode message and msgLocation), as it carries the rotation.

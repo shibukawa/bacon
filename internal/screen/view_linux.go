@@ -7,6 +7,7 @@ import (
 	"image"
 	"math"
 	"os"
+	"os/exec"
 	"runtime"
 	"sync"
 	"time"
@@ -78,6 +79,9 @@ type view struct {
 
 	aspect [2]int // the window's aspect that the window manager was told
 
+	loc  Location   // where the device is
+	maps *mapServer // its map, once opened
+
 	keys map[uint8]bool   // the guest's keys that are down, by X key code
 	held map[uint8]uint16 // hardware keys of shortcuts that are down
 }
@@ -99,9 +103,14 @@ func View(name, title string, o Options) error {
 		return err
 	}
 	defer x.close()
-	v := &view{c: c, o: o, x: x, mode: c.Mode, rot: c.Rotation, bufs: map[uint32]*viewBuf{}, msgs: make(chan any, 64),
+	v := &view{c: c, o: o, x: x, mode: c.Mode, rot: c.Rotation, loc: c.Location, bufs: map[uint32]*viewBuf{}, msgs: make(chan any, 64),
 		quit: make(chan struct{}), received: make(chan struct{}), touches: map[uint32]uint8{}, lastVal: map[[2]uint16]float64{}, keys: map[uint8]bool{}, held: map[uint8]uint16{}}
 	v.ui.hover, v.ui.pressed, v.ui.dialogHover, v.ui.dialogPressed = -1, -1, -1, -1
+	defer func() {
+		if v.maps != nil {
+			v.maps.close()
+		}
+	}()
 	if v.mode.Width <= 0 || v.mode.Height <= 0 {
 		return fmt.Errorf("screen: no mode")
 	}
@@ -271,6 +280,11 @@ func (v *view) message(m any) {
 		v.needDraw = true
 	case Rotated:
 		v.turn(m.Rotation)
+	case Located:
+		v.loc = m.Location
+		if v.maps != nil {
+			v.maps.located(m.Location)
+		}
 	case func():
 		m()
 	case Closed:
@@ -415,16 +429,47 @@ func (v *view) askShutdown() {
 	if v.o.OnShutdown == nil {
 		return
 	}
-	v.ui.dialog, v.ui.dialogHover, v.ui.dialogPressed = true, -1, -1
+	v.showDialog(shutdownDialog)
+}
+
+// showDialog puts d over the window; the buttons answer it (answer).
+func (v *view) showDialog(d dialogBox) {
+	v.ui.dialog, v.ui.dlg, v.ui.dialogHover, v.ui.dialogPressed = true, d, -1, -1
 	v.uiDirty, v.needDraw = true, true
 	v.releaseAll()
 }
 
-func (v *view) answerShutdown(yes bool) {
+// answer closes the dialog with its button i.
+func (v *view) answer(i int) {
 	v.ui.dialog = false
 	v.uiDirty, v.needDraw = true, true
-	if yes {
+	if v.ui.dlg.title == shutdownDialog.title && i == 1 {
 		go v.o.OnShutdown()
+	}
+}
+
+// showDevices says what the device has of the host's devices.
+func (v *view) showDevices() {
+	text := v.c.Devices
+	if len(text) == 0 {
+		text = []string{"The device does not say (its bacon is older than this viewer)."}
+	}
+	v.showDialog(dialogBox{title: "Devices", text: text, buttons: []string{"OK"}, red: -1})
+}
+
+// openMap opens the map of where the device is (locmap.go) in the user's
+// browser, where it is set.
+func (v *view) openMap() {
+	if v.maps == nil {
+		m, err := startMap(v.loc, v.c.SetLocation)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bacon: the map:", err)
+			return
+		}
+		v.maps = m
+	}
+	if err := exec.Command("xdg-open", v.maps.URL).Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "bacon: open the map of the device's location at %s (xdg-open: %v)\n", v.maps.URL, err)
 	}
 }
 
@@ -464,7 +509,7 @@ func (v *view) button(b int, down bool, x, y float64, state uint32) {
 		return
 	}
 	if v.ui.dialog {
-		_, _, bs := dialogRects(&v.lay)
+		_, _, bs := dialogRects(&v.lay, &v.ui.dlg)
 		hit := -1
 		for i, r := range bs {
 			if p.In(r) {
@@ -475,7 +520,7 @@ func (v *view) button(b int, down bool, x, y float64, state uint32) {
 			v.ui.dialogPressed = hit
 		} else {
 			if hit >= 0 && hit == v.ui.dialogPressed {
-				v.answerShutdown(hit == 1)
+				v.answer(hit)
 			}
 			v.ui.dialogPressed = -1
 		}
@@ -523,7 +568,7 @@ var wheelButtons = map[int][2]float64{4: {0, -1}, 5: {0, 1}, 6: {-1, 0}, 7: {1, 
 func (v *view) motion(x, y float64) {
 	p := image.Pt(int(x), int(y))
 	if v.ui.dialog {
-		_, _, bs := dialogRects(&v.lay)
+		_, _, bs := dialogRects(&v.lay, &v.ui.dlg)
 		hit := -1
 		for i, r := range bs {
 			if p.In(r) {
@@ -722,6 +767,8 @@ var shortcuts = map[uint16]func(v *view) uint16{
 	24:  func(*view) uint16 { return KeyAppSelect },  // O
 	105: func(v *view) uint16 { v.rotate(1); return 0 },
 	106: func(v *view) uint16 { v.rotate(-1); return 0 },
+	38:  func(v *view) uint16 { v.openMap(); return 0 },     // L
+	23:  func(v *view) uint16 { v.showDevices(); return 0 }, // I
 }
 
 // key is a key pressed or let go: X's key codes are evdev's, which are
@@ -735,9 +782,9 @@ func (v *view) key(code uint8, down bool, state uint32) {
 		if down {
 			switch lk {
 			case 1: // escape
-				v.answerShutdown(false)
+				v.answer(0)
 			case 28, 96: // enter
-				v.answerShutdown(true)
+				v.answer(len(v.ui.dlg.buttons) - 1)
 			}
 		}
 		return
