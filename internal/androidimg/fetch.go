@@ -130,8 +130,8 @@ func releaseOf(api int, goarch string) (Release, error) {
 		// (minigbm, the composer on DRM, the system's ANGLE). bacon-contrib's
 		// HALs are Android 14's: not yet.
 		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86}, nil
-	case api == 37:
-		return Release{}, fmt.Errorf("no image of Android 17 for %s yet (x86_64 only)", goarch)
+	case api == 37 && goarch == "arm64":
+		return Release{API: 37, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK37, Venus: &Venus}, nil
 	}
 	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d", api)
 }
@@ -141,6 +141,11 @@ func Android14(goarch string) (Release, error) { return ReleaseOf(14, goarch) }
 
 // What android:17-x86_64 is made of: the SDK's Android 17 image with
 // Google APIs, vendor too (64-bit only).
+var SDK37 = Download{
+	URL:    "https://dl.google.com/android/repository/sys-img/google_apis/arm64-v8a-37.0_r08.zip",
+	SHA256: "a805271ba138841e1b960c0ffca3c54d4fd1165262db7a3c390063c08fbe61fc",
+}
+
 var SDK37x86 = Download{
 	URL:    "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-37.0_r08.zip",
 	SHA256: "75ed072b88f9bb7edde0e3d22427deddbdad8be168b058a79269b55de40f6f25",
