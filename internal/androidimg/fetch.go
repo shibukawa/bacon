@@ -129,9 +129,9 @@ func releaseOf(api int, goarch string) (Release, error) {
 		// The SDK's image alone: its vendor runs graphics in the guest
 		// (minigbm, the composer on DRM, the system's ANGLE). bacon-contrib's
 		// HALs are Android 14's: not yet.
-		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86}, nil
+		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86, Codec2: &Codec2v17x86}, nil
 	case api == 37 && goarch == "arm64":
-		return Release{API: 37, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK37, Venus: &Venus}, nil
+		return Release{API: 37, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK37, Venus: &Venus, Codec2: &Codec2v17}, nil
 	}
 	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d", api)
 }
@@ -141,6 +141,18 @@ func Android14(goarch string) (Release, error) { return ReleaseOf(14, goarch) }
 
 // What android:17-x86_64 is made of: the SDK's Android 17 image with
 // Google APIs, vendor too (64-bit only).
+// bacon's Codec2 HAL for Android 17: an AIDL service (IComponentStore/default1).
+var (
+	Codec2v17 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-17-1708fd7f4af34767/codec2-android-17-1708fd7f4af34767-arm64.tar.gz",
+		SHA256: "16399fbdb8c1a5028c9c611f0442717b8cd30e44d09168468516e8b7b0e46994",
+	}
+	Codec2v17x86 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-17-1708fd7f4af34767/codec2-android-17-1708fd7f4af34767-x86_64.tar.gz",
+		SHA256: "fe8a81228cb5ec9f876285c028e23ba84dcb1dfff14c3ccc7c324027d1b84745",
+	}
+)
+
 var SDK37 = Download{
 	URL:    "https://dl.google.com/android/repository/sys-img/google_apis/arm64-v8a-37.0_r08.zip",
 	SHA256: "a805271ba138841e1b960c0ffca3c54d4fd1165262db7a3c390063c08fbe61fc",
