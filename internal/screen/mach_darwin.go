@@ -129,6 +129,7 @@ type Client struct {
 	Mode     Mode
 	Rotation int       // how the device was turned when it connected (Rotated tells changes)
 	Location Location  // where the device was when it connected (Located tells changes)
+	Devices  []string  // what it has of the host's devices (Server.Devices)
 	in       mach.Port // ours
 	out      mach.Port // the screen's port for us
 }
@@ -161,12 +162,7 @@ func Dial(name string) (*Client, error) {
 		return nil, fmt.Errorf("screen %s: bad answer %d", name, m.ID)
 	}
 	c := &Client{Mode: mode, in: in, out: m.Ports[0]}
-	if len(m.Data) >= 20 {
-		c.Rotation = int(le.Uint32(m.Data[16:])) & 3
-	}
-	if l, ok := getLocation(m.Data[min(len(m.Data), 20):]); ok {
-		c.Location = l
-	}
+	helloData(c, m.Data)
 	return c, nil
 }
 

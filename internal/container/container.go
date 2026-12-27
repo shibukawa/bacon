@@ -335,6 +335,7 @@ func (c *Container) boot() error {
 	if spec.Screen != nil {
 		c.screen = screen.NewServer(*spec.Screen)
 		c.screen.OnShow = spec.OnFrame
+		c.screen.Devices = k.Devices
 		k.Screen = c.screen
 	}
 	k.Limits, k.Conf = spec.Limits, spec.hostConf()

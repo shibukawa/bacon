@@ -10,6 +10,7 @@ import (
 
 	"github.com/shibukawa/bacon/internal/api"
 	"github.com/shibukawa/bacon/internal/screen"
+	"github.com/shibukawa/bacon/internal/virgl"
 )
 
 // cmdAndroid is bacon android: run makes, starts and shows the emulator;
@@ -91,6 +92,7 @@ func androidView(args []string) int {
 			}
 		},
 	}
+	printDevices(name, svc)
 	if err := screen.View(svc, "bacon: "+name, o); err != nil {
 		return screenErr(name, err)
 	}
@@ -261,4 +263,26 @@ func setAndroidRotation(name string, r int) error {
 		return err
 	}
 	return e.do("POST", "/exec/"+created.Id+"/start", map[string]any{"Detach": true}, nil)
+}
+
+// printDevices prints what the device has of the host's devices, as its
+// screen says, and why it has no GPU if this host could tell.
+func printDevices(name, svc string) {
+	c, err := screen.Dial(svc)
+	if err != nil {
+		return // View says why
+	}
+	c.Close()
+	if len(c.Devices) == 0 {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "%s has:\n", name)
+	for _, d := range c.Devices {
+		fmt.Fprintln(os.Stderr, "  "+d)
+		if strings.HasPrefix(d, "GPU: none") {
+			if err := virgl.ScreensGPU(); err != nil {
+				fmt.Fprintf(os.Stderr, "    (%v)\n", err)
+			}
+		}
+	}
 }

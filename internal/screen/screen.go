@@ -205,6 +205,10 @@ type Server struct {
 	// Host to follow the host's. Whoever owns the location says where the
 	// device is then (SetLocation). Set before Listen.
 	OnLocation func(Location)
+	// Devices says what the device has of the host's (the GPU, sound,
+	// cameras...), a line each, for the viewers to print (Client.Devices).
+	// Set before Listen.
+	Devices func() []string
 
 	mu      sync.Mutex
 	viewers []*viewer
@@ -236,10 +240,27 @@ func (s *Server) RotationChange() <-chan struct{} {
 }
 
 // modeData is the mode message: the mode, the rotation and the location
-// (after the 20 bytes of the first viewers).
+// (after the 20 bytes of the first viewers), then the devices' lines.
 func (s *Server) modeData() []byte {
 	b := append(putMode(s.Mode), le.AppendUint32(nil, uint32(s.Rotation()))...)
-	return putLocation(b, s.Location())
+	b = putLocation(b, s.Location())
+	if s.Devices != nil {
+		b = append(b, strings.Join(s.Devices(), "\n")...)
+	}
+	return b
+}
+
+// helloData is what a viewer reads in the mode message after the mode.
+func helloData(c *Client, data []byte) {
+	if len(data) >= 20 {
+		c.Rotation = int(le.Uint32(data[16:])) & 3
+	}
+	if l, ok := getLocation(data[min(len(data), 20):]); ok {
+		c.Location = l
+	}
+	if d := data[min(len(data), 20+locationSize):]; len(d) > 0 {
+		c.Devices = strings.Split(string(d), "\n")
+	}
 }
 
 type frameWait struct {

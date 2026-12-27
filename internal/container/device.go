@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -159,16 +160,19 @@ func (c *Container) setupAudio() error {
 // AndroidGPU gives an Android container with a screen the host's GPU, as
 // --gpus all does, where bacon can: ANGLE, so SurfaceFlinger and the apps,
 // then draw with Venus on the host's Vulkan instead of SwiftShader on the
-// CPU. The label bacon.gpu=off (label is its value) keeps SwiftShader.
-func (s *Spec) AndroidGPU(label string) {
-	if s.GPU || !s.Android || s.Screen == nil || !kernel.GPUSupported {
-		return
+// CPU. The label bacon.gpu=off (label is its value) keeps SwiftShader. Where
+// bacon cannot, it says why: the container then draws on the CPU.
+func (s *Spec) AndroidGPU(label string) error {
+	if s.GPU || !s.Android || s.Screen == nil || LabelOff(label) {
+		return nil
 	}
-	if LabelOff(label) {
-		return
+	err := virgl.ScreensGPU()
+	if err == nil && !kernel.GPUSupported {
+		err = errors.New("this build of bacon gives containers no GPU")
 	}
-	if !virgl.ImportsScreens() {
-		return // no virglrenderer beside bacon, or one that cannot draw windows
+	if err != nil {
+		return fmt.Errorf("no GPU for Android: SwiftShader draws its screen on the CPU, slowly: %w (--label bacon.gpu=off for SwiftShader without this warning)", err)
 	}
 	s.GPU = true
+	return nil
 }

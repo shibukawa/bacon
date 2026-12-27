@@ -740,7 +740,9 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 125
 	}
-	spec.AndroidGPU(labels["bacon.gpu"])
+	if err := spec.AndroidGPU(labels["bacon.gpu"]); err != nil {
+		fmt.Fprintln(os.Stderr, "WARNING:", err)
+	}
 	if o.strace {
 		spec.Trace = os.Stderr
 	}

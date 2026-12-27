@@ -37,3 +37,19 @@ func TestLocation(t *testing.T) {
 		t.Errorf("host: %v", l)
 	}
 }
+
+func TestHelloDevices(t *testing.T) {
+	s := NewServer(DefaultMode)
+	s.Devices = func() []string { return []string{"GPU: the host's", "sound: speaker"} }
+	var c Client
+	helloData(&c, s.modeData())
+	if len(c.Devices) != 2 || c.Devices[1] != "sound: speaker" {
+		t.Errorf("devices %q", c.Devices)
+	}
+	s.Devices = nil
+	c = Client{}
+	helloData(&c, s.modeData())
+	if c.Devices != nil {
+		t.Errorf("no devices: %q", c.Devices)
+	}
+}
