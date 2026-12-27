@@ -557,8 +557,13 @@ on an M3. What it took on top:
   commits as text, and keys it does not take to Android's keyboard as they are. Without IBus, keys
   go to Android's keyboard as before. The clipboard is X's CLIPBOARD selection (Xwayland's on
   Wayland, `screen/clip_linux.go`): asked for when the window gets the keyboard or Android's editor
-  changes; Android's is the window's to give while no other client takes it. The Windows viewer does
-  not take its input methods' text yet: its keys go to Android's keyboard as before.
+  changes; Android's is the window's to give while no other client takes it. The Windows viewer
+  (`screen/ime_windows.go`) does the same with IMM32: while Android has an editor, the screen's
+  window has an input context, whose composition (WM_IME_COMPOSITION) and result go to Android, its
+  candidates shown by Android's cursor; keys that make characters (WM_CHAR) go as text, those that
+  make none (Return, Backspace, the arrows, Ctrl and a letter) as keys; with no editor the window
+  has no input context and keys are keys. Its clipboard goes to Android when the viewer is
+  activated, Android's editor changes or a key is pressed in it, if it changed.
 
 - Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
   volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No

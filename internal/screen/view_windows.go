@@ -18,7 +18,8 @@ import (
 // on its right: a button for each hardware key and for turning the device,
 // as the SDK's emulator has. The Device menu has them too, with the
 // emulator's shortcuts (Ctrl+P, Ctrl+H, Ctrl+Left...); other keys go to the
-// keyboard, as Linux's codes from their scan codes.
+// keyboard, as Linux's codes from their scan codes, or, while the device has
+// an editor, to Windows's input methods and the device's (ime_windows.go).
 //
 // The mouse is a finger on the touch panel, and so is each finger on a
 // touch screen (WM_POINTER: pinches are pinches). The wheel and two
@@ -316,6 +317,7 @@ type winView struct {
 
 	owners [Fingers]uint64 // who has each finger: 0 none, a pointer's ID + 1, or one of own*
 	keys   map[uint16]bool // keys that the guest has down
+	ime    winIME          // the device's editor (ime_windows.go)
 	mouse  struct {
 		on   bool
 		x, y float64
@@ -448,6 +450,8 @@ func (v *winView) runTodo() {
 			m()
 		case Rotated:
 			v.turn(m.Rotation)
+		case IMEMessage:
+			v.imeMessage(m)
 		case Closed:
 			pDestroyWindow.Call(v.main)
 			return
@@ -532,7 +536,7 @@ func (v *winView) setup(title string) error {
 		return fmt.Errorf("screen: CreateWindowEx: %w", err)
 	}
 	v.scr = scr
-	pImmAssociateCtx.Call(scr, 0) // keys are keys, not text for an IME
+	pImmAssociateCtx.Call(scr, 0) // keys are keys, not text for an IME, until the device has an editor (ime_windows.go)
 	v.makeToolbar()
 	v.accel = v.makeAccelerators()
 
@@ -873,6 +877,11 @@ func (v *winView) mainProc(hwnd uintptr, msg uint32, wp, lp uintptr) (uintptr, b
 	case wmSetFocus:
 		pSetFocus.Call(v.scr)
 		return 0, true
+	case wmActivate:
+		if uint16(wp) != 0 { // WA_ACTIVE, WA_CLICKACTIVE
+			v.syncClipboard()
+		}
+		return 0, false
 	case wmMouseWheel, wmMouseHWheel:
 		v.wheelEvent(msg, wp, lp)
 		return 0, true
@@ -951,7 +960,10 @@ func (v *winView) screenProc(hwnd uintptr, msg uint32, wp, lp uintptr) (uintptr,
 			return 0, true
 		}
 		if lp&(1<<30) != 0 {
-			return 0, true // a repeat: the guest repeats keys itself
+			return 0, true // a repeat: the guest repeats keys itself (text: WM_CHAR repeats)
+		}
+		if msg == wmKeyDown && v.imeKey(wp, lp) {
+			return 0, true // text, or the input method's: not for the device's keyboard (nor its release)
 		}
 		if code := linuxKey(lp); code != 0 {
 			v.key(code, true)
@@ -964,6 +976,21 @@ func (v *winView) screenProc(hwnd uintptr, msg uint32, wp, lp uintptr) (uintptr,
 		return 0, true
 	case wmSysChar:
 		return 0, true // no menu for Alt and a letter: the keys are the guest's
+	case wmChar:
+		v.imeChar(uint16(wp))
+		return 0, true
+	case wmIMESetContext: // the input method's own composition window not: the device's editor shows it
+		r, _, _ := pDefWindowProc.Call(hwnd, uintptr(msg), wp, lp&^iscShowUIComposition)
+		return r, true
+	case wmIMEStartComposition:
+		v.placeIME()
+		return 0, true
+	case wmIMEComposition:
+		v.imeComposition(lp)
+		return 0, true
+	case wmIMEEndComposition:
+		v.endComposition()
+		return 0, true
 	case wmKillFocus:
 		v.releaseKeys()
 		return 0, true
