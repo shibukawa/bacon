@@ -866,7 +866,7 @@ func (v *view) key(code uint8, down bool, state uint32) {
 var modifierMasks = map[uint16]uint32{
 	29: xControl, 97: xControl, // KEY_LEFTCTRL, KEY_RIGHTCTRL
 	42: xShift, 54: xShift, // KEY_LEFTSHIFT, KEY_RIGHTSHIFT
-	56:  xMod1,              // KEY_LEFTALT (right Alt may be AltGr)
+	56:  xMod1,             // KEY_LEFTALT (right Alt may be AltGr)
 	125: xMod4, 126: xMod4, // KEY_LEFTMETA, KEY_RIGHTMETA
 }
 
