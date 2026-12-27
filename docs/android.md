@@ -24,7 +24,12 @@ bacon android adb NAME -- ARGS...
 ```
 
 - `run` starts the emulator as a container of `bacon serve` and opens the viewer, a process of its
-  own (`bacon android view`). Closing the window puts it to sleep (see Decisions); `run` of a
+  own (`bacon android view`). Done for these: `bacon android run [-d] [--name N] [IMAGE]` makes
+  `android:34` first if it is not there (`bacon android pull`, which shows the SDK image's license
+  and asks for y), creates the container `android` or starts (unpauses) the one there is, waits
+  for its screen and opens it; `-d` opens none. `bacon run android:34` also makes the image if
+  it is missing, and `bacon run android` (Docker Hub has no `library/android`: it answered 401)
+  says what to do instead. Closing the window puts it to sleep (see Decisions); `run` of a
   sleeping one wakes it. With `-d` it runs on, and `view` opens the screen later. `--headless`
   opens none (CI).
 - `--browser` shows the screen in the browser instead of the viewer (see below).
@@ -298,9 +303,18 @@ Cuttlefish's partitions out of its sparse `super.img` (EROFS), makes them 64-bit
 tmpfs. It downloads both zips (pinned by SHA-256; the SDK's once its license is agreed to) and
 makes the image in about 50 s:
 
-    bacon android pull --accept-license     # android:34 (and android:34-hybrid-arm64)
+    bacon android run       # makes android:34 (asks about the license), starts and shows it
+
+or step by step:
+
+    bacon android pull      # android:34 (and android:34-hybrid-ARCH); --accept-license agrees unasked
     bacon run -d --name android android:34
     bacon android view android
+
+The pull shows the license that the SDK's repository (`sys-img2-4.xml`) names for the image, as
+sdkmanager does (x86_64's is `android-sdk-license`, arm64's `android-sdk-arm-dbt-license`), and
+asks; the agreement is kept by the license's ID and the SHA-256 of its text, so that a new text is
+asked about again. Without a terminal it says to use `--accept-license`.
 
 Nothing else is to be asked for. A container of an image that the pull made (its label
 `io.github.shibukawa.bacon.android`, or Android's environment for older ones) gets binder and

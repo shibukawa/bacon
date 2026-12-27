@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -24,7 +25,7 @@ import (
 // each user agrees to it and pulls from Google.
 func androidPull(args []string) int {
 	fs := newFlags("android pull")
-	accept := fs.Bool("accept-license", false, "agree to the Android SDK's license (https://developer.android.com/studio/terms)")
+	accept := fs.Bool("accept-license", false, "agree to the license of the SDK's system image without reading it (else it is shown and asked about)")
 	arch := runtime.GOARCH
 	for i, a := range args { // before the flags: --name's default is the release's
 		if v, ok := strings.CutPrefix(a, "--arch="); ok {
@@ -46,25 +47,19 @@ func androidPull(args []string) int {
 	}
 	store := openStore()
 	dir := filepath.Join(home.Cache(store.Root), "android")
-	mark := filepath.Join(dir, "sdk-license-accepted")
-	if _, err := os.Stat(mark); err != nil {
-		if !*accept {
-			fmt.Fprintf(os.Stderr, "%s: the SDK's system image comes with the Android SDK's license:\n"+
-				"  https://developer.android.com/studio/terms\n"+
-				"Pull with --accept-license once you agree to it.\n", prog())
-			return 1
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fail(err)
-		}
-		os.WriteFile(mark, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	p := newProgress()
 	if relErr != nil {
 		return fail(relErr)
 	}
+	if err := acceptLicense(ctx, dir, rel.SDK, *accept); err != nil {
+		if errors.Is(err, errLicense) {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", prog(), err)
+			return 1
+		}
+		return fail(err)
+	}
+	p := newProgress()
 	fetch := func(d *androidimg.Download) (string, error) {
 		if d == nil {
 			return "", nil

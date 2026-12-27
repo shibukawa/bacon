@@ -12,7 +12,8 @@ import (
 	"github.com/shibukawa/bacon/internal/screen"
 )
 
-// cmdAndroid is bacon android: view shows the screen of a container that
+// cmdAndroid is bacon android: run makes, starts and shows the emulator;
+// view shows the screen of a container that
 // has one (--device /dev/dri/card0); key presses its hardware buttons and
 // rotate turns it, as the viewer's Device menu does; location says where it
 // is, as the viewer's map does; install, launch and
@@ -20,13 +21,15 @@ import (
 // image from Google's and AOSP's downloads.
 func cmdAndroid(args []string) int {
 	usage := func() int {
-		fmt.Fprintln(os.Stderr, "Usage:  bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]\n        bacon android pull [--accept-license] [34]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
+		fmt.Fprintln(os.Stderr, "Usage:  bacon android run [-d] [--name NAME] [IMAGE]   (pulls, starts and shows android:34)\n        bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]\n        bacon android pull [--accept-license] [34]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
 		return 2
 	}
 	if len(args) == 0 {
 		return usage()
 	}
 	switch args[0] {
+	case "run":
+		return androidRun(args[1:])
 	case "view":
 		return androidView(args[1:])
 	case "key":
