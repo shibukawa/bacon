@@ -438,10 +438,17 @@ host's, as the screen says); `ui_linux.go`). The shaders are
   (`Spec.AndroidGPU`, `virgl.ScreensGPU`): on macOS; on Windows with a `virglrenderer.dll` that imports screen
   buffers (`virgl_renderer_resource_import_win32`), only the render node, not `/dev/dxg`; on Linux
   with `bacon-gpu`, `libvirglrenderer.so.1`, `virgl_render_server`, a Vulkan driver and a render
-  node that the user may open. Where it cannot, creating the container warns why (`bacon run`
-  prints it), as it draws on the CPU then. The label `bacon.gpu=off` keeps SwiftShader, without
+  node that the user may open. That is asked at each start, as are the host's other devices
+  (microphone, cameras, codecs): a container made before virglrenderer was installed has the GPU
+  when it starts again. Where it cannot, creating the container warns why (`bacon run` prints
+  it), and the devices' list says it (`Spec.NoGPU`), as it draws on the CPU then. The label `bacon.gpu=off` keeps SwiftShader, without
   the warning.
-- `bacon android view` (and so `bacon android run`) prints what the device has of the host's
+- Android's time zone is the host's, at each boot, as with the SDK's emulator: bacon says it
+  (`androidboot.bacon.timezone`: IANA's name from `$TZ` or `/etc/localtime`'s link, on Windows
+  its zone's by CLDR's table, else `Etc/GMT±N`; the label `bacon.timezone` sets another), and the
+  pull's `vendor/etc/init/bacon-timezone.rc` sets `persist.sys.timezone` from it once the
+  persistent properties are loaded, before zygote. Images pulled before stay in UTC.
+- `bacon android view` (and so `bacon android run`, also with `-d`) prints what the device has of the host's
   devices, as its screen says when a viewer connects (`screen.Server.Devices`, from
   `Kernel.Devices`, after the location in the mode message): the GPU (and why there is none, if
   this host can tell), sound, cameras, location and the hardware's video codecs.

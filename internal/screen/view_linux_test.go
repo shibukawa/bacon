@@ -200,6 +200,29 @@ func TestView(t *testing.T) {
 	if e := next("scroll's end"); e.Kind != TouchUp {
 		t.Fatalf("scroll's end %+v", e)
 	}
+	// Two notches of a wheel: one finger that goes up in 8 steps, and leaves
+	// where it stopped, a while later (Android flings nothing).
+	start := time.Now()
+	on(func() {
+		v.scroll(0, 1, float64(mid.X), float64(mid.Y), false, true)
+		v.scroll(0, 1, float64(mid.X), float64(mid.Y), false, true)
+	})
+	down = next("wheel down")
+	var moves []Event
+	for range 8 {
+		moves = append(moves, next("wheel move"))
+	}
+	up := next("wheel's end")
+	last := down
+	for _, m := range moves {
+		if m.Kind != TouchMove || m.Y >= last.Y || m.X != down.X {
+			t.Fatalf("wheel: %+v after %+v", m, last)
+		}
+		last = m
+	}
+	if down.Kind != TouchDown || up.Kind != TouchUp || up.Y != last.Y || time.Since(start) < dragIdle {
+		t.Fatalf("wheel's end %+v after %v", up, time.Since(start))
+	}
 	// A pinch in: two fingers that come together (out, they could leave a
 	// small screen on a display of scale 2, and stop at its edges).
 	on(func() {

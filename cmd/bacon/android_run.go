@@ -57,11 +57,16 @@ func androidRun(args []string) int {
 	default:
 		return fail(err)
 	}
-	if *detach {
-		return 0
-	}
 	if err := waitScreen(*name, time.Minute); err != nil {
 		return screenErr(*name, err)
+	}
+	if *detach {
+		_, svc, err := androidScreen(*name)
+		if err != nil {
+			return fail(err)
+		}
+		printDevices(*name, svc)
+		return 0
 	}
 	return androidView([]string{*name})
 }

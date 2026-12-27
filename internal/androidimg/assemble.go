@@ -231,6 +231,7 @@ func assemble(s *Sources) (*tree, error) {
 	// (androidboot.fstab_suffix=bacon), unencrypted, which lets zygote start.
 	t.write("vendor/etc/fstab.bacon", []byte("tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount\n"))
 	addNoMic(t, s.logf)
+	addTimeZone(t)
 	if err := flattenAPEXes(t, s); err != nil {
 		return nil, err
 	}
@@ -628,4 +629,19 @@ func dropBluetoothFeatures(t *tree) error {
 		}
 	}
 	return nil
+}
+
+// timeZoneRC has Android follow the host's time zone, which bacon says at
+// each boot (androidboot.bacon.timezone), as the SDK's emulator does: once
+// the persistent properties are loaded, which would put back the one
+// before, and before zygote starts.
+const timeZoneRC = `on property:ro.persistent_properties.ready=true && property:ro.boot.bacon.timezone=*
+    setprop persist.sys.timezone ${ro.boot.bacon.timezone}
+`
+
+func addTimeZone(t *tree) {
+	const p = "vendor/etc/init/bacon-timezone.rc"
+	t.write(p, []byte(timeZoneRC))
+	e := t.get(p)
+	e.xattrs = map[string][]byte{"security.selinux": []byte("u:object_r:vendor_configs_file:s0\x00")}
 }

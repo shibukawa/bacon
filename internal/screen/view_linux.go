@@ -61,9 +61,12 @@ type view struct {
 	mouseDown bool // finger 0 is the mouse's
 	toolKey   uint16
 	drag      struct { // scrolling: finger 0 drags
-		on   bool
-		x, y float64
-		last time.Time
+		on     bool
+		x, y   float64
+		tx, ty float64   // where it glides to (a wheel's notches), a step a frame
+		step   float64   // how far a step goes
+		next   time.Time // the next step
+		last   time.Time
 	}
 	pinch struct { // fingers 0 and 1
 		on, wheel bool
@@ -630,25 +633,65 @@ func (v *view) scroll(dx, dy, x, y float64, ctrl, discrete bool) {
 		v.endPinch()
 	}
 	// The content follows the finger: a scroll down is a finger that goes
-	// up.
-	if discrete && !v.drag.on {
-		d := swipePerNotch * v.scale
-		v.touch(TouchDown, 0, x, y)
-		for i := 1; i <= 4; i++ {
-			f := float64(i) / 4
-			v.touch(TouchMove, 0, x-dx*d*f, y-dy*d*f)
-		}
-		v.touch(TouchUp, 0, x-dx*d, y-dy*d)
-		return
-	}
+	// up. A wheel's notch moves it further, in steps a frame apart: Android
+	// takes the moves of a frame as one, and a list drags from the move past
+	// the touch slop on and scrolls from the one after. The finger stays
+	// until the scrolling stops (dragIdle), and leaves where it is, so that
+	// Android flings nothing: a swipe of a notch at once was a fling of
+	// pages (trackballs' notches come fast).
 	if !v.drag.on {
-		v.drag.on, v.drag.x, v.drag.y = true, x, y
-		v.touch(TouchDown, 0, x, y)
+		v.startDrag(x, y)
 	}
 	d := dragPerNotch * v.scale
-	v.drag.x -= dx * d
-	v.drag.y -= dy * d
-	v.drag.last = now
+	if discrete {
+		d = swipePerNotch * v.scale
+	}
+	tx, ty := v.drag.tx-dx*d, v.drag.ty-dy*d
+	if !v.onScreen(tx, ty) {
+		// At the screen's edge: the finger leaves, and comes back where
+		// the pointer is.
+		v.endDrag()
+		v.startDrag(x, y)
+		tx, ty = x-dx*d, y-dy*d
+	}
+	v.drag.tx, v.drag.ty, v.drag.last = tx, ty, now
+	if !discrete {
+		v.drag.x, v.drag.y = tx, ty
+		v.touch(TouchMove, 0, tx, ty)
+		return
+	}
+	v.drag.step = d / glideSteps
+	v.glide(now)
+}
+
+// glideSteps are the moves of a wheel's notch, glideStep apart.
+const (
+	glideSteps = 4
+	glideStep  = 16 * time.Millisecond
+)
+
+func (v *view) startDrag(x, y float64) {
+	v.drag.on, v.drag.x, v.drag.y, v.drag.tx, v.drag.ty = true, x, y, x, y
+	v.touch(TouchDown, 0, x, y)
+}
+
+func (v *view) gliding() bool { return v.drag.on && (v.drag.x != v.drag.tx || v.drag.y != v.drag.ty) }
+
+// glide moves the dragging finger a step on to where it goes.
+func (v *view) glide(now time.Time) {
+	ddx, ddy := v.drag.tx-v.drag.x, v.drag.ty-v.drag.y
+	dist := math.Hypot(ddx, ddy)
+	if dist == 0 {
+		return
+	}
+	if dist > v.drag.step*1.001 {
+		ddx, ddy = ddx*v.drag.step/dist, ddy*v.drag.step/dist
+		v.drag.x += ddx
+		v.drag.y += ddy
+	} else {
+		v.drag.x, v.drag.y = v.drag.tx, v.drag.ty
+	}
+	v.drag.last, v.drag.next = now, now.Add(glideStep)
 	v.touch(TouchMove, 0, v.drag.x, v.drag.y)
 }
 
@@ -844,7 +887,11 @@ func (v *view) releaseAll() {
 const tipDelay = 600 * time.Millisecond
 
 func (v *view) timers(now time.Time) {
-	if v.drag.on && now.Sub(v.drag.last) >= dragIdle {
+	if v.gliding() {
+		if !now.Before(v.drag.next) {
+			v.glide(now)
+		}
+	} else if v.drag.on && now.Sub(v.drag.last) >= dragIdle {
 		v.endDrag()
 	}
 	if v.pinch.on && v.pinch.wheel && now.Sub(v.pinch.last) >= wheelIdle {
@@ -859,7 +906,9 @@ func (v *view) timers(now time.Time) {
 // nextTimer is how long until timers has something to do.
 func (v *view) nextTimer(now time.Time) (time.Duration, bool) {
 	var at []time.Time
-	if v.drag.on {
+	if v.gliding() {
+		at = append(at, v.drag.next)
+	} else if v.drag.on {
 		at = append(at, v.drag.last.Add(dragIdle))
 	}
 	if v.pinch.on && v.pinch.wheel {

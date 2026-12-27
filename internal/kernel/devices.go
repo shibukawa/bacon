@@ -14,6 +14,8 @@ func (k *Kernel) Devices() []string {
 	var l []string
 	if k.GPU {
 		l = append(l, "GPU: the host's (Vulkan through Venus)")
+	} else if k.NoGPU != "" {
+		l = append(l, "GPU: none, SwiftShader draws on the CPU ("+k.NoGPU+")")
 	} else {
 		l = append(l, "GPU: none, SwiftShader draws on the CPU")
 	}

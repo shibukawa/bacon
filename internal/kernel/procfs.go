@@ -115,7 +115,11 @@ func (k *Kernel) procDir() *vfs.Inode {
 			// image as vendor_boot would bring them.
 			m["bootconfig"] = genFileNode(func() []byte {
 				b, _ := k.readFile("/bootconfig")
-				return k.micBootconfig(mediaBootconfig(k.gpuBootconfig(b), hostCodecs()))
+				b = k.micBootconfig(mediaBootconfig(k.gpuBootconfig(b), hostCodecs()))
+				if k.TimeZone != "" {
+					b = withBootParam(b, "androidboot.bacon.timezone", k.TimeZone)
+				}
+				return b
 			})
 			m["config.gz"] = genFileNode(k.kernelConfig)
 		}

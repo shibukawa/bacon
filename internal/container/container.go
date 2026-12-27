@@ -67,6 +67,7 @@ type Spec struct {
 	TraceOutput bool
 	RAM         uint64
 	GPU         bool              // expose the host GPUs (/dev/dxg on Windows, a Vulkan render node elsewhere)
+	NoGPU       string            // why an Android container has no GPU (AndroidGPU), for Kernel.Devices
 	Publish     map[uint16]string // container TCP port -> host listen address
 	PublishUDP  map[uint16]string // container UDP port -> host address to receive on
 	MemFS       bool              // keep the writable layer in memory; discard on stop
@@ -74,6 +75,7 @@ type Spec struct {
 	Video       bool              // set by AddDevice
 	Cameras     bool              // the host's cameras; set by AddDevice
 	Location    bool              // the host's location, for Android; set by AddDevice
+	TimeZone    string            // Android's time zone (IANA's name), the host's; set by AndroidDevices
 	Android     bool              // what Android expects of the kernel (binder, selinuxfs); set by AddDevice
 	// Screen is the display, /dev/dri/card0 with /dev/input (set by
 	// AddDevice); nil: none. Viewers find it by the container's ID
@@ -316,7 +318,7 @@ func (c *Container) boot() error {
 	} else {
 		k.Hostname = c.ID[:12]
 	}
-	k.GPU = spec.GPU
+	k.GPU, k.NoGPU = spec.GPU, spec.NoGPU
 	k.Audio = spec.Audio
 	k.HostPorts, k.OnSighting, k.OnBurst, k.NewTap = spec.HostPorts, spec.OnSighting, spec.OnBurst, spec.NewTap
 	k.Video = spec.Video
@@ -328,6 +330,7 @@ func (c *Container) boot() error {
 		k.MicHost = micThrough{spec.MicDial}
 	}
 	k.Location = spec.Location
+	k.TimeZone = spec.TimeZone
 	if spec.Location && spec.LocationDial != nil {
 		k.HostLocation = dialLocation(spec.LocationDial)
 	}

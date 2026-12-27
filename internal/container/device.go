@@ -56,6 +56,7 @@ const (
 	LabelSound    = "bacon.sound"
 	LabelCamera   = "bacon.camera"
 	LabelLocation = "bacon.location"
+	LabelTimeZone = "bacon.timezone" // Android's time zone, instead of the host's
 )
 
 // LabelOff reports whether the value of a label turns its device off.
@@ -84,6 +85,10 @@ func (s *Spec) AndroidDevices(labels map[string]string) {
 	}
 	s.Cameras = s.Cameras || !LabelOff(labels[LabelCamera])
 	s.Location = s.Location || !LabelOff(labels[LabelLocation])
+	s.TimeZone = labels[LabelTimeZone]
+	if s.TimeZone == "" {
+		s.TimeZone = HostTimeZone()
+	}
 }
 
 // SetScreen sets the size of the screen that /dev/dri/card0 brings, from
@@ -161,9 +166,14 @@ func (c *Container) setupAudio() error {
 // --gpus all does, where bacon can: ANGLE, so SurfaceFlinger and the apps,
 // then draw with Venus on the host's Vulkan instead of SwiftShader on the
 // CPU. The label bacon.gpu=off (label is its value) keeps SwiftShader. Where
-// bacon cannot, it says why: the container then draws on the CPU.
+// bacon cannot, it says why (also in NoGPU): the container then draws on the
+// CPU. It is asked at each start, as the host may have changed.
 func (s *Spec) AndroidGPU(label string) error {
-	if s.GPU || !s.Android || s.Screen == nil || LabelOff(label) {
+	if s.GPU || !s.Android || s.Screen == nil {
+		return nil
+	}
+	if LabelOff(label) {
+		s.NoGPU = "the label bacon.gpu=off"
 		return nil
 	}
 	err := virgl.ScreensGPU()
@@ -171,6 +181,7 @@ func (s *Spec) AndroidGPU(label string) error {
 		err = errors.New("this build of bacon gives containers no GPU")
 	}
 	if err != nil {
+		s.NoGPU = err.Error()
 		return fmt.Errorf("no GPU for Android: SwiftShader draws its screen on the CPU, slowly: %w (--label bacon.gpu=off for SwiftShader without this warning)", err)
 	}
 	s.GPU = true
