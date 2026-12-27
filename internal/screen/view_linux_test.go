@@ -159,6 +159,30 @@ func TestView(t *testing.T) {
 	if e := next("key up"); e.Kind != KeyUp || e.Code != 30 {
 		t.Fatalf("key %+v, not KEY_A up", e)
 	}
+	// Ctrl whose release the desktop kept (its shortcut, Ctrl+Space): the
+	// next key says it is up, and the guest is told so first.
+	on(func() {
+		v.key(29+8, true, 0)
+		v.key(30+8, true, 0)
+		v.key(30+8, false, 0)
+	})
+	for _, want := range []Event{{Kind: KeyDown, Code: 29}, {Kind: KeyUp, Code: 29}, {Kind: KeyDown, Code: 30}, {Kind: KeyUp, Code: 30}} {
+		if e := next("ctrl"); e.Kind != want.Kind || e.Code != want.Code {
+			t.Fatalf("ctrl: %+v, not %+v", e, want)
+		}
+	}
+	// Ctrl held: X says so, and it stays down.
+	on(func() {
+		v.key(29+8, true, 0)
+		v.key(30+8, true, xControl)
+		v.key(30+8, false, xControl)
+		v.key(29+8, false, xControl)
+	})
+	for _, want := range []Event{{Kind: KeyDown, Code: 29}, {Kind: KeyDown, Code: 30}, {Kind: KeyUp, Code: 30}, {Kind: KeyUp, Code: 29}} {
+		if e := next("ctrl held"); e.Kind != want.Kind || e.Code != want.Code {
+			t.Fatalf("ctrl held: %+v, not %+v", e, want)
+		}
+	}
 	// Home on the toolbar: down while the mouse's button is.
 	var home image.Point
 	on(func() {

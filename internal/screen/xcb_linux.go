@@ -47,6 +47,8 @@ const (
 
 	xShift   = 1 << 0
 	xControl = 1 << 2
+	xMod1    = 1 << 3 // Alt
+	xMod4    = 1 << 6 // Super
 	xAlt     = 1 << 3
 	xSuper   = 1 << 6
 	xButton1 = 1 << 8

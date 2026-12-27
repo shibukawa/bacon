@@ -495,6 +495,7 @@ func (v *view) onScreen(x, y float64) bool {
 // button is a button of the mouse, pressed or let go at x, y.
 func (v *view) button(b int, down bool, x, y float64, state uint32) {
 	p := image.Pt(int(x), int(y))
+	v.syncModifiers(state, 0)
 	switch b {
 	case 1:
 	case 4, 5, 6, 7: // a wheel without smooth scrolling
@@ -821,6 +822,7 @@ func (v *view) key(code uint8, down bool, state uint32) {
 		return
 	}
 	lk := uint16(code) - 8
+	v.syncModifiers(state, code)
 	if v.ui.dialog {
 		if down {
 			switch lk {
@@ -859,6 +861,32 @@ func (v *view) key(code uint8, down bool, state uint32) {
 
 // releaseAll lets go of what is held: the window lost the keyboard, or the
 // dialog came.
+// modifierMasks are the X modifiers of the guest's modifier keys, by
+// Linux's codes.
+var modifierMasks = map[uint16]uint32{
+	29: xControl, 97: xControl, // KEY_LEFTCTRL, KEY_RIGHTCTRL
+	42: xShift, 54: xShift, // KEY_LEFTSHIFT, KEY_RIGHTSHIFT
+	56:  xMod1,              // KEY_LEFTALT (right Alt may be AltGr)
+	125: xMod4, 126: xMod4, // KEY_LEFTMETA, KEY_RIGHTMETA
+}
+
+// syncModifiers lets go of the guest's modifier keys that X says are up
+// (state, as of an event of the pointer or of key code except): the
+// desktop keeps the release of a key that began its own shortcut, as
+// Ctrl+Space or Super+Space that change its input method, and the guest
+// had Ctrl held for ever, which made letters shortcuts.
+func (v *view) syncModifiers(state uint32, except uint8) {
+	for code := range v.keys {
+		if code == except {
+			continue
+		}
+		if m, ok := modifierMasks[uint16(code)-8]; ok && state&m == 0 {
+			delete(v.keys, code)
+			v.c.Input(Event{Kind: KeyUp, Code: uint16(code) - 8})
+		}
+	}
+}
+
 func (v *view) releaseAll() {
 	for code := range v.keys {
 		v.c.Input(Event{Kind: KeyUp, Code: uint16(code) - 8})
