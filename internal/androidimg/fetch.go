@@ -215,9 +215,10 @@ func VendorFiles(file string) (map[string][]byte, error) {
 		if h.Typeflag != tar.TypeReg {
 			continue
 		}
-		// <package>/bin/hw/..., <package>/etc/...; not the licenses
+		// <package>/bin/hw/..., <package>/etc/..., <package>/lib64/...; not
+		// the licenses
 		_, rel, ok := strings.Cut(h.Name, "/")
-		if !ok || !(strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "etc/")) {
+		if !ok || !(strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "etc/") || strings.HasPrefix(rel, "lib64/")) {
 			continue
 		}
 		var b bytes.Buffer
