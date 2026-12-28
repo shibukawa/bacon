@@ -22,7 +22,7 @@ import (
 // image from Google's and AOSP's downloads.
 func cmdAndroid(args []string) int {
 	usage := func() int {
-		fmt.Fprintln(os.Stderr, "Usage:  bacon android run [-d] [--name NAME] [IMAGE]   (pulls, starts and shows android:17)\n        bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]\n        bacon android pull [--accept-license] [34]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
+		fmt.Fprintln(os.Stderr, "Usage:  bacon android run [-d] [--name NAME] [IMAGE]   (pulls, starts and shows android:17)\n        bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]\n        bacon android pull [--accept-license] [14]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
 		return 2
 	}
 	if len(args) == 0 {

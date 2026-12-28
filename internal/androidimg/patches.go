@@ -85,12 +85,89 @@ func patchMinigbmX86(b []byte) ([]byte, []string, bool) {
 	return b, nil, false
 }
 
+// minigbmRows are the instructions of Android 17's minigbm (the SDK's
+// vendor, libminigbm_gralloc.so of 37.0_r08) that pad the rows of dumb
+// buffers to 64 pixels, llvmpipe's tiles, as Android 14's did (above):
+// virtio-gpu's backend without 3D (virgl_2d_dumb_bo_create, which takes the
+// card that calls itself virtio_gpu for the emulator's composer) rounds the
+// width up before drv_dumb_bo_create_ex, and drv_dumb_bo_create_ex does
+// for the other dumb drivers (vkms). The rounding of the width becomes a
+// move; the height is still rounded. A 600-pixel buffer had rows of 2560
+// bytes, where the Adreno's linear image has 2432, and SurfaceFlinger
+// aborted on its first texture ("Could not create EGL image"). Linux's AMD
+// GPUs lay out rows of 256 bytes, which 64 pixels of 4 bytes always are.
+// Each is found by its instructions and the rounding replaced, in arm64's
+//
+//	add w9, w22, #63; add w10, w23, #63; movk w11, #0x2020, lsl #16; and w9, w9, #~63 -> mov w9, w22
+//	add w8, w22, #63; add w9, w24, #63; mov w0, w20; and w22, w8, #~63 -> mov w22, w22
+//
+// and in x86_64's
+//
+//	lea esi, [r13+63]; and esi, -64; lea edx, [r12+63]; ... -> mov esi, r13d; nop
+//	add r12d, 63; and r12d, -64; add r13d, 63; ... -> nop
+var minigbmRows = [][]struct {
+	what, old, new string // hex
+}{{
+	{"virtio-gpu's dumb buffers: rows are not padded to 64 pixels",
+		"c9fe0011eafe00110b04a47229651a12", "c9fe0011eafe00110b04a472e903162a"},
+	{"dumb buffers: rows are not padded to 64 pixels",
+		"c8fe001109ff0011e003142a16651a12", "c8fe001109ff0011e003142af603162a"},
+}, {
+	{"virtio-gpu's dumb buffers: rows are not padded to 64 pixels",
+		"418d753f83e6c0418d54243f83e2c0817b1052382020", "4489ee0f1f4000418d54243f83e2c0817b1052382020"},
+	{"dumb buffers: rows are not padded to 64 pixels",
+		"4183c43f4183e4c04183c53f4183e5c0", "0f1f8400000000004183c53f4183e5c0"},
+}}
+
+// patchMinigbmRows patches Android 17's library b, if it has each patch of
+// one of minigbmRows once, patched or not.
+func patchMinigbmRows(b []byte) ([]byte, []string, bool) {
+	type at struct {
+		off  int
+		done bool
+	}
+next:
+	for _, set := range minigbmRows {
+		var found []at
+		for _, p := range set {
+			old, _ := hex.DecodeString(p.old)
+			nw, _ := hex.DecodeString(p.new)
+			no, nn := bytes.Count(b, old), bytes.Count(b, nw)
+			switch {
+			case no == 1 && nn == 0:
+				found = append(found, at{bytes.Index(b, old), false})
+			case nn == 1 && no == 0:
+				found = append(found, at{bytes.Index(b, nw), true})
+			default:
+				continue next
+			}
+		}
+		b = bytes.Clone(b)
+		var said []string
+		for i, p := range set {
+			if found[i].done {
+				said = append(said, "minigbm: patched already: "+p.what)
+				continue
+			}
+			nw, _ := hex.DecodeString(p.new)
+			copy(b[found[i].off:], nw)
+			said = append(said, "minigbm: "+p.what)
+		}
+		return b, said, true
+	}
+	return b, nil, false
+}
+
 // patchMinigbm patches the library b; one that is not the one expected is
 // left alone (and said so).
 func patchMinigbm(b []byte) ([]byte, []string, error) {
 	// The instruction before the first loads NV12's fourcc into w20.
 	if len(b) < 0x12E28 || binary.LittleEndian.Uint32(b[0x12E24:]) != 0x528AC9D4 {
-		if out, said, ok := patchMinigbmX86(b); ok {
+		out, said, ok := patchMinigbmX86(b)
+		if rows, more, found := patchMinigbmRows(out); found {
+			out, said, ok = rows, append(said, more...), true
+		}
+		if ok {
 			return out, said, nil
 		}
 		return b, []string{"minigbm: not the library expected; left alone"}, nil

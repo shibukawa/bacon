@@ -1,9 +1,12 @@
 package androidimg
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -213,5 +216,59 @@ func TestDropBluetoothFeatures(t *testing.T) {
 	}
 	if b, _ := tr.read("system/etc/permissions/platform.xml"); string(b) != list {
 		t.Errorf("system's list changed: %q", b)
+	}
+}
+
+// Android 17's libraries: the widths of dumb buffers are not rounded up,
+// once.
+func TestPatchMinigbmRows(t *testing.T) {
+	for n, set := range minigbmRows {
+		b := make([]byte, 0x2000)
+		for i, p := range set {
+			old, _ := hex.DecodeString(p.old)
+			copy(b[0x400+0x400*i:], old)
+		}
+		out, said, err := patchMinigbm(b)
+		if err != nil || len(said) != len(set) || strings.Contains(said[0], "already") {
+			t.Fatal(n, said, err)
+		}
+		for i, p := range set {
+			nw, _ := hex.DecodeString(p.new)
+			if !bytes.Equal(out[0x400+0x400*i:][:len(nw)], nw) {
+				t.Errorf("%d %s: not patched", n, p.what)
+			}
+		}
+		if _, said, err := patchMinigbm(out); err != nil || len(said) != len(set) || !strings.Contains(said[0], "already") {
+			t.Errorf("%d twice: %v %v", n, said, err)
+		}
+		// One of them twice: not the library expected.
+		old, _ := hex.DecodeString(set[0].old)
+		copy(b[0x1800:], old)
+		if got, said, err := patchMinigbm(b); err != nil || &got[0] != &b[0] || !strings.Contains(said[0], "left alone") {
+			t.Errorf("%d twice in the library: %v %v", n, said, err)
+		}
+	}
+}
+
+// TestPatchMinigbmFiles patches the libraries of the SDK's images
+// ($ANDROIDIMG_MINIGBM: their paths, separated by the list separator).
+func TestPatchMinigbmFiles(t *testing.T) {
+	paths := filepath.SplitList(os.Getenv("ANDROIDIMG_MINIGBM"))
+	if len(paths) == 0 {
+		t.Skip("ANDROIDIMG_MINIGBM")
+	}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, said, err := patchMinigbm(b)
+		t.Logf("%s: %q %v", p, said, err)
+		if err != nil || len(said) == 0 || strings.Contains(said[0], "left alone") {
+			t.Errorf("%s: not patched", p)
+		}
+		if o := os.Getenv("ANDROIDIMG_MINIGBM_OUT"); o != "" {
+			os.WriteFile(filepath.Join(o, filepath.Base(p)+".patched"), out, 0o644)
+		}
 	}
 }

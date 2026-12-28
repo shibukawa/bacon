@@ -461,7 +461,11 @@ host's, as the screen says); `ui_linux.go`). The shaders are
   gralloc's rows must be those: bacon's kernel pads the rows of dumb buffers to 64 bytes with the
   GPU, and the pull stops minigbm from rounding the width up to 64 pixels first (a buffer
   922 pixels wide had rows of 960, which the Adreno cannot take: SystemUI aborted with "failed to
-  do deferred gralloc buffer bind"). `BACON_DEBUG_GPU=1` prints the memory type, and
+  do deferred gralloc buffer bind"). Android 17's minigbm (the SDK's vendor) rounds it up too, in
+  its virtio-gpu backend without 3D and in its dumb buffers, which the pull also stops
+  (`minigbmRows`, arm64 and x86_64): a 600-pixel texture had rows of 2560 bytes where the
+  Adreno's are 2432, and SurfaceFlinger aborted on it ("Could not create EGL image"). Linux's AMD
+  GPUs have rows of 256 bytes, which 64 pixels of 4 bytes always are. `BACON_DEBUG_GPU=1` prints the memory type, and
   `BACON_TRACE_VIRGL=1` all of virglrenderer's log (warnings and errors always go to the log).
 - Video: the emulator's Codec2 decoders (`c2.goldfish.h264.decoder`, `c2.goldfish.hevc.decoder`)
   come from the SDK's vendor with their init script, VINTF manifest and seccomp policy;
@@ -541,7 +545,9 @@ host's, as the screen says); `ui_linux.go`). The shaders are
   in place of Cuttlefish's example HAL, whose readings never change, and its hinge). The HAL asks
   the emulator over vsock: bacon's kernel has `AF_VSOCK` stream sockets in Android containers,
   whose connections to the host's ports (CID 2) host code serves (`Kernel.ServeVsock`); port 5000
-  is the emulator's qemu pipes, of which bacon has `qemud:sensors` (`goldfish_sensors.go`). The
+  is the emulator's qemu pipes, of which bacon has `qemud:sensors` (`goldfish_sensors.go`), and
+  `multidisplay`, which stays open and says nothing: Android 17's MultiDisplayProvider waits on it
+  for the emulator's other displays, and crashed twice a second on a pipe that closed. The
   device stands still, held as its screen is turned: gravity and the magnetic field turn with
   `bacon android rotate` (accelerometer (0, 9.81, 0) upright, (9.81, 0, 0) at 90 degrees),
   through the angles between in 0.3 s, the shorter way, with the gyroscope feeling the turn
@@ -728,7 +734,9 @@ swiftshader-android, `vendor/lib64/hw/vulkan.pastel.so`). bacon-contrib's HALs f
 AIDL service (`codec2-android-17`, `IComponentStore/default1`; screenrecord encodes H.264 and HEVC
 with it), the external camera provider of AOSP 17 (`camera-android-17`, which replaces the
 emulator's two), and the input method (as Android 14's; bacon selects it once the shell runs,
-which is after apexd). arm64 assembles the same; it has not been booted yet. Android 15 and 16
+which is after apexd). On Windows on ARM64 (the Adreno X2-45) arm64 boots to the home screen in
+about 100 s, on the GPU (`ANGLE (Qualcomm, Vulkan 1.3.295 (Virtio-GPU Venus (Qualcomm(R)
+Adreno(TM) X2-45 GPU)))`) or on SwiftShader. Android 15 and 16
 would take the same kernel, but their SDK vendors' gralloc is still the emulator's (gfxstream,
 no minigbm): they would need Cuttlefish's vendor, as Android 14 has. What it took:
 
