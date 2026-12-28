@@ -7,9 +7,12 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // TestView opens the viewer's window (in another process) on a screen of
@@ -19,7 +22,10 @@ import (
 // key A, a notch of the wheel, a pinch (Ctrl and the wheel), the Power
 // button and Rotate Left, which come back here as touches, keys and a
 // rotation; then a frame comes while it is minimized, which it shows once
-// restored. It opens a window on the desktop, so it only runs with
+// restored. Then the device has an editor: the key B is text, Return a key,
+// an input method's composition and result go to the device's input method,
+// and the clipboards go both ways (the viewer puts back what the clipboard
+// had). It opens a window on the desktop, so it only runs with
 // BACON_TEST_VIEWER=1; BACON_VIEW_PNG=PATH keeps the pictures.
 func TestView(t *testing.T) {
 	if os.Getenv("BACON_TEST_VIEWER") == "" {
@@ -32,6 +38,8 @@ func TestView(t *testing.T) {
 	s.OnInput = func(e Event) { input <- e }
 	rotated := make(chan int, 4)
 	s.OnRotate = func(r int) { rotated <- r }
+	ime := make(chan []byte, 64)
+	s.OnIME = func(m []byte) { ime <- m }
 	if err := s.Listen(name); err != nil {
 		t.Fatal(err)
 	}
@@ -169,6 +177,53 @@ func TestView(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no flip while minimized")
 	}
+	// The device has an editor. The computer's clipboard goes to the device
+	// on the way (IMEClipSet): what it has, until the viewer puts its own.
+	s.IME([]byte{IMEFocus, 1, 0, 0, 0})
+	nextIME := func(want string) {
+		for {
+			select {
+			case m := <-ime:
+				if strings.EqualFold(string(m), want) { // B: with Caps Lock too
+					return
+				}
+				if m[0] != IMEClipSet {
+					t.Fatalf("to the device's input method: %q, want %q", m, want)
+				}
+			case err := <-exited:
+				t.Fatalf("viewer ended (%v) before %q", err, want)
+			case <-time.After(30 * time.Second):
+				t.Fatalf("no %q", want)
+			}
+		}
+	}
+	nextIME("\x02b")
+	if e := next("Return"); e.Kind != KeyDown || e.Code != 28 {
+		t.Fatalf("Return %+v (the key B went to the keyboard?)", e)
+	}
+	next("Return up")
+	nextIME("\x01にほ")
+	nextIME("\x02日本😀")
+	// The clipboards, unless Windows denies the viewer the clipboard (the
+	// session is locked): it says so with F12.
+	clipboard := true
+	select {
+	case e := <-input:
+		if e.Kind != KeyDown || e.Code != 88 {
+			t.Fatalf("before the clipboard: %+v", e)
+		}
+		next("F12 up")
+		t.Log("the clipboards not checked: Windows denies the clipboard (the session is locked?)")
+		clipboard = false
+	case <-time.After(2 * time.Second):
+	}
+	if clipboard {
+		nextIME("\x05コピー\nです")
+		s.IME(append([]byte{IMEClip}, "アンドロイド\nから"...))
+		if e := next("the device's clipboard on the computer's"); e.Kind != KeyDown || e.Code != 1 {
+			t.Fatalf("not the device's clipboard: %+v", e)
+		}
+	}
 	s.Close()
 	select {
 	case err := <-exited:
@@ -289,6 +344,77 @@ func checkView(v *winView) {
 	onWindow(func() { pShowWindow.Call(v.main, 9) }) // SW_RESTORE
 	time.Sleep(300 * time.Millisecond)
 	onWindow(func() { checkColors(v, "XRGB-restored") })
+	checkIME(v, onWindow, waitFor)
+}
+
+// checkIME: the device has an editor (TestView's s.IME). The key B makes
+// text, Return goes as it is; then the input method's messages, as an input
+// method sends them; then the clipboards, put back at the end.
+func checkIME(v *winView, onWindow func(func()), waitFor func(string, func() bool)) {
+	waitFor("an editor in the device", func() bool { return v.ime.focus })
+	onWindow(func() {
+		h, _, _ := pImmGetContext.Call(v.scr)
+		if h == 0 {
+			viewFail("no input context with an editor in the device")
+		}
+		pImmReleaseContext.Call(v.scr, h)
+	})
+	pPostMessage.Call(v.scr, wmKeyDown, 'B', 1|0x30<<16)
+	pPostMessage.Call(v.scr, wmKeyUp, 'B', 1|0x30<<16|3<<30)
+	time.Sleep(50 * time.Millisecond) // typed: B's WM_CHAR before Return
+	pPostMessage.Call(v.scr, wmKeyDown, 0x0d, 1|0x1c<<16)
+	pPostMessage.Call(v.scr, wmKeyUp, 0x0d, 1|0x1c<<16|3<<30)
+	time.Sleep(100 * time.Millisecond)
+	onWindow(func() {
+		comp := map[uint32]string{gcsCompStr: "にほ"}
+		v.ime.compString = func(_ uintptr, kind uint32) (string, bool) { return comp[kind], true }
+		defer func() { v.ime.compString = nil }()
+		pSendMessage.Call(v.scr, wmIMEStartComposition, 0, 0)
+		pSendMessage.Call(v.scr, wmIMEComposition, 0, gcsCompStr)
+		comp[gcsCompStr], comp[gcsResultStr] = "", "日本😀"
+		pSendMessage.Call(v.scr, wmIMEComposition, 0, gcsResultStr)
+		pSendMessage.Call(v.scr, wmIMEEndComposition, 0, 0)
+		if v.ime.marked != "" {
+			viewFail("still composing %q", v.ime.marked)
+		}
+	})
+	clip := func() (s string) {
+		onWindow(func() {
+			if v.openClipboard() {
+				s, _ = clipboardText()
+				pCloseClipboard.Call()
+			}
+		})
+		return s
+	}
+	if r, _, err := pOpenClipboard.Call(0); r == 0 && err == windows.ERROR_ACCESS_DENIED {
+		pPostMessage.Call(v.scr, wmKeyDown, 0x7b, 1|0x58<<16) // F12: not checked
+		pPostMessage.Call(v.scr, wmKeyUp, 0x7b, 1|0x58<<16|3<<30)
+		return
+	} else if r != 0 {
+		pCloseClipboard.Call()
+	}
+	saved := clip()
+	defer onWindow(func() { v.setClipboard(saved) })
+	onWindow(func() {
+		v.setClipboard("コピー\nです")
+		v.ime.clipSeq = 0 // as if another program put it
+	})
+	pPostMessage.Call(v.main, wmActivate, 1 /* WA_ACTIVE */, 0)
+	waitFor("the device's clipboard", func() bool { return v.ime.clipSeq != 0 && clipNow() == "アンドロイド\r\nから" })
+	// Escape, to say so: a key, not text.
+	pPostMessage.Call(v.scr, wmKeyDown, 0x1b, 1|0x01<<16)
+	pPostMessage.Call(v.scr, wmKeyUp, 0x1b, 1|0x01<<16|3<<30)
+}
+
+// clipNow is the clipboard's text, on the window's thread.
+func clipNow() string {
+	if r, _, _ := pOpenClipboard.Call(0); r == 0 {
+		return ""
+	}
+	defer pCloseClipboard.Call()
+	s, _ := clipboardText()
+	return s
 }
 
 // checkColors takes the picture that the viewer hands to the compositor

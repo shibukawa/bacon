@@ -1055,6 +1055,7 @@ func (c *Container) Start() error {
 		return err
 	}
 	c.Init, c.TTY = p, tty
+	c.startAndroidIME()
 	return nil
 }
 

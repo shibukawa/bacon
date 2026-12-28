@@ -377,6 +377,10 @@ func (c *Client) Next() any {
 			if l, ok := getLocation(m.data); ok {
 				return Located{l}
 			}
+		case msgIME:
+			if m, ok := getIME(m.data); ok {
+				return m
+			}
 		case msgBye:
 			return Closed{}
 		}
@@ -407,6 +411,12 @@ func (c *Client) Rotate(rotation int) error {
 // (l.Host): the screen tells every viewer (Located).
 func (c *Client) SetLocation(l Location) error {
 	return c.send(msgLocation, putLocation(nil, l))
+}
+
+// SendIME sends a message (its type, then its payload) to the input method
+// in the device.
+func (c *Client) SendIME(m []byte) error {
+	return c.send(msgIME, m)
 }
 
 // Input sends input.

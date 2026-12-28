@@ -78,8 +78,8 @@ func androidPull(args []string) int {
 	var files []string
 	// $BACON_ANDROID_CODEC2, _CAMERA and _VULKAN: a package of bacon-contrib
 	// that was built here, in place of the release's (to try it).
-	local := []string{"", "", "", "BACON_ANDROID_CODEC2", "BACON_ANDROID_CAMERA", "BACON_ANDROID_VULKAN"}
-	for i, d := range []*androidimg.Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.Vulkan} {
+	local := []string{"", "", "", "BACON_ANDROID_CODEC2", "BACON_ANDROID_CAMERA", "BACON_ANDROID_VULKAN", ""}
+	for i, d := range []*androidimg.Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.Vulkan, rel.IME} {
 		if f := os.Getenv(local[i]); local[i] != "" && f != "" {
 			fmt.Fprintf(os.Stderr, "%s: %s\n", local[i], f)
 			files = append(files, f)
@@ -109,6 +109,11 @@ func androidPull(args []string) int {
 	}
 	if files[3] != "" {
 		if src.Codec2, err = androidimg.VendorFiles(files[3]); err != nil {
+			return fail(err)
+		}
+	}
+	if files[6] != "" {
+		if src.IME, err = androidimg.VendorFiles(files[6]); err != nil {
 			return fail(err)
 		}
 	}

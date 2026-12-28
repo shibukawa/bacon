@@ -567,6 +567,34 @@ host's, as the screen says); `ui_linux.go`). The shaders are
   Nominatim's search at most once a second). The screen's protocol carries the location
   (`screen.Location`, in the mode message and msgLocation), as it carries the rotation.
 
+- Text and the clipboard: bacon's input method (bacon-contrib's `ime-android`, `BaconIme.apk` in
+  `vendor/app/BaconIme`), which bacon makes the input method in use once Android has booted
+  (`container/android_ime.go`: `ime enable` and `ime set`; each boot, `/data` being a tmpfs). It
+  connects to `/dev/bacon_ime`, which the kernel serves (`kernel/ime.go`) and joins to the screen's
+  viewers (`screen.IMEMessage`, msgIME): messages of a type byte and a payload, passed as they are.
+  The macOS viewer's view is an NSTextInputClient (`screen/ime_darwin.go`): while Android has an
+  editor, keys go to macOS's input methods, whose text goes to the input method in Android, composed
+  text inline (`setComposingText`) and then committed: Japanese and other languages, the emoji
+  picker, dictation. Keys that are no text (Return, Delete, the arrows) and keys while there is no
+  editor go to Android's keyboard as they are. The clipboards follow each other: the Mac's goes to
+  Android when the viewer comes to the front or Android's editor changes, Android's comes to the Mac
+  when it changes (Android lets the input method in use read it in the background). There is no
+  keyboard on the screen. The Linux viewer (`screen/ime_linux.go`) does the same with IBus, over
+  D-Bus (`screen/ibus_linux.go`): IBus's own bus (`IBUS_ADDRESS`, or the address file that
+  ibus-daemon writes for the display), else IBus's portal on the session bus, which Fcitx 5 serves
+  too. While Android has an editor, keys go to IBus (`ProcessKeyEvent`, with keysyms from X's
+  keyboard mapping, `screen/keysym_linux.go`); its preedit goes to Android as composed text, what it
+  commits as text, and keys it does not take to Android's keyboard as they are. Without IBus, keys
+  go to Android's keyboard as before. The clipboard is X's CLIPBOARD selection (Xwayland's on
+  Wayland, `screen/clip_linux.go`): asked for when the window gets the keyboard or Android's editor
+  changes; Android's is the window's to give while no other client takes it. The Windows viewer
+  (`screen/ime_windows.go`) does the same with IMM32: while Android has an editor, the screen's
+  window has an input context, whose composition (WM_IME_COMPOSITION) and result go to Android, its
+  candidates shown by Android's cursor; keys that make characters (WM_CHAR) go as text, those that
+  make none (Return, Backspace, the arrows, Ctrl and a letter) as keys; with no editor the window
+  has no input context and keys are keys. Its clipboard goes to Android when the viewer is
+  activated, Android's editor changes or a key is pressed in it, if it changed.
+
 - Shared storage: `/dev/fuse` and `mount -t fuse` (protocol 7.31): vold mounts the emulated
   volume and MediaProvider serves it, so that `/storage/emulated/0` has its folders. No
   passthrough nor FUSE-BPF (their ioctls are ENOTTY), so MediaProvider reads and writes through

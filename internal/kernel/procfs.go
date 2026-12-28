@@ -768,6 +768,7 @@ func (k *Kernel) SetupMounts() {
 		k.setupDmaHeaps(dev)
 		k.setupGoldfishAS(dev)
 		k.setupQemuPipes()
+		k.setupIME(dev)
 		if k.Location {
 			k.setupGNSS(dev)
 		}

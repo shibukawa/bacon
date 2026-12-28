@@ -60,6 +60,13 @@ var Camera = Download{
 	SHA256: "8f18bfbd943481c3309b132aa14e788822f5c86aaa42bba20905f723a2de37b2",
 }
 
+// IME is bacon's input method, from bacon-contrib (ime-android): the text of
+// the computer's input methods and both clipboards. Java: one for both ABIs.
+var IME = Download{
+	URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/ime-android-14-f1e1f0aad9dbbc6b/ime-android-14-f1e1f0aad9dbbc6b.tar.gz",
+	SHA256: "19ecab391235632010609f103da16737ab06b4c6edb483fbfa70409cccd65219",
+}
+
 // Release is what an image of an Android for an ABI is made of: the same for
 // arm64 and x86_64, each of bacon-contrib's builds for the ABI.
 type Release struct {
@@ -73,6 +80,7 @@ type Release struct {
 	Codec2     *Download
 	Camera     *Download
 	Vulkan     *Download // SwiftShader, for containers without the GPU (the SDK's vendor has none)
+	IME        *Download // bacon's input method
 }
 
 // Tag is how the images of the release are named: android:VERSION-TAG.
@@ -122,16 +130,16 @@ func ReleaseOf(version int, goarch string) (Release, error) {
 func releaseOf(api int, goarch string) (Release, error) {
 	switch {
 	case api == 34 && goarch == "arm64":
-		return Release{API: 34, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: &Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera}, nil
+		return Release{API: 34, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: &Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera, IME: &IME}, nil
 	case api == 34 && goarch == "amd64":
-		return Release{API: 34, ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: &Cuttlefish14x86, Venus: &VenusX86, Codec2: &Codec2X86, Camera: &CameraX86}, nil
+		return Release{API: 34, ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: &Cuttlefish14x86, Venus: &VenusX86, Codec2: &Codec2X86, Camera: &CameraX86, IME: &IME}, nil
 	case api == 37 && goarch == "amd64":
 		// The SDK's image alone: its vendor runs graphics in the guest
 		// (minigbm, the composer on DRM, the system's ANGLE). bacon-contrib's
 		// HALs are Android 14's: not yet.
-		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86, Codec2: &Codec2v17x86}, nil
+		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86, Codec2: &Codec2v17x86, IME: &IME}, nil
 	case api == 37 && goarch == "arm64":
-		return Release{API: 37, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK37, Venus: &Venus, Codec2: &Codec2v17}, nil
+		return Release{API: 37, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK37, Venus: &Venus, Codec2: &Codec2v17, IME: &IME}, nil
 	}
 	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d", api)
 }
@@ -215,10 +223,10 @@ func VendorFiles(file string) (map[string][]byte, error) {
 		if h.Typeflag != tar.TypeReg {
 			continue
 		}
-		// <package>/bin/hw/..., <package>/etc/..., <package>/lib64/...; not
-		// the licenses
+		// <package>/bin/hw/..., <package>/etc/..., <package>/lib64/...,
+		// <package>/app/...; not the licenses
 		_, rel, ok := strings.Cut(h.Name, "/")
-		if !ok || !(strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "etc/") || strings.HasPrefix(rel, "lib64/")) {
+		if !ok || !(strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "etc/") || strings.HasPrefix(rel, "lib64/") || strings.HasPrefix(rel, "app/")) {
 			continue
 		}
 		var b bytes.Buffer
@@ -372,7 +380,7 @@ func StaleDownloads(dir string) []string {
 			if err != nil {
 				continue
 			}
-			for _, d := range []*Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.Vulkan} {
+			for _, d := range []*Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.Vulkan, rel.IME} {
 				if d != nil {
 					keep[d.File()] = true
 					keep[d.File()+".sha256"] = true

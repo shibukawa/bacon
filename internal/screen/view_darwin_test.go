@@ -31,6 +31,8 @@ func TestView(t *testing.T) {
 	s := NewServer(Mode{Width: w, Height: h, DPI: 160, Refresh: 60})
 	input := make(chan Event, 16)
 	s.OnInput = func(e Event) { input <- e }
+	ime := make(chan []byte, 16)
+	s.OnIME = func(m []byte) { ime <- m }
 	if err := s.Listen(name); err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +96,21 @@ func TestView(t *testing.T) {
 	s.Show(&Frame{Buffer: xbgr, Format: XBGR8888, Width: w, Height: h, Pitch: 4 * w})
 	if e := next("key"); e.Kind != KeyDown || e.Code != 30 {
 		t.Fatalf("key %+v, not KEY_A", e)
+	}
+	// The device has an editor: macOS's input methods give the view text
+	// (checkView plays them), which goes to the device's input method.
+	s.IME([]byte{IMEFocus, 1, 0, 0, 0})
+	for _, want := range []string{"\x01にほ", "\x02日本😀"} {
+		select {
+		case m := <-ime:
+			if string(m) != want {
+				t.Fatalf("to the device's input method: %q, want %q", m, want)
+			}
+		case err := <-exited:
+			t.Fatalf("viewer ended (%v) before %q", err, want)
+		case <-time.After(30 * time.Second):
+			t.Fatalf("no %q", want)
+		}
 	}
 	s.Close()
 	select {
@@ -164,6 +181,31 @@ func checkView(v *view) {
 	onMain(func() { checkColors(v, "XBGR") })
 	onMain(func() { checkFilter(v) })
 	onMain(func() { typeKey(v) })
+	waitFor("an editor in the device", func() bool { return v.ime.focus })
+	onMain(func() { playIME(v) })
+}
+
+// playIME does what macOS's text system does with an input method: the
+// view must be an NSTextInputClient, and take composed and committed text.
+func playIME(v *view) {
+	if p := objc.GetProtocol("NSTextInputClient"); !objc.Send[bool](v.nv, objc.RegisterName("conformsToProtocol:"), p) {
+		viewFail("the view is no NSTextInputClient")
+	}
+	if v.nv.Send(objc.RegisterName("inputContext")) == 0 {
+		viewFail("the view has no input context")
+	}
+	none := nsRange{Loc: nsNotFound}
+	v.nv.Send(objc.RegisterName("setMarkedText:selectedRange:replacementRange:"), nsString("にほ"), nsRange{Loc: 2}, none)
+	if !objc.Send[bool](v.nv, objc.RegisterName("hasMarkedText")) {
+		viewFail("no marked text after setMarkedText")
+	}
+	if r := objc.Send[nsRect](v.nv, objc.RegisterName("firstRectForCharacterRange:actualRange:"), nsRange{}, uintptr(0)); r.Size.H <= 0 {
+		viewFail("firstRectForCharacterRange: %+v", r)
+	}
+	v.nv.Send(objc.RegisterName("insertText:replacementRange:"), nsString("日本😀"), none)
+	if objc.Send[bool](v.nv, objc.RegisterName("hasMarkedText")) {
+		viewFail("marked text after insertText")
+	}
 }
 
 type cgRect struct {
