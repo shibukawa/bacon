@@ -2758,6 +2758,16 @@ func (t *Thread) resolvedPath(dirfd int, p string, n *vfs.Inode) string {
 			}
 		}
 	}
+	// By the way to it, through the mounts in this namespace: Path, going
+	// up from n, names a directory bound in several places by any of them
+	// (Android's /storage is /mnt/user/0, also at /mnt/installer/0), and
+	// system_server took the app's path for none of its own (Camera's
+	// StorageManager.mkdirs failed, and the app with it).
+	if start, err := t.startDir(dirfd, p); err == nil {
+		if at, m, err := t.walker().Canonical(start, t.absPath(dirfd, "."), p); err == nil && m == n {
+			return at
+		}
+	}
 	if n.IsDir() {
 		return t.walker().Path(n)
 	}
