@@ -26,10 +26,15 @@ const (
 	xButtonRelease = 5
 	xMotionNotify  = 6
 	xLeaveNotify   = 8
+	xFocusIn       = 9
 	xFocusOut      = 10
 	xExpose        = 12
 	xConfigure     = 22
+	xSelClear      = 29
+	xSelRequest    = 30
+	xSelNotify     = 31
 	xClientMessage = 33
+	xMappingNotify = 34
 	xGenericEvent  = 35
 )
 
@@ -112,6 +117,17 @@ type xcb struct {
 	imageLength   func(reply uintptr) int32
 	free          func(p uintptr)
 
+	// Selections (clip_linux.go), keys (keysym_linux.go), the window's
+	// place (ime_linux.go).
+	setSelOwner    func(c uintptr, owner, selection, time uint32) uint32
+	convertSel     func(c uintptr, requestor, selection, target, property, time uint32) uint32
+	sendEvent      func(c uintptr, propagate uint8, dest, mask uint32, event *byte) uint32
+	getKeymap      func(c uintptr, first, count uint8) uint32
+	getKeymapReply func(c uintptr, cookie uint32, e unsafe.Pointer) uintptr
+	translate      func(c uintptr, src, dst uint32, x, y int16) uint32
+	translateReply func(c uintptr, cookie uint32, e unsafe.Pointer) uintptr
+	minKey, maxKey uint8
+
 	// XInput 2, opcode 0 if there is none.
 	xiOpcode     uint8
 	xiMinor      int // 2.x
@@ -174,6 +190,9 @@ func openX() (*xcb, error) {
 		"xcb_flush": &x.flush, "xcb_poll_for_event": &x.pollEvent, "xcb_get_extension_data": &x.extensionData,
 		"xcb_get_image": &x.getImage, "xcb_get_image_reply": &x.getImageReply,
 		"xcb_get_image_data": &x.imageData, "xcb_get_image_data_length": &x.imageLength,
+		"xcb_set_selection_owner": &x.setSelOwner, "xcb_convert_selection": &x.convertSel, "xcb_send_event": &x.sendEvent,
+		"xcb_get_keyboard_mapping": &x.getKeymap, "xcb_get_keyboard_mapping_reply": &x.getKeymapReply,
+		"xcb_translate_coordinates": &x.translate, "xcb_translate_coordinates_reply": &x.translateReply,
 	}); err != nil {
 		return nil, fmt.Errorf("libxcb: %w", err)
 	}
@@ -200,6 +219,7 @@ func (x *xcb) findScreen(n int) error {
 		return errors.New("x11: no setup")
 	}
 	hdr := unsafe.Slice((*byte)(ptrOf(setup)), 40)
+	x.minKey, x.maxKey = hdr[34], hdr[35]
 	vendorLen, roots, formats := int(le.Uint16(hdr[24:])), int(hdr[28]), int(hdr[29])
 	p := setup + 40 + uintptr((vendorLen+3)&^3) + uintptr(8*formats)
 	if n >= roots {
@@ -495,6 +515,57 @@ func (x *xcb) windowImage(win uint32, w, h int) []byte {
 	defer x.free(rep)
 	n := int(x.imageLength(rep))
 	return append([]byte(nil), unsafe.Slice((*byte)(ptrOf(x.imageData(rep))), n)...)
+}
+
+// property reads a property of w as it is: its type and its bytes. del
+// deletes it once read.
+func (x *xcb) property(w, prop uint32, del bool) (typ uint32, data []byte, ok bool) {
+	d := uint8(0)
+	if del {
+		d = 1
+	}
+	rep := x.getPropReply(x.conn, x.getProp(x.conn, d, w, prop, 0 /* AnyPropertyType */, 0, 1<<22), nil)
+	if rep == 0 {
+		return 0, nil, false
+	}
+	defer x.free(rep)
+	typ = le.Uint32(unsafe.Slice((*byte)(ptrOf(rep)), 12)[8:])
+	if n := int(x.propLength(rep)); n > 0 {
+		data = append([]byte(nil), unsafe.Slice((*byte)(ptrOf(x.propValue(rep))), n)...)
+	}
+	return typ, data, true
+}
+
+// keymap is the keyboard's mapping: the keysyms of each key code, per of
+// them each, from minKey on.
+func (x *xcb) keymap() (syms []uint32, per int) {
+	if x.maxKey < x.minKey || x.minKey == 0 {
+		return nil, 0
+	}
+	rep := x.getKeymapReply(x.conn, x.getKeymap(x.conn, x.minKey, x.maxKey-x.minKey+1), nil)
+	if rep == 0 {
+		return nil, 0
+	}
+	defer x.free(rep)
+	hdr := unsafe.Slice((*byte)(ptrOf(rep)), 32)
+	per, n := int(hdr[1]), int(le.Uint32(hdr[4:]))
+	b := unsafe.Slice((*byte)(ptrOf(rep+32)), 4*n)
+	syms = make([]uint32, n)
+	for i := range syms {
+		syms[i] = le.Uint32(b[4*i:])
+	}
+	return syms, per
+}
+
+// rootPoint is where x, y of w are on the root window.
+func (x *xcb) rootPoint(w uint32, px, py int) (int, int, bool) {
+	rep := x.translateReply(x.conn, x.translate(x.conn, w, x.root, int16(px), int16(py)), nil)
+	if rep == 0 {
+		return 0, 0, false
+	}
+	defer x.free(rep)
+	b := unsafe.Slice((*byte)(ptrOf(rep)), 16)
+	return int(int16(le.Uint16(b[12:]))), int(int16(le.Uint16(b[14:]))), true
 }
 
 func (x *xcb) close() {

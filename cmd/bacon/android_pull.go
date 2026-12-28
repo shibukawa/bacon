@@ -69,7 +69,7 @@ func androidPull(args []string) int {
 		return f, err
 	}
 	var files []string
-	for _, d := range []*androidimg.Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera} {
+	for _, d := range []*androidimg.Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.IME} {
 		f, err := fetch(d)
 		if err != nil {
 			return fail(err)
@@ -94,6 +94,11 @@ func androidPull(args []string) int {
 	}
 	if files[3] != "" {
 		if src.Codec2, err = androidimg.VendorFiles(files[3]); err != nil {
+			return fail(err)
+		}
+	}
+	if files[5] != "" {
+		if src.IME, err = androidimg.VendorFiles(files[5]); err != nil {
 			return fail(err)
 		}
 	}

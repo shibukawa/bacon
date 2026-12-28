@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 )
 
@@ -22,7 +23,9 @@ import (
 // that scroll are one that drags, a wheel's notch a short swipe, and a
 // pinch (XInput 2.4), or Ctrl with the wheel, two fingers that move apart or
 // together. Touch screens have their fingers. Keys go to the keyboard but
-// for those with Ctrl+Shift, which are the toolbar's buttons'.
+// for those with Ctrl+Shift, which are the toolbar's buttons', and those
+// that the computer's input method takes while the device has an editor
+// (ime_linux.go).
 
 type viewBuf struct {
 	a    Added
@@ -87,6 +90,8 @@ type view struct {
 
 	keys map[uint8]bool   // the guest's keys that are down, by X key code
 	held map[uint8]uint16 // hardware keys of shortcuts that are down
+
+	ime imeState // the device's editor, IBus, the clipboard (ime_linux.go)
 }
 
 var testHook func(v *view) // started with the window (tests)
@@ -124,6 +129,8 @@ func View(name, title string, o Options) error {
 	v.setHints(h)
 	defer x.destroyWindow(x.conn, v.win)
 	v.relayout(w, h)
+	v.startIME()
+	defer v.stopIME()
 	if v.r, err = newRenderer(x.conn, v.win); err != nil {
 		return err
 	}
@@ -288,6 +295,11 @@ func (v *view) message(m any) {
 		if v.maps != nil {
 			v.maps.located(m.Location)
 		}
+		v.imeCursor()
+	case IMEMessage:
+		v.imeMessage(m)
+	case *dbus.Signal:
+		v.ibusSignal(m)
 	case func():
 		m()
 	case Closed:
@@ -835,6 +847,9 @@ func (v *view) key(code uint8, down bool, state uint32) {
 		return
 	}
 	if !down {
+		if v.imeKey(code, false, state) {
+			return // IBus took its press
+		}
 		if k, ok := v.held[code]; ok {
 			delete(v.held, code)
 			v.c.Input(Event{Kind: KeyUp, Code: k})
@@ -852,6 +867,9 @@ func (v *view) key(code uint8, down bool, state uint32) {
 			}
 			return
 		}
+	}
+	if !v.keys[code] && v.imeKey(code, true, state) {
+		return // IBus took it: text for the device's editor
 	}
 	if !v.keys[code] {
 		v.keys[code] = true
@@ -900,6 +918,7 @@ func (v *view) releaseAll() {
 	}
 	clear(v.keys)
 	clear(v.held)
+	clear(v.ime.took)
 	if v.mouseDown {
 		v.mouseDown = false
 		v.c.Input(Event{Kind: TouchUp, Slot: 0})
@@ -980,6 +999,7 @@ func (v *view) events() bool {
 			// the guest repeats keys itself.
 			n, nb := v.x.event()
 			if n != 0 && nb[0]&0x7f == xKeyPress && nb[1] == b[1] && le.Uint32(nb[4:]) == le.Uint32(b[4:]) {
+				v.imeRepeat(nb[1], uint32(le.Uint16(nb[28:])))
 				v.x.free(n)
 				v.x.free(e)
 				continue
@@ -1001,6 +1021,13 @@ func fp1616(b []byte) float64 { return float64(int32(le.Uint32(b))) / 65536 }
 
 func (v *view) handle(typ uint8, b []byte) {
 	switch typ {
+	case xKeyPress, xKeyRelease, xButtonPress, xButtonRelease:
+		v.ime.time = le.Uint32(b[4:])
+	}
+	if v.ime.clip.handle(typ, b) {
+		return
+	}
+	switch typ {
 	case xKeyPress, xKeyRelease:
 		v.key(b[1], typ == xKeyPress, uint32(le.Uint16(b[28:])))
 	case xButtonPress, xButtonRelease:
@@ -1009,8 +1036,13 @@ func (v *view) handle(typ uint8, b []byte) {
 		v.motion(float64(int16(le.Uint16(b[24:]))), float64(int16(le.Uint16(b[26:]))))
 	case xLeaveNotify:
 		v.hover(-1)
+	case xFocusIn:
+		v.windowFocus(true)
 	case xFocusOut:
 		v.releaseAll()
+		v.windowFocus(false)
+	case xMappingNotify:
+		v.loadKeymap()
 	case xExpose:
 		if le.Uint16(b[16:]) == 0 {
 			v.needDraw = true
@@ -1023,6 +1055,7 @@ func (v *view) handle(typ uint8, b []byte) {
 			v.relayout(w, h)
 			v.setHints(h)
 		}
+		v.imeCursor() // moved, or the screen is another size
 	case xClientMessage:
 		if le.Uint32(b[8:]) == v.x.atom("WM_PROTOCOLS") && le.Uint32(b[12:]) == v.x.atom("WM_DELETE_WINDOW") {
 			v.done = true

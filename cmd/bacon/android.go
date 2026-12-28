@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -83,7 +84,12 @@ func androidView(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	logFile := openViewerLog()
+	if logFile != nil {
+		defer logFile.Close()
+	}
 	o := screen.Options{
+		Log:      logFile,
 		OnRotate: func(r int) { setAndroidRotation(name, r) },
 		OnShutdown: func() {
 			if err := mustEngine().do("POST", "/containers/"+url.PathEscape(name)+"/kill", nil, nil); err != nil {
@@ -96,6 +102,24 @@ func androidView(args []string) int {
 		return screenErr(name, err)
 	}
 	return 0
+}
+
+// viewerLogMax is how large viewer.log grows before it is viewer.log.1.
+const viewerLogMax = 1 << 20
+
+// openViewerLog opens viewer.log in BACON_HOME, where the viewers write what
+// they do with the input methods and the clipboards (not what is typed or
+// copied), for when they do not do it. nil if it cannot be.
+func openViewerLog() *os.File {
+	p := filepath.Join(openStore().Root, "viewer.log")
+	if st, err := os.Stat(p); err == nil && st.Size() > viewerLogMax {
+		os.Rename(p, p+".1")
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil
+	}
+	return f
 }
 
 // androidKeys are the names of the hardware buttons.
