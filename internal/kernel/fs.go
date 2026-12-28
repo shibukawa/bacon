@@ -1987,6 +1987,11 @@ func (t *Thread) sysIoctl(fd int, cmd, arg uint64) uint64 {
 		return 0
 	}
 	r, err := f.Ops.Ioctl(t, f, cmd, arg)
+	if err == ENOTTY {
+		if r, ok := t.fsAttrIoctl(f.Inode, cmd, arg); ok {
+			return r
+		}
+	}
 	if err != nil {
 		if err == ENOTTY && cmd != 0x5401 && cmd != 0x5413 {
 			t.P.k.Unsupported("ioctl " + itoa(int(cmd)))
