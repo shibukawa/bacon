@@ -1,6 +1,9 @@
 package container
 
-import "io"
+import (
+	"io"
+	"time"
+)
 
 // androidIME is bacon's input method in Android images
 // (bacon-contrib's ime-android, vendor/app/BaconIme).
@@ -23,13 +26,28 @@ done
 ime enable ` + androidIME + ` >/dev/null && ime set ` + androidIME + ` >/dev/null`
 
 // startAndroidIME runs androidIMEScript in an Android container with a
-// screen, beside init.
+// screen, beside init. Android 15 and later's shell does not run until
+// apexd has mounted the runtime APEX (its linker is in it): until then the
+// script ends at once with 127, and is started again.
 func (c *Container) startAndroidIME() {
 	if !c.Spec.Android || c.Spec.Screen == nil {
 		return
 	}
-	c.Exec(ExecSpec{
-		Argv: []string{"/system/bin/sh", "-c", androidIMEScript}, User: "0", Privileged: true,
-		Stdout: io.Discard, Stderr: io.Discard,
-	})
+	go func() {
+		for range 150 { // 5 minutes
+			p, _, err := c.Exec(ExecSpec{
+				Argv: []string{"/system/bin/sh", "-c", androidIMEScript}, User: "0", Privileged: true,
+				Stdout: io.Discard, Stderr: io.Discard,
+			})
+			if err == nil {
+				<-p.Done
+				if p.ExitCode() != 127 {
+					return
+				}
+			} else if c.K == nil || !c.K.Running() {
+				return
+			}
+			time.Sleep(2 * time.Second)
+		}
+	}()
 }

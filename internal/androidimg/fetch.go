@@ -137,9 +137,9 @@ func releaseOf(api int, goarch string) (Release, error) {
 		// The SDK's image alone: its vendor runs graphics in the guest
 		// (minigbm, the composer on DRM, the system's ANGLE). bacon-contrib's
 		// HALs are Android 14's: not yet.
-		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86, Codec2: &Codec2v17x86, IME: &IME}, nil
+		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86, Codec2: &Codec2v17x86, Camera: &Camera17x86, Vulkan: &SwiftShaderX86, IME: &IME}, nil
 	case api == 37 && goarch == "arm64":
-		return Release{API: 37, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK37, Venus: &Venus, Codec2: &Codec2v17, IME: &IME}, nil
+		return Release{API: 37, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK37, Venus: &Venus, Codec2: &Codec2v17, Camera: &Camera17, Vulkan: &SwiftShader, IME: &IME}, nil
 	}
 	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d", api)
 }
@@ -158,6 +158,32 @@ var (
 	Codec2v17x86 = Download{
 		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-17-1708fd7f4af34767/codec2-android-17-1708fd7f4af34767-x86_64.tar.gz",
 		SHA256: "fe8a81228cb5ec9f876285c028e23ba84dcb1dfff14c3ccc7c324027d1b84745",
+	}
+)
+
+// bacon's camera HAL for Android 17 (AOSP 17's external camera provider).
+var (
+	Camera17 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-17-1b9f0b68b9107dfa/camera-android-17-1b9f0b68b9107dfa-arm64.tar.gz",
+		SHA256: "1ac3d21aa2b07750d6af3baa6c571171cd3b7b0f111d06e3ab9909710289542b",
+	}
+	Camera17x86 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-17-1b9f0b68b9107dfa/camera-android-17-1b9f0b68b9107dfa-x86_64.tar.gz",
+		SHA256: "187f1cd47714a13a27350b666a415c65a9fe5fae1672c24be5dd730b33c2ab8a",
+	}
+)
+
+// SwiftShader, Vulkan on the CPU (vulkan.pastel.so), from bacon-contrib
+// (swiftshader-android): what ANGLE draws with without the GPU, as the
+// SDK's vendor has none of its own (the emulator's is its host's).
+var (
+	SwiftShader = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/swiftshader-android-2026.12.17-88bf611b817777ab/swiftshader-android-2026.12.17-88bf611b817777ab-arm64.tar.gz",
+		SHA256: "af956ce9ac202623ed13d728a221235278f8300de5e7e70641d60e4223a2854c",
+	}
+	SwiftShaderX86 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/swiftshader-android-2026.12.17-88bf611b817777ab/swiftshader-android-2026.12.17-88bf611b817777ab-x86_64.tar.gz",
+		SHA256: "1e61366473f9168114394bb7b999ecc35a0eb56e674c5ec4997fd29021c8e929",
 	}
 )
 

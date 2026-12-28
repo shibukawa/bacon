@@ -25,10 +25,10 @@ bacon android adb NAME -- ARGS...
 
 - `run` starts the emulator as a container of `bacon serve` and opens the viewer, a process of its
   own (`bacon android view`). Done for these: `bacon android run [-d] [--name N] [IMAGE]` makes
-  `android:34` first if it is not there (`bacon android pull`, which shows the SDK image's license
+  `android:17` first if it is not there (`bacon android pull`, which shows the SDK image's license
   and asks for y), creates the container `android` or starts (unpauses) the one there is, waits
-  for its screen and opens it; `-d` opens none. `bacon run android:34` also makes the image if
-  it is missing, and `bacon run android` (Docker Hub has no `library/android`: it answered 401)
+  for its screen and opens it; `-d` opens none. `bacon run android:17` (or `android:14`) also makes the image if
+  it is missing (the older names, `android:34`, are taken for `android:14`), and `bacon run android` (Docker Hub has no `library/android`: it answered 401)
   says what to do instead. Closing the window puts it to sleep (see Decisions); `run` of a
   sleeping one wakes it. With `-d` it runs on, and `view` opens the screen later. `--headless`
   opens none (CI).
@@ -303,12 +303,12 @@ Cuttlefish's partitions out of its sparse `super.img` (EROFS), makes them 64-bit
 tmpfs. It downloads both zips (pinned by SHA-256; the SDK's once its license is agreed to) and
 makes the image in about 50 s:
 
-    bacon android run       # makes android:34 (asks about the license), starts and shows it
+    bacon android run       # makes android:17 (asks about the license), starts and shows it
 
 or step by step:
 
-    bacon android pull      # android:34 (and android:34-hybrid-ARCH); --accept-license agrees unasked
-    bacon run -d --name android android:34
+    bacon android pull      # android:17 (and android:17-ARCH; `pull 14` for Android 14); --accept-license agrees unasked
+    bacon run -d --name android android:17
     bacon android view android
 
 The pull shows the license that the SDK's repository (`sys-img2-4.xml`) names for the image, as
@@ -666,7 +666,7 @@ which should not wait. Not understood yet.
 ### x86_64 on Linux
 
 The same builds for x86_64 (the SDK's `x86_64-34_r14.zip`, Cuttlefish's `aosp_cf_x86_64_phone`
-of build 17174556) make `android:34-hybrid-x86_64` (`bacon android pull` on an x86_64 host, or `--arch amd64`
+of build 17174556) make `android:14-x86_64` (`bacon android pull` on an x86_64 host, or `--arch amd64`
 elsewhere; it pins both downloads by SHA-256), and it boots to the home screen on Linux with KVM (`sys.boot_completed` within 90 s
 on an AMD laptop), shown by the Linux viewer; touches and keys work. SwiftShader draws it, or (with
 virglrenderer and its render server installed) the host's GPU: `ANGLE (AMD, Vulkan 1.3.354 (Virtio-GPU Venus (AMD Radeon 880M
@@ -716,15 +716,21 @@ Left on x86_64: toybox's `grep -iE` with bytes above 0x7f in its input faults in
 random (x86_64's char is signed, an index goes negative; arm64's is unsigned), Android's own bug:
 not bacon's to fix. `grep -E` without `-i` does not.
 
-### Android 17 (x86_64)
+### Android 17
 
-`bacon android pull 37` makes `android:37-hybrid-x86_64` (and `android:37`) of the SDK's Android 17
-image with Google APIs (`x86_64-37.0_r08.zip`), vendor too: the emulator's vendor runs graphics in
-the guest now (minigbm, the ranchu composer on DRM, the system's ANGLE), so no Cuttlefish build
-is needed (`androidimg.ReleaseOf`; 34 stays the default). It boots to the home screen on the
-host's GPU (`sys.boot_completed` within 100 s), with Google Play services. bacon-contrib's Codec2
-and camera HALs are Android 14's (not in it yet), and there is no software Vulkan yet: without
-the GPU ANGLE has nothing to draw with. What it took:
+`bacon android pull` makes `android:17-ARCH` (and `android:17`, the default image) of the SDK's
+Android 17 image with Google APIs (`x86_64-37.0_r08.zip`, `arm64-v8a-37.0_r08.zip`), vendor too:
+the emulator's vendor runs graphics in the guest now (minigbm, the ranchu composer on DRM, the
+system's ANGLE), so no Cuttlefish build is needed (`androidimg.ReleaseOf`; `pull 14` makes
+Android 14's). On x86_64 it boots to the home screen (`sys.boot_completed` within 100 s), with
+Google Play services: on the host's GPU (Venus), or without it on SwiftShader (bacon-contrib's
+swiftshader-android, `vendor/lib64/hw/vulkan.pastel.so`). bacon-contrib's HALs for it: Codec2 as an
+AIDL service (`codec2-android-17`, `IComponentStore/default1`; screenrecord encodes H.264 and HEVC
+with it), the external camera provider of AOSP 17 (`camera-android-17`, which replaces the
+emulator's two), and the input method (as Android 14's; bacon selects it once the shell runs,
+which is after apexd). arm64 assembles the same; it has not been booted yet. Android 15 and 16
+would take the same kernel, but their SDK vendors' gralloc is still the emulator's (gfxstream,
+no minigbm): they would need Cuttlefish's vendor, as Android 14 has. What it took:
 
 - APEXes: Android 15 and later's apexd takes no flattened APEXes. The image keeps the APEX files,
   and apexd activates them as on a device: loop devices (made on demand, with nodes in
