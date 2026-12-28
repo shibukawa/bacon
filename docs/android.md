@@ -24,7 +24,12 @@ bacon android adb NAME -- ARGS...
 ```
 
 - `run` starts the emulator as a container of `bacon serve` and opens the viewer, a process of its
-  own (`bacon android view`). Closing the window puts it to sleep (see Decisions); `run` of a
+  own (`bacon android view`). Done for these: `bacon android run [-d] [--name N] [IMAGE]` makes
+  `android:34` first if it is not there (`bacon android pull`, which shows the SDK image's license
+  and asks for y), creates the container `android` or starts (unpauses) the one there is, waits
+  for its screen and opens it; `-d` opens none. `bacon run android:34` also makes the image if
+  it is missing, and `bacon run android` (Docker Hub has no `library/android`: it answered 401)
+  says what to do instead. Closing the window puts it to sleep (see Decisions); `run` of a
   sleeping one wakes it. With `-d` it runs on, and `view` opens the screen later. `--headless`
   opens none (CI).
 - `--browser` shows the screen in the browser instead of the viewer (see below).
@@ -298,9 +303,18 @@ Cuttlefish's partitions out of its sparse `super.img` (EROFS), makes them 64-bit
 tmpfs. It downloads both zips (pinned by SHA-256; the SDK's once its license is agreed to) and
 makes the image in about 50 s:
 
-    bacon android pull --accept-license     # android:34 (and android:34-hybrid-arm64)
+    bacon android run       # makes android:34 (asks about the license), starts and shows it
+
+or step by step:
+
+    bacon android pull      # android:34 (and android:34-hybrid-ARCH); --accept-license agrees unasked
     bacon run -d --name android android:34
     bacon android view android
+
+The pull shows the license that the SDK's repository (`sys-img2-4.xml`) names for the image, as
+sdkmanager does (x86_64's is `android-sdk-license`, arm64's `android-sdk-arm-dbt-license`), and
+asks; the agreement is kept by the license's ID and the SHA-256 of its text, so that a new text is
+asked about again. Without a terminal it says to use `--accept-license`.
 
 Nothing else is to be asked for. A container of an image that the pull made (its label
 `io.github.shibukawa.bacon.android`, or Android's environment for older ones) gets binder and
@@ -383,12 +397,14 @@ on an M3. What it took on top:
 - The viewer on Linux (`internal/screen/view_linux.go`, `vk_linux.go`, `xcb_linux.go`): an X window
   through libxcb (purego), Xwayland on a Wayland desktop, drawn with Vulkan: a quad of the screen's
   texture, turned as the device is, and one of the viewer's own picture over it (the toolbar on the
-  right of the window, its tooltips, the dialog of Shut Down; `ui_linux.go`). The shaders are
+  right of the window, its tooltips, its dialogs (Shut Down; Devices, what the device has of the
+host's, as the screen says); `ui_linux.go`). The shaders are
   `internal/screen/shaders`, their SPIR-V committed beside them. Each draw waits for the GPU, and
   then the frame is shown: its buffer is the guest's again. The first GPU that can present on the
   window is used (Mesa's device-select layer orders them), else lavapipe. The toolbar's hardware keys
   are down for as long as the mouse's button is (a long press of power is one); its shortcuts are
-  Ctrl+Shift with P, Up, Down, Backspace, H, O, Left and Right, which do not reach Android. Input
+  Ctrl+Shift with P, Up, Down, Backspace, H, O, Left and Right, L (Location: the map) and I
+  (Devices), which do not reach Android. Input
   through XInput 2 where the server has it: the touchpad's scrolling is a finger that drags (ended
   120 ms after the last motion, as X tells no end), a wheel's notch a short swipe, a pinch (XI 2.4)
   or Ctrl with the wheel two fingers, a swipe of three fingers back or forward, touch screens their
@@ -419,9 +435,23 @@ on an M3. What it took on top:
   `bacon.screen=off`, `bacon.sound=off`, `bacon.camera=off` and `bacon.location=off` leave one out
   (`-l bacon.location=off`); its `--device` brings it all the same.
 - An Android container with a screen gets the GPU without `--gpus all` where bacon can serve it
-  (`Spec.AndroidGPU`): on macOS, and on Windows with a `virglrenderer.dll` that imports screen
-  buffers (`virgl_renderer_resource_import_win32`). Only the render node, not `/dev/dxg`. The
-  label `bacon.gpu=off` keeps SwiftShader.
+  (`Spec.AndroidGPU`, `virgl.ScreensGPU`): on macOS; on Windows with a `virglrenderer.dll` that imports screen
+  buffers (`virgl_renderer_resource_import_win32`), only the render node, not `/dev/dxg`; on Linux
+  with `bacon-gpu`, `libvirglrenderer.so.1`, `virgl_render_server`, a Vulkan driver and a render
+  node that the user may open. That is asked at each start, as are the host's other devices
+  (microphone, cameras, codecs): a container made before virglrenderer was installed has the GPU
+  when it starts again. Where it cannot, creating the container warns why (`bacon run` prints
+  it), and the devices' list says it (`Spec.NoGPU`), as it draws on the CPU then. The label `bacon.gpu=off` keeps SwiftShader, without
+  the warning.
+- Android's time zone is the host's, at each boot, as with the SDK's emulator: bacon says it
+  (`androidboot.bacon.timezone`: IANA's name from `$TZ` or `/etc/localtime`'s link, on Windows
+  its zone's by CLDR's table, else `Etc/GMT±N`; the label `bacon.timezone` sets another), and the
+  pull's `vendor/etc/init/bacon-timezone.rc` sets `persist.sys.timezone` from it once the
+  persistent properties are loaded, before zygote. Images pulled before stay in UTC.
+- `bacon android view` (and so `bacon android run`, also with `-d`) prints what the device has of the host's
+  devices, as its screen says when a viewer connects (`screen.Server.Devices`, from
+  `Kernel.Devices`, after the location in the mode message): the GPU (and why there is none, if
+  this host can tell), sound, cameras, location and the hardware's video codecs.
 - Windows: the guest's Venus has swapchains (`VK_ANDROID_native_buffer`) only with dma-buf
   import and linear DRM format modifiers, which virglrenderer emulates. bacon allocates each dumb
   buffer in Vulkan memory of the GPU that ANGLE would take (discrete, else integrated), exportable
@@ -532,7 +562,7 @@ on an M3. What it took on top:
   why). Google Maps then shows the host's place. A place can be set instead, and the host is not
   asked while it is: `bacon android location NAME LAT LON [ALT]` (`host` to follow the host again;
   no place: where it is), or the viewer's map (Device > Location…, Cmd-L, on macOS: a window with a
-  web view of Leaflet and OpenStreetMap's tiles, which the viewer's process serves on its loopback
+  web view; on Linux the toolbar's pin, Ctrl+Shift+L: the user's browser, through xdg-open; of Leaflet and OpenStreetMap's tiles, which the viewer's process serves on its loopback
   port, under a random token, and fetches through itself: tiles kept a week in the user's cache,
   Nominatim's search at most once a second). The screen's protocol carries the location
   (`screen.Location`, in the mode message and msgLocation), as it carries the rotation.
@@ -638,8 +668,8 @@ which should not wait. Not understood yet.
 The same builds for x86_64 (the SDK's `x86_64-34_r14.zip`, Cuttlefish's `aosp_cf_x86_64_phone`
 of build 17174556) make `android:34-hybrid-x86_64` (`bacon android pull` on an x86_64 host, or `--arch amd64`
 elsewhere; it pins both downloads by SHA-256), and it boots to the home screen on Linux with KVM (`sys.boot_completed` within 90 s
-on an AMD laptop), shown by the Linux viewer; touches and keys work. SwiftShader draws it, or with
-`--gpus all` the host's GPU: `ANGLE (AMD, Vulkan 1.3.354 (Virtio-GPU Venus (AMD Radeon 880M
+on an AMD laptop), shown by the Linux viewer; touches and keys work. SwiftShader draws it, or (with
+virglrenderer and its render server installed) the host's GPU: `ANGLE (AMD, Vulkan 1.3.354 (Virtio-GPU Venus (AMD Radeon 880M
 Graphics (RADV STRIX1))))`, with bacon-contrib's Venus for x86_64 (`mesa-android-26.3.3-d5382544707e08d6`).
 The pull adds bacon's Codec2 HAL and camera HAL for x86_64 too (`codec2-android-14-35f0b0d0a677f037`,
 `camera-android-14-f011baf44055b2e9`): `androidboot.bacon.codecs` is `avcdec,hevcdec,av1dec,avcenc,hevcenc`

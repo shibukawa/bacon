@@ -396,6 +396,21 @@ func defaultMemory(host uint64) uint64 {
 	return max(min(host/2, 8<<30), 256<<20) &^ (2<<20 - 1)
 }
 
+// gpuWarning says why an Android container will draw its screen on the
+// CPU, as its spec will have it (AndroidGPU); "" if it will not.
+func (c *Ctr) gpuWarning() string {
+	im := c.Image.Config.Config
+	spec := container.Spec{Android: container.IsAndroid(im.Labels, im.Env)}
+	spec.AndroidDevices(c.Config.Labels)
+	for _, r := range c.Host.DeviceRequests {
+		spec.GPU = spec.GPU || r.wantsGPU()
+	}
+	if err := spec.AndroidGPU(c.Config.Labels["bacon.gpu"]); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
 func (c *Ctr) spec() (container.Spec, error) {
 	cfg, host := c.Config, c.Host
 	spec := container.Spec{
@@ -477,7 +492,7 @@ func (c *Ctr) spec() (container.Spec, error) {
 	if err := spec.SetScreen(cfg.Labels[container.LabelScreen]); err != nil {
 		return spec, badRequest(err.Error())
 	}
-	spec.AndroidGPU(cfg.Labels["bacon.gpu"])
+	spec.AndroidGPU(cfg.Labels["bacon.gpu"]) // the warning was at create (gpuWarning)
 	for port, binds := range c.portBindings() {
 		p, proto, _ := strings.Cut(port, "/")
 		publish := spec.Publish

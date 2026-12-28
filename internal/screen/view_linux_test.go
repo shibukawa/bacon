@@ -30,6 +30,7 @@ func TestView(t *testing.T) {
 	const w, h = 200, 400
 	name := fmt.Sprintf("com.github.shibukawa.bacon.screen.viewtest.%d", os.Getpid())
 	s := NewServer(Mode{Width: w, Height: h, DPI: 160, Refresh: 60})
+	s.Devices = func() []string { return []string{"GPU: none", "sound: speaker"} }
 	input := make(chan Event, 256)
 	s.OnInput = func(e Event) { input <- e }
 	ime := make(chan []byte, 64)
@@ -164,6 +165,30 @@ func TestView(t *testing.T) {
 	if e := next("key up"); e.Kind != KeyUp || e.Code != 30 {
 		t.Fatalf("key %+v, not KEY_A up", e)
 	}
+	// Ctrl whose release the desktop kept (its shortcut, Ctrl+Space): the
+	// next key says it is up, and the guest is told so first.
+	on(func() {
+		v.key(29+8, true, 0)
+		v.key(30+8, true, 0)
+		v.key(30+8, false, 0)
+	})
+	for _, want := range []Event{{Kind: KeyDown, Code: 29}, {Kind: KeyUp, Code: 29}, {Kind: KeyDown, Code: 30}, {Kind: KeyUp, Code: 30}} {
+		if e := next("ctrl"); e.Kind != want.Kind || e.Code != want.Code {
+			t.Fatalf("ctrl: %+v, not %+v", e, want)
+		}
+	}
+	// Ctrl held: X says so, and it stays down.
+	on(func() {
+		v.key(29+8, true, 0)
+		v.key(30+8, true, xControl)
+		v.key(30+8, false, xControl)
+		v.key(29+8, false, xControl)
+	})
+	for _, want := range []Event{{Kind: KeyDown, Code: 29}, {Kind: KeyDown, Code: 30}, {Kind: KeyUp, Code: 30}, {Kind: KeyUp, Code: 29}} {
+		if e := next("ctrl held"); e.Kind != want.Kind || e.Code != want.Code {
+			t.Fatalf("ctrl held: %+v, not %+v", e, want)
+		}
+	}
 	// Home on the toolbar: down while the mouse's button is.
 	var home image.Point
 	on(func() {
@@ -181,6 +206,21 @@ func TestView(t *testing.T) {
 	if e := next("home up"); e.Kind != KeyUp || e.Code != KeyHome {
 		t.Fatalf("home up %+v", e)
 	}
+	// Devices: a dialog of what the screen said, which Enter closes.
+	var dlg dialogBox
+	on(func() {
+		v.key(23+8, true, xControl|xShift) // Ctrl+Shift+I
+		dlg = v.ui.dlg
+		v.key(28+8, true, 0)
+	})
+	if dlg.title != "Devices" || len(dlg.text) != 2 || dlg.text[1] != "sound: speaker" {
+		t.Errorf("devices' dialog %+v", dlg)
+	}
+	on(func() {
+		if v.ui.dialog {
+			t.Error("Enter did not close the dialog")
+		}
+	})
 	// The touchpad scrolls down: a finger that goes up, and leaves.
 	on(func() { v.scroll(0, 1.5, float64(mid.X), float64(mid.Y), false, false) })
 	down, move := next("scroll down"), next("scroll move")
@@ -190,18 +230,42 @@ func TestView(t *testing.T) {
 	if e := next("scroll's end"); e.Kind != TouchUp {
 		t.Fatalf("scroll's end %+v", e)
 	}
-	// A pinch out: two fingers that go apart.
+	// Two notches of a wheel: one finger that goes up in 8 steps, and leaves
+	// where it stopped, a while later (Android flings nothing).
+	start := time.Now()
+	on(func() {
+		v.scroll(0, 1, float64(mid.X), float64(mid.Y), false, true)
+		v.scroll(0, 1, float64(mid.X), float64(mid.Y), false, true)
+	})
+	down = next("wheel down")
+	var moves []Event
+	for range 8 {
+		moves = append(moves, next("wheel move"))
+	}
+	up := next("wheel's end")
+	last := down
+	for _, m := range moves {
+		if m.Kind != TouchMove || m.Y >= last.Y || m.X != down.X {
+			t.Fatalf("wheel: %+v after %+v", m, last)
+		}
+		last = m
+	}
+	if down.Kind != TouchDown || up.Kind != TouchUp || up.Y != last.Y || time.Since(start) < dragIdle {
+		t.Fatalf("wheel's end %+v after %v", up, time.Since(start))
+	}
+	// A pinch in: two fingers that come together (out, they could leave a
+	// small screen on a display of scale 2, and stop at its edges).
 	on(func() {
 		v.gesturePinch(xiPinchBegin, float64(mid.X), float64(mid.Y), 0, 0, 1, false)
-		v.gesturePinch(xiPinchUpdate, float64(mid.X), float64(mid.Y), 0, 0, 2, false)
-		v.gesturePinch(xiPinchEnd, float64(mid.X), float64(mid.Y), 0, 0, 2, false)
+		v.gesturePinch(xiPinchUpdate, float64(mid.X), float64(mid.Y), 0, 0, 0.3, false)
+		v.gesturePinch(xiPinchEnd, float64(mid.X), float64(mid.Y), 0, 0, 0.3, false)
 	})
 	var evs []Event
 	for range 6 {
 		evs = append(evs, next("pinch"))
 	}
 	if evs[0].Kind != TouchDown || evs[1].Kind != TouchDown || evs[0].Slot != 0 || evs[1].Slot != 1 ||
-		evs[2].Kind != TouchMove || evs[3].Kind != TouchMove || evs[3].X-evs[2].X <= evs[1].X-evs[0].X ||
+		evs[2].Kind != TouchMove || evs[3].Kind != TouchMove || evs[3].X-evs[2].X >= evs[1].X-evs[0].X ||
 		evs[4].Kind != TouchUp || evs[5].Kind != TouchUp {
 		t.Fatalf("pinch: %+v", evs)
 	}

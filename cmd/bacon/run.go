@@ -156,7 +156,17 @@ func cmdRun(args []string) int {
 	err = e.do("POST", "/containers/create?"+q.Encode(), req, &created)
 	if he := (*httpError)(nil); errors.As(err, &he) && he.code == 404 && o.pull == "missing" {
 		fmt.Fprintf(os.Stderr, "Unable to find image '%s' locally\n", ref)
-		if err := e.pull(ref, o.platform); err != nil {
+		if isPulledAndroid(ref) {
+			// No registry has it (Docker Hub answers 401): bacon android
+			// pull makes it here.
+			if code := ensureAndroidImage(e, ref, false); code != 0 {
+				return code
+			}
+		} else if isAndroidName(ref) {
+			fmt.Fprintf(os.Stderr, "%s: %s is not an image of a registry: bacon android pull makes android:34 on this computer\n"+
+				"(bacon android run makes it if it is not here, and starts and shows it)\n", prog(), ref)
+			return 125
+		} else if err := e.pull(ref, o.platform); err != nil {
 			return failRun(err)
 		}
 		err = e.do("POST", "/containers/create?"+q.Encode(), req, &created)
@@ -730,7 +740,9 @@ func runInProcess(o *runOptions, ref string, cmd []string) int {
 		fmt.Fprintln(os.Stderr, "bacon:", err)
 		return 125
 	}
-	spec.AndroidGPU(labels["bacon.gpu"])
+	if err := spec.AndroidGPU(labels["bacon.gpu"]); err != nil {
+		fmt.Fprintln(os.Stderr, "WARNING:", err)
+	}
 	if o.strace {
 		spec.Trace = os.Stderr
 	}

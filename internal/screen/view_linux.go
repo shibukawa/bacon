@@ -7,6 +7,7 @@ import (
 	"image"
 	"math"
 	"os"
+	"os/exec"
 	"runtime"
 	"sync"
 	"time"
@@ -63,9 +64,12 @@ type view struct {
 	mouseDown bool // finger 0 is the mouse's
 	toolKey   uint16
 	drag      struct { // scrolling: finger 0 drags
-		on   bool
-		x, y float64
-		last time.Time
+		on     bool
+		x, y   float64
+		tx, ty float64   // where it glides to (a wheel's notches), a step a frame
+		step   float64   // how far a step goes
+		next   time.Time // the next step
+		last   time.Time
 	}
 	pinch struct { // fingers 0 and 1
 		on, wheel bool
@@ -78,6 +82,11 @@ type view struct {
 
 	scrolls map[uint16]map[uint16]scrollClass
 	lastVal map[[2]uint16]float64 // scroll valuators, by device and number
+
+	aspect [2]int // the window's aspect that the window manager was told
+
+	loc  Location   // where the device is
+	maps *mapServer // its map, once opened
 
 	keys map[uint8]bool   // the guest's keys that are down, by X key code
 	held map[uint8]uint16 // hardware keys of shortcuts that are down
@@ -102,9 +111,14 @@ func View(name, title string, o Options) error {
 		return err
 	}
 	defer x.close()
-	v := &view{c: c, o: o, x: x, mode: c.Mode, rot: c.Rotation, bufs: map[uint32]*viewBuf{}, msgs: make(chan any, 64),
+	v := &view{c: c, o: o, x: x, mode: c.Mode, rot: c.Rotation, loc: c.Location, bufs: map[uint32]*viewBuf{}, msgs: make(chan any, 64),
 		quit: make(chan struct{}), received: make(chan struct{}), touches: map[uint32]uint8{}, lastVal: map[[2]uint16]float64{}, keys: map[uint8]bool{}, held: map[uint8]uint16{}}
 	v.ui.hover, v.ui.pressed, v.ui.dialogHover, v.ui.dialogPressed = -1, -1, -1, -1
+	defer func() {
+		if v.maps != nil {
+			v.maps.close()
+		}
+	}()
 	if v.mode.Width <= 0 || v.mode.Height <= 0 {
 		return fmt.Errorf("screen: no mode")
 	}
@@ -112,6 +126,7 @@ func View(name, title string, o Options) error {
 	v.scrolls = x.scrollClasses()
 	w, h := v.initialSize()
 	v.win = x.createWindow(title, w, h, px(toolWidth+120, v.scale), toolbarHeight(v.scale))
+	v.setHints(h)
 	defer x.destroyWindow(x.conn, v.win)
 	v.relayout(w, h)
 	v.startIME()
@@ -275,6 +290,11 @@ func (v *view) message(m any) {
 		v.needDraw = true
 	case Rotated:
 		v.turn(m.Rotation)
+	case Located:
+		v.loc = m.Location
+		if v.maps != nil {
+			v.maps.located(m.Location)
+		}
 		v.imeCursor()
 	case IMEMessage:
 		v.imeMessage(m)
@@ -382,7 +402,28 @@ func (v *view) turn(rot int) {
 		v.x.resize(v.win, w, h)
 		// Until the window is that size, the screen fits in the one it is.
 	}
+	v.setHints(v.lay.screen.Dx()) // the screen's height turned
 	v.relayout(v.lay.w, v.lay.h)
+}
+
+// setHints tells the window manager the window's smallest size and its
+// aspect at height h: the screen's, turned, beside the toolbar. Mutter
+// applies an aspect to the whole window, without the base size that ICCCM
+// subtracts first, and the toolbar's width does not grow with the window: so
+// the aspect is that of the window of height h, told again as it changes.
+func (v *view) setHints(h int) {
+	sw, sh := v.mode.Width, v.mode.Height
+	if v.rot%2 == 1 {
+		sw, sh = sh, sw
+	}
+	tw := px(toolWidth, v.scale)
+	h = max(h, 1)
+	w := int(math.Round(float64(h)*float64(sw)/float64(sh))) + tw
+	if [2]int{w, h} == v.aspect {
+		return
+	}
+	v.aspect = [2]int{w, h}
+	v.x.setSizeHints(v.win, px(toolWidth+120, v.scale), toolbarHeight(v.scale), w, h, tw)
 }
 
 // rotate turns the device a quarter left (+1) or right (-1).
@@ -403,16 +444,47 @@ func (v *view) askShutdown() {
 	if v.o.OnShutdown == nil {
 		return
 	}
-	v.ui.dialog, v.ui.dialogHover, v.ui.dialogPressed = true, -1, -1
+	v.showDialog(shutdownDialog)
+}
+
+// showDialog puts d over the window; the buttons answer it (answer).
+func (v *view) showDialog(d dialogBox) {
+	v.ui.dialog, v.ui.dlg, v.ui.dialogHover, v.ui.dialogPressed = true, d, -1, -1
 	v.uiDirty, v.needDraw = true, true
 	v.releaseAll()
 }
 
-func (v *view) answerShutdown(yes bool) {
+// answer closes the dialog with its button i.
+func (v *view) answer(i int) {
 	v.ui.dialog = false
 	v.uiDirty, v.needDraw = true, true
-	if yes {
+	if v.ui.dlg.title == shutdownDialog.title && i == 1 {
 		go v.o.OnShutdown()
+	}
+}
+
+// showDevices says what the device has of the host's devices.
+func (v *view) showDevices() {
+	text := v.c.Devices
+	if len(text) == 0 {
+		text = []string{"The device does not say (its bacon is older than this viewer)."}
+	}
+	v.showDialog(dialogBox{title: "Devices", text: text, buttons: []string{"OK"}, red: -1})
+}
+
+// openMap opens the map of where the device is (locmap.go) in the user's
+// browser, where it is set.
+func (v *view) openMap() {
+	if v.maps == nil {
+		m, err := startMap(v.loc, v.c.SetLocation)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bacon: the map:", err)
+			return
+		}
+		v.maps = m
+	}
+	if err := exec.Command("xdg-open", v.maps.URL).Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "bacon: open the map of the device's location at %s (xdg-open: %v)\n", v.maps.URL, err)
 	}
 }
 
@@ -435,6 +507,7 @@ func (v *view) onScreen(x, y float64) bool {
 // button is a button of the mouse, pressed or let go at x, y.
 func (v *view) button(b int, down bool, x, y float64, state uint32) {
 	p := image.Pt(int(x), int(y))
+	v.syncModifiers(state, 0)
 	switch b {
 	case 1:
 	case 4, 5, 6, 7: // a wheel without smooth scrolling
@@ -452,7 +525,7 @@ func (v *view) button(b int, down bool, x, y float64, state uint32) {
 		return
 	}
 	if v.ui.dialog {
-		_, _, bs := dialogRects(&v.lay)
+		_, _, bs := dialogRects(&v.lay, &v.ui.dlg)
 		hit := -1
 		for i, r := range bs {
 			if p.In(r) {
@@ -463,7 +536,7 @@ func (v *view) button(b int, down bool, x, y float64, state uint32) {
 			v.ui.dialogPressed = hit
 		} else {
 			if hit >= 0 && hit == v.ui.dialogPressed {
-				v.answerShutdown(hit == 1)
+				v.answer(hit)
 			}
 			v.ui.dialogPressed = -1
 		}
@@ -511,7 +584,7 @@ var wheelButtons = map[int][2]float64{4: {0, -1}, 5: {0, 1}, 6: {-1, 0}, 7: {1, 
 func (v *view) motion(x, y float64) {
 	p := image.Pt(int(x), int(y))
 	if v.ui.dialog {
-		_, _, bs := dialogRects(&v.lay)
+		_, _, bs := dialogRects(&v.lay, &v.ui.dlg)
 		hit := -1
 		for i, r := range bs {
 			if p.In(r) {
@@ -573,25 +646,65 @@ func (v *view) scroll(dx, dy, x, y float64, ctrl, discrete bool) {
 		v.endPinch()
 	}
 	// The content follows the finger: a scroll down is a finger that goes
-	// up.
-	if discrete && !v.drag.on {
-		d := swipePerNotch * v.scale
-		v.touch(TouchDown, 0, x, y)
-		for i := 1; i <= 4; i++ {
-			f := float64(i) / 4
-			v.touch(TouchMove, 0, x-dx*d*f, y-dy*d*f)
-		}
-		v.touch(TouchUp, 0, x-dx*d, y-dy*d)
-		return
-	}
+	// up. A wheel's notch moves it further, in steps a frame apart: Android
+	// takes the moves of a frame as one, and a list drags from the move past
+	// the touch slop on and scrolls from the one after. The finger stays
+	// until the scrolling stops (dragIdle), and leaves where it is, so that
+	// Android flings nothing: a swipe of a notch at once was a fling of
+	// pages (trackballs' notches come fast).
 	if !v.drag.on {
-		v.drag.on, v.drag.x, v.drag.y = true, x, y
-		v.touch(TouchDown, 0, x, y)
+		v.startDrag(x, y)
 	}
 	d := dragPerNotch * v.scale
-	v.drag.x -= dx * d
-	v.drag.y -= dy * d
-	v.drag.last = now
+	if discrete {
+		d = swipePerNotch * v.scale
+	}
+	tx, ty := v.drag.tx-dx*d, v.drag.ty-dy*d
+	if !v.onScreen(tx, ty) {
+		// At the screen's edge: the finger leaves, and comes back where
+		// the pointer is.
+		v.endDrag()
+		v.startDrag(x, y)
+		tx, ty = x-dx*d, y-dy*d
+	}
+	v.drag.tx, v.drag.ty, v.drag.last = tx, ty, now
+	if !discrete {
+		v.drag.x, v.drag.y = tx, ty
+		v.touch(TouchMove, 0, tx, ty)
+		return
+	}
+	v.drag.step = d / glideSteps
+	v.glide(now)
+}
+
+// glideSteps are the moves of a wheel's notch, glideStep apart.
+const (
+	glideSteps = 4
+	glideStep  = 16 * time.Millisecond
+)
+
+func (v *view) startDrag(x, y float64) {
+	v.drag.on, v.drag.x, v.drag.y, v.drag.tx, v.drag.ty = true, x, y, x, y
+	v.touch(TouchDown, 0, x, y)
+}
+
+func (v *view) gliding() bool { return v.drag.on && (v.drag.x != v.drag.tx || v.drag.y != v.drag.ty) }
+
+// glide moves the dragging finger a step on to where it goes.
+func (v *view) glide(now time.Time) {
+	ddx, ddy := v.drag.tx-v.drag.x, v.drag.ty-v.drag.y
+	dist := math.Hypot(ddx, ddy)
+	if dist == 0 {
+		return
+	}
+	if dist > v.drag.step*1.001 {
+		ddx, ddy = ddx*v.drag.step/dist, ddy*v.drag.step/dist
+		v.drag.x += ddx
+		v.drag.y += ddy
+	} else {
+		v.drag.x, v.drag.y = v.drag.tx, v.drag.ty
+	}
+	v.drag.last, v.drag.next = now, now.Add(glideStep)
 	v.touch(TouchMove, 0, v.drag.x, v.drag.y)
 }
 
@@ -710,6 +823,8 @@ var shortcuts = map[uint16]func(v *view) uint16{
 	24:  func(*view) uint16 { return KeyAppSelect },  // O
 	105: func(v *view) uint16 { v.rotate(1); return 0 },
 	106: func(v *view) uint16 { v.rotate(-1); return 0 },
+	38:  func(v *view) uint16 { v.openMap(); return 0 },     // L
+	23:  func(v *view) uint16 { v.showDevices(); return 0 }, // I
 }
 
 // key is a key pressed or let go: X's key codes are evdev's, which are
@@ -719,13 +834,14 @@ func (v *view) key(code uint8, down bool, state uint32) {
 		return
 	}
 	lk := uint16(code) - 8
+	v.syncModifiers(state, code)
 	if v.ui.dialog {
 		if down {
 			switch lk {
 			case 1: // escape
-				v.answerShutdown(false)
+				v.answer(0)
 			case 28, 96: // enter
-				v.answerShutdown(true)
+				v.answer(len(v.ui.dlg.buttons) - 1)
 			}
 		}
 		return
@@ -763,6 +879,32 @@ func (v *view) key(code uint8, down bool, state uint32) {
 
 // releaseAll lets go of what is held: the window lost the keyboard, or the
 // dialog came.
+// modifierMasks are the X modifiers of the guest's modifier keys, by
+// Linux's codes.
+var modifierMasks = map[uint16]uint32{
+	29: xControl, 97: xControl, // KEY_LEFTCTRL, KEY_RIGHTCTRL
+	42: xShift, 54: xShift, // KEY_LEFTSHIFT, KEY_RIGHTSHIFT
+	56:  xMod1,             // KEY_LEFTALT (right Alt may be AltGr)
+	125: xMod4, 126: xMod4, // KEY_LEFTMETA, KEY_RIGHTMETA
+}
+
+// syncModifiers lets go of the guest's modifier keys that X says are up
+// (state, as of an event of the pointer or of key code except): the
+// desktop keeps the release of a key that began its own shortcut, as
+// Ctrl+Space or Super+Space that change its input method, and the guest
+// had Ctrl held for ever, which made letters shortcuts.
+func (v *view) syncModifiers(state uint32, except uint8) {
+	for code := range v.keys {
+		if code == except {
+			continue
+		}
+		if m, ok := modifierMasks[uint16(code)-8]; ok && state&m == 0 {
+			delete(v.keys, code)
+			v.c.Input(Event{Kind: KeyUp, Code: uint16(code) - 8})
+		}
+	}
+}
+
 func (v *view) releaseAll() {
 	for code := range v.keys {
 		v.c.Input(Event{Kind: KeyUp, Code: uint16(code) - 8})
@@ -792,7 +934,11 @@ func (v *view) releaseAll() {
 const tipDelay = 600 * time.Millisecond
 
 func (v *view) timers(now time.Time) {
-	if v.drag.on && now.Sub(v.drag.last) >= dragIdle {
+	if v.gliding() {
+		if !now.Before(v.drag.next) {
+			v.glide(now)
+		}
+	} else if v.drag.on && now.Sub(v.drag.last) >= dragIdle {
 		v.endDrag()
 	}
 	if v.pinch.on && v.pinch.wheel && now.Sub(v.pinch.last) >= wheelIdle {
@@ -807,7 +953,9 @@ func (v *view) timers(now time.Time) {
 // nextTimer is how long until timers has something to do.
 func (v *view) nextTimer(now time.Time) (time.Duration, bool) {
 	var at []time.Time
-	if v.drag.on {
+	if v.gliding() {
+		at = append(at, v.drag.next)
+	} else if v.drag.on {
 		at = append(at, v.drag.last.Add(dragIdle))
 	}
 	if v.pinch.on && v.pinch.wheel {
@@ -905,6 +1053,7 @@ func (v *view) handle(typ uint8, b []byte) {
 		}
 		if w, h := int(le.Uint16(b[20:])), int(le.Uint16(b[22:])); w != v.lay.w || h != v.lay.h {
 			v.relayout(w, h)
+			v.setHints(h)
 		}
 		v.imeCursor() // moved, or the screen is another size
 	case xClientMessage:

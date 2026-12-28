@@ -13,7 +13,8 @@ import (
 	"github.com/shibukawa/bacon/internal/screen"
 )
 
-// cmdAndroid is bacon android: view shows the screen of a container that
+// cmdAndroid is bacon android: run makes, starts and shows the emulator;
+// view shows the screen of a container that
 // has one (--device /dev/dri/card0); key presses its hardware buttons and
 // rotate turns it, as the viewer's Device menu does; location says where it
 // is, as the viewer's map does; install, launch and
@@ -21,13 +22,15 @@ import (
 // image from Google's and AOSP's downloads.
 func cmdAndroid(args []string) int {
 	usage := func() int {
-		fmt.Fprintln(os.Stderr, "Usage:  bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]\n        bacon android pull [--accept-license] [34]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
+		fmt.Fprintln(os.Stderr, "Usage:  bacon android run [-d] [--name NAME] [IMAGE]   (pulls, starts and shows android:34)\n        bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]\n        bacon android pull [--accept-license] [34]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
 		return 2
 	}
 	if len(args) == 0 {
 		return usage()
 	}
 	switch args[0] {
+	case "run":
+		return androidRun(args[1:])
 	case "view":
 		return androidView(args[1:])
 	case "key":
@@ -94,6 +97,7 @@ func androidView(args []string) int {
 			}
 		},
 	}
+	printDevices(name, svc)
 	if err := screen.View(svc, "bacon: "+name, o); err != nil {
 		return screenErr(name, err)
 	}
@@ -282,4 +286,21 @@ func setAndroidRotation(name string, r int) error {
 		return err
 	}
 	return e.do("POST", "/exec/"+created.Id+"/start", map[string]any{"Detach": true}, nil)
+}
+
+// printDevices prints what the device has of the host's devices, as its
+// screen says: what bacon found when it started.
+func printDevices(name, svc string) {
+	c, err := screen.Dial(svc)
+	if err != nil {
+		return // View says why
+	}
+	c.Close()
+	if len(c.Devices) == 0 {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "%s has:\n", name)
+	for _, d := range c.Devices {
+		fmt.Fprintln(os.Stderr, "  "+d)
+	}
 }

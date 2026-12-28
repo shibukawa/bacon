@@ -271,6 +271,7 @@ type Client struct {
 	Mode     Mode
 	Rotation int      // how the device was turned when it connected (Rotated tells changes)
 	Location Location // where the device was when it connected (Located tells changes)
+	Devices  []string // what it has of the host's devices (Server.Devices)
 	conn     net.Conn
 	wmu      sync.Mutex
 	screen   windows.Handle // the screen's process, which has the sections
@@ -319,12 +320,7 @@ func Dial(name string) (*Client, error) {
 		return nil, fmt.Errorf("screen %s: the screen's process: %v", name, err)
 	}
 	c := &Client{Mode: mode, conn: conn, screen: proc}
-	if len(m.data) >= 20 {
-		c.Rotation = int(le.Uint32(m.data[16:])) & 3
-	}
-	if l, ok := getLocation(m.data[min(len(m.data), 20):]); ok {
-		c.Location = l
-	}
+	helloData(c, m.data)
 	return c, nil
 }
 

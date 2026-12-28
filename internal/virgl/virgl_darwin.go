@@ -365,9 +365,10 @@ func Unref(res uint32) {
 // buffers as the GPU's memory.
 func ImportGPUMemory(uint32, uintptr, uint32, uint64, [16]byte) error { return ErrUnavailable }
 
-// ImportsScreens reports whether virglrenderer imports the screen's buffers
-// for Venus: macOS's does (ImportShm).
-func ImportsScreens() bool { _, err := Locate(); return err == nil }
+// ScreensGPU says why the GPU cannot draw Android's windows, nil if it can:
+// it can where virglrenderer imports the screen's buffers
+// for Venus, as macOS's does (ImportShm).
+func ScreensGPU() error { _, err := Locate(); return err }
 
 // NewScanout is for Linux, where screens' buffers that the GPU draws into
 // are the GPU's.

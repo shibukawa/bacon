@@ -87,9 +87,27 @@ func windowSize(sw, sh int, scale float64) (int, int) {
 type uiState struct {
 	hover, pressed int  // toolbar buttons, -1 for none
 	tip            bool // the tooltip of hover
-	dialog         bool // Shut Down's
-	dialogHover    int  // its buttons: 0 Cancel, 1 Shut Down, -1 none
+	dialog         bool // on, with dlg
+	dlg            dialogBox
+	dialogHover    int // its buttons, -1 none
 	dialogPressed  int
+}
+
+// dialogBox is what a dialog says, and its buttons, left to right: the last
+// is Enter's, the first Escape's.
+type dialogBox struct {
+	title   string
+	text    []string // paragraphs
+	buttons []string
+	red     int // the button in red, -1 for none
+}
+
+// The dialog of Shut Down.
+var shutdownDialog = dialogBox{
+	title:   "Shut down the device now?",
+	text:    []string{"It stops at once, as when its battery is pulled: what its apps have not saved is lost."},
+	buttons: []string{"Cancel", "Shut Down"},
+	red:     1,
 }
 
 var (
@@ -149,43 +167,46 @@ func paintTip(img *image.RGBA, l *layout, i int) {
 	drawText(img, r.Min.X+pad, r.Min.Y+pad, text, k, colText)
 }
 
-// The dialog of Shut Down.
-const (
-	dialogTitle = "Shut down the device now?"
-	dialogText  = "It stops at once, as when its battery is pulled: what its apps have not saved is lost."
-)
-
-// dialogRects are the dialog's box and its buttons: Cancel, Shut Down.
-func dialogRects(l *layout) (box image.Rectangle, lines []string, buttons [2]image.Rectangle) {
+// dialogRects are the dialog's box, its lines and its buttons.
+func dialogRects(l *layout, d *dialogBox) (box image.Rectangle, lines []string, buttons []image.Rectangle) {
 	k := textScale(l.scale)
 	pad := px(16, l.scale)
-	w := min(px(380, l.scale), l.w-2*px(8, l.scale))
-	lines = wrap(dialogText, max((w-2*pad)/(7*k), 10))
+	w := min(px(440, l.scale), l.w-2*px(8, l.scale))
+	for _, t := range d.text {
+		lines = append(lines, wrap(t, max((w-2*pad)/(7*k), 10))...)
+	}
 	bh := 13*k + 2*px(8, l.scale)
 	h := pad + 13*k + px(10, l.scale) + len(lines)*15*k + px(16, l.scale) + bh + pad
 	box = image.Rect(0, 0, w, h).Add(image.Pt((l.w-w)/2, (l.h-h)/2))
-	bw := max(textWidth("Shut Down"), textWidth("Cancel"))*k + 2*px(14, l.scale)
+	bw := 0
+	for _, b := range d.buttons {
+		bw = max(bw, textWidth(b)*k+2*px(14, l.scale))
+	}
 	y := box.Max.Y - pad - bh
-	buttons[1] = image.Rect(box.Max.X-pad-bw, y, box.Max.X-pad, y+bh)
-	buttons[0] = buttons[1].Sub(image.Pt(bw+px(10, l.scale), 0))
+	buttons = make([]image.Rectangle, len(d.buttons))
+	r := image.Rect(box.Max.X-pad-bw, y, box.Max.X-pad, y+bh)
+	for i := len(buttons) - 1; i >= 0; i-- {
+		buttons[i] = r
+		r = r.Sub(image.Pt(bw+px(10, l.scale), 0))
+	}
 	return box, lines, buttons
 }
 
 func paintDialog(img *image.RGBA, l *layout, u *uiState) {
 	draw.Draw(img, img.Bounds(), image.NewUniform(colDim), image.Point{}, draw.Over)
 	k := textScale(l.scale)
-	box, lines, buttons := dialogRects(l)
+	box, lines, buttons := dialogRects(l, &u.dlg)
 	roundRect(img, box, l.scale*10, colDialog)
 	pad := px(16, l.scale)
-	drawText(img, box.Min.X+pad, box.Min.Y+pad, dialogTitle, k, colText)
+	drawText(img, box.Min.X+pad, box.Min.Y+pad, u.dlg.title, k, colText)
 	y := box.Min.Y + pad + 13*k + px(10, l.scale)
 	for _, s := range lines {
 		drawText(img, box.Min.X+pad, y, s, k, color.RGBA{0xbd, 0xc1, 0xc6, 0xff})
 		y += 15 * k
 	}
-	for i, label := range []string{"Cancel", "Shut Down"} {
+	for i, label := range u.dlg.buttons {
 		c := colButton
-		if i == 1 {
+		if i == u.dlg.red {
 			c = colRed
 		}
 		if u.dialogPressed == i || u.dialogHover == i {
@@ -380,7 +401,8 @@ type toolbarItem struct {
 }
 
 // The toolbar's buttons, as on macOS: the hardware keys, turning the
-// device, the navigation keys, and Shut Down.
+// device, the navigation keys, the location's map, what devices the device
+// has, and Shut Down.
 var toolbarItems = []toolbarItem{
 	{tip: "Power (Ctrl+Shift+P; hold for its menu)", key: KeyPower, icon: iconPower},
 	{tip: "Volume Up (Ctrl+Shift+Up)", key: KeyVolumeUp, icon: func(p *pen) {
@@ -394,7 +416,28 @@ var toolbarItems = []toolbarItem{
 	{tip: "Back (Ctrl+Shift+Backspace)", key: KeyBack, icon: func(p *pen) { p.fill([2]float64{16, 5}, [2]float64{16, 19}, [2]float64{6, 12}) }},
 	{tip: "Home (Ctrl+Shift+H)", key: KeyHome, icon: func(p *pen) { p.circle(12, 12, 6.5) }},
 	{tip: "Overview (Ctrl+Shift+O)", key: KeyAppSelect, icon: func(p *pen) { p.fill([2]float64{6, 6}, [2]float64{18, 6}, [2]float64{18, 18}, [2]float64{6, 18}) }},
+	{tip: "Location (Ctrl+Shift+L): the map, in the browser", do: func(v *view) { v.openMap() }, icon: iconPin},
+	{tip: "Devices (Ctrl+Shift+I)", do: func(v *view) { v.showDevices() }, icon: iconInfo},
 	{tip: "Shut Down", do: func(v *view) { v.askShutdown() }, icon: iconShutDown, red: true},
+}
+
+// iconPin is a map's pin.
+func iconPin(p *pen) {
+	var pts [][2]float64
+	pts = append(pts, arcPoints(12, 9.5, 6.5, 150, 390)...)
+	pts = append(pts, [2]float64{12, 21.5})
+	p.fill(pts...)
+	col := p.col
+	p.col = colToolbar
+	p.circle(12, 9.5, 2.5)
+	p.col = col
+}
+
+// iconInfo is an i in a ring.
+func iconInfo(p *pen) {
+	p.arc(12, 12, 8.5, 0, 360, 2)
+	p.circle(12, 7.8, 1.4)
+	p.stroke(2.2, [2]float64{12, 10.8}, [2]float64{12, 17})
 }
 
 func iconPower(p *pen) {

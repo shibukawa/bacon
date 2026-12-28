@@ -548,5 +548,113 @@ func NewScanout(pitch, rows uint32) (*os.File, error) {
 // buffers as the GPU's memory.
 func ImportGPUMemory(uint32, uintptr, uint32, uint64, [16]byte) error { return ErrUnavailable }
 
-// ImportsScreens is for Android's windows, which Venus does not draw here.
-func ImportsScreens() bool { return false }
+// howToInstall ends what ScreensGPU says is missing, as in package helper.
+const howToInstall = "install libvirglrenderer1 and virgl-server (Debian, Ubuntu) or virglrenderer (Fedora, Arch), and a Vulkan driver (mesa-vulkan-drivers)"
+
+// ScreensGPU says why the GPU cannot draw Android's windows, nil if it can:
+// the screen's buffers are then dma-bufs of GBM, which Venus draws into.
+// It looks for what the helper needs (the helper, virglrenderer, its
+// render server, a Vulkan driver and a render node) without starting it.
+func ScreensGPU() error {
+	if _, err := Locate(); err != nil {
+		return err
+	}
+	lib, err := findLib()
+	if err != nil {
+		return err
+	}
+	if _, err := findServer(lib); err != nil {
+		return err
+	}
+	if !hasVulkanDriver() {
+		return errors.New("virgl: no Vulkan driver is installed (no ICD in /usr/share/vulkan/icd.d); " + howToInstall)
+	}
+	nodes, _ := filepath.Glob("/dev/dri/renderD*")
+	if len(nodes) == 0 {
+		return errors.New("virgl: the host has no GPU render node (/dev/dri/renderD*)")
+	}
+	for _, n := range nodes {
+		if unix.Access(n, unix.R_OK|unix.W_OK) == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("virgl: %s cannot be opened: add the user to its group (render or video)", strings.Join(nodes, ", "))
+}
+
+// libDirs are where the dynamic linker finds libraries without
+// LD_LIBRARY_PATH on the distributions that bacon knows.
+var libDirs = []string{
+	"/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib64", "/usr/lib",
+	"/usr/local/lib/x86_64-linux-gnu", "/usr/local/lib/aarch64-linux-gnu", "/usr/local/lib64", "/usr/local/lib",
+	"/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu", "/lib64",
+}
+
+// findLib returns where libvirglrenderer.so.1 is: $BACON_VIRGL_LIB, else
+// in $LD_LIBRARY_PATH or the system's library directories.
+func findLib() (string, error) {
+	const name = "libvirglrenderer.so.1"
+	if p := os.Getenv("BACON_VIRGL_LIB"); p != "" {
+		if _, err := os.Stat(p); err != nil {
+			return "", fmt.Errorf("virgl: BACON_VIRGL_LIB: %w", err)
+		}
+		return p, nil
+	}
+	dirs := append(filepath.SplitList(os.Getenv("LD_LIBRARY_PATH")), libDirs...)
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		if p := filepath.Join(d, name); exists(p) {
+			return p, nil
+		}
+	}
+	return "", errors.New("virgl: " + name + " is not installed; " + howToInstall)
+}
+
+// findServer returns where virgl_render_server is: $RENDER_SERVER_EXEC_PATH,
+// beside the library (as the helper looks), or where distributions put it.
+func findServer(lib string) (string, error) {
+	const name = "virgl_render_server"
+	if p := os.Getenv("RENDER_SERVER_EXEC_PATH"); p != "" {
+		if !exists(p) {
+			return "", fmt.Errorf("virgl: RENDER_SERVER_EXEC_PATH: %s is missing", p)
+		}
+		return p, nil
+	}
+	dir := filepath.Dir(lib)
+	l := []string{
+		filepath.Join(dir, "..", "libexec", name), filepath.Join(dir, "..", "..", "libexec", name),
+		"/usr/libexec/" + name, "/usr/local/libexec/" + name, "/usr/lib/" + name,
+	}
+	for _, p := range l {
+		if exists(p) {
+			return p, nil
+		}
+	}
+	return "", errors.New("virgl: " + name + " is not installed (virglrenderer runs Venus in it); " + howToInstall)
+}
+
+// hasVulkanDriver reports whether the Vulkan loader would find a driver:
+// one that the environment names, or an ICD in the loader's directories.
+func hasVulkanDriver() bool {
+	if os.Getenv("VK_DRIVER_FILES") != "" || os.Getenv("VK_ICD_FILENAMES") != "" {
+		return true
+	}
+	dirs := []string{"/usr/share/vulkan/icd.d", "/usr/local/share/vulkan/icd.d", "/etc/vulkan/icd.d"}
+	if h := os.Getenv("XDG_DATA_HOME"); h != "" {
+		dirs = append(dirs, filepath.Join(h, "vulkan", "icd.d"))
+	} else if h, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(h, ".local", "share", "vulkan", "icd.d"))
+	}
+	for _, d := range dirs {
+		if l, _ := filepath.Glob(filepath.Join(d, "*.json")); len(l) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func exists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}

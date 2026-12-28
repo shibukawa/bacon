@@ -2,7 +2,10 @@
 
 package virgl
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
 // Supported reports whether this build can drive virglrenderer.
 const Supported = false
@@ -28,8 +31,8 @@ func Cache(uint32) uint32                                              { return 
 // buffers as the GPU's memory.
 func ImportGPUMemory(uint32, uintptr, uint32, uint64, [16]byte) error { return ErrUnavailable }
 
-// ImportsScreens is for Android's windows, which Venus does not draw here.
-func ImportsScreens() bool { return false }
+// ScreensGPU is for Android's windows, which Venus does not draw here.
+func ScreensGPU() error { return errors.New("virgl: this build of bacon gives containers no GPU") }
 
 // NewScanout is for Linux, where screens' buffers that the GPU draws into
 // are the GPU's.

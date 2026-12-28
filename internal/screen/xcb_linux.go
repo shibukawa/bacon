@@ -52,6 +52,8 @@ const (
 
 	xShift   = 1 << 0
 	xControl = 1 << 2
+	xMod1    = 1 << 3 // Alt
+	xMod4    = 1 << 6 // Super
 	xAlt     = 1 << 3
 	xSuper   = 1 << 6
 	xButton1 = 1 << 8
@@ -345,10 +347,22 @@ func (x *xcb) createWindow(title string, w, h, minW, minH int) uint32 {
 }
 
 // setMinSize sets WM_NORMAL_HINTS: the smallest the window may be.
-func (x *xcb) setMinSize(win uint32, w, h int) {
-	hints := make([]uint32, 18)
-	hints[0] = 1 << 4 // PMinSize
+func (x *xcb) setMinSize(win uint32, w, h int) { x.setSizeHints(win, w, h, 0, 0, 0) }
+
+// setSizeHints sets WM_NORMAL_HINTS: the smallest the window may be and,
+// if aw and ah are not 0, its aspect less base pixels of width (the
+// toolbar's; ICCCM subtracts the base size before the aspect applies), so
+// that resizing keeps the screen's aspect, as macOS's window does.
+func (x *xcb) setSizeHints(win uint32, w, h, aw, ah, base int) {
+	const minSize, aspect, baseSize = 1 << 4, 1 << 7, 1 << 8
+	hints := make([]uint32, 18) // flags, x, y, w, h, min, max, inc, min aspect, max aspect, base, gravity
+	hints[0] = minSize
 	hints[5], hints[6] = uint32(w), uint32(h)
+	if aw > 0 && ah > 0 {
+		hints[0] |= aspect | baseSize
+		hints[11], hints[12], hints[13], hints[14] = uint32(aw), uint32(ah), uint32(aw), uint32(ah)
+		hints[15] = uint32(base)
+	}
 	x.setProp(win, atomWMNormal, atomWMSize, 32, unsafe.Pointer(&hints[0]), len(hints))
 }
 

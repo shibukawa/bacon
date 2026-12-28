@@ -11,6 +11,8 @@ func (s *Server) Listen(name string) error { return ErrUnsupported }
 type Client struct {
 	Mode     Mode
 	Rotation int
+	Location Location
+	Devices  []string
 }
 
 // Dial reports that there are no viewers here.

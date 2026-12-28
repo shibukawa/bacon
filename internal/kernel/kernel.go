@@ -38,6 +38,7 @@ type Kernel struct {
 	TraceFaults bool
 	Events      winevent.Container // who the events of processes are about
 	GPU         bool               // provide the GPU (/dev/dxg or /dev/dri); set before SetupMounts
+	NoGPU       string             // why Android has none, if it was to have it (Devices)
 	// HostPorts returns host code for an address of the loopback network on
 	// which no program of the container listens, or nil.
 	HostPorts func(dst netip.AddrPort) func(net.Conn)
@@ -74,6 +75,7 @@ type Kernel struct {
 	// Location provides the host's location to Android (/dev/hvc7, gnss.go);
 	// set before SetupMounts.
 	Location bool
+	TimeZone string // Android's (IANA's name; androidboot.bacon.timezone), "" for UTC
 	// HostLocation gives the host's fixes to f until ctx ends; location.Watch
 	// if nil. Set before SetupMounts.
 	HostLocation func(ctx context.Context, f func(location.Fix)) error

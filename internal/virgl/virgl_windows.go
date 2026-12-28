@@ -351,21 +351,24 @@ func ImportGPUMemory(res uint32, handle uintptr, memType uint32, size uint64, uu
 	return nil
 }
 
-// ImportsScreens reports whether the virglrenderer.dll beside bacon imports
+// ScreensGPU says why the GPU cannot draw Android's windows, nil if it can:
+// it can where the virglrenderer.dll beside bacon imports
 // the screen's buffers (virgl_renderer_resource_import_win32), as Android's
 // windows need of Venus. It does not start the library.
-func ImportsScreens() bool {
+func ScreensGPU() error {
 	path, err := Locate()
 	if err != nil {
-		return false
+		return err
 	}
 	h, err := windows.LoadLibraryEx(path, 0, windows.DONT_RESOLVE_DLL_REFERENCES)
 	if err != nil {
-		return false
+		return fmt.Errorf("virgl: %s: %w", path, err)
 	}
 	defer windows.FreeLibrary(h)
-	_, err = windows.GetProcAddress(h, "virgl_renderer_resource_import_win32")
-	return err == nil
+	if _, err = windows.GetProcAddress(h, "virgl_renderer_resource_import_win32"); err != nil {
+		return fmt.Errorf("virgl: %s cannot draw Android's windows (it has no virgl_renderer_resource_import_win32): bacon-contrib's virglrenderer-1.3.0-5 or later has it", path)
+	}
+	return nil
 }
 
 // NewScanout is for Linux, where screens' buffers that the GPU draws into

@@ -374,7 +374,11 @@ func (s *Server) containerCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": append(req.HostConfig.warnings(), s.D.nestedWarnings(req.HostConfig)...)})
+	warnings := append(req.HostConfig.warnings(), s.D.nestedWarnings(req.HostConfig)...)
+	if gpu := c.gpuWarning(); gpu != "" {
+		warnings = append(warnings, gpu)
+	}
+	writeJSON(w, 201, map[string]any{"Id": c.ID, "Warnings": warnings})
 }
 
 // containerFork copies a running container (bacon extension).

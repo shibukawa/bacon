@@ -9,7 +9,8 @@ type Uses struct {
 	GPU   bool
 }
 
-// Uses returns what the container uses.
+// Uses returns what the container uses. Android's media device has the
+// codecs of the GPUs too (goldfish_media_caps.go), without --device.
 func (s *Spec) Uses() Uses {
-	return Uses{Video: s.Video, Sound: s.Audio != kernel.AudioNone, GPU: s.GPU}
+	return Uses{Video: s.Video || s.Android, Sound: s.Audio != kernel.AudioNone, GPU: s.GPU}
 }

@@ -230,6 +230,7 @@ type Client struct {
 	Mode     Mode
 	Rotation int      // how the device was turned when it connected (Rotated tells changes)
 	Location Location // where the device was when it connected (Located tells changes)
+	Devices  []string // what it has of the host's devices (Server.Devices)
 
 	c      *conn
 	gone   atomic.Bool
@@ -274,12 +275,7 @@ func Dial(name string) (*Client, error) {
 		return nil, fmt.Errorf("screen %s: bad answer %d", name, id)
 	}
 	c.Mode = mode
-	if len(data) >= 20 {
-		c.Rotation = int(le.Uint32(data[16:])) & 3
-	}
-	if l, ok := getLocation(data[min(len(data), 20):]); ok {
-		c.Location = l
-	}
+	helloData(c, data)
 	unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{})
 	return c, nil
 }
