@@ -54,6 +54,12 @@ func (k *Kernel) serveQemuPipe(c net.Conn) {
 	case "pipe:qemud:sensors":
 		s := &gfSensors{rotation: k.screenRotation, turned: k.screenTurned}
 		s.serve(r, c)
+	case "pipe:multidisplay":
+		// The emulator's displays besides the first, which the SDK's
+		// vendor's MultiDisplayProvider waits on for the emulator to add
+		// (it crashes on a pipe that closes, and is started again at
+		// once). bacon adds none: the pipe stays open and says nothing.
+		io.Copy(io.Discard, r)
 	default:
 		k.Unsupported("qemu pipe " + name)
 	}
