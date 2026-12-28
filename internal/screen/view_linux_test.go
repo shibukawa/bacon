@@ -7,6 +7,7 @@ import (
 	"image"
 	"math"
 	"os"
+	"slices"
 	"testing"
 	"time"
 	"unsafe"
@@ -16,7 +17,10 @@ import (
 // blue, white. It reads the window's pixels back from the X server and
 // checks the colors, for an XRGB buffer and then an XBGR one, and turned
 // left; it clicks into the middle, types "a", presses Home on the toolbar,
-// scrolls and pinches, which come back here as input. It needs an X
+// scrolls and pinches, which come back here as input. The device's
+// clipboard goes to X's and X's to the device; with
+// BACON_TEST_IBUS_ENGINE (mozc-on, say, on an ibus-daemon of IBUS_ADDRESS)
+// keys go to IBus and its text to the device's input method. It needs an X
 // display with Vulkan (Xvfb and lavapipe will do), so it only runs with
 // BACON_TEST_VIEWER=1.
 func TestView(t *testing.T) {
@@ -28,6 +32,8 @@ func TestView(t *testing.T) {
 	s := NewServer(Mode{Width: w, Height: h, DPI: 160, Refresh: 60})
 	input := make(chan Event, 256)
 	s.OnInput = func(e Event) { input <- e }
+	ime := make(chan []byte, 64)
+	s.OnIME = func(m []byte) { ime <- m }
 	if err := s.Listen(name); err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +206,9 @@ func TestView(t *testing.T) {
 		t.Fatalf("pinch: %+v", evs)
 	}
 
+	testClipboard(t, s, v, on, ime)
+	testIBus(t, s, v, on, ime, input)
+
 	s.Show(&Frame{Buffer: xbgr, Format: XBGR8888, Width: w, Height: h, Pitch: 4 * w})
 	colors("XBGR", upright)
 	// Turned left: the screen's top is on the left of the window.
@@ -220,4 +229,124 @@ func TestView(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("viewer still open")
 	}
+}
+
+// testClipboard has another X client copy and paste with the viewer.
+func testClipboard(t *testing.T, s *Server, v *view, on func(func()), ime chan []byte) {
+	t.Helper()
+	x, err := openX()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.close()
+	win := x.createWindow("bacon test's other", 10, 10, 1, 1)
+	var got []string
+	other := xclip{x: x, win: win, onText: func(s string) { got = append(got, s) }}
+	// pump handles the other's events until done.
+	pump := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+			if e, b := x.event(); e != 0 {
+				other.handle(b[0]&0x7f, b)
+				x.free(e)
+				continue
+			}
+			if done() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("no %s", what)
+	}
+
+	// The device's clipboard: X's, which the other pastes.
+	s.IME(append([]byte{IMEClip}, "デバイスの😀"...))
+	on(func() {})
+	var owns bool
+	for deadline := time.Now().Add(10 * time.Second); !owns && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		on(func() { owns = v.ime.clip.owns })
+	}
+	other.ask(0)
+	pump("paste of the device's clipboard", func() bool { return len(got) > 0 })
+	if got[0] != "デバイスの😀" {
+		t.Fatalf("the other pasted %q", got[0])
+	}
+
+	// The other copies; the window gets the keyboard: the device gets it.
+	other.set("ホストの", 0)
+	pump("the viewer letting go of the clipboard", func() bool {
+		var owns bool
+		on(func() { owns = v.ime.clip.owns })
+		return !owns
+	})
+	on(func() { v.windowFocus(true) })
+	var m []byte
+	pump("the computer's clipboard in the device", func() bool {
+		select {
+		case m = <-ime:
+			return true
+		default:
+			return false
+		}
+	})
+	if string(m) != "\x05ホストの" {
+		t.Fatalf("to the device's input method: %q", m)
+	}
+}
+
+// testIBus types "a" and Return with IBus's engine of
+// BACON_TEST_IBUS_ENGINE, which must compose and commit "あ" (mozc-on).
+func testIBus(t *testing.T, s *Server, v *view, on func(func()), ime chan []byte, input chan Event) {
+	t.Helper()
+	engine := os.Getenv("BACON_TEST_IBUS_ENGINE")
+	if engine == "" {
+		return
+	}
+	var ic *ibus
+	for deadline := time.Now().Add(10 * time.Second); ic == nil && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		on(func() { ic = v.ime.ic })
+	}
+	if ic == nil {
+		t.Fatal("no IBus")
+	}
+	if err := ic.conn.Object("org.freedesktop.IBus", "/org/freedesktop/IBus").Call("org.freedesktop.IBus.SetGlobalEngine", 0, engine).Err; err != nil {
+		t.Fatalf("IBus's engine %s: %v", engine, err)
+	}
+	s.IME([]byte{IMEFocus, 1, 0, 0, 0})
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		var f bool
+		on(func() { f = v.ime.icFocus })
+		if f {
+			break
+		}
+	}
+	drain := func() {
+		for {
+			select {
+			case <-ime:
+			default:
+				return
+			}
+		}
+	}
+	drain()
+	on(func() { v.key(38, true, 0); v.key(38, false, 0) }) // a
+	on(func() { v.key(36, true, 0); v.key(36, false, 0) }) // Return
+	var msgs []string
+	for deadline := time.After(10 * time.Second); !slices.Contains(msgs, "\x02あ"); {
+		select {
+		case m := <-ime:
+			msgs = append(msgs, string(m))
+		case e := <-input:
+			t.Fatalf("a key IBus took went to the keyboard: %+v (to the input method: %q)", e, msgs)
+		case <-deadline:
+			t.Fatalf("to the device's input method: %q, no commit of あ", msgs)
+		}
+	}
+	if !slices.Contains(msgs, "\x01あ") {
+		t.Errorf("to the device's input method: %q, no composition of あ", msgs)
+	}
+	t.Logf("IBus through %s: %q", ic.via, msgs)
+	s.IME([]byte{IMEFocus, 0, 0, 0, 0})
+	on(func() {})
 }
