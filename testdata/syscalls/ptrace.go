@@ -234,7 +234,10 @@ func traceThreads() {
 		sig := 0
 		if c := ws.TrapCause(); c > 0 {
 			events[c]++
-			if msg, err := syscall.PtraceGetEventMsg(p); c != syscall.PTRACE_EVENT_EXEC {
+			// os.Exit(7) on one thread kills the others even in an event
+			// stop, a runtime thread's clone say: then the message is gone
+			// (ESRCH), and the thread's end comes next.
+			if msg, err := syscall.PtraceGetEventMsg(p); c != syscall.PTRACE_EVENT_EXEC && err != syscall.ESRCH {
 				check(err == nil && msg > 1, "event %d: message %d, %v", c, msg, err)
 			}
 		} else if ws.StopSignal() == syscall.SIGSTOP && !began[p] {
