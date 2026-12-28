@@ -15,7 +15,9 @@ package screen
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
+	"os"
 	"structs"
 	"unsafe"
 
@@ -215,6 +217,8 @@ func (v *view) syncClipboard() {
 		if !v.ime.noPasteboard {
 			v.ime.noPasteboard = true
 			v.imeLog("", "no pasteboard: the viewer is not in the user's login session (started by a daemon, an agent, SSH?)")
+			fmt.Fprintln(os.Stderr, "bacon: the clipboard and the input methods need the viewer started in your login session "+
+				"(Terminal.app, iTerm), not from a daemon, an agent's shell or SSH: they do not reach it")
 		}
 		return
 	}
