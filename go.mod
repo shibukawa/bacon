@@ -4,10 +4,10 @@ go 1.27.4
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/ebitengine/purego v0.11.2
+	github.com/ebitengine/purego v0.11.3
 	github.com/goccy/go-json v0.12.0
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/moby/buildkit v0.35.2
 	github.com/moby/patternmatcher v0.6.1
 	github.com/opencontainers/go-digest v1.0.0
@@ -22,12 +22,12 @@ require (
 	github.com/tonistiigi/fsutil v0.0.0-20261209151937-4358837182c7
 	github.com/ulikunitz/xz v0.5.18
 	go.opentelemetry.io/proto/otlp v1.12.0
-	golang.org/x/image v0.47.0
+	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb
-	google.golang.org/grpc v1.85.1
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 
@@ -73,7 +73,7 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
-	github.com/shibukawa/go-treeshake v0.1.0 // indirect
+	github.com/shibukawa/go-treeshake v0.1.2 // indirect
 	github.com/shibukawa/hwmediacodec/mediaformat v0.1.0 // indirect
 	github.com/shibukawa/tinygodriver v1.3.8 // indirect
 	github.com/shibumi/go-pathspec v1.3.0 // indirect
