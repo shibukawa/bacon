@@ -1,0 +1,57 @@
+---
+title: アプリ
+description: bacon の Android にアプリを入れ、起動し、デバッグする。adb なしで。
+---
+
+bacon は Android のカーネルなので、デバイスの中に手を入れるのに adb も adbd もいらない。以下のコマンドは
+コンテナの中で Android 自身のツールを動かす。
+
+## インストールと起動
+
+```
+bacon android install --launch android app-debug.apk
+bacon android launch android com.example.app
+```
+
+`install` は APK を Android のパッケージマネージャーに渡す (`pm install -r -g`。adb と同じく標準入力から)。
+インストール済みのアプリは置き換わり、権限も与えられる。新しく入ったパッケージを表示する。APK は一度に複数渡せる。
+`--launch` (APK 1 つのとき) は、新しいアプリならインストールのあとで起動する。`launch` はランチャーのアイコンと同じように
+パッケージを起動する。
+
+## ログ
+
+```
+bacon android logcat -p com.example.app android      # アプリの行を、Ctrl+C まで
+bacon android logcat android -d                      # ここまでの全部を出して終わる
+bacon android logcat android -b crash -d             # クラッシュ
+```
+
+`-p PACKAGE` はアプリのプロセスの行だけを残す。ほかの引数は `logcat` に渡る。Go のプログラム (`gomobile`、
+Ebitengine の `ebitenmobile`) のログはタグ `GoLog` に出る。
+
+## シェル
+
+```
+bacon exec -it android /system/bin/sh
+bacon exec android /system/bin/getprop ro.build.version.release
+bacon exec android /system/bin/sh -c 'screencap -p' > screen.png
+```
+
+`bacon exec` はコンテナの中で root として動き、Android のツール (`pm`、`am`、`cmd`、`dumpsys`、`input`、`settings`、
+`screencap`) が使える。このページのスクリーンショットは `screencap` で撮った。
+
+## ゲームとグラフィックス
+
+アプリは OpenGL ES で描き、それは ANGLE を通して Vulkan に、ホストの GPU に行く (GPU がなければ SwiftShader)。
+Ebitengine のゲームは毎秒 60 フレームで動く。何が描いているかは `dumpsys SurfaceFlinger` でわかる:
+
+```
+$ bacon exec android /system/bin/sh -c 'dumpsys SurfaceFlinger' | grep GLES:
+GLES: Google Inc. (Apple), ANGLE (Apple, Vulkan 1.1.357 (Virtio-GPU Venus (Apple M1)), venus-26.3.3), OpenGL ES 2.0
+```
+
+## まだないもの
+
+- adb: adb を使う Android Studio、Gradle の `connectedCheck`、scrcpy はまだデバイスに届かない。
+- ファイルの出し入れ (`bacon android push` と `pull` は予定): それまでは、上の `screencap` のように `bacon exec` と
+  パイプで行える。

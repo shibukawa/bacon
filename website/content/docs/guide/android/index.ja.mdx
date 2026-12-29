@@ -1,0 +1,122 @@
+---
+title: Android
+description: bacon android run は、Android 17 のエミュレーターを bacon のコンテナとして、ホストの GPU で、Linux カーネルなしに動かす (実験的)。
+---
+
+```
+bacon android run
+```
+
+これで Android のエミュレーターが起動し、画面が開く。Android は Linux のユーザーランドであり、bacon はほかのコンテナと
+同じように動かす: **Linux カーネルも VM のイメージもない**。bacon がカーネルで、Android が Linux に求めるもの
+(binder、KMS のディスプレイ、evdev の入力、ashmem、Venus を通した GPU) も持つ。Linux の上の Waydroid にあたるものを、
+bacon は Windows、macOS、Linux で行う。
+
+<Screens
+  items={[
+    { name: 'home', alt: 'bacon の Android 17 のホーム画面', caption: 'ホーム画面' },
+    { name: 'about', alt: '設定のデバイス情報。Android バージョン 17', caption: 'Android 17' },
+    { name: 'settings', alt: 'Android 17 の設定アプリ', caption: '設定' },
+    { name: 'quick-settings', alt: '通知のシェード。bacon keyboard configured', caption: 'bacon のキーボード' },
+  ]}
+/>
+
+<Callout type="warn">
+bacon の Android は実験的である。開発のための道具であり、信頼できないアプリを閉じ込めるサンドボックスではない。
+足りないものは[まだないもの](#まだないもの)を見ること。
+</Callout>
+
+## はじめる
+
+```
+$ bacon android run
+android:17 is not here yet: making it (bacon android pull)
+The Android SDK's system image (arm64-v8a-37.0_r08.zip) comes with this license (android-sdk-arm-dbt-license):
+...
+Do you accept the license 'android-sdk-arm-dbt-license'? [y/N]: y
+...
+android has:
+  GPU: the host's (Vulkan through Venus)
+  sound: speaker and microphone
+  cameras: FaceTime HD Camera (back), FaceTime HD Camera (front)
+  location: the host's, or a place set in the viewer (Location)
+  video codecs: H.264 decoder, HEVC decoder, H.264 encoder, HEVC encoder (the host's hardware)
+```
+
+<Steps>
+<Step>
+**イメージ。** 最初の 1 回、`bacon android run` はイメージ `android:17` を作る。Android SDK のシステムイメージ
+(Google APIs、約 2 GB) を Google からダウンロードし、手元で bacon のイメージにする。そのイメージには Google の
+ライセンスが付いているので、`sdkmanager` と同じく、bacon はそれを見せて先に尋ねる。答えは記録され、ライセンスの
+文面が変われば改めて尋ねる。
+</Step>
+<Step>
+**コンテナ。** コンテナ `android` を作って起動する。コマンドは Android の `init` で、ホストの GPU、音、カメラ、
+位置、動画のコーデックをオプションなしで受け取る。何を受け取ったかが表示される。
+</Step>
+<Step>
+**画面。** 画面ができるのを待ち、[ビューアー](./viewer.mdx)を開く。独立したウィンドウである。
+ホーム画面は 1 分ほどで出る。
+</Step>
+</Steps>
+
+もう一度 `bacon android run` すると、同じコンテナを起動 (または一時停止を解除) する。アプリとそのデータは
+`bacon rm android` するまで残る。
+
+```
+bacon android run -d                      # 起動だけして、ウィンドウは開かない
+bacon android view android                # あとからウィンドウを開く
+bacon android run --name pixel            # 2 台目
+bacon android run android:14              # Android 14
+bacon android run --accept-license        # 端末なし (CI): 尋ねずに同意する
+```
+
+端末がないとき、`bacon android run` は尋ねず、`--accept-license` を使うよう言って止まる。
+`bacon run android:17` でも動き、コンテナに[ラベル](./devices.mdx#デバイスを外す)を付けるときはこちらを使う。
+`bacon run android` (タグなし) は、Docker Hub にそのイメージがないので、代わりにどうするかを言う。
+
+## ホスト
+
+各ホストは自分のプロセッサーの Android を動かす。ほかのプロセッサーのエミュレーションはない。
+
+| ホスト | イメージ | 状態 |
+|---|---|---|
+| macOS (Apple Silicon) | `android:17-arm64` | ✅ GPU で約 70 秒でホーム画面 (M1) |
+| Windows 11 on ARM64 | `android:17-arm64` | ✅ GPU で約 100 秒でホーム画面 (Snapdragon X2) |
+| Linux x64 | `android:17-x86_64` | ✅ GPU で 100 秒以内にホーム画面 (AMD Radeon) |
+| Windows x64 | `android:17-x86_64` | まだ試していない |
+| Linux arm64 | — | なし |
+
+bacon が Android に GPU を渡せないホストでは、SwiftShader が CPU で描く。動くが遅い。コンテナを作るときに
+理由が警告される ([GPU](./devices.mdx#gpu))。
+
+## イメージ
+
+| 名前 | 中身 |
+|---|---|
+| `android:17` | Android 17 (API 37)、Google APIs 付き、この機械のプロセッサー向け: 既定 |
+| `android:17-arm64`、`android:17-x86_64` | 同じものの、プロセッサーを指定した名前 |
+| `android:14` | Android 14、Google APIs 付き。vendor は Cuttlefish のビルドのもの |
+
+```
+bacon android pull                 # android:17
+bacon android pull 14              # android:14
+bacon images                       # ほかのイメージと並んで出る
+bacon rmi android:14
+```
+
+bacon のふつうのイメージであり、`bacon images` に出て `bacon rmi` で消える。bacon はそれを手元で作り、
+Google のライセンスに従ってほかへ渡すことはない。利用者がそれぞれ Google からダウンロードする。
+ダウンロードしたものは `BACON_HOME/android` に残るので、(bacon の更新のあとなどに) 作り直してもダウンロードし直さない。
+古い名前 (`android:34`) は `android:14` として扱う。
+
+## まだないもの
+
+- **adb。** adbd はまだない。アプリのインストールと起動は [bacon のコマンド](./apps.mdx)で、シェルは `bacon exec` で行う。
+- **macOS の Chrome。** 最初の画面のすぐあとで止まる (M1 で確認)。Windows on ARM64 では動く。
+- ウィンドウを閉じてもまだスリープしない。動き続けるので、`bacon stop android` で止める。
+- Google Play はない。Play ストア付きのイメージはユーザービルドである。
+- Android 15 と 16: SDK のイメージのグラフィックスがエミュレーターのデバイスを必要とする。
+
+古い bacon で作ったイメージには、あとの修正 (Android 17 のアプリのネットワークなど) が入っていないことがある。
+`bacon android pull` で作り直せる。残してあるダウンロードから作る。

@@ -1,0 +1,101 @@
+---
+title: ビューアー
+description: Android の画面を見せるウィンドウ。ツールバーとショートカット、入力、クリップボードと入力メソッド、回転、位置。
+---
+
+```
+bacon android view android
+```
+
+ビューアーは bacon コマンドのウィンドウで、各 OS のネイティブのもの (macOS は AppKit、Windows は Win32 と Vulkan、
+Linux は X11 と Vulkan) である。`bacon android run` が開き、動いているコンテナには `bacon android view` で開く。
+同じデバイスを複数のビューアーで見てもよい。
+
+プロセス間でピクセルはコピーしない。Android のフレームはコンテナとビューアーが共有するメモリ (macOS は IOSurface、
+Windows はセクション、Linux は memfd か GPU の dma-buf) で、ビューアーはそれをそのままウィンドウに出す。
+ウィンドウを閉じて終わるのはビューアーで、デバイスではない。
+
+## ツールバーとショートカット
+
+SDK のエミュレーターと同じく、ウィンドウの横のツールバーにハードウェアのボタンと回転がある。macOS と Windows では
+**Device** メニューにも同じものがある。
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| 電源 (長押しで電源メニュー) | ⌘P | Ctrl+P | Ctrl+Shift+P |
+| 音量 上 / 下 | ⌘↑ / ⌘↓ | Ctrl+= / Ctrl+- | Ctrl+Shift+↑ / ↓ |
+| 戻る | ⌘⌫ | Ctrl+Backspace | Ctrl+Shift+Backspace |
+| ホーム | ⌘⇧H | Ctrl+H | Ctrl+Shift+H |
+| 履歴 (Overview) | ⌘O | Ctrl+O | Ctrl+Shift+O |
+| 左 / 右に回転 | ⌘← / ⌘→ | Ctrl+← / Ctrl+→ | Ctrl+Shift+← / → |
+| 位置 (地図) | ⌘L | — | Ctrl+Shift+L |
+| デバイス (何を持っているか) | — | — | Ctrl+Shift+I |
+| シャットダウン | ツールバー、メニュー | ツールバー、メニュー | ツールバー |
+
+スクリプトからは、端末で同じことができる:
+
+```
+bacon android key android home
+bacon android key --long android power      # 電源メニュー
+bacon android rotate android left           # right、0、90、180、270 も
+```
+
+## 入力
+
+- **マウス:** 指 1 本。サイドボタンは戻ると進む。
+- **トラックパッド:** 2 本指のスクロールは指のドラッグで、止まると指が離れる。ピンチは画面の上の 2 本の指。
+  3 本指のスワイプは戻るか進む (macOS ではトラックパッドがそう設定されているとき。Linux も)。
+- **ホイール:** 1 段が短いスワイプ。Ctrl とホイールでピンチ (Windows、Linux)。
+- **タッチスクリーン:** 指はそれぞれ指になる。
+- **キー**はキーボードのもの (Linux のキーコード) として Android に届く。リピートは Android がする。
+
+## 文字、入力メソッド、クリップボード
+
+アプリにテキスト欄があるあいだ、キーはまずコンピューターの入力メソッドに行く。日本語などの言語、macOS の絵文字の
+ピッカーや音声入力、Linux の IBus や Fcitx 5、Windows の IMM32 である。変換中の文字は Android の中にそのまま出る。
+イメージに入っている bacon の入力メソッド (「bacon keyboard」) を通すもので、起動後に bacon が選ぶ。
+画面上のキーボードはない。
+
+クリップボードは互いに追いかける。コンピューターのものは、ウィンドウが前に来たとき (macOS では ⌘V のときも) に Android へ、
+Android のものは変わったときにコンピューターへ行く。macOS では ⌘A、⌘Z、⌘X、⌘C、⌘V が Android には Ctrl として届く。
+Android の編集キーは Ctrl を使うからである。
+
+<Callout>
+macOS では、ビューアーはターミナル.app か iTerm から起動すること。SSH、デーモン、エージェントのシェルから起動すると
+ログインセッションの外になり、クリップボードと入力メソッドが届かず、ふつうの文字しか通らない。そのときはそう表示される。
+</Callout>
+
+## 回転
+
+回転は、デバイスを持ち替えたように向きを変える。ウィンドウは縦横が入れ替わり、Android はユーザーの回転として受け取り、
+センサーも一緒に回る (重力、コンパス、回るあいだのジャイロ)。持ち方を尋ねるアプリは画面と食い違わない。
+カメラの映像も回る (Windows ではまだ)。
+
+## 位置
+
+Android の GPS はコンピューターのいる場所である (Core Location、Windows の位置情報、GeoClue)。場所を決めることもできる:
+
+```
+bacon android location android 35.6812 139.7671     # 緯度、経度 [、高度]
+bacon android location android host                 # またコンピューターに従う
+bacon android location android                      # 今どこか
+```
+
+macOS (⌘L) と Linux (Ctrl+Shift+L) では、ビューアーが場所を選ぶ地図 (OpenStreetMap) も開く。macOS では専用の
+ウィンドウで、Linux ではブラウザーで。
+
+## デバイスが持っているもの
+
+ビューアーはつながったときに、Android がコンピューターのデバイスから何を受け取ったかを表示する。受け取れなかったものは、
+わかれば理由も出る:
+
+```
+android has:
+  GPU: the host's (Vulkan through Venus)
+  sound: speaker and microphone
+  cameras: FaceTime HD Camera (back), FaceTime HD Camera (front)
+  location: the host's, or a place set in the viewer (Location)
+  video codecs: H.264 decoder, HEVC decoder, H.264 encoder, HEVC encoder (the host's hardware)
+```
+
+Linux ではツールバーの Devices のボタンが同じものをダイアログで見せる。[デバイス](./devices.mdx)を参照。

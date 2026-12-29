@@ -1,0 +1,74 @@
+---
+title: デバイス
+description: bacon の Android がコンピューターから受け取るもの (GPU、音、カメラ、位置、センサー、動画のコーデック、タイムゾーン)、各 OS で必要なもの、外し方。
+---
+
+Android のコンテナは、`--device` や `--gpus` なしで電話と同じものを持つ。bacon は起動のたびにコンピューターの
+デバイスを渡し、毎回尋ね直す (あとから挿したカメラは次の起動で使える)。
+
+| | Android から見えるもの | コンピューターの側 |
+|---|---|---|
+| 画面 | ディスプレイ (KMS) とタッチパネル | [ビューアー](./viewer.mdx) |
+| GPU | Vulkan (Mesa の Venus)、ANGLE を通した OpenGL ES | Vulkan: macOS は MoltenVK と Metal、Windows と Linux は GPU のドライバー |
+| 音 | スピーカーとマイク | Core Audio、WASAPI、PulseAudio、PipeWire |
+| カメラ | 背面と前面のカメラ | コンピューターのカメラ |
+| 位置 | GPS | Core Location、Windows の位置情報、GeoClue。または決めた場所 |
+| センサー | 加速度、ジャイロ、コンパスなど | 静止したデバイスを、画面の向きに合わせて回したもの |
+| 動画のコーデック | H.264 と HEVC のハードウェアのデコーダーとエンコーダー | VideoToolbox、Media Foundation、VA-API |
+| タイムゾーン | コンピューターのもの | `$TZ`、`/etc/localtime`、Windows のタイムゾーン |
+
+最初に、macOS は bacon がマイク、カメラ、位置を使ってよいかを尋ねる。Windows は尋ねないが、設定 > プライバシーと
+セキュリティでデスクトップアプリに使わせる必要がある。
+
+## GPU
+
+GPU があれば、アプリもシステムもそれで描く。Android の GLES は ANGLE で、Venus、
+[virglrenderer](../../advanced/devices/gpu.mdx)、コンピューターの Vulkan の順に通る。bacon が GPU を渡せないときは
+SwiftShader が CPU で描く。動くが遅く、コンテナを作るときに理由が出る:
+
+```
+WARNING: no GPU for Android: SwiftShader draws its screen on the CPU, slowly: virgl: virglrenderer with Venus is not available: ...
+```
+
+| ホスト | 必要なもの |
+|---|---|
+| macOS | virglrenderer と MoltenVK: インストーラーと Homebrew が入れる |
+| Windows | bacon-contrib の `virglrenderer.dll` (1.3.0-5 以降)。インストーラーが入れる |
+| Linux | `bacon-gpu`、`libvirglrenderer.so.1`、`virgl_render_server` (Ubuntu では `libvirglrenderer1` と `virgl-server`)、Vulkan のドライバー、開けるレンダーノード (`/dev/dri/renderD*`) |
+
+<Callout type="warn">
+macOS で 2026 年 12 月 24 日より前に作られた bacon は virglrenderer が古く、Android 17 の SurfaceFlinger が起動できない
+(Venus に `VK_KHR_swapchain` がない)。起動が終わらない。bacon を更新するか、ソースからのビルドなら
+`go run ./tools/package virglrenderer` の virglrenderer を使うこと。
+</Callout>
+
+## カメラ
+
+コンピューターのカメラ (macOS ではコントロールセンターで選んだもの) が、電話の背面と前面の両方になる。映像は、
+デバイスの向きで電話のセンサーが見るように回されるので、カメラアプリでは正しい向きに出る。カメラがなければ Android にもない。
+
+## 位置とセンサー
+
+GPS はコンピューターに従うか、`bacon android location` かビューアーの地図で決めた場所になる
+([位置](./viewer.mdx#位置))。コンピューターが場所を返すまで、Android は Mountain View にいる。センサーは静止して持った
+デバイスのもので、重力とコンパスは `bacon android rotate` で回る。
+
+## デバイスを外す
+
+コンテナのラベルでデバイスを外せる。ラベルは `bacon run` で付ける:
+
+```
+bacon run -d --name android -l bacon.gpu=off -l bacon.camera=off android:17
+bacon android view android
+```
+
+| ラベル | 外すもの |
+|---|---|
+| `bacon.gpu=off` | GPU: 警告なしに SwiftShader で描く |
+| `bacon.sound=off` | スピーカーとマイク |
+| `bacon.camera=off` | カメラ |
+| `bacon.location=off` | コンピューターの位置 (Android は Mountain View にいる) |
+| `bacon.screen=off` | 画面とその入力 |
+| `bacon.timezone=Europe/Paris` | コンピューターのものとは別のタイムゾーン |
+
+ラベルはコンテナを作るときに決まる。変えるには、コンテナを `bacon rm` して作り直す (データも消える)。

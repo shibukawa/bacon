@@ -1,0 +1,126 @@
+---
+title: Android
+description: bacon android run starts an Android 17 emulator as a bacon container, on the host's GPU, without a Linux kernel (experimental).
+---
+
+```
+bacon android run
+```
+
+starts an Android emulator and opens its screen. Android is a Linux userland, and bacon runs it as
+it runs any container: **there is no Linux kernel and no VM image**. bacon is the kernel, with
+what Android needs on top of Linux (binder, a KMS display, evdev input, ashmem, the GPU through
+Venus). What Waydroid is on a Linux host, bacon is on Windows, macOS and Linux.
+
+<Screens
+  items={[
+    { name: 'home', alt: 'The home screen of Android 17 in bacon', caption: 'The home screen' },
+    { name: 'about', alt: 'Settings, About emulated device: Android version 17', caption: 'Android 17' },
+    { name: 'settings', alt: 'The Settings app of Android 17', caption: 'Settings' },
+    { name: 'quick-settings', alt: 'The notification shade, with bacon keyboard configured', caption: "bacon's keyboard" },
+  ]}
+/>
+
+<Callout type="warn">
+Android on bacon is experimental. It is a development tool, not a sandbox for apps you do not trust.
+See [Not yet](#not-yet) for what is missing.
+</Callout>
+
+## Quick start
+
+```
+$ bacon android run
+android:17 is not here yet: making it (bacon android pull)
+The Android SDK's system image (arm64-v8a-37.0_r08.zip) comes with this license (android-sdk-arm-dbt-license):
+...
+Do you accept the license 'android-sdk-arm-dbt-license'? [y/N]: y
+...
+android has:
+  GPU: the host's (Vulkan through Venus)
+  sound: speaker and microphone
+  cameras: FaceTime HD Camera (back), FaceTime HD Camera (front)
+  location: the host's, or a place set in the viewer (Location)
+  video codecs: H.264 decoder, HEVC decoder, H.264 encoder, HEVC encoder (the host's hardware)
+```
+
+<Steps>
+<Step>
+**The image.** The first time, `bacon android run` makes the image `android:17`: it downloads the
+Android SDK's system image (Google APIs, about 2 GB) from Google, and turns it into a bacon image on
+your computer. Google's license comes with that image, so bacon shows it and asks first, as
+`sdkmanager` does. Your answer is kept; a new text of the license is asked about again.
+</Step>
+<Step>
+**The container.** It creates the container `android` and starts it. Android's `init` is its
+command, and bacon gives it the host's GPU, sound, cameras, location and video codecs without any
+option. It prints what the device got.
+</Step>
+<Step>
+**The screen.** It waits for the screen and opens the [viewer](./viewer.mdx), a window of its own.
+The home screen comes about a minute later.
+</Step>
+</Steps>
+
+Run again, `bacon android run` starts the same container (or unpauses it), so apps and their data
+stay until `bacon rm android`.
+
+```
+bacon android run -d                      # start it, open no window
+bacon android view android                # open the window later
+bacon android run --name pixel            # a second device
+bacon android run android:14              # Android 14
+bacon android run --accept-license        # without a terminal (CI): agree unasked
+```
+
+Without a terminal, `bacon android run` does not ask: it stops and says to use `--accept-license`.
+`bacon run android:17` works as well, and is the way to give the container
+[labels](./devices.mdx#turning-devices-off); `bacon run android` (no tag) says what to do instead,
+as Docker Hub has no such image.
+
+## Hosts
+
+Each host runs Android of its own processor; there is no emulation of the other one.
+
+| Host | Image | State |
+|---|---|---|
+| macOS on Apple Silicon | `android:17-arm64` | ✅ home screen in about 70 s on the GPU (M1) |
+| Windows 11 on ARM64 | `android:17-arm64` | ✅ home screen in about 100 s on the GPU (Snapdragon X2) |
+| Linux x64 | `android:17-x86_64` | ✅ home screen in under 100 s on the GPU (AMD Radeon) |
+| Windows x64 | `android:17-x86_64` | not tried yet |
+| Linux arm64 | — | no |
+
+On a host where bacon cannot give Android the GPU, Android draws with SwiftShader on the CPU, which
+works but is slow; creating the container warns why ([GPU](./devices.mdx#gpu)).
+
+## Images
+
+| Name | What |
+|---|---|
+| `android:17` | Android 17 (API 37) with Google APIs, for this computer's processor: the default |
+| `android:17-arm64`, `android:17-x86_64` | the same, for one processor |
+| `android:14` | Android 14 with Google APIs, on the vendor of Cuttlefish's build |
+
+```
+bacon android pull                 # android:17
+bacon android pull 14              # android:14
+bacon images                       # they are listed with the others
+bacon rmi android:14
+```
+
+They are ordinary images of bacon: `bacon images` lists them and `bacon rmi` removes them. bacon
+makes them on your computer and never passes them on, as Google's license asks; each user downloads
+from Google. The downloads are kept in `BACON_HOME/android`, so a pull again (after an update of
+bacon) does not download them again. Older names (`android:34`) are taken for `android:14`.
+
+## Not yet
+
+- **adb.** There is no adbd yet: the [commands of bacon](./apps.mdx) install and start apps,
+  and `bacon exec` gives a shell.
+- **Chrome on macOS.** Chrome stops right after its first screen (seen on an M1); on Windows on ARM64 it works.
+- Closing the window does not put the device to sleep yet: it keeps running. `bacon stop android`
+  stops it.
+- No Google Play: the images with Play Store are user builds.
+- Android 15 and 16: their SDK images' graphics need the emulator's devices.
+
+An image pulled with an older bacon may lack fixes of later ones (such as the network of apps in
+Android 17): `bacon android pull` makes it again, from the downloads it kept.

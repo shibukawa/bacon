@@ -1,0 +1,58 @@
+---
+title: Apps
+description: Install, start and debug apps in bacon's Android, without adb.
+---
+
+bacon is Android's kernel, so it needs neither adb nor adbd to reach into the device: these commands
+run Android's own tools in the container.
+
+## Install and start
+
+```
+bacon android install --launch android app-debug.apk
+bacon android launch android com.example.app
+```
+
+`install` gives each APK to Android's package manager (`pm install -r -g`, through its standard
+input as adb does), so an installed app is replaced and gets its permissions; it says which packages
+are new. Several APKs may be given at once. `--launch` (with one APK) starts the app once it is
+installed, if it is new; `launch` starts a package as its icon in the launcher does.
+
+## Logs
+
+```
+bacon android logcat -p com.example.app android      # the app's lines, until Ctrl+C
+bacon android logcat android -d                      # everything so far, and stop
+bacon android logcat android -b crash -d             # the crashes
+```
+
+`-p PACKAGE` keeps the lines of the app's process; the other arguments go to `logcat`. A Go program
+(`gomobile`, Ebitengine's `ebitenmobile`) logs with the tag `GoLog`.
+
+## A shell
+
+```
+bacon exec -it android /system/bin/sh
+bacon exec android /system/bin/getprop ro.build.version.release
+bacon exec android /system/bin/sh -c 'screencap -p' > screen.png
+```
+
+`bacon exec` runs in the container as root, with Android's tools (`pm`, `am`, `cmd`, `dumpsys`,
+`input`, `settings`, `screencap`). The screenshots of these pages were taken with `screencap`.
+
+## Games and graphics
+
+Apps draw with OpenGL ES through ANGLE, on Vulkan, on the host's GPU (or SwiftShader without one). An
+Ebitengine game runs at 60 frames a second. `dumpsys SurfaceFlinger` tells what draws:
+
+```
+$ bacon exec android /system/bin/sh -c 'dumpsys SurfaceFlinger' | grep GLES:
+GLES: Google Inc. (Apple), ANGLE (Apple, Vulkan 1.1.357 (Virtio-GPU Venus (Apple M1)), venus-26.3.3), OpenGL ES 2.0
+```
+
+## Not yet
+
+- adb: Android Studio, Gradle's `connectedCheck` and scrcpy, which need adb, do not reach the
+  device yet.
+- Copying files in and out (`bacon android push` and `pull` are planned): `bacon exec` with a
+  pipe will do meanwhile, as `screencap` above.
