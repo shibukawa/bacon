@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shibukawa/bacon/internal/api"
 )
@@ -193,9 +194,17 @@ func androidLogcat(args []string) int {
 	name := fs.Arg(0)
 	largs := fs.Args()[1:]
 	if *pkg != "" {
-		out, err := androidOutput(name, "pidof", "-s", *pkg)
-		pid := strings.TrimSpace(out)
-		if err != nil || pid == "" {
+		// A few seconds for the process to start: right after install and
+		// launch, am start may have gone to the old process, which the
+		// update kills, and the new one comes a moment later.
+		var pid string
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+			out, err := androidOutput(name, "pidof", "-s", *pkg)
+			if pid = strings.TrimSpace(out); err == nil && pid != "" || time.Now().After(deadline) {
+				break
+			}
+		}
+		if pid == "" {
 			fmt.Fprintf(os.Stderr, "%s: %s is not running (start it with %s android launch %s %s)\n", prog(), *pkg, prog(), name, *pkg)
 			return 1
 		}

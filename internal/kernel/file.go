@@ -251,8 +251,15 @@ type FDTable struct {
 }
 
 // drop closes a descriptor of f that the table no longer has.
+// flusher is what a file does at each close of a descriptor of it, not
+// only the last (Linux's flush in file_operations, from filp_close).
+type flusher interface{ Flush() }
+
 func (t *FDTable) drop(f *File) {
 	t.locks.closed(t, f)
+	if fl, ok := f.Ops.(flusher); ok {
+		fl.Flush()
+	}
 	f.DecRef()
 }
 

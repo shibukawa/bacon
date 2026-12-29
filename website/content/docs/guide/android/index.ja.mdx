@@ -60,8 +60,9 @@ android has:
 </Step>
 </Steps>
 
-もう一度 `bacon android run` すると、同じコンテナを起動 (または一時停止を解除) する。アプリとそのデータは
-`bacon rm android` するまで残る。
+もう一度 `bacon android run` すると、同じコンテナの画面を開く。止まっていれば起動 (または一時停止を解除) する。
+`/data` はメモリーにあり起動のたびに空から始まるので、`bacon stop android` のあとは、入れたアプリとそのデータは消えている
+([アプリ](./apps.mdx)を参照)。
 
 ```
 bacon android run -d                      # 起動だけして、ウィンドウは開かない

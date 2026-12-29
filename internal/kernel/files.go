@@ -335,6 +335,13 @@ type mappable interface {
 	Mmap(off, length uint64) (*mm.SharedObject, uint64, error)
 }
 
+// Flush forwards a close of a descriptor to devices that want it (binder).
+func (d devFile) Flush() {
+	if fl, ok := d.FileOps.(flusher); ok {
+		fl.Flush()
+	}
+}
+
 // ---- pipes ----
 
 const pipeBuf = 64 << 10

@@ -1,57 +1,211 @@
 ---
-title: アプリ
-description: bacon の Android にアプリを入れ、起動し、デバッグする。adb なしで。
+title: Android アプリのデバッグ
+description: Ebitengine のゲームや Android SDK で作ったアプリを、bacon の Android に入れて動かし、ログを見る。
 ---
 
-bacon は Android のカーネルなので、デバイスの中に手を入れるのに adb も adbd もいらない。以下のコマンドは
-コンテナの中で Android 自身のツールを動かす。
-
-## インストールと起動
-
-```
-bacon android install --launch android app-debug.apk
-bacon android launch android com.example.app
-```
-
-`install` は APK を Android のパッケージマネージャーに渡す (`pm install -r -g`。adb と同じく標準入力から)。
-インストール済みのアプリは置き換わり、権限も与えられる。新しく入ったパッケージを表示する。APK は一度に複数渡せる。
-`--launch` (APK 1 つのとき) は、新しいアプリならインストールのあとで起動する。`launch` はランチャーのアイコンと同じように
-パッケージを起動する。
-
-## ログ
+bacon の Android はエミュレーターではなく、Android のユーザーランドを bacon のカーネルの上で動かすコンテナである。
+APK はふつうに入れて動かせる。ただし adb はまだ使えない (下の[制限](#制限))。入れる、起動する、ログを見るは
+`bacon android` のコマンドで行う:
 
 ```
-bacon android logcat -p com.example.app android      # アプリの行を、Ctrl+C まで
-bacon android logcat android -d                      # ここまでの全部を出して終わる
-bacon android logcat android -b crash -d             # クラッシュ
+bacon android run -d                              # Android を起動 (初回はイメージを作る)
+bacon android install --launch android app.apk    # 入れて起動
+bacon android logcat -p com.example.app android   # そのアプリのログ
 ```
 
-`-p PACKAGE` はアプリのプロセスの行だけを残す。ほかの引数は `logcat` に渡る。Go のプログラム (`gomobile`、
-Ebitengine の `ebitenmobile`) のログはタグ `GoLog` に出る。
+コンテナの名前は既定で `android` である (`run --name` で変えられる)。以下の例もそれを使う。
 
-## シェル
+すぐ試せるサンプルが、リポジトリの [`examples/android`](https://github.com/shibukawa/bacon/tree/main/examples/android) にある。
+Java だけの簡易アプリと Ebitengine のゲームで、Gradle も Android Studio も使わずに、SDK のツール (aapt2、javac、d8、
+apksigner) だけで APK を作る。
 
-```
-bacon exec -it android /system/bin/sh
-bacon exec android /system/bin/getprop ro.build.version.release
-bacon exec android /system/bin/sh -c 'screencap -p' > screen.png
-```
-
-`bacon exec` はコンテナの中で root として動き、Android のツール (`pm`、`am`、`cmd`、`dumpsys`、`input`、`settings`、
-`screencap`) が使える。このページのスクリーンショットは `screencap` で撮った。
-
-## ゲームとグラフィックス
-
-アプリは OpenGL ES で描き、それは ANGLE を通して Vulkan に、ホストの GPU に行く (GPU がなければ SwiftShader)。
-Ebitengine のゲームは毎秒 60 フレームで動く。何が描いているかは `dumpsys SurfaceFlinger` でわかる:
+## Android を起動する
 
 ```
-$ bacon exec android /system/bin/sh -c 'dumpsys SurfaceFlinger' | grep GLES:
-GLES: Google Inc. (Apple), ANGLE (Apple, Vulkan 1.1.357 (Virtio-GPU Venus (Apple M1)), venus-26.3.3), OpenGL ES 2.0
+bacon android run
 ```
 
-## まだないもの
+`android:17` のイメージがなければ、Google から SDK のシステムイメージを取ってきて作る。そのときにイメージのライセンスが
+表示されるので、`y` で同意する。起動すると画面のウィンドウが開く。ウィンドウを閉じて終わるのはビューアーで、Android は
+動き続ける。もう一度 `run` (か `bacon android view android`) すると画面がまた開く。`bacon stop android` でコンテナを止めると、次の起動は新しいブートになる。`/data` は
+起動のたびに空から始まるので、入れたアプリとそのデータも消える。入れ直すこと。
 
-- adb: adb を使う Android Studio、Gradle の `connectedCheck`、scrcpy はまだデバイスに届かない。
-- ファイルの出し入れ (`bacon android push` と `pull` は予定): それまでは、上の `screencap` のように `bacon exec` と
-  パイプで行える。
+`-d` を付けるとウィンドウを開かずに起動し、`bacon android view android` で後から開ける。
+
+イメージの ABI はホストのものである。
+
+| ホスト | ABI |
+|---|---|
+| macOS (Apple Silicon)、Windows on ARM64 | `arm64-v8a` |
+| Linux x86-64、Windows x64 | `x86_64` |
+
+ほかの ABI のネイティブコードは動かない (ARM の命令を変換するネイティブブリッジはない)。Java や Kotlin だけのアプリは
+どちらでも動く。ネイティブコードを含むアプリ (Ebitengine のゲームもそうである) は、ホストの ABI のライブラリを含めて
+ビルドする。
+
+画面はホストの GPU で描かれる (GLES は ANGLE から Venus を通ってホストの Vulkan へ)。GPU が使えない (たとえば macOS で
+virglrenderer がない) と SwiftShader が CPU で描き、警告が出る。そのときも Ebitengine のゲームは動くが、フレームレートは
+落ちる (Apple Silicon で 30 FPS ほど。ゲームの更新は 60 TPS のまま)。
+
+## Ebitengine のゲーム
+
+Ebitengine のゲームは `ebitenmobile bind` で Android のライブラリ (AAR) にし、それを使う Android のプロジェクトで APK にする。
+手順は Ebitengine の[モバイルのドキュメント](https://ebitengine.org/en/documents/mobile.html)と同じで、最後の「実機に入れる」が
+`bacon android install` になる。
+
+必要なもの: Go、Android SDK と NDK (`ANDROID_HOME` と `ANDROID_NDK_HOME`)、JDK。Android Studio は APK をビルドするためだけに
+使う (なくても Gradle でビルドできる)。
+
+### 1. モバイル用のパッケージ
+
+ゲームの `ebiten.Game` を `mobile.SetGame` に渡すだけのパッケージを作る:
+
+```go title="mobile/mobile.go"
+package mobile
+
+import (
+	"github.com/hajimehoshi/ebiten/v2/mobile"
+
+	"example.com/mygame/game"
+)
+
+func init() {
+	mobile.SetGame(game.New())
+}
+
+// Dummy は、gomobile がこのパッケージをバインドするための、エクスポートされた関数である。
+func Dummy() {}
+```
+
+### 2. AAR を作る
+
+```
+go install github.com/hajimehoshi/ebiten/v2/cmd/ebitenmobile@latest
+ebitenmobile bind -target android/arm64 -javapkg com.example.mygame \
+    -o android/app/libs/mygame.aar ./mobile
+```
+
+`-target` はホストの ABI に合わせる。Linux や Windows x64 なら `android/amd64` である。両方に配るなら `-target android` で
+すべての ABI を含める (ビルドは長くなる)。
+
+### 3. APK にする
+
+Android Studio で空の Activity のプロジェクトを `android/` に作り、`app/build.gradle` に AAR を加える:
+
+```groovy title="android/app/build.gradle"
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.aar'])
+}
+```
+
+AAR は `com.example.mygame.mobile.EbitenView` というビューを持っている。それを Activity のレイアウトに置き、Activity の
+`onPause` と `onResume` でゲームを止め、再開する (`suspendGame` と `resumeGame`)。具体的な Activity とレイアウトは、
+Ebitengine のドキュメントと、[go-inovation](https://github.com/hajimehoshi/go-inovation) の `mobile/android` が見本になる。
+
+```
+cd android
+./gradlew assembleDebug
+```
+
+APK は `app/build/outputs/apk/debug/app-debug.apk` にできる。デバッグ用のキーで署名されているので、そのまま入れられる。
+
+### 4. 入れて動かす
+
+```
+bacon android install --launch android app/build/outputs/apk/debug/app-debug.apk
+bacon android logcat -p com.example.mygame android
+```
+
+Go の `log` や `fmt.Println` の出力は、logcat のタグ `GoLog` に出る。ゲームのログだけを見るなら:
+
+```
+bacon android logcat android -s GoLog
+```
+
+## Android SDK のアプリ
+
+Java や Kotlin のアプリも同じである。Android Studio の新しいプロジェクト (たとえば Empty Views Activity) を作り、
+Gradle でデバッグ用の APK をビルドして入れる:
+
+```
+./gradlew assembleDebug
+bacon android install --launch android app/build/outputs/apk/debug/app-debug.apk
+```
+
+`android.util.Log` のログは、そのタグで logcat に出る:
+
+```kotlin
+Log.d("MyApp", "clicked")
+```
+
+```
+bacon android logcat -p com.example.myapp android
+```
+
+NDK を使うアプリは、`build.gradle` の `abiFilters` にホストの ABI (`arm64-v8a` か `x86_64`) を含めること。
+
+## 直して、また動かす
+
+`install` は同じパッケージを上書きする (`pm install -r`)。アプリのデータは残る。新しい APK を入れると
+アプリは止まるので、ログはもう一度 `logcat -p` で取る (`-p` はその時点のプロセスに絞るため)。
+
+アプリのパッケージがすでに入っていると、`install --launch` は起動せずにエラーで終わる (起動するのは新しく入った
+パッケージである)。2 回目からは `launch` で起動する:
+
+```
+bacon android launch android com.example.mygame
+```
+
+Ebitengine のゲームなら、AAR のビルドから起動までを一度に行うスクリプトにしておくと速い:
+
+```sh title="run-android.sh"
+#!/bin/sh
+set -e
+ebitenmobile bind -target android/arm64 -javapkg com.example.mygame \
+    -o android/app/libs/mygame.aar ./mobile
+(cd android && ./gradlew assembleDebug)
+bacon android install android android/app/build/outputs/apk/debug/app-debug.apk
+bacon android launch android com.example.mygame
+exec bacon android logcat -p com.example.mygame android
+```
+
+## デバッグに使えるもの
+
+bacon がカーネルなので、`bacon exec` でコンテナの中のコマンドを直接動かせる。adb shell の代わりになる:
+
+```
+bacon exec -it android /system/bin/sh                     # シェル
+bacon exec android am force-stop com.example.mygame       # アプリを止める
+bacon exec android pm clear com.example.mygame            # アプリのデータを消す
+bacon exec android dumpsys activity top                   # 前面の Activity
+bacon exec android dumpsys gfxinfo com.example.myapp      # フレームの時間 (SDK のビューのアプリ)
+bacon exec android screencap -p > screen.png              # スクリーンショット
+```
+
+`dumpsys gfxinfo` が数えるのは Android のビューが描いたフレームで、SurfaceView に描く Ebitengine のゲームのフレームは
+入らない。ゲームでは `ebiten.ActualFPS()` を画面に出すか、ログに書く。
+
+`bacon exec` の標準出力はそのままホストに届くので、ファイルを取り出すのにも使える
+(`bacon exec android cat /data/data/com.example.mygame/files/save.dat > save.dat`)。
+
+- **クラッシュ**: Java の例外も、ネイティブのクラッシュ (Go の panic を含む) も logcat に出る。クラッシュだけを見るなら
+  `bacon android logcat android -b crash`。ネイティブのクラッシュのトゥームストーンは `/data/tombstones` に残る。
+- **ファイル**: `bacon cp` でディレクトリごとやり取りできる。たとえばアプリのデータを取り出すなら
+  `bacon cp android:/data/data/com.example.mygame/files ./files`。`bacon cp` には docker CLI が要る
+  (`bacon install docker-cli`)。
+- **画面の操作**: `bacon android key android back` (ほかに `home`、`overview`、`power`、`volume-up`、`volume-down`) で
+  ボタンを押し、`bacon android rotate android 90` で画面を回す。
+- **スクリプトからのタッチ**: `bacon exec android input tap X Y` で画面に触れる (座標は画面のピクセル、`wm size` で
+  分かる)。ただし `input tap` は押してから離すまでが 1 フレームより短いので、Ebitengine の
+  `inpututil.AppendJustPressedTouchIDs` は取りこぼすことがある。ゲームには、同じ位置への短いスワイプで長めに押す:
+  `bacon exec android input swipe X Y X Y 150`。
+- **画面の要素の位置**: `bacon exec android uiautomator dump /sdcard/ui.xml` で、前面の画面のビューの木が、それぞれの
+  `text` と `bounds` (ピクセルの座標) とともに XML になる。`input tap` で押す位置を、スクリーンショットから測らずに求められる。
+
+## 制限
+
+- **adb は使えない。** adbd はまだ動いていない。そのため Android Studio の Run と Debug ボタン、`./gradlew installDebug`、
+  `adb` を使うツール (scrcpy など) は、bacon の Android を見つけられない。ビルドは Gradle で行い、入れるのは
+  `bacon android install` で行う。
+- **デバッガーはつながらない。** Java のデバッガー (JDWP) は adb を通るので使えない。ログで調べる。
+- 開発用のツールであり、信頼できないアプリを隔てる場所ではない。

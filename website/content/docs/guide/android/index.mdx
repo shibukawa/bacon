@@ -61,8 +61,9 @@ The home screen comes about a minute later.
 </Step>
 </Steps>
 
-Run again, `bacon android run` starts the same container (or unpauses it), so apps and their data
-stay until `bacon rm android`.
+Run again, `bacon android run` opens the screen of the same container, and starts it (or unpauses
+it) if it was stopped. `/data` is in memory and starts empty at each boot: after `bacon stop
+android` the apps you installed and their data are gone (see [Apps](./apps.mdx)).
 
 ```
 bacon android run -d                      # start it, open no window

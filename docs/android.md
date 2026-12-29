@@ -13,8 +13,8 @@ bacon android run
 
 That is all: it makes the image `android:17` if it is not there (`bacon android pull`: it downloads
 the SDK's system image from Google, about 2 GB, after showing its license and asking for y), creates
-the container `android` and opens its screen. Again later, it starts (or wakes) the same container,
-whose data stays until `bacon rm android`. The host's GPU, sound, cameras, location and video codecs
+the container `android` and opens its screen. Again later, it starts (or wakes) the same container;
+its `/data` is a tmpfs, empty at each boot, so a stop loses the apps installed. The host's GPU, sound, cameras, location and video codecs
 come without options; on macOS the installer (or Homebrew) brings what the GPU takes.
 
 ```
@@ -109,7 +109,8 @@ bacon rmi android:14
 - Not used: `kernel-ranchu` (bacon is the kernel) and the first-stage init of the ramdisk. bacon mounts
   the partitions and starts second-stage init, as Waydroid does.
 - User data (`userdata`) is the container's writable layer or a named volume: what an AVD is to the
-  SDK's emulator. It survives `stop` and `run`, `rm` resets it. Checkpoints would be snapshots.
+  SDK's emulator. It survives `stop` and `run`, `rm` resets it. For now `/data` is a tmpfs
+  (`fstab.bacon`), empty at each boot. Checkpoints would be snapshots.
 - License: the `google_apis` and `playstore` images come with the Android SDK's license, which
   presumably forbids passing them on. So bacon does not serve converted copies; each user pulls from
   Google after agreeing to the license once (as `sdkmanager --licenses`).
@@ -703,6 +704,18 @@ and modes of the files it edits, and the labels of the links it makes again.
   an exec outlives its connection. `-p` keeps the lines of the app's process (`--pid`, by
   `pidof`): `/proc/PID/cmdline` is the memory of argv, as on Linux, where zygote writes each
   child's name.
+- `bacon exec` in an Android container runs as adb shell would: with the environment that init
+  exports (`/init.environ.rc`, init.rc's `export` and the files of its `load_exports`, among them
+  `/data/system/environ/classpath` with BOOTCLASSPATH), and as a child of init. Before, ART aborted
+  in app_process without BOOTCLASSPATH (`uiautomator`, `monkey`), and crash_dump gave up on a
+  crashed process whose parent was 0 ("invalid ppid: 0"): no tombstone.
+  A script without `#!` (`monkey`), which execve refuses (ENOEXEC), runs in `/system/bin/sh`, as
+  adb shell's sh runs it; its arguments stay as they are.
+- binder's flush: a close of a descriptor of binder makes each thread of the process return from
+  the read it waits in, as Linux's `binder_flush` (devFile forwards `Flush`). app_process closes it
+  when its main returns (`IPCThreadState::stopProcess`), and its binder threads, which are not
+  daemons, end on their next read; else ART's `DestroyJavaVM` waited for them, and `uiautomator
+  dump` never ended.
 
 An Ebitengine game (`ebitenmobile bind`, in an APK of its own) runs at 60 FPS on the GPU (GLES on
 ANGLE on Venus). What Go logs goes to the tag `GoLog`.

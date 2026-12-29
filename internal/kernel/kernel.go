@@ -505,6 +505,11 @@ type SpawnOptions struct {
 	Rlimits    map[int][2]uint64 // by resource: soft, hard
 	// Init puts a process 1 before the container's first process (init.go).
 	Init bool
+	// UnderInit makes the process a child of the container's init, as on
+	// Android, where every process descends from init (adb shell's from
+	// adbd): its crash_dump gives up on a crashed process whose parent is
+	// 0. Without it, a process from outside has none, as with docker exec.
+	UnderInit bool
 }
 
 // Spawn creates the init process.
@@ -551,6 +556,18 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 	p.PGID, p.SID = p.PID, p.PID
 	if o.Init {
 		p.parent.children[p.PID] = p
+	} else if o.UnderInit {
+		k.mu.Lock()
+		in := k.init
+		k.mu.Unlock()
+		if in != nil {
+			in.mu.Lock()
+			if !in.exiting && !in.zombie {
+				p.parent = in
+				in.children[p.PID] = p
+			}
+			in.mu.Unlock()
+		}
 	}
 	if o.TTY != nil {
 		p.ctty.Store(o.TTY)
@@ -580,6 +597,10 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 		k.mu.Unlock()
 		if o.Init {
 			k.dropInit(p.parent)
+		} else if in := p.parent; in != nil {
+			in.mu.Lock()
+			delete(in.children, p.PID)
+			in.mu.Unlock()
 		}
 		if o.TTY != nil {
 			k.ptys.unlink(o.TTY)
