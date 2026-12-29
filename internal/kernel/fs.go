@@ -1784,6 +1784,9 @@ func (t *Thread) truncate(n *vfs.Inode, size int64) uint64 {
 	if fuseNodeOf(n) != nil {
 		return t.fuseTruncate(n, size, nil)
 	}
+	if err := sealsAllowSize(n, size); err != nil {
+		return errno(err)
+	}
 	w, err := n.Writable()
 	if err != nil {
 		return errno(err)
@@ -1934,10 +1937,19 @@ func (t *Thread) sysFcntl(fd int, cmd int, arg uint64) uint64 {
 			return errno(EBADF)
 		}
 		return e.p.resize(t, int(uint32(arg)))
-	case F_ADD_SEALS:
-		return 0
-	case F_GET_SEALS:
-		return 0
+	case F_ADD_SEALS, F_GET_SEALS:
+		f, err := t.getFile(fd)
+		if err != nil {
+			return errno(err)
+		}
+		defer f.DecRef()
+		if f.Inode == nil || !f.Inode.Sealable {
+			return errno(EINVAL)
+		}
+		if cmd == F_GET_SEALS {
+			return uint64(f.Inode.Seals.Load())
+		}
+		return errno(addSeals(f, uint32(arg)))
 	}
 	p.k.Unsupported("fcntl " + itoa(cmd))
 	return errno(EINVAL)
@@ -2682,14 +2694,31 @@ func (t *Thread) fsSyscall(nr, a0, a1, a2, a3, a4, a5 uint64) (uint64, bool) {
 	case SYS_SIGNALFD4:
 		return t.sysSignalfd(i(a0), a1, a2, i(a3)), true
 	case SYS_MEMFD_CREATE:
+		const MFD_CLOEXEC, MFD_ALLOW_SEALING, MFD_HUGETLB, MFD_NOEXEC_SEAL, MFD_EXEC = 1, 2, 4, 8, 0x10
+		flags := uint32(a1)
+		if flags&^(MFD_CLOEXEC|MFD_ALLOW_SEALING|MFD_HUGETLB|MFD_NOEXEC_SEAL|MFD_EXEC|0x3f<<26) != 0 ||
+			flags&MFD_NOEXEC_SEAL != 0 && flags&MFD_EXEC != 0 {
+			return errno(EINVAL), true
+		}
 		name, err := t.str(a0)
 		if err != nil {
 			return errno(err), true
 		}
-		n := vfs.NewInode(nil, S_IFREG|0o777)
+		mode := uint32(0o777)
+		if flags&MFD_NOEXEC_SEAL != 0 {
+			mode = 0o666
+		}
+		n := vfs.NewInode(nil, S_IFREG|mode)
 		n.Data = &vfs.MemData{}
+		n.Sealable = true
+		switch {
+		case flags&MFD_NOEXEC_SEAL != 0: // implies MFD_ALLOW_SEALING
+			n.Seals.Store(F_SEAL_EXEC)
+		case flags&MFD_ALLOW_SEALING == 0:
+			n.Seals.Store(F_SEAL_SEAL)
+		}
 		f := NewFile(&regFile{ino: n}, n, O_RDWR, "/memfd:"+name+" (deleted)")
-		return t.newFD(f, a1&1 != 0), true
+		return t.newFD(f, flags&MFD_CLOEXEC != 0), true
 	case SYS_INOTIFY_INIT1:
 		return t.sysInotifyInit(i(a0)), true
 	case SYS_INOTIFY_ADD_WATCH:

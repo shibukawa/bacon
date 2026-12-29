@@ -88,6 +88,10 @@ type Inode struct {
 	// Attrs are the inode flags and the project of FS_IOC_GETFLAGS and
 	// FS_IOC_FSGETXATTR, kept in memory: bacon keeps no quotas.
 	Attrs InodeAttrs
+	// Seals are a memfd's (F_ADD_SEALS: F_SEAL_*), for files that take
+	// them (Sealable); others have none.
+	Seals    atomic.Uint32
+	Sealable bool
 
 	Host string // backing host path (bind mounts); "" for virtual nodes
 	FS   *FS

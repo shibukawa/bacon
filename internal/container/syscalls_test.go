@@ -52,6 +52,7 @@ func TestSyscalls(t *testing.T) {
 		{"sharedfiles", nil},
 		{"dgramqueue", nil},
 		{"madvfree", nil},
+		{"seals", nil},
 		{"sharedfiles/disk", func(s *Spec) { s.MemFS = false; s.Cmd[1] = "sharedfiles" }},
 		{"signalfd", nil},
 		{"manyprocs", nil},

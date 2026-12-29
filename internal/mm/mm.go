@@ -44,6 +44,11 @@ const (
 	MAP_POPULATE        = 0x8000
 	MAP_STACK           = 0x20000
 	MAP_FIXED_NOREPLACE = 0x100000
+
+	// MapNoMayWrite is bacon's, above the flags that programs pass (they
+	// come in 32 bits): Linux's VM_MAYWRITE cleared, a shared mapping that
+	// mprotect may not make writable (a memfd sealed against writes).
+	MapNoMayWrite = 1 << 40
 )
 
 var (
@@ -51,6 +56,7 @@ var (
 	ErrNoMem = errors.New("ENOMEM")
 	ErrInval = errors.New("EINVAL")
 	ErrExist = errors.New("EEXIST")
+	ErrAcces = errors.New("EACCES")
 )
 
 // Phys is guest physical memory.
@@ -954,6 +960,9 @@ func (as *AddressSpace) Mprotect(addr, length uint64, prot int) error {
 		v := as.find(va)
 		if v == nil {
 			return ErrNoMem
+		}
+		if prot&PROT_WRITE != 0 && v.Flags&MapNoMayWrite != 0 {
+			return ErrAcces
 		}
 		opened = opened || v.Prot&access == 0 && prot&access != 0
 		va = v.End

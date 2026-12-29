@@ -71,6 +71,14 @@ func (t *Thread) sysFallocate(fd, mode int, off, n int64) uint64 {
 	}
 	end := off + n
 	size := ino.Size()
+	if seals := ino.Seals.Load(); seals != 0 {
+		// As shmem's: no changing the contents under a write seal, no
+		// growing under F_SEAL_GROW.
+		if mode != 0 && mode != FALLOC_FL_KEEP_SIZE && seals&(F_SEAL_WRITE|F_SEAL_FUTURE_WRITE) != 0 ||
+			mode&FALLOC_FL_KEEP_SIZE == 0 && end > size && seals&F_SEAL_GROW != 0 {
+			return errno(EPERM)
+		}
+	}
 	t.at = f.at
 	switch {
 	case mode&FALLOC_FL_PUNCH_HOLE != 0:
