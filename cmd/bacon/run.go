@@ -123,7 +123,7 @@ func cmdRun(args []string) int {
 		fmt.Fprintf(os.Stderr, "%s run requires at least 1 argument.\nSee '%s run --help'.\n", prog(), prog())
 		return 125
 	}
-	ref, cmd := fs.Arg(0), fs.Args()[1:]
+	ref, cmd := canonicalAndroid(fs.Arg(0)), fs.Args()[1:]
 	if o.inProcess {
 		return runInProcess(&o, ref, cmd)
 	}
@@ -163,7 +163,7 @@ func cmdRun(args []string) int {
 				return code
 			}
 		} else if isAndroidName(ref) {
-			fmt.Fprintf(os.Stderr, "%s: %s is not an image of a registry: bacon android pull makes android:34 on this computer\n"+
+			fmt.Fprintf(os.Stderr, "%s: %s is not an image of a registry: bacon android pull makes android:17 (and android:14) on this computer\n"+
 				"(bacon android run makes it if it is not here, and starts and shows it)\n", prog(), ref)
 			return 125
 		} else if err := e.pull(ref, o.platform); err != nil {

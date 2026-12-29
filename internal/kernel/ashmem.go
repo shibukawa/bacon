@@ -33,9 +33,13 @@ const (
 )
 
 func (k *Kernel) setupAshmem(dev *vfs.Inode) {
-	n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
-	n.Rdev = vfs.Mkdev(10, ashmemMinor)
-	dev.SetChild("ashmem", n)
+	// Also by the boot's ID, as Android's ueventd names it again, which is
+	// where libcutils looks (Android 17's only there).
+	for _, name := range []string{"ashmem", "ashmem" + k.bootID} {
+		n := vfs.NewInode(dev.FS, S_IFCHR|0o666)
+		n.Rdev = vfs.Mkdev(10, ashmemMinor)
+		dev.SetChild(name, n)
+	}
 }
 
 type ashmemFile struct {

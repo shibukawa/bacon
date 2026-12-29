@@ -85,6 +85,9 @@ type Inode struct {
 	Data   Data   // regular files
 	Dev    Device // character devices
 	Xattr  map[string][]byte
+	// Attrs are the inode flags and the project of FS_IOC_GETFLAGS and
+	// FS_IOC_FSGETXATTR, kept in memory: bacon keeps no quotas.
+	Attrs InodeAttrs
 
 	Host string // backing host path (bind mounts); "" for virtual nodes
 	FS   *FS
@@ -1043,3 +1046,24 @@ func (n *Inode) Opens() int { return int(n.opens.Load()) }
 
 // Writers is how many files are open to write n (GetWrite), 0 while it runs.
 func (n *Inode) Writers() int { return max(0, int(n.writeCount.Load())) }
+
+// InodeAttrs are an inode's flags (FS_*_FL) and the project of its quota,
+// as ext4 has them.
+type InodeAttrs struct {
+	Flags  uint32
+	ProjID uint32
+}
+
+// GetAttrs returns n's flags and project.
+func (n *Inode) GetAttrs() InodeAttrs {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.Attrs
+}
+
+// SetAttrs sets n's flags and project.
+func (n *Inode) SetAttrs(a InodeAttrs) {
+	n.mu.Lock()
+	n.Attrs = a
+	n.mu.Unlock()
+}

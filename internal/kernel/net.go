@@ -291,11 +291,12 @@ const (
 
 type socket struct {
 	fileBase
-	k      *Kernel
-	family int
-	typ    int
-	proto  int
-	errq   []sockErr // ICMP errors (IP_RECVERR, sockerr.go); under mu
+	k       *Kernel
+	family  int
+	typ     int
+	proto   int
+	errq    []sockErr   // ICMP errors (IP_RECVERR, sockerr.go); under mu
+	netdOff atomic.Bool // the byte that netd's sockopt programs keep is 0 (netdGetsockopt)
 
 	mu       sync.Mutex
 	state    sockState

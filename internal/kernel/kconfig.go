@@ -20,8 +20,8 @@ import (
 
 const (
 	kernelRelease  = "6.12.0-bacon"
-	androidRelease = "6.1.0-bacon" // see kernelConfig
-	androidKernel  = "6.1."        // the entries of the matrices it takes
+	androidRelease = "6.1.57-bacon" // see kernelConfig; Android 15 and later's NetBpfLoad wants 6.1.57 or later
+	androidKernel  = "6.1."         // the entries of the matrices it takes
 )
 
 // release is what uname(2) and /proc say the kernel is.

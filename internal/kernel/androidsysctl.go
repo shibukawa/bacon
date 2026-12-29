@@ -131,6 +131,16 @@ func newSysctlStore(vals map[string]string) *sysctlStore {
 	return s
 }
 
+// get is the value of a sysctl, "" if it has none.
+func (s *sysctlStore) get(name string) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vals[name]
+}
+
 func (s *sysctlStore) has(name string) bool {
 	if s == nil {
 		return false

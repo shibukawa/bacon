@@ -1,9 +1,12 @@
 package androidimg
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -109,7 +112,7 @@ func TestEditPropsX86(t *testing.T) {
 	tr := newTree()
 	tr.write("system/build.prop", nil)
 	tr.write("vendor/build.prop", []byte("ro.vendor.product.cpu.abilist=x86_64,x86\nro.vendor.product.cpu.abilist32=x86\n"))
-	if err := editProps(tr, "x86_64"); err != nil {
+	if err := editProps(tr, "x86_64", true); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := tr.read("vendor/build.prop"); !strings.HasPrefix(string(v), "ro.vendor.product.cpu.abilist=x86_64\n") || strings.Contains(string(v), "abilist32") {
@@ -122,7 +125,7 @@ func TestEditProps(t *testing.T) {
 	tr.write("system/build.prop", []byte("ro.system.build.fingerprint=google/sdk/emu:14\n"))
 	tr.write("vendor/build.prop", []byte("ro.apex.updatable=true\nro.vendor.product.cpu.abilist=arm64-v8a,armeabi-v7a\nro.vendor.product.cpu.abilist32=armeabi-v7a\nro.zygote=zygote64_32\nro.vendor.build.fingerprint=cf/aosp/vsoc:14"))
 	tr.write("product/etc/build.prop", []byte("ro.product.x=1\n"))
-	if err := editProps(tr, "arm64-v8a"); err != nil {
+	if err := editProps(tr, "arm64-v8a", true); err != nil {
 		t.Fatal(err)
 	}
 	v, _ := tr.read("vendor/build.prop")
@@ -213,5 +216,59 @@ func TestDropBluetoothFeatures(t *testing.T) {
 	}
 	if b, _ := tr.read("system/etc/permissions/platform.xml"); string(b) != list {
 		t.Errorf("system's list changed: %q", b)
+	}
+}
+
+// Android 17's libraries: the widths of dumb buffers are not rounded up,
+// once.
+func TestPatchMinigbmRows(t *testing.T) {
+	for n, set := range minigbmRows {
+		b := make([]byte, 0x2000)
+		for i, p := range set {
+			old, _ := hex.DecodeString(p.old)
+			copy(b[0x400+0x400*i:], old)
+		}
+		out, said, err := patchMinigbm(b)
+		if err != nil || len(said) != len(set) || strings.Contains(said[0], "already") {
+			t.Fatal(n, said, err)
+		}
+		for i, p := range set {
+			nw, _ := hex.DecodeString(p.new)
+			if !bytes.Equal(out[0x400+0x400*i:][:len(nw)], nw) {
+				t.Errorf("%d %s: not patched", n, p.what)
+			}
+		}
+		if _, said, err := patchMinigbm(out); err != nil || len(said) != len(set) || !strings.Contains(said[0], "already") {
+			t.Errorf("%d twice: %v %v", n, said, err)
+		}
+		// One of them twice: not the library expected.
+		old, _ := hex.DecodeString(set[0].old)
+		copy(b[0x1800:], old)
+		if got, said, err := patchMinigbm(b); err != nil || &got[0] != &b[0] || !strings.Contains(said[0], "left alone") {
+			t.Errorf("%d twice in the library: %v %v", n, said, err)
+		}
+	}
+}
+
+// TestPatchMinigbmFiles patches the libraries of the SDK's images
+// ($ANDROIDIMG_MINIGBM: their paths, separated by the list separator).
+func TestPatchMinigbmFiles(t *testing.T) {
+	paths := filepath.SplitList(os.Getenv("ANDROIDIMG_MINIGBM"))
+	if len(paths) == 0 {
+		t.Skip("ANDROIDIMG_MINIGBM")
+	}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, said, err := patchMinigbm(b)
+		t.Logf("%s: %q %v", p, said, err)
+		if err != nil || len(said) == 0 || strings.Contains(said[0], "left alone") {
+			t.Errorf("%s: not patched", p)
+		}
+		if o := os.Getenv("ANDROIDIMG_MINIGBM_OUT"); o != "" {
+			os.WriteFile(filepath.Join(o, filepath.Base(p)+".patched"), out, 0o644)
+		}
 	}
 }

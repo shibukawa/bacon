@@ -17,9 +17,12 @@ var imageEnv = []string{
 }
 
 // InitCmd is the images' command: Android's init, from its second stage
-// (selinux_setup: there is no first-stage ramdisk), after making the
-// directories that the first stage would have.
-var InitCmd = []string{"/system/bin/sh", "-c", "mkdir -p /dev/socket /dev/dm-user /mnt/vendor /mnt/product; exec /system/bin/init selinux_setup"}
+// (selinux_setup: there is no first-stage ramdisk). The directories that
+// the first stage would have made are there: /mnt/vendor and /mnt/product
+// in the image, /dev/socket and /dev/dm-user from bacon's kernel. (Images
+// made before started it from a shell that made them; Android 17's shell
+// cannot run before apexd, its linker being in an APEX.)
+var InitCmd = []string{"/system/bin/init", "selinux_setup"}
 
 // Label marks the images that Build makes (its value is Android's version),
 // so that the old ones can be told apart: bacon android pull prunes those

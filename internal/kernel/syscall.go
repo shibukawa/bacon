@@ -1,11 +1,14 @@
 package kernel
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"os"
 	"runtime"
 	"strconv"
+	"sync"
 	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
@@ -45,9 +48,33 @@ func errno(err error) uint64 {
 func itoa(v int) string { return strconv.Itoa(v) }
 
 // tracePath is the path that a system call takes, quoted for the trace, or "".
-func (t *Thread) tracePath(nr, a0, a1 uint64) string {
+func (t *Thread) tracePath(nr, a0, a1, a2 uint64) string {
 	var va uint64
 	switch nr {
+	case SYS_WRITE, SYS_WRITEV: // what is written, as strace shows it
+		return " " + strconv.Quote(string(t.traceData(nr, a1, a2)))
+	case SYS_MOUNT: // source, target, type
+		var out string
+		for _, va := range []uint64{a0, a1, a2} {
+			s, _ := t.P.MM.CopyInString(va, 4096)
+			out += " " + strconv.Quote(s)
+		}
+		return out
+	case SYS_UMOUNT2:
+		va = a0
+	case SYS_CONNECT, SYS_BIND: // a Unix socket's path
+		b := make([]byte, min(a2, 110))
+		if len(b) < 3 || t.P.MM.CopyIn(a1, b) != nil || le.Uint16(b) != 1 {
+			return ""
+		}
+		name := b[2:]
+		if name[0] == 0 {
+			name[0] = '@' // abstract
+		}
+		if i := bytes.IndexByte(name, 0); i > 0 {
+			name = name[:i]
+		}
+		return " " + strconv.Quote(string(name))
 	case SYS_EXECVE:
 		va = a0
 	case SYS_OPENAT, SYS_NEWFSTATAT, SYS_FACCESSAT, SYS_FACCESSAT2, SYS_READLINKAT, SYS_UNLINKAT, SYS_MKDIRAT, SYS_STATX, SYS_EXECVEAT, SYS_MKNODAT:
@@ -66,7 +93,7 @@ func (t *Thread) syscall(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 	k := t.P.k
 	var ret uint64
 	if k.Trace != nil && nr != SYS_RT_SIGRETURN {
-		path := t.tracePath(nr, a0, a1) // before the call: execve replaces the memory
+		path := t.tracePath(nr, a0, a1, a2) // before the call: execve replaces the memory
 		defer func() {
 			if !t.regsSet {
 				fmt.Fprintf(k.Trace, "[%d] %s(%#x, %#x, %#x, %#x)%s = %s\n", t.TID, sysName(nr), a0, a1, a2, a3, path, retString(ret))
@@ -508,10 +535,23 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 			if a0&CLONE_FILES != 0 {
 				t.unshareFiles()
 			}
-			if a0&CLONE_NEWNS != 0 && p.PID != 1 {
+			if a0&CLONE_NEWNS != 0 && p.PID == 1 && p.mounts.Load() == nil {
+				// init's: the bootstrap namespace and the default one
+				// (that it is in now), which share their mounts but under
+				// /apex and /linkerconfig (localMounts). Android 16 and
+				// later's init starts its first services in the one,
+				// with the bootstrap APEXes and linker configuration, and
+				// the rest in the other, with all.
+				boot, def := vfs.NewMounts(), vfs.NewMounts()
+				boot.Shared, def.Shared = true, true
+				p.k.ns.mu.Lock()
+				p.k.ns.boot, p.k.ns.def = boot, def
+				p.k.ns.mu.Unlock()
+				p.mounts.Store(def)
+			} else if a0&CLONE_NEWNS != 0 && p.PID != 1 {
 				// Zygote's children: a namespace of their own, for what
 				// they mount over /data/data, /data/user and /storage
-				// for the app alone. init's stays the one of all.
+				// for the app alone.
 				ms := vfs.NewMounts()
 				if old := p.mounts.Load(); old != nil {
 					ms = old.Fork()
@@ -522,6 +562,8 @@ func (t *Thread) dispatch(nr, a0, a1, a2, a3, a4, a5 uint64) uint64 {
 		}
 		p.k.Unsupported("unshare")
 		return errno(EPERM)
+	case SYS_SETNS:
+		return t.setns(i(a0), a1)
 	case SYS_IO_URING_SETUP:
 		return errno(ENOSYS)
 	case SYS_RESTART_SYSCALL:
@@ -1124,3 +1166,37 @@ func (p *Process) fdLimit() int {
 	}
 	return int(v)
 }
+
+// traceData is the start of what write or writev (iovecs at va, n of them)
+// write: 256 bytes, or $BACON_TRACE_DATA.
+func (t *Thread) traceData(nr, va, n uint64) []byte {
+	most := traceDataSize()
+	if nr == SYS_WRITE {
+		b := make([]byte, min(n, uint64(most)))
+		if t.P.MM.CopyIn(va, b) != nil {
+			return nil
+		}
+		return b
+	}
+	var out []byte
+	for i := uint64(0); i < min(n, 16) && len(out) < most; i++ {
+		iov := make([]byte, 16)
+		if t.P.MM.CopyIn(va+16*i, iov) != nil {
+			break
+		}
+		base, l := le.Uint64(iov), le.Uint64(iov[8:])
+		b := make([]byte, min(l, uint64(most-len(out))))
+		if t.P.MM.CopyIn(base, b) != nil {
+			break
+		}
+		out = append(out, b...)
+	}
+	return out
+}
+
+var traceDataSize = sync.OnceValue(func() int {
+	if n, err := strconv.Atoi(os.Getenv("BACON_TRACE_DATA")); err == nil && n > 0 {
+		return n
+	}
+	return 256
+})

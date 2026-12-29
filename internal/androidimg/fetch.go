@@ -23,7 +23,7 @@ type Download struct {
 // File is its name in the download directory.
 func (d Download) File() string { return filepath.Base(strings.SplitN(d.URL, "?", 2)[0]) }
 
-// What android:34-hybrid-arm64 is made of.
+// What android:14-arm64 is made of.
 var (
 	// The SDK's Android 14 system image with Google APIs, for arm64 (the
 	// Android SDK's license: each user downloads it from Google).
@@ -67,20 +67,23 @@ var IME = Download{
 	SHA256: "19ecab391235632010609f103da16737ab06b4c6edb483fbfa70409cccd65219",
 }
 
-// Release is what an image of Android 14 for an ABI is made of: the same for
+// Release is what an image of an Android for an ABI is made of: the same for
 // arm64 and x86_64, each of bacon-contrib's builds for the ABI.
 type Release struct {
+	Version    int    // Android's: 14, 17
+	API        int    // the SDK's level: 34 (Android 14), 37 (Android 17)
 	ABI        string // arm64-v8a, x86_64
 	Arch       string // the image's: arm64, amd64
 	SDK        Download
-	Cuttlefish Download
+	Cuttlefish *Download // nil: the SDK's vendor
 	Venus      *Download
 	Codec2     *Download
 	Camera     *Download
-	IME        *Download
+	Vulkan     *Download // SwiftShader, for containers without the GPU (the SDK's vendor has none)
+	IME        *Download // bacon's input method
 }
 
-// Tag is how the images of the release are named: android:34-hybrid-TAG.
+// Tag is how the images of the release are named: android:VERSION-TAG.
 func (r Release) Tag() string {
 	if r.ABI == "x86_64" {
 		return "x86_64"
@@ -88,16 +91,110 @@ func (r Release) Tag() string {
 	return "arm64"
 }
 
-// Android14 is the release of Android 14 for the host's processor (GOARCH):
-// arm64 or amd64.
-func Android14(goarch string) (Release, error) {
-	switch goarch {
-	case "arm64":
-		return Release{ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera, IME: &IME}, nil
-	case "amd64":
-		return Release{ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: Cuttlefish14x86, Venus: &VenusX86, Codec2: &Codec2X86, Camera: &CameraX86, IME: &IME}, nil
+// Name is the image's: android:17-x86_64.
+func (r Release) Name() string { return fmt.Sprintf("android:%d-%s", r.Version, r.Tag()) }
+
+// Short is the image's other name, on the host's processor: android:17.
+func (r Release) Short() string { return fmt.Sprintf("android:%d", r.Version) }
+
+// Versions are the releases there are, by Android's version, the default
+// first.
+var Versions = []int{17, 14}
+
+// apis are the SDK's levels of the versions.
+var apis = map[int]int{14: 34, 17: 37}
+
+// VersionOf is the version of Android that n names: a version (14, 17) or
+// the SDK's level of one (34, 37); 0 for none.
+func VersionOf(n int) int {
+	for v, api := range apis {
+		if n == v || n == api {
+			return v
+		}
 	}
-	return Release{}, fmt.Errorf("no Android image for %s", goarch)
+	return 0
+}
+
+// ReleaseOf is the release of Android version (14, 17; or the SDK's level,
+// 34, 37) for the host's processor (GOARCH): arm64 or amd64.
+func ReleaseOf(version int, goarch string) (Release, error) {
+	v := VersionOf(version)
+	if v == 0 {
+		return Release{}, fmt.Errorf("no image of Android %d (there are 14 and 17)", version)
+	}
+	r, err := releaseOf(apis[v], goarch)
+	r.Version = v
+	return r, err
+}
+
+func releaseOf(api int, goarch string) (Release, error) {
+	switch {
+	case api == 34 && goarch == "arm64":
+		return Release{API: 34, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK34, Cuttlefish: &Cuttlefish14, Venus: &Venus, Codec2: &Codec2, Camera: &Camera, IME: &IME}, nil
+	case api == 34 && goarch == "amd64":
+		return Release{API: 34, ABI: "x86_64", Arch: "amd64", SDK: SDK34x86, Cuttlefish: &Cuttlefish14x86, Venus: &VenusX86, Codec2: &Codec2X86, Camera: &CameraX86, IME: &IME}, nil
+	case api == 37 && goarch == "amd64":
+		// The SDK's image alone: its vendor runs graphics in the guest
+		// (minigbm, the composer on DRM, the system's ANGLE). bacon-contrib's
+		// HALs are Android 14's: not yet.
+		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86, Codec2: &Codec2v17x86, Camera: &Camera17x86, Vulkan: &SwiftShaderX86, IME: &IME}, nil
+	case api == 37 && goarch == "arm64":
+		return Release{API: 37, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK37, Venus: &Venus, Codec2: &Codec2v17, Camera: &Camera17, Vulkan: &SwiftShader, IME: &IME}, nil
+	}
+	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d", api)
+}
+
+// Android14 is the release of Android 14 for goarch.
+func Android14(goarch string) (Release, error) { return ReleaseOf(14, goarch) }
+
+// What android:17-x86_64 is made of: the SDK's Android 17 image with
+// Google APIs, vendor too (64-bit only).
+// bacon's Codec2 HAL for Android 17: an AIDL service (IComponentStore/default1).
+var (
+	Codec2v17 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-17-1708fd7f4af34767/codec2-android-17-1708fd7f4af34767-arm64.tar.gz",
+		SHA256: "16399fbdb8c1a5028c9c611f0442717b8cd30e44d09168468516e8b7b0e46994",
+	}
+	Codec2v17x86 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/codec2-android-17-1708fd7f4af34767/codec2-android-17-1708fd7f4af34767-x86_64.tar.gz",
+		SHA256: "fe8a81228cb5ec9f876285c028e23ba84dcb1dfff14c3ccc7c324027d1b84745",
+	}
+)
+
+// bacon's camera HAL for Android 17 (AOSP 17's external camera provider).
+var (
+	Camera17 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-17-1b9f0b68b9107dfa/camera-android-17-1b9f0b68b9107dfa-arm64.tar.gz",
+		SHA256: "1ac3d21aa2b07750d6af3baa6c571171cd3b7b0f111d06e3ab9909710289542b",
+	}
+	Camera17x86 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/camera-android-17-1b9f0b68b9107dfa/camera-android-17-1b9f0b68b9107dfa-x86_64.tar.gz",
+		SHA256: "187f1cd47714a13a27350b666a415c65a9fe5fae1672c24be5dd730b33c2ab8a",
+	}
+)
+
+// SwiftShader, Vulkan on the CPU (vulkan.pastel.so), from bacon-contrib
+// (swiftshader-android): what ANGLE draws with without the GPU, as the
+// SDK's vendor has none of its own (the emulator's is its host's).
+var (
+	SwiftShader = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/swiftshader-android-2026.12.17-88bf611b817777ab/swiftshader-android-2026.12.17-88bf611b817777ab-arm64.tar.gz",
+		SHA256: "af956ce9ac202623ed13d728a221235278f8300de5e7e70641d60e4223a2854c",
+	}
+	SwiftShaderX86 = Download{
+		URL:    "https://github.com/shibukawa/bacon-contrib/releases/download/swiftshader-android-2026.12.17-88bf611b817777ab/swiftshader-android-2026.12.17-88bf611b817777ab-x86_64.tar.gz",
+		SHA256: "1e61366473f9168114394bb7b999ecc35a0eb56e674c5ec4997fd29021c8e929",
+	}
+)
+
+var SDK37 = Download{
+	URL:    "https://dl.google.com/android/repository/sys-img/google_apis/arm64-v8a-37.0_r08.zip",
+	SHA256: "a805271ba138841e1b960c0ffca3c54d4fd1165262db7a3c390063c08fbe61fc",
+}
+
+var SDK37x86 = Download{
+	URL:    "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-37.0_r08.zip",
+	SHA256: "75ed072b88f9bb7edde0e3d22427deddbdad8be168b058a79269b55de40f6f25",
 }
 
 // The same builds for x86_64 (Linux hosts with KVM).
@@ -152,9 +249,10 @@ func VendorFiles(file string) (map[string][]byte, error) {
 		if h.Typeflag != tar.TypeReg {
 			continue
 		}
-		// <package>/bin/hw/..., <package>/etc/..., <package>/app/...; not the licenses
+		// <package>/bin/hw/..., <package>/etc/..., <package>/lib64/...,
+		// <package>/app/...; not the licenses
 		_, rel, ok := strings.Cut(h.Name, "/")
-		if !ok || !(strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "etc/") || strings.HasPrefix(rel, "app/")) {
+		if !ok || !(strings.HasPrefix(rel, "bin/") || strings.HasPrefix(rel, "etc/") || strings.HasPrefix(rel, "lib64/") || strings.HasPrefix(rel, "app/")) {
 			continue
 		}
 		var b bytes.Buffer
@@ -302,15 +400,17 @@ func VenusLibrary(file string) ([]byte, error) {
 // again.
 func StaleDownloads(dir string) []string {
 	keep := map[string]bool{}
-	for _, arch := range []string{"arm64", "amd64"} {
-		rel, err := Android14(arch)
-		if err != nil {
-			continue
-		}
-		for _, d := range []*Download{&rel.SDK, &rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.IME} {
-			if d != nil {
-				keep[d.File()] = true
-				keep[d.File()+".sha256"] = true
+	for _, v := range Versions {
+		for _, arch := range []string{"arm64", "amd64"} {
+			rel, err := ReleaseOf(v, arch)
+			if err != nil {
+				continue
+			}
+			for _, d := range []*Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.Vulkan, rel.IME} {
+				if d != nil {
+					keep[d.File()] = true
+					keep[d.File()+".sha256"] = true
+				}
 			}
 		}
 	}

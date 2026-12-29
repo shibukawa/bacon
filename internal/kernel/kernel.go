@@ -29,6 +29,10 @@ import (
 
 // Kernel is one container's kernel instance.
 type Kernel struct {
+	ns nsFiles // /proc/PID/ns (nsfs.go)
+
+	bootParamsOnce sync.Once
+	bootParams     map[string]string // Android's (bootParam)
 	// pipeMax is /proc/sys/fs/pipe-max-size as written; 0: pipeMaxDefault.
 	pipeMax     atomic.Int64
 	M           *vm.Machine
@@ -523,6 +527,15 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 		p.Creds.permitted, p.Creds.effective = o.Caps, o.Caps
 	}
 	p.FS = &FSContext{Root: k.Root, Cwd: k.Root, Umask: 0o022}
+	if !o.Init {
+		// What runs in the container from outside (bacon exec): in
+		// Android's default mount namespace, with its APEXes (nil before
+		// init made it, or without Android).
+		k.ns.mu.Lock()
+		def := k.ns.def
+		k.ns.mu.Unlock()
+		p.mounts.Store(def)
+	}
 	if o.Cwd != "" {
 		w := vfs.Walker{Root: k.Root}
 		if d, err := w.Lookup(k.Root, o.Cwd, true); err == nil && d.IsDir() {

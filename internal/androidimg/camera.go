@@ -10,6 +10,16 @@ import (
 // into vendor/apex), whose cameras are made up scenes.
 const emulatedCamera = "vendor/apex/com.google.emulated.camera.provider.hal"
 
+// emulatorCameras are Android 17's emulator's camera providers: the made-up
+// scenes, and the host's cameras through the emulator (ranchu).
+var emulatorCameras = []string{
+	"bin/hw/android.hardware.camera.provider@2.7-service-google", "etc/init/android.hardware.camera.provider@2.7-service-google.rc",
+	"etc/vintf/manifest/android.hardware.camera.provider@2.7-service-google.xml",
+	"bin/hw/android.hardware.camera.provider.ranchu", "bin/hw/android.hardware.camera.provider.ranchu_minigbm",
+	"etc/init/android.hardware.camera.provider.ranchu.rc", "etc/init/android.hardware.camera.provider.ranchu_minigbm.rc",
+	"etc/vintf/manifest/android.hardware.camera.provider.ranchu.xml",
+}
+
 // addCamera puts bacon's camera HAL into vendor in place of the
 // emulator's: the external camera provider of AOSP, on the host's cameras
 // that bacon serves as /dev/videoN. A host without a camera has none, and
@@ -17,7 +27,7 @@ const emulatedCamera = "vendor/apex/com.google.emulated.camera.provider.hal"
 // labelled as the emulator's provider (hal_camera_default_exec), the files
 // of etc/ as the vendor's configuration (vendor_configs_file).
 func addCamera(t *tree, files map[string][]byte) error {
-	exec := t.get("vendor/bin/hw/android.hardware.media.c2@1.0-service-goldfish")
+	exec := t.first("vendor/bin/hw/android.hardware.media.c2@1.0-service-goldfish", "vendor/bin/hw/android.hardware.media.c2-service-goldfish")
 	conf := t.get("vendor/etc/media_codecs.xml")
 	if exec == nil || conf == nil {
 		return fmt.Errorf("camera: no vendor service and configuration to take the owners from")
@@ -42,5 +52,8 @@ func addCamera(t *tree, files map[string][]byte) error {
 		e.xattrs["security.selinux"] = append([]byte(label), 0)
 	}
 	t.remove(emulatedCamera)
+	for _, p := range emulatorCameras {
+		t.remove("vendor/" + p)
+	}
 	return nil
 }

@@ -132,3 +132,29 @@ func TestVsockAddr(t *testing.T) {
 		t.Fatalf("listen: %d", int64(r))
 	}
 }
+
+// TestQemuPipeMultiDisplay: the pipe of the emulator's other displays stays
+// open and says nothing, until the guest closes it.
+func TestQemuPipeMultiDisplay(t *testing.T) {
+	k := &Kernel{}
+	guest, host := net.Pipe()
+	done := make(chan struct{})
+	go func() { k.serveQemuPipe(host); close(done) }()
+	guest.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := guest.Write([]byte("pipe:multidisplay\x00")); err != nil {
+		t.Fatal(err)
+	}
+	guest.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if n, err := guest.Read(make([]byte, 1)); n != 0 || err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("read %d %v, want a timeout", n, err)
+	}
+	guest.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still served after the guest closed it")
+	}
+	if l := k.UnsupportedList(); len(l) != 0 {
+		t.Fatal(l)
+	}
+}

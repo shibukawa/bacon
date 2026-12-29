@@ -28,6 +28,7 @@ type Sources struct {
 	Venus                      []byte            // Mesa's vulkan.virtio.so, or nil
 	Codec2                     map[string][]byte // bacon's Codec2 HAL, by path in vendor, or nil
 	Camera                     map[string][]byte // bacon's camera HAL, by path in vendor, or nil
+	Vulkan                     map[string][]byte // SwiftShader (lib64/hw/vulkan.pastel.so), by path in vendor, or nil
 	IME                        map[string][]byte // bacon's input method, by path in vendor, or nil
 	ABI                        string            // arm64-v8a ("" too) or x86_64
 	Log                        func(format string, args ...any)
@@ -161,6 +162,46 @@ func Bootconfig(vendorBoot []byte) []byte {
 	return b.Bytes()
 }
 
+// SDKBootconfig is what the emulator says at boot to the SDK's vendor
+// (Android 17's, which runs graphics in the guest: minigbm, the composer on
+// DRM, ANGLE of the system), with bacon's: its fstab (/data on tmpfs).
+// bacon adds what depends on the container (the GPU's Vulkan, the codecs).
+func SDKBootconfig() []byte {
+	var b bytes.Buffer
+	for _, l := range []string{
+		"androidboot.hardware=ranchu", "androidboot.fstab_suffix=bacon", "androidboot.lcd_density=320",
+		// init.ranchu.rc reads ro.boot.hardwareegl.
+		"androidboot.hardwareegl=angle", "androidboot.hardware.egl=angle", "androidboot.hardware.vulkan=pastel",
+		"androidboot.hardware.gralloc=minigbm", "androidboot.hardware.hwcomposer=ranchu",
+		"androidboot.hardware.hwcomposer.mode=client", "androidboot.hardware.hwcomposer.display_finder_mode=drm",
+		"androidboot.opengles.version=196609", "androidboot.debug.hwui.renderer=skiagl",
+		"androidboot.qemu.cpuvulkan.version=4202496", // Vulkan 1.2 of SwiftShader
+		"androidboot.serialno=BACON0001", "androidboot.verifiedbootstate=orange",
+		// For bacon's kernel: its display is to call itself virtio-gpu,
+		// as the emulator's composer takes no other.
+		"androidboot.bacon.drm=virtio_gpu",
+	} {
+		b.WriteString(l + "\n")
+	}
+	return b.Bytes()
+}
+
+// cuttlefishVendor puts the SDK's HALs in Cuttlefish's vendor in place of
+// those that talk to Cuttlefish's host.
+func cuttlefishVendor(t *tree, s *Sources) error {
+	for _, f := range cuttlefishHALs {
+		t.remove("vendor/" + f)
+	}
+	if err := t.copyFrom("vendor", s.SDKVendor, false, sdkHALs...); err != nil {
+		return fmt.Errorf("the SDK's vendor: %w", err)
+	}
+	// Their libraries: those of the SDK's vendor that the other has not.
+	if err := t.copyFrom("vendor", s.SDKVendor, true, "lib64"); err != nil {
+		return fmt.Errorf("the SDK's vendor: %w", err)
+	}
+	return nil
+}
+
 // assemble makes the root file system.
 func assemble(s *Sources) (*tree, error) {
 	t := newTree()
@@ -172,15 +213,10 @@ func assemble(s *Sources) (*tree, error) {
 			return nil, fmt.Errorf("%s: %w", p.dir, err)
 		}
 	}
-	for _, f := range cuttlefishHALs {
-		t.remove("vendor/" + f)
-	}
-	if err := t.copyFrom("vendor", s.SDKVendor, false, sdkHALs...); err != nil {
-		return nil, fmt.Errorf("the SDK's vendor: %w", err)
-	}
-	// Their libraries: those of the SDK's vendor that the other has not.
-	if err := t.copyFrom("vendor", s.SDKVendor, true, "lib64"); err != nil {
-		return nil, fmt.Errorf("the SDK's vendor: %w", err)
+	if s.ODM != nil { // Cuttlefish's vendor, with some of the SDK's
+		if err := cuttlefishVendor(t, s); err != nil {
+			return nil, err
+		}
 	}
 	for _, name := range []string{"media_codecs.xml", "media_codecs_google_video.xml"} {
 		if err := t.edit("vendor/etc/"+name, func(x string) string { return editCodecs(name, x) }); err != nil {
@@ -201,9 +237,11 @@ func assemble(s *Sources) (*tree, error) {
 		}
 		t.write(lib, b)
 	}
-	t.remove("odm")
-	if err := t.addFS("odm", s.ODM); err != nil {
-		return nil, fmt.Errorf("odm: %w", err)
+	if s.ODM != nil {
+		t.remove("odm")
+		if err := t.addFS("odm", s.ODM); err != nil {
+			return nil, fmt.Errorf("odm: %w", err)
+		}
 	}
 	for _, f := range radioHALs {
 		t.remove("vendor/" + f)
@@ -227,14 +265,33 @@ func assemble(s *Sources) (*tree, error) {
 			}
 		}
 	}
-	t.write("bootconfig", Bootconfig(s.VendorBootconfig))
 	// There are no block devices: /data is a tmpfs that mount_all mounts
 	// (androidboot.fstab_suffix=bacon), unencrypted, which lets zygote start.
-	t.write("vendor/etc/fstab.bacon", []byte("tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount\n"))
+	const fstab = "tmpfs /data tmpfs nodev,noatime,nosuid,mode=0771,uid=1000,gid=1000 latemount\n"
+	t.write("vendor/etc/fstab.bacon", []byte(fstab))
+	if s.ODM != nil {
+		t.write("bootconfig", Bootconfig(s.VendorBootconfig))
+	} else {
+		// The emulator's vendor mounts fstab.ranchu, whatever the suffix.
+		t.write("bootconfig", SDKBootconfig())
+		t.write("vendor/etc/fstab.ranchu", []byte(fstab))
+		addRC(t, "bacon-ranchu.rc", ranchuRC)
+		for _, p := range sdkDroppedAPEXes {
+			t.remove(p)
+		}
+	}
 	addNoMic(t, s.logf)
 	addTimeZone(t)
-	if err := flattenAPEXes(t, s); err != nil {
-		return nil, err
+	t.mkdir("mnt/vendor") // the first stage's (InitCmd)
+	t.mkdir("mnt/product")
+	// Android 14's apexd takes flattened APEXes, which bacon makes (it had
+	// no loop devices); Android 15 and later's only the APEX files, which
+	// it mounts from loop devices.
+	flat := s.ODM != nil
+	if flat {
+		if err := flattenAPEXes(t, s); err != nil {
+			return nil, err
+		}
 	}
 	// After the APEXes are flattened: x86_64's says the features in one
 	// (com.android.hardware.core_permissions).
@@ -244,7 +301,7 @@ func assemble(s *Sources) (*tree, error) {
 	for _, p := range droppedAPEXParts {
 		t.remove(p)
 	}
-	if err := editProps(t, s.abi()); err != nil {
+	if err := editProps(t, s.abi(), flat); err != nil {
 		return nil, err
 	}
 	if s.Codec2 != nil {
@@ -262,14 +319,20 @@ func assemble(s *Sources) (*tree, error) {
 			return nil, err
 		}
 	}
+	if s.Vulkan != nil {
+		addVulkan(t, s.Vulkan)
+	}
 	if s.Venus != nil {
 		// Mesa's Venus for Cuttlefish's graphics: Vulkan on the host's GPU,
 		// which bacon chooses for containers with the GPU
 		// (ro.hardware.vulkan=virtio; SwiftShader stays for the others).
 		p := "vendor/lib64/hw/vulkan.virtio.so"
 		t.write(p, s.Venus)
-		if sib := t.get("vendor/lib64/hw/vulkan.pastel.so"); sib != nil {
-			t.get(p).xattrs = sib.xattrs
+		for _, sib := range []string{"vendor/lib64/hw/vulkan.pastel.so", "vendor/lib64/hw/vulkan.ranchu.so"} {
+			if e := t.get(sib); e != nil {
+				t.get(p).xattrs = e.xattrs
+				break
+			}
 		}
 	}
 	return t, nil
@@ -287,7 +350,7 @@ func deleteLines(s string, drop func(string) bool) string {
 }
 
 // editProps changes the build properties as bacon runs Android.
-func editProps(t *tree, abi string) error {
+func editProps(t *tree, abi string, flatAPEXes bool) error {
 	abilist := regexp.MustCompile(`(?m)^(ro\.[a-z]*\.product\.cpu\.abilist)=.*$`)
 	abilist32 := regexp.MustCompile(`(?m)^ro\.[a-z]*\.product\.cpu\.abilist32=.*(\n|$)`)
 	fingerprint := regexp.MustCompile(`(?m)^(ro\.[a-z]*\.build\.fingerprint)=.*$`)
@@ -301,7 +364,7 @@ func editProps(t *tree, abi string) error {
 	}
 	for _, p := range []string{"vendor/build.prop", "odm/etc/build.prop"} {
 		err := t.edit(p, func(x string) string {
-			if p == "vendor/build.prop" {
+			if p == "vendor/build.prop" && flatAPEXes {
 				// Flattened APEXes, which apexd bind-mounts (there are no
 				// loop devices).
 				x = regexp.MustCompile(`(?m)^ro\.apex\.updatable=true$`).ReplaceAllString(x, "ro.apex.updatable=false")
@@ -569,22 +632,23 @@ func apexManifest(b []byte) (string, uint64, error) {
 // manifest and codec list with those of theirs, and media_codecs.xml
 // includes the list first, so that its decoders come before the others.
 func addCodec2(t *tree, files map[string][]byte) error {
-	like := func(p string) string {
+	// The emulator's Codec2 service: Android 14's (HIDL) or 17's (AIDL).
+	like := func(p string) []string {
 		switch {
 		case strings.HasPrefix(p, "bin/hw/"):
-			return "vendor/bin/hw/android.hardware.media.c2@1.0-service-goldfish"
+			return []string{"vendor/bin/hw/android.hardware.media.c2@1.0-service-goldfish", "vendor/bin/hw/android.hardware.media.c2-service-goldfish"}
 		case strings.HasPrefix(p, "etc/init/"):
-			return "vendor/etc/init/android.hardware.media.c2@1.0-service-goldfish.rc"
+			return []string{"vendor/etc/init/android.hardware.media.c2@1.0-service-goldfish.rc", "vendor/etc/init/android.hardware.media.c2-service-goldfish.rc"}
 		case strings.HasPrefix(p, "etc/vintf/"):
-			return "vendor/etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml"
+			return []string{"vendor/etc/vintf/manifest/android.hardware.media.c2@1.0-service-goldfish.xml", "vendor/etc/vintf/manifest/android.hardware.media.c2-service-goldfish.xml"}
 		}
-		return "vendor/etc/media_codecs.xml"
+		return []string{"vendor/etc/media_codecs.xml"}
 	}
 	var list string
 	for p, b := range files {
-		model := t.get(like(p))
+		model := t.first(like(p)...)
 		if model == nil {
-			return fmt.Errorf("codec2: no %s to take the attributes of %s from", like(p), p)
+			return fmt.Errorf("codec2: no %s to take the attributes of %s from", like(p)[0], p)
 		}
 		dst := "vendor/" + p
 		t.write(dst, b)
@@ -645,9 +709,48 @@ const timeZoneRC = `on property:ro.persistent_properties.ready=true && property:
     setprop persist.sys.timezone ${ro.boot.bacon.timezone}
 `
 
-func addTimeZone(t *tree) {
-	const p = "vendor/etc/init/bacon-timezone.rc"
-	t.write(p, []byte(timeZoneRC))
+func addTimeZone(t *tree) { addRC(t, "bacon-timezone.rc", timeZoneRC) }
+
+// sdkDroppedAPEXes are the SDK's vendor's APEXes of hardware that bacon
+// has not: Thread (the simulated radio's HAL, and its feature), which
+// system_server would make a TUN interface for, and crash at boot without.
+var sdkDroppedAPEXes = []string{
+	"vendor/apex/com.android.hardware.threadnetwork-simulation-rcp.apex",
+}
+
+// ranchuRC sets for the SDK's vendor (Android 17's) what the emulator's
+// would have from the emulator, or Cuttlefish's set from its boot
+// parameters: graphics in the guest (the composer finds the display on DRM
+// and composes on the client side, through ANGLE) and the screen's density.
+const ranchuRC = `on early-init
+    setprop ro.vendor.hwcomposer.mode ${ro.boot.hardware.hwcomposer.mode}
+    setprop ro.vendor.hwcomposer.display_finder_mode ${ro.boot.hardware.hwcomposer.display_finder_mode}
+    setprop ro.sf.lcd_density ${ro.boot.lcd_density}
+`
+
+// addRC adds an init script of bacon's to vendor.
+func addRC(t *tree, name, rc string) {
+	p := "vendor/etc/init/" + name
+	t.write(p, []byte(rc))
 	e := t.get(p)
 	e.xattrs = map[string][]byte{"security.selinux": []byte("u:object_r:vendor_configs_file:s0\x00")}
+}
+
+// addVulkan puts SwiftShader into vendor: Vulkan on the CPU, which ANGLE
+// draws with in containers without the GPU (ro.hardware.vulkan=pastel; the
+// SDK's vendor has the emulator's alone, for its host). Its files take the
+// owners and labels of the vendor's Vulkan driver and libraries.
+func addVulkan(t *tree, files map[string][]byte) {
+	for p, b := range files {
+		model := t.first("vendor/lib64/hw/vulkan.ranchu.so", "vendor/lib64/hw/vulkan.pastel.so")
+		if !strings.HasPrefix(p, "lib64/hw/") {
+			model = t.first("vendor/lib64/libminigbm_gralloc.so", "vendor/lib64/libcutils.so")
+		}
+		dst := "vendor/" + p
+		t.write(dst, b)
+		if model != nil {
+			e := t.get(dst)
+			e.mode, e.uid, e.gid, e.xattrs = model.mode, model.uid, model.gid, model.xattrs
+		}
+	}
 }

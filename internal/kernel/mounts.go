@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"net"
+	"path"
 	"strconv"
 	"strings"
 
@@ -104,6 +105,18 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 			root = k.cgroupDir()
 		}
 		root.FS.ReadOnly = flags&msRdonly != 0
+	case "ext4", "erofs":
+		// Read-only, whatever was asked: apexd asks so.
+		if root, err = t.blockFS(opt(source)); err != nil {
+			return errno(err)
+		}
+		flags |= msRdonly
+	case "cgroup":
+		if !k.Android {
+			k.Unsupported("mount -t cgroup")
+			return errno(ENODEV)
+		}
+		root = cgroupV1Root()
 	case "bpf":
 		root = k.newBpfFS()
 	case "securityfs", "debugfs", "tracefs", "mqueue", "hugetlbfs", "configfs":
@@ -129,7 +142,7 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	if m.source == "" {
 		m.source = "none"
 	}
-	if ms := t.P.mounts.Load(); ms != nil {
+	if ms := t.localMounts(m.target); ms != nil {
 		if n != root {
 			ms.Mount(n, root) // seen by its namespace alone
 		}
@@ -175,7 +188,7 @@ func (t *Thread) bindMount(source string, n, entry *vfs.Inode) uint64 {
 	if src.IsDir() != n.IsDir() {
 		return errno(ENOTDIR)
 	}
-	if ms := t.P.mounts.Load(); ms != nil {
+	if ms := t.localMounts(t.walker().Path(n)); ms != nil {
 		if src != n {
 			ms.Bind(n, src) // seen by its namespace alone
 		}
@@ -205,7 +218,7 @@ func (t *Thread) bindMount(source string, n, entry *vfs.Inode) uint64 {
 // moveMount moves the mount at source to n (MS_MOVE).
 func (t *Thread) moveMount(source string, n *vfs.Inode) uint64 {
 	k := t.P.k
-	if t.P.mounts.Load() != nil {
+	if t.localMounts(t.walker().Path(n)) != nil {
 		k.Unsupported("mount --move in a mount namespace of its own")
 		return errno(EPERM)
 	}
@@ -276,7 +289,8 @@ func (k *Kernel) fsType(n *vfs.Inode) string {
 	}
 	switch {
 	case n.FS == k.Root.FS:
-		return "overlay"
+		_, typ := k.rootFS()
+		return typ
 	case n.FS == procFS:
 		return "proc"
 	}
@@ -389,7 +403,7 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 	entry := t.entry()
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()
-	if ms := t.P.mounts.Load(); ms != nil {
+	if ms := t.localMounts(p); ms != nil {
 		// Its own namespace: what it mounted, or one of all it hides.
 		if !ms.Unmount(n, func(root *vfs.Inode) *vfs.Inode {
 			for _, m := range k.mounts {
@@ -518,4 +532,48 @@ func (t *Thread) cgroupRmdir(dir *vfs.Inode, name string) (err error, ok bool) {
 		}
 	}
 	return nil, true
+}
+
+// rootFS is what /proc/mounts says the root is: overlayfs, as with Docker,
+// but for Android a device's root (/dev/root, ext4). Android 16 and later
+// remount each overlayfs mount at boot (overlay_remounter, for adb remount):
+// init aborted on the root, which cannot be unmounted.
+func (k *Kernel) rootFS() (source, typ string) {
+	if k.Android {
+		return "/dev/root", "ext4"
+	}
+	return "overlay", "overlay"
+}
+
+// cgroupV1Root is a hierarchy of cgroup v1 (Android's blkio, cpu and cpuset
+// in /dev): directories and files that programs make and write, which
+// control nothing. Android 16 and later stop setting up cgroups at the
+// first controller that does not mount (the hierarchy of cgroup v2 under
+// /sys/fs/cgroup/system with it), and then start no service.
+func cgroupV1Root() *vfs.Inode {
+	root := vfs.NewDir(vfs.NewFS(""), 0o755)
+	root.FS.Root = root
+	root.FS.Limit = 1 << 20
+	for _, name := range []string{"tasks", "cgroup.procs"} {
+		root.SetChild(name, vfs.NewInode(root.FS, S_IFREG|0o644))
+	}
+	return root
+}
+
+// localMounts is the namespace that a mount at target is of, nil for all:
+// the process's own, but in the shared namespaces of Android's init (see
+// unshare) only under /apex and /linkerconfig, which init makes private,
+// as each has its APEXes and linker configuration (bootstrap, default).
+func (t *Thread) localMounts(target string) *vfs.Mounts {
+	ms := t.P.mounts.Load()
+	if ms == nil || !ms.Shared {
+		return ms
+	}
+	target = path.Clean(target)
+	for _, d := range []string{"/apex", "/linkerconfig"} {
+		if target == d || strings.HasPrefix(target, d+"/") {
+			return ms
+		}
+	}
+	return nil
 }

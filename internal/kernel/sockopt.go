@@ -174,6 +174,14 @@ func (t *Thread) lingerClose(s *socket, nonblock bool) {
 }
 
 func (t *Thread) sysSetsockopt(fd, level, name int, val, vlen uint64) uint64 {
+	if level == IPPROTO_TCP && name == netdSockoptMagic && t.P.k.Android && t.P.k.bpfAttachedType(bpfCgroupSetsockopt) {
+		if s, f, err := t.sockFile(fd); err == nil {
+			defer f.DecRef()
+			if s.typ == SOCK_STREAM && (s.proto == 0 || s.proto == IPPROTO_TCP) {
+				return t.netdSetsockopt(s, val, vlen)
+			}
+		}
+	}
 	s, f, err := t.sockFile(fd)
 	if err != nil {
 		if nf, ok := t.nfFile(fd); ok {
@@ -304,6 +312,17 @@ func (s *socket) membership(group netip.Addr, join bool) error {
 }
 
 func (t *Thread) sysGetsockopt(fd, level, name int, val, lenp uint64) uint64 {
+	if level == SOL_SOCKET && name == netdSockoptMagic && t.P.k.Android && t.P.k.bpfAttachedType(bpfCgroupGetsockopt) {
+		return t.netdSockopt(val, lenp)
+	}
+	if level == IPPROTO_TCP && name == netdSockoptMagic && t.P.k.Android && t.P.k.bpfAttachedType(bpfCgroupGetsockopt) {
+		if s, f, err := t.sockFile(fd); err == nil {
+			defer f.DecRef()
+			if s.typ == SOCK_STREAM && (s.proto == 0 || s.proto == IPPROTO_TCP) {
+				return t.netdGetsockopt(s, val, lenp)
+			}
+		}
+	}
 	s, f, err := t.sockFile(fd)
 	if err != nil {
 		if nf, ok := t.nfFile(fd); ok {

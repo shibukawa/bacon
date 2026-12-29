@@ -3,6 +3,7 @@ package kernel
 import (
 	"encoding/binary"
 	"strconv"
+	"strings"
 	"sync"
 
 	. "github.com/shibukawa/bacon/internal/linux"
@@ -10,16 +11,18 @@ import (
 )
 
 // Loop devices: /dev/loop-control and /dev/loop0 to loop7, in privileged
-// containers as Docker gives the host's. A loop device reads and writes the
+// containers as Docker gives the host's, and more that LOOP_CTL_ADD and
+// LOOP_CTL_GET_FREE make (up to loopMax). A loop device reads and writes the
 // file it is bound to (losetup), from an offset and up to a size limit, and
-// answers the block device ioctls that programs size it with. bacon has no
-// block file systems, so mount does not take one; tools that only look at the
-// device (the Linux Test Project's setup, mkfs on a file, partition tools)
-// work with it.
+// answers the block device ioctls that programs size it with. mount takes a
+// read-only ext4 or EROFS on one (blockfs.go): Android's apexd activates its
+// APEXes so; Android has their nodes in /dev/block too, as its ueventd
+// would make them.
 
 const (
 	loopMajor      = 7
-	loopCount      = 8
+	loopCount      = 8   // made at the start
+	loopMax        = 256 // made on demand
 	loopCtlMinor   = 237 // misc device 10:237
 	loopSectorSize = 512
 )
@@ -45,6 +48,8 @@ const (
 	BLKRRPART    = 0x125F
 	BLKGETSIZE   = 0x1260
 	BLKFLSBUF    = 0x1261
+	BLKRASET     = 0x1262 // read-ahead, in sectors
+	BLKRAGET     = 0x1263
 	BLKSSZGET    = 0x1268
 	BLKIOMIN     = 0x1278
 	BLKIOOPT     = 0x1279
@@ -69,7 +74,11 @@ type loopDev struct {
 }
 
 type loopTable struct {
-	devs [loopCount]loopDev
+	devs [loopMax]loopDev
+
+	mu     sync.Mutex
+	exists [loopMax]bool
+	dev    *vfs.Inode // /dev, where the nodes are made
 }
 
 // setupLoop makes the device nodes.
@@ -77,17 +86,48 @@ func (k *Kernel) setupLoop(dev *vfs.Inode) {
 	ctl := vfs.NewInode(dev.FS, S_IFCHR|0o660)
 	ctl.Rdev = vfs.Mkdev(10, loopCtlMinor)
 	dev.SetChild("loop-control", ctl)
-	for i := range loopCount {
-		n := vfs.NewInode(dev.FS, S_IFBLK|0o660)
-		n.Rdev = vfs.Mkdev(loopMajor, uint32(i))
-		dev.SetChild("loop"+itoa(i), n)
+	if k.Android && dev.Child("block") == nil {
+		dev.SetChild("block", vfs.NewInode(dev.FS, S_IFDIR|0o755))
 	}
+	k.loops.dev = dev
+	for i := range loopCount {
+		k.addLoop(i)
+	}
+}
+
+// addLoop makes loop device i, if it is not there; it reports whether it
+// made it.
+func (k *Kernel) addLoop(i int) bool {
+	tab := &k.loops
+	tab.mu.Lock()
+	defer tab.mu.Unlock()
+	if tab.exists[i] {
+		return false
+	}
+	tab.exists[i] = true
+	for _, dir := range []*vfs.Inode{tab.dev, tab.dev.Child("block")} {
+		if dir == nil {
+			continue
+		}
+		n := vfs.NewInode(dir.FS, S_IFBLK|0o660)
+		n.Rdev = vfs.Mkdev(loopMajor, uint32(i))
+		n.GID = 6 // disk
+		dir.SetChild("loop"+itoa(i), n)
+	}
+	return true
+}
+
+// loopExists reports whether loop device i is there.
+func (k *Kernel) loopExists(i uint32) bool {
+	k.loops.mu.Lock()
+	defer k.loops.mu.Unlock()
+	return i < loopMax && k.loops.exists[i]
 }
 
 // openBlock opens a block device node.
 func (t *Thread) openBlock(n *vfs.Inode, flags int) (FileOps, error) {
 	major, minor := vfs.DevMajorMinor(n.Rdev)
-	if major == loopMajor && minor < loopCount && t.P.k.Privileged {
+	if major == loopMajor && t.P.k.Privileged && t.P.k.loopExists(minor) {
 		return devFile{&loopFile{d: &t.P.k.loops.devs[minor], minor: int(minor)}, n}, nil
 	}
 	return nil, ENXIO
@@ -106,6 +146,10 @@ func (c loopControl) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) 
 	switch cmd {
 	case LOOP_CTL_GET_FREE:
 		for i := range tab.devs {
+			if !c.k.loopExists(uint32(i)) {
+				c.k.addLoop(i)
+				return uint64(i), nil
+			}
 			d := &tab.devs[i]
 			d.mu.Lock()
 			free := d.file == nil
@@ -116,12 +160,23 @@ func (c loopControl) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) 
 		}
 		return 0, ENOSPC
 	case LOOP_CTL_ADD:
-		if int64(arg) >= 0 && arg < loopCount {
+		if int64(arg) < 0 { // the first that is not there
+			for i := range loopMax {
+				if c.k.addLoop(i) {
+					return uint64(i), nil
+				}
+			}
+			return 0, ENOSPC
+		}
+		if arg >= loopMax {
+			return 0, ENOSPC
+		}
+		if !c.k.addLoop(int(arg)) {
 			return 0, EEXIST
 		}
-		return 0, ENOSPC // there are loopCount devices, made at the start
+		return arg, nil
 	case LOOP_CTL_REMOVE:
-		if arg >= loopCount {
+		if !c.k.loopExists(uint32(arg)) {
 			return 0, ENODEV
 		}
 		d := &tab.devs[arg]
@@ -336,6 +391,10 @@ func (l *loopFile) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 		}
 		d.mu.Unlock()
 		return put(b)
+	case BLKRASET: // apexd sets it; reads are not ahead here
+		return 0, nil
+	case BLKRAGET:
+		return put(le.AppendUint64(nil, 256))
 	case LOOP_SET_CAPACITY, LOOP_SET_DIRECT_IO, LOOP_SET_BLOCK_SZ, BLKFLSBUF, BLKDISCARD:
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -398,8 +457,29 @@ func (k *Kernel) setupLoopSys(sys *vfs.Inode) {
 		sys.SetChild("dev", devDir)
 	}
 	devDir.SetChild("block", devBlock)
-	for i := range loopCount {
+	devBlock.GenChild = func(name string) *vfs.Inode {
+		n, err := strconv.Atoi(strings.TrimPrefix(name, "7:"))
+		if !strings.HasPrefix(name, "7:") || err != nil || n < 0 || !k.loopExists(uint32(n)) {
+			return nil
+		}
+		return symNode(func() string { return "../../block/loop" + itoa(n) })
+	}
+	block.GenChild = func(name string) *vfs.Inode {
+		n, err := strconv.Atoi(strings.TrimPrefix(name, "loop"))
+		if !strings.HasPrefix(name, "loop") || err != nil || n < 0 || !k.loopExists(uint32(n)) {
+			return nil
+		}
+		return k.loopSysDir(n)
+	}
+	for i := range loopCount { // listed; those made later are found by name
 		devBlock.SetChild("7:"+itoa(i), symNode(func() string { return "../../block/loop" + itoa(i) }))
+		block.SetChild("loop"+itoa(i), k.loopSysDir(i))
+	}
+}
+
+// loopSysDir is /sys/block/loopN.
+func (k *Kernel) loopSysDir(i int) *vfs.Inode {
+	{
 		d := &k.loops.devs[i]
 		get := func(f func() string) *vfs.Inode {
 			return genText(func() string {
@@ -408,7 +488,7 @@ func (k *Kernel) setupLoopSys(sys *vfs.Inode) {
 				return f() + "\n"
 			})
 		}
-		block.SetChild("loop"+itoa(i), dirNode(func() map[string]*vfs.Inode {
+		return dirNode(func() map[string]*vfs.Inode {
 			m := map[string]*vfs.Inode{
 				"dev": genText(func() string { return "7:" + itoa(i) + "\n" }),
 				"size": get(func() string {
@@ -419,6 +499,18 @@ func (k *Kernel) setupLoopSys(sys *vfs.Inode) {
 				}),
 				"ro":        get(func() string { return itoa(int(d.flags & loFlagsReadOnly)) }),
 				"removable": genText(func() string { return "0\n" }),
+				// apexd tunes these; writes change nothing.
+				"queue": dirNode(func() map[string]*vfs.Inode {
+					m := map[string]*vfs.Inode{
+						"read_ahead_kb": genText(func() string { return "128\n" }),
+						"nr_requests":   genText(func() string { return "128\n" }),
+						"scheduler":     genText(func() string { return "[none]\n" }),
+					}
+					for _, n := range m {
+						n.Mode = S_IFREG | 0o644
+					}
+					return m
+				}),
 			}
 			d.mu.Lock()
 			bound := d.file != nil
@@ -436,6 +528,6 @@ func (k *Kernel) setupLoopSys(sys *vfs.Inode) {
 				})
 			}
 			return m
-		}))
+		})
 	}
 }

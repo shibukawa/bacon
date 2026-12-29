@@ -71,6 +71,14 @@ const (
 	bpfMapCpumap        = 16
 	bpfMapXskmap        = 17
 	bpfMapRingbuf       = 27
+
+	// Local storage: a value per socket, inode, task or cgroup, keyed by
+	// its descriptor; made with max_entries 0 (Android 17's netd.o has
+	// sk_storage).
+	bpfMapSkStorage    = 24
+	bpfMapInodeStorage = 28
+	bpfMapTaskStorage  = 29
+	bpfMapCgrpStorage  = 32
 )
 
 // bpfState is the kernel's: objects by id, and what is attached where.
@@ -223,9 +231,13 @@ func (t *Thread) sysBpf(cmd int, attr, size uint64) uint64 {
 	case bpfMapCreate, bpfProgLoad, bpfBtfLoad, bpfProgAttach, bpfProgDetach, bpfProgQuery, bpfLinkCreate,
 		bpfRawTracepointOpen, bpfMapGetNextID, bpfProgGetNextID, bpfBtfGetNextID, bpfMapGetFdByID,
 		bpfProgGetFdByID, bpfBtfGetFdByID:
-		// Attaching to a cgroup takes CAP_NET_ADMIN (netd has it).
+		// Attaching to a cgroup takes CAP_NET_ADMIN (netd has it). Maps
+		// anyone may make once kernel.unprivileged_bpf_disabled is 0, as
+		// Android's bpfloader makes it (SELinux decides there): Android
+		// 17's netd makes one, without CAP_BPF.
 		cgroup := cmd == bpfProgAttach || cmd == bpfProgDetach || cmd == bpfProgQuery
-		if !t.capable(capSysAdmin) && !t.capable(capBPF) && !(cgroup && t.capable(capNetAdmin)) {
+		unprivMap := cmd == bpfMapCreate && t.P.k.sysctls.get("kernel.unprivileged_bpf_disabled") == "0"
+		if !t.capable(capSysAdmin) && !t.capable(capBPF) && !(cgroup && t.capable(capNetAdmin)) && !unprivMap {
 			return errno(EPERM)
 		}
 	}
@@ -254,6 +266,10 @@ func (t *Thread) sysBpf(cmd int, attr, size uint64) uint64 {
 				return errno(EINVAL)
 			}
 			m.ring = mm.NewSharedObject(t.P.k.M.Mem, nil)
+		case m.typ == bpfMapSkStorage || m.typ == bpfMapInodeStorage || m.typ == bpfMapTaskStorage || m.typ == bpfMapCgrpStorage:
+			if m.maxEntries != 0 || m.keySize != 4 || m.valueSize == 0 {
+				return errno(EINVAL)
+			}
 		case m.maxEntries == 0 || m.keySize == 0 && m.typ != bpfMapArray:
 			return errno(EINVAL)
 		case m.arrayLike() && m.keySize != 4:
@@ -535,6 +551,10 @@ func bpfInfo(o bpfObj) []byte {
 		le.PutUint32(b[0:], o.typ)
 		le.PutUint32(b[4:], o.id)
 		copy(b[8:16], o.tag[:])
+		// jited_prog_len: bacon runs programs as they are, which is
+		// what a JIT is to their loaders. Android 17's NetBpfLoad stops
+		// at a program the kernel did not JIT, and the boot with it.
+		le.PutUint32(b[16:], uint32(8*o.insns))
 		le.PutUint32(b[20:], uint32(8*o.insns)) // xlated_prog_len
 		copy(b[64:80], o.name[:])
 		return b
@@ -740,4 +760,84 @@ func prefixMatch(a, b []byte, bits int) bool {
 		return full < len(a) && full < len(b) && a[full]&mask == b[full]&mask
 	}
 	return true
+}
+
+// The attach types of cgroup getsockopt and setsockopt programs.
+const (
+	bpfCgroupGetsockopt = 21
+	bpfCgroupSetsockopt = 22
+)
+
+// bpfAttachedType reports whether a program is attached as typ anywhere.
+func (k *Kernel) bpfAttachedType(typ uint32) bool {
+	s := k.bpf()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for at, ids := range s.attached {
+		if at.typ == typ && len(ids) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// netdSockoptMagic is the option that Android's netd asks of its cgroup
+// getsockopt program (getsockopt/prog in netd.o): bacon keeps BPF programs
+// but runs none, and netd aborts at boot (Android 15 and later) if the
+// program does not answer. For SOL_SOCKET the program answers 8 bytes of
+// the socket's storage, 0 for a socket that has none, and EINVAL if there is
+// no room for them; that is what netd checks.
+const netdSockoptMagic = 0x0ad01d01
+
+func (t *Thread) netdSockopt(val, lenp uint64) uint64 {
+	b := make([]byte, 4)
+	if t.P.MM.CopyIn(lenp, b) != nil {
+		return errno(EFAULT)
+	}
+	if binary.LittleEndian.Uint32(b) < 8 {
+		return errno(EINVAL)
+	}
+	if t.P.MM.CopyOut(val, make([]byte, 8)) != nil {
+		return errno(EFAULT)
+	}
+	return errno(t.P.MM.CopyOut(lenp, binary.LittleEndian.AppendUint32(nil, 8)))
+}
+
+// For a TCP socket, netd's programs keep a byte of the socket's storage,
+// 1 when the socket is made (inet_create), which only root (netd) reads
+// (getsockopt) and sets (setsockopt, to 0 or 1); EINVAL without room for it.
+func (t *Thread) netdGetsockopt(s *socket, val, lenp uint64) uint64 {
+	if t.P.Creds.EUID != 0 {
+		return errno(EPERM)
+	}
+	b := make([]byte, 4)
+	if t.P.MM.CopyIn(lenp, b) != nil {
+		return errno(EFAULT)
+	}
+	if binary.LittleEndian.Uint32(b) < 1 {
+		return errno(EINVAL)
+	}
+	v := byte(1)
+	if s.netdOff.Load() {
+		v = 0
+	}
+	if t.P.MM.CopyOut(val, []byte{v}) != nil {
+		return errno(EFAULT)
+	}
+	return errno(t.P.MM.CopyOut(lenp, binary.LittleEndian.AppendUint32(nil, 1)))
+}
+
+func (t *Thread) netdSetsockopt(s *socket, val, vlen uint64) uint64 {
+	if t.P.Creds.EUID != 0 {
+		return errno(EPERM)
+	}
+	if vlen < 1 {
+		return errno(EINVAL)
+	}
+	b := make([]byte, 1)
+	if t.P.MM.CopyIn(val, b) != nil {
+		return errno(EFAULT)
+	}
+	s.netdOff.Store(b[0] == 0)
+	return 0
 }

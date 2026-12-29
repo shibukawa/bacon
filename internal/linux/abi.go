@@ -31,6 +31,7 @@ const (
 	EEXIST          Errno = 17
 	EXDEV           Errno = 18
 	ENODEV          Errno = 19
+	ENOTBLK         Errno = 15
 	ENOTDIR         Errno = 20
 	EISDIR          Errno = 21
 	EINVAL          Errno = 22
