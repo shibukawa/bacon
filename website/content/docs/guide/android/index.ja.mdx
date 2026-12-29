@@ -16,7 +16,7 @@ bacon は Windows、macOS、Linux で行う。
   items={[
     { name: 'home', alt: 'bacon の Android 17 のホーム画面', caption: 'ホーム画面' },
     { name: 'about', alt: '設定のデバイス情報。Android バージョン 17', caption: 'Android 17' },
-    { name: 'settings', alt: 'Android 17 の設定アプリ', caption: '設定' },
+    { name: 'chrome', alt: 'bacon の Android 17 の Chrome で go.dev を表示したところ', caption: 'Chrome' },
     { name: 'quick-settings', alt: '通知のシェード。bacon keyboard configured', caption: 'bacon のキーボード' },
   ]}
 />
@@ -113,7 +113,6 @@ Google のライセンスに従ってほかへ渡すことはない。利用者�
 ## まだないもの
 
 - **adb。** adbd はまだない。アプリのインストールと起動は [bacon のコマンド](./apps.mdx)で、シェルは `bacon exec` で行う。
-- **macOS の Chrome。** 最初の画面のすぐあとで止まる (M1 で確認)。Windows on ARM64 では動く。
 - ウィンドウを閉じてもまだスリープしない。動き続けるので、`bacon stop android` で止める。
 - Google Play はない。Play ストア付きのイメージはユーザービルドである。
 - Android 15 と 16: SDK のイメージのグラフィックスがエミュレーターのデバイスを必要とする。

@@ -831,10 +831,23 @@ Left: devicelockcontroller fails to start; then adbd and the other
 - `/proc/PID/maps`: Linux ends the inode with a space also where no name follows (`mapsLine`).
   crashpad reads the inode up to that space, and without one read on into the next line ("format
   error"), so Chrome's crash reports had no memory map.
-- Left: on macOS (M1) Chrome dies by SIGTRAP (a CHECK in `libmonochrome_64.so`, without a message)
-  right after its first-run screen, on the GPU and on SwiftShader alike; Android 17's Chrome runs on
-  Windows on ARM64, and Android 14's on macOS. The signal arrives as `SI_USER` with an address in
-  its pid and uid, which is to be looked at too.
+- Chrome died by SIGTRAP (a CHECK of `libmonochrome_64.so`) right after its first-run screen on
+  macOS (M1), on the GPU and on SwiftShader alike. Traced (its process's system calls alone), it
+  was two things that Linux refuses and bacon took:
+  - memfd seals: `F_ADD_SEALS` and `F_GET_SEALS` answered 0 and kept nothing. Chrome seals its
+    read-only shared memory with `F_SEAL_FUTURE_WRITE` and checks that `F_GET_SEALS` says so. The
+    seals are now the inode's (`seals.go`), as Linux's mm/memfd.c: a memfd without
+    `MFD_ALLOW_SEALING` has `F_SEAL_SEAL`, `MFD_NOEXEC_SEAL` `F_SEAL_EXEC`; write, truncate,
+    fallocate and shared writable mappings are refused (EPERM) as the seals say, and a shared
+    mapping made under a write seal may not be made writable (`mm.MapNoMayWrite`, Linux's
+    `VM_MAYWRITE` cleared: EACCES). Linux's EBUSY for `F_SEAL_WRITE` over writable mappings that
+    exist is not done.
+  - Flags that do not exist: mojo (`channel_linux.cc`) asks whether the kernel has memfd_create
+    and eventfd2 by calling them with flags of `~0`, and PCHECKs that they fail with EINVAL. bacon
+    gave a descriptor for both. Both check their flags now.
+
+  The SIGTRAP came to debuggerd as `SI_USER`: crashpad's handler raises it again
+  (`rt_tgsigqueueinfo`) after it has written its report. Chrome now opens pages, on the GPU.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

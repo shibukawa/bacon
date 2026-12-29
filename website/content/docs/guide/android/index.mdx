@@ -16,7 +16,7 @@ Venus). What Waydroid is on a Linux host, bacon is on Windows, macOS and Linux.
   items={[
     { name: 'home', alt: 'The home screen of Android 17 in bacon', caption: 'The home screen' },
     { name: 'about', alt: 'Settings, About emulated device: Android version 17', caption: 'Android 17' },
-    { name: 'settings', alt: 'The Settings app of Android 17', caption: 'Settings' },
+    { name: 'chrome', alt: 'Chrome showing go.dev in Android 17 in bacon', caption: 'Chrome' },
     { name: 'quick-settings', alt: 'The notification shade, with bacon keyboard configured', caption: "bacon's keyboard" },
   ]}
 />
@@ -116,7 +116,6 @@ bacon) does not download them again. Older names (`android:34`) are taken for `a
 
 - **adb.** There is no adbd yet: the [commands of bacon](./apps.mdx) install and start apps,
   and `bacon exec` gives a shell.
-- **Chrome on macOS.** Chrome stops right after its first screen (seen on an M1); on Windows on ARM64 it works.
 - Closing the window does not put the device to sleep yet: it keeps running. `bacon stop android`
   stops it.
 - No Google Play: the images with Play Store are user builds.
