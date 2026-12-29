@@ -833,10 +833,19 @@ func (v *view) key(e objc.ID, down bool) {
 	if down && objc.Send[bool](e, selIsARepeat) {
 		return // the guest repeats keys itself
 	}
-	if objc.Send[uint64](e, selModifierFlags)&(1<<20) != 0 {
-		return // with Command: the viewer's, not the guest's
-	}
 	code := uint16(objc.Send[uint64](e, selKeyCode))
+	if objc.Send[uint64](e, selModifierFlags)&(1<<20) != 0 {
+		// With Command: the viewer's (its menu took those it has), but for
+		// the Mac's editing keys, which are Control's on Android.
+		if lk, ok := commandKeys[code]; ok && down {
+			if code == 0x09 { // Cmd-V: the Mac's clipboard first
+				v.syncClipboard()
+			}
+			v.c.Input(Event{Kind: KeyDown, Code: keyLeftCtrl}, Event{Kind: KeyDown, Code: lk},
+				Event{Kind: KeyUp, Code: lk}, Event{Kind: KeyUp, Code: keyLeftCtrl})
+		}
+		return
+	}
 	if v.imeKey(e, down, code) {
 		return // macOS's input method took it: text for the device's editor
 	}
@@ -848,6 +857,14 @@ func (v *view) key(e objc.ID, down bool) {
 		v.c.Input(Event{Kind: kind, Code: lk})
 	}
 }
+
+// keyLeftCtrl is Linux's KEY_LEFTCTRL.
+const keyLeftCtrl = 29
+
+// commandKeys are the Mac's editing keys with Command (Cmd-A, -Z, -X, -C,
+// -V; with Shift too, which Android has as it is), which the device gets
+// with Control: kVK_* to Linux's KEY_*.
+var commandKeys = map[uint16]uint16{0x00: 30, 0x06: 44, 0x07: 45, 0x08: 46, 0x09: 47}
 
 // Modifier keys come as flagsChanged, with the mask they changed.
 var modifierMasks = map[uint16]uint64{
