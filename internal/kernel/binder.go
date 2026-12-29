@@ -143,6 +143,9 @@ type binderThread struct {
 	stack  *binderTxn // the transactions it sent or handles, innermost first
 	looper int
 	wake   chan struct{}
+	// needReturn makes the thread's read return without work, set by a
+	// close of a descriptor of the process (Flush), until its ioctl ends.
+	needReturn bool
 }
 
 type binderNode struct {
@@ -359,6 +362,15 @@ func (th *binderThread) enqueue(w *binderWork) {
 func (pr *binderProc) Ioctl(t *Thread, f *File, cmd, arg uint64) (uint64, error) {
 	d := pr.dev
 	as := t.P.MM
+	defer func() {
+		// As Linux at the end of binder_ioctl: a close asks each thread
+		// to come back once.
+		d.mu.Lock()
+		if th := pr.threads[t.TID]; th != nil {
+			th.needReturn = false
+		}
+		d.mu.Unlock()
+	}()
 	switch cmd {
 	case binderWriteRead:
 		return 0, pr.writeRead(t, f, arg)
@@ -1139,7 +1151,7 @@ loop:
 			w = pr.todo[0]
 		}
 		if w == nil {
-			if len(out) > 4 || !fresh && len(out) > 0 {
+			if len(out) > 4 || !fresh && len(out) > 0 || th.needReturn {
 				break loop
 			}
 			if f.NonBlock() {
@@ -1302,6 +1314,22 @@ func (pr *binderProc) threadGone(th *binderThread) {
 			break
 		}
 	}
+}
+
+// Flush is a close of one of the process's descriptors of binder, as
+// Linux's binder_flush: each of its threads returns from the read it waits
+// in, without work. libbinder's IPCThreadState::stopProcess closes the
+// descriptor so that the thread pool ends (its threads find no descriptor
+// on their next read): app_process's tools (uiautomator, am instrument)
+// end so, else ART's DestroyJavaVM waits for those non-daemon threads.
+func (pr *binderProc) Flush() {
+	d := pr.dev
+	d.mu.Lock()
+	for _, th := range pr.threads {
+		th.needReturn = true
+		th.signal()
+	}
+	d.mu.Unlock()
 }
 
 // Release ends the process: its nodes die, with notifications to those who

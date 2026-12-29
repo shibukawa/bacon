@@ -86,7 +86,8 @@ func ensureAndroidImage(e *engine, ref string, accept bool) int {
 		return 0 // bacon run pulls it from its registry
 	}
 	fmt.Fprintf(os.Stderr, "%s is not here yet: making it (bacon android pull)\n", ref)
-	args := []string{strconv.Itoa(version)}
+	// The flags first: android pull's flags end at its argument.
+	var args []string
 	if accept {
 		args = append(args, "--accept-license")
 	}
@@ -97,7 +98,7 @@ func ensureAndroidImage(e *engine, ref string, accept bool) int {
 	default:
 		args = append(args, "--arch", arch)
 	}
-	return androidPull(args)
+	return androidPull(append(args, strconv.Itoa(version)))
 }
 
 // isPulledAndroid reports whether ref names an image that bacon android

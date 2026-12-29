@@ -884,7 +884,9 @@ func (c *Container) Argv() []string {
 	return append(append([]string{}, ep...), cmd...)
 }
 
-func (c *Container) env(extra []string, tty bool) []string {
+// env is the environment of a process: the image's, then base, the
+// container's (-e) and extra.
+func (c *Container) env(base, extra []string, tty bool) []string {
 	env := map[string]string{}
 	var order []string
 	set := func(kv string) {
@@ -911,6 +913,9 @@ func (c *Container) env(extra []string, tty bool) []string {
 	}
 	if c.Spec.Audio != kernel.AudioNone {
 		set("PULSE_SERVER=unix:" + kernel.PulseSocket)
+	}
+	for _, kv := range base {
+		set(kv)
 	}
 	for _, kv := range c.Spec.Env {
 		set(kv)
@@ -1047,7 +1052,7 @@ func (c *Container) Start() error {
 		wd = c.Spec.Image.Config.Config.WorkingDir
 	}
 	p, tty, err := c.spawn(ExecSpec{
-		init: c.Spec.Init, Argv: argv, Env: c.Spec.Env, WorkingDir: wd, User: c.defaultUser(), TTY: c.Spec.TTY,
+		first: true, init: c.Spec.Init, Argv: argv, Env: c.Spec.Env, WorkingDir: wd, User: c.defaultUser(), TTY: c.Spec.TTY,
 		Stdin: c.Spec.Stdin, Stdout: c.Spec.Stdout, Stderr: c.Spec.Stderr, Rows: c.Spec.Rows, Cols: c.Spec.Cols,
 	})
 	if err != nil {
@@ -1072,7 +1077,8 @@ type ExecSpec struct {
 	Rows, Cols uint16
 	Privileged bool // all capabilities, whatever the container has
 
-	init bool
+	init  bool
+	first bool // the container's own process, not an exec
 }
 
 // Exec starts an additional process (docker exec).
@@ -1108,7 +1114,11 @@ func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	env := c.env(e.Env, e.TTY)
+	var base []string
+	if c.Spec.Android && !e.first {
+		base = c.androidEnv()
+	}
+	env := c.env(base, e.Env, e.TTY)
 	hasHome := false
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "HOME=") {
@@ -1129,6 +1139,13 @@ func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 	if !strings.Contains(exe, "/") {
 		exe = c.lookPath(exe, env)
 	}
+	if c.Spec.Android && !e.first && c.androidScript(exe) {
+		// As adb shell, whose commands go through sh: a script without #!
+		// (monkey, and others of /system/bin) runs in Android's shell,
+		// as the shell runs a file that execve calls ENOEXEC.
+		argv = append([]string{"/system/bin/sh", exe}, argv[1:]...)
+		exe = "/system/bin/sh"
+	}
 	o := kernel.SpawnOptions{Path: exe, Argv: argv, Envp: env, Cwd: wd, UID: uid, GID: gid,
 		Caps: kernel.DefaultCaps, NoNewPrivs: c.Spec.NoNewPrivs}
 	if c.Spec.Caps != nil {
@@ -1140,6 +1157,7 @@ func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 		}
 	}
 	o.Rlimits, o.Init = c.Spec.Rlimits, e.init
+	o.UnderInit = c.Spec.Android && !e.first
 	if o.Groups, err = c.groups(e.User, gid); err != nil {
 		return nil, nil, err
 	}
