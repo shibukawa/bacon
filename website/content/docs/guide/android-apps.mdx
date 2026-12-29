@@ -1,0 +1,220 @@
+---
+title: Debugging Android apps
+description: Put an Ebitengine game or an app made with the Android SDK on bacon's Android, run it and read its log.
+---
+
+bacon's Android is not an emulator: it is a container that runs Android's userland on bacon's kernel.
+APKs install and run as usual, but adb does not work yet (see [Limits](#limits)). Installing,
+starting and reading the log go through `bacon android`:
+
+```
+bacon android run -d                              # start Android (makes the image the first time)
+bacon android install --launch android app.apk    # install and start
+bacon android logcat -p com.example.app android   # the app's log
+```
+
+The container is called `android` by default (`run --name` changes it); the examples below use that.
+
+Samples to try right away are in the repository's
+[`examples/android`](https://github.com/shibukawa/bacon/tree/main/examples/android): an app in Java
+alone and an Ebitengine game, whose APKs are made with the SDK's tools alone (aapt2, javac, d8,
+apksigner), without Gradle or Android Studio.
+
+## Starting Android
+
+```
+bacon android run
+```
+
+If there is no `android:17` image, this fetches the SDK's system image from Google and makes one.
+It shows the image's license first; type `y` to agree. Once Android is up, its screen opens in a
+window. Closing the window puts Android to sleep, and the next `run` wakes it where it was.
+`bacon stop android` stops the container, and the next start is a new boot: `/data` starts empty at
+each boot, so the apps you installed and their data are gone. Install them again.
+
+With `-d` it starts without a window; `bacon android view android` opens one later.
+
+The image has the host's ABI:
+
+| Host | ABI |
+|---|---|
+| macOS (Apple Silicon), Windows on ARM64 | `arm64-v8a` |
+| Linux x86-64, Windows x64 | `x86_64` |
+
+Native code for the other ABI does not run (there is no native bridge that translates ARM code).
+Apps in Java or Kotlin alone run on both. Apps with native code, Ebitengine games among them, have to
+include libraries for the host's ABI.
+
+The screen is drawn on the host's GPU (GLES through ANGLE and Venus to the host's Vulkan). Without a
+GPU (on macOS without virglrenderer, for example), SwiftShader draws on the CPU, and bacon warns about
+it. Ebitengine games still run then, at a lower frame rate (about 30 FPS on Apple Silicon; the game's
+updates stay at 60 TPS).
+
+## Ebitengine games
+
+`ebitenmobile bind` makes an Ebitengine game an Android library (AAR), and an Android project that uses
+it makes the APK. The steps are those of Ebitengine's
+[mobile documentation](https://ebitengine.org/en/documents/mobile.html); the last one, putting it on a
+device, becomes `bacon android install`.
+
+You need Go, the Android SDK and NDK (`ANDROID_HOME` and `ANDROID_NDK_HOME`) and a JDK. Android
+Studio is only needed to build the APK (Gradle builds it without it too).
+
+### 1. A package for mobile
+
+A package that only gives the game's `ebiten.Game` to `mobile.SetGame`:
+
+```go title="mobile/mobile.go"
+package mobile
+
+import (
+	"github.com/hajimehoshi/ebiten/v2/mobile"
+
+	"example.com/mygame/game"
+)
+
+func init() {
+	mobile.SetGame(game.New())
+}
+
+// Dummy is an exported function, so that gomobile binds this package.
+func Dummy() {}
+```
+
+### 2. The AAR
+
+```
+go install github.com/hajimehoshi/ebiten/v2/cmd/ebitenmobile@latest
+ebitenmobile bind -target android/arm64 -javapkg com.example.mygame \
+    -o android/app/libs/mygame.aar ./mobile
+```
+
+`-target` follows the host's ABI: `android/amd64` on Linux and Windows x64. To ship to both, `-target
+android` includes every ABI (and takes longer).
+
+### 3. The APK
+
+Make a project with an empty activity in `android/` with Android Studio, and add the AAR to
+`app/build.gradle`:
+
+```groovy title="android/app/build.gradle"
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.aar'])
+}
+```
+
+The AAR has a view, `com.example.mygame.mobile.EbitenView`. Put it in the activity's layout, and
+pause and resume the game in the activity's `onPause` and `onResume` (`suspendGame` and
+`resumeGame`). Ebitengine's documentation and `mobile/android` of
+[go-inovation](https://github.com/hajimehoshi/go-inovation) show a whole activity and layout.
+
+```
+cd android
+./gradlew assembleDebug
+```
+
+The APK is `app/build/outputs/apk/debug/app-debug.apk`. It is signed with the debug key, so it
+installs as it is.
+
+### 4. Install and run
+
+```
+bacon android install --launch android app/build/outputs/apk/debug/app-debug.apk
+bacon android logcat -p com.example.mygame android
+```
+
+What Go writes with `log` or `fmt.Println` goes to logcat with the tag `GoLog`. For the game's lines
+alone:
+
+```
+bacon android logcat android -s GoLog
+```
+
+## Android SDK apps
+
+Apps in Java or Kotlin go the same way. Make a new project in Android Studio (Empty Views Activity,
+for example), build a debug APK with Gradle and install it:
+
+```
+./gradlew assembleDebug
+bacon android install --launch android app/build/outputs/apk/debug/app-debug.apk
+```
+
+`android.util.Log` writes to logcat with its tag:
+
+```kotlin
+Log.d("MyApp", "clicked")
+```
+
+```
+bacon android logcat -p com.example.myapp android
+```
+
+Apps with the NDK need the host's ABI (`arm64-v8a` or `x86_64`) in `abiFilters` of `build.gradle`.
+
+## Change, run again
+
+`install` replaces an installed package (`pm install -r`); the app's data stays. Installing a new
+APK stops the app, so start `logcat -p` again for its log (`-p` follows the process that runs then).
+
+When the package was installed before, `install --launch` starts nothing and ends with an error (it
+starts the package that is new). From the second time on, start it with `launch`:
+
+```
+bacon android launch android com.example.mygame
+```
+
+For an Ebitengine game, a script from the AAR to the running game makes it quick:
+
+```sh title="run-android.sh"
+#!/bin/sh
+set -e
+ebitenmobile bind -target android/arm64 -javapkg com.example.mygame \
+    -o android/app/libs/mygame.aar ./mobile
+(cd android && ./gradlew assembleDebug)
+bacon android install android android/app/build/outputs/apk/debug/app-debug.apk
+bacon android launch android com.example.mygame
+exec bacon android logcat -p com.example.mygame android
+```
+
+## Tools for debugging
+
+bacon is the kernel, so `bacon exec` runs commands in the container directly, in place of adb shell:
+
+```
+bacon exec -it android /system/bin/sh                     # a shell
+bacon exec android am force-stop com.example.mygame       # stop the app
+bacon exec android pm clear com.example.mygame            # clear its data
+bacon exec android dumpsys activity top                   # the activity in front
+bacon exec android dumpsys gfxinfo com.example.myapp      # frame times (apps of SDK views)
+bacon exec android screencap -p > screen.png              # a screenshot
+```
+
+`dumpsys gfxinfo` counts the frames that Android's views draw, not those that an Ebitengine game draws
+on its SurfaceView. For a game, show `ebiten.ActualFPS()` on the screen or log it.
+
+The standard output of `bacon exec` reaches the host as it is, which takes files out too
+(`bacon exec android cat /data/data/com.example.mygame/files/save.dat > save.dat`).
+
+- **Crashes**: Java exceptions and native crashes (Go panics too) are in logcat. For crashes alone,
+  `bacon android logcat android -b crash`. Native crashes leave tombstones in `/data/tombstones`.
+- **Files**: `bacon cp` copies files and directories in and out. The app's data, for example:
+  `bacon cp android:/data/data/com.example.mygame/files ./files`. `bacon cp` needs the docker CLI
+  (`bacon install docker-cli`).
+- **Buttons and rotation**: `bacon android key android back` (also `home`, `overview`, `power`,
+  `volume-up`, `volume-down`) presses a button, `bacon android rotate android 90` turns the screen.
+- **Touches from scripts**: `bacon exec android input tap X Y` touches the screen (in the screen's
+  pixels, which `wm size` tells). A tap of `input tap` is released within a frame, though, and
+  Ebitengine's `inpututil.AppendJustPressedTouchIDs` can miss it. For games, press longer with a short
+  swipe to the same place: `bacon exec android input swipe X Y X Y 150`.
+- **Where things are on the screen**: `bacon exec android uiautomator dump /sdcard/ui.xml` writes the
+  tree of the views in front as XML, each with its `text` and `bounds` (in pixels): where to
+  `input tap`, without measuring screenshots.
+
+## Limits
+
+- **No adb.** adbd does not run yet. So Android Studio's Run and Debug buttons, `./gradlew
+  installDebug` and the tools that use adb (scrcpy, for example) do not find bacon's Android. Build
+  with Gradle, install with `bacon android install`.
+- **No debugger.** Java's debugger (JDWP) goes through adb, so it does not connect. Use the log.
+- It is a tool for development, not a place to keep untrusted apps apart.
