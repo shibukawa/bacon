@@ -8,6 +8,7 @@
     "go-testing",
     "without-hypervisor",
     "security",
+    "cli",
     "reference"
   ]
 }

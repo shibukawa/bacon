@@ -24,7 +24,7 @@ commands work as `docker …`. Clients of the Docker Engine API work too: they t
 bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `inspect`, `cp`,
 `login`, …) and flags that bacon does not know go to its
 [docker CLI](./installation.mdx#the-docker-cli), `bacon-docker`, against the same `bacon serve`.
-`bacon --help` lists what bacon adds, such as `fork` and `ui`.
+`bacon --help` lists what bacon adds, such as `fork` and `ui`; see [Commands](../advanced/cli.mdx).
 
 ## Compatibility
 
@@ -44,14 +44,15 @@ bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `ins
 | `--init`, `--read-only`, `--tmpfs`, `--ulimit`, `--group-add`, `--dns`, `--network none`, `-P`, `--volumes-from` | ✅ | The sizes of `--tmpfs` and `--shm-size` hold (`ENOSPC`) |
 | `--network host` | ✅ | Ports that the container listens on are host ports; see [Networks](#networks) |
 | File locks in bind mounts and volumes | ✅ | Also against other containers and host programs; see [Volumes and bind mounts](#volumes-and-bind-mounts) |
-| `docker pause`, `commit`, `diff`, `export`, `import`, `search` | ✅ | |
+| `docker pause`, `commit`, `diff`, `export`, `import`, `search` | ✅ | See [Other commands](#other-commands) |
 | `--cpu-shares`, `--memory-swap`, disk I/O limits, `--pid host`, `--ipc host`, other log drivers | ❌ | A warning when the container is created |
 | `host.docker.internal`, `host-gateway` | ✅ | |
+| `ping`, `traceroute`, `tracepath` | ✅ | Linux needs the user's group in `net.ipv4.ping_group_range`; Windows IPv4 only. See [Networks](#networks) |
 | Named and anonymous volumes | ✅ | A new one gets the files that the image has there. Mode 755: only root can write until the container changes that |
 | Bind mounts | ✅ | Files belong to root with mode 777, as with Docker Desktop, until a container sets something else |
 | Users, `su`, `sudo`, file capabilities, `chown`, `kill` | ✅ | Linux rules; set-user-ID bits and file capabilities on bind mounts have no effect |
 | `--cap-add`, `--cap-drop`, `--security-opt no-new-privileges` | ✅ | |
-| `--privileged` | ⚠️ | Capabilities, mounting a tmpfs, and [a Docker daemon](#docker-in-containers); no devices |
+| `--privileged` | ⚠️ | Capabilities, [mount](#mounting-in-a-container) (bind mounts, FUSE, loop devices for `losetup`), and [a Docker daemon](#docker-in-containers); no devices of the host |
 | Docker socket in a container, Docker-in-Docker | ✅ | See [Docker in containers](#docker-in-containers) |
 | Restart policies | ✅ | `always`, `unless-stopped`, `on-failure[:N]` |
 | Health checks | ✅ | `HEALTHCHECK`, `--health-cmd`, compose; start period and start interval |
@@ -62,7 +63,8 @@ bacon runs itself. Other commands (`compose`, `build`, `network`, `volume`, `ins
 | Filters of `ps`, `images`, `volume ls`, `network ls` | ✅ | As in Docker; one that bacon does not know is an error |
 | Insecure registries, mirrors, a certificate authority of your own | ✅ | In `settings.json`; see [Registries](#registries) |
 | `strace`, `gdb`, `dlv` in a container | ✅ | See [Processes](#processes) |
-| New namespaces (`unshare`), `io_uring`, BPF, kernel modules, `perf_event_open` | ❌ | Not there; `mount` only of a tmpfs and the virtual file systems, with `--privileged`. See [Processes](#processes) |
+| Linux AIO (`io_setup`, `io_submit`), `/proc/config.gz` | ✅ | See [Processes](#processes) |
+| New namespaces (`unshare`), `io_uring`, the new mount calls (`fsopen`, `open_tree`), BPF, kernel modules, `perf_event_open` | ❌ | Not there; `mount` only with `--privileged`. See [Processes](#processes) |
 | `docker top`, `docker stats` | ✅ | |
 | Pseudo-terminals, `tmux`, `openpty` | ✅ | |
 | inotify on bind mounts | ✅ | Also for changes made by host programs |
@@ -119,6 +121,18 @@ host (on `127.0.0.1`, or on all addresses with "Ports on all addresses"), and co
 loopback addresses that no program of the container takes go to the host's. As in Docker, `-p` and
 `-P` are discarded with a warning there, as with `--network none`.
 
+`ping` (raw ICMP sockets and Linux's ping sockets, IPv4 and IPv6), `traceroute`, `tracepath` and
+`ping -t` work. bacon sends each echo request again from the host, and gives what comes back, the
+reply or a router's "time exceeded", to the container's socket as Linux would. A traceroute's UDP
+datagrams are followed by echo requests of the same TTL. The container itself, its loopback and the
+gateway answer pings in the container. `ip`, `ss` and `/proc/net` show the container's network;
+other ICMP messages, and tools that capture packets, see nothing.
+
+<Callout type="warn">
+  macOS needs no privilege for ping. Linux needs the group of the user who runs bacon in
+  `net.ipv4.ping_group_range`. Windows sends pings for IPv4 only.
+</Callout>
+
 The DNS server at `127.0.0.11` forwards other names to `--dns`, or else to the DNS servers of the
 host, as programs on the host would ask: for a domain that has servers of its own (a VPN, Tailscale's
 MagicDNS, `/etc/resolver/*` on macOS, the NRPT on Windows) to those, otherwise to the general ones. It
@@ -155,8 +169,9 @@ bacon run -v data:/var/lib/postgresql/data postgres:alpine              # named 
 - Owners, modes and times that a container sets in either stay with the files, for other containers
   too. On Windows they are kept as WSL keeps them; on Linux and macOS in the attribute
   `user.containers.override_stat`, as Podman does.
-- File locks (`flock`, `fcntl`) on their files also hold against other containers and host programs,
-  so two containers can share one SQLite database. On Windows they hold only between containers.
+- File locks (`flock`, `fcntl` record locks and OFD locks) on their files also hold against other
+  containers and host programs, so two containers can share one SQLite database. On Windows they
+  hold only between containers.
 
 Git refuses to work in a directory of another user. In a bind mount, users other than root need
 this once:
@@ -164,6 +179,13 @@ this once:
 ```
 git config --global --add safe.directory DIR
 ```
+
+Inside a container, file locks keep the semantics of Linux. Against processes outside it there are
+some differences: `F_GETLK` reports a lock held outside the container with `l_pid` 0, a deadlock with
+another process is not detected (`EDEADLK`), and a wait for such a lock checks again every few
+milliseconds instead of waking at once. On macOS, a host program's `flock` also conflicts with
+`fcntl` locks, as macOS always does. A copy made by `bacon fork` loses the locks that the original
+still holds.
 
 `docker volume prune` removes only anonymous volumes, which a container got for a mount without a
 name, unless `-a` is given.
@@ -174,6 +196,22 @@ Processes get Docker's default capabilities, and user changes, set-user-ID progr
 `sudo`), file capabilities, `chown` and `kill` follow the Linux rules. `--cap-add`, `--cap-drop`,
 `--privileged` and `--security-opt no-new-privileges` work through the Docker API. `--privileged`
 gives all capabilities, but no devices of the host. Set-user-ID bits and file capabilities on bind mounts have no effect.
+
+## Mounting in a container
+
+With `--privileged`, programs can mount:
+
+- `tmpfs` (with `size=`), `proc` and `cgroup2`;
+- directories and files with `mount --bind`;
+- moving a mount with `mount --move`, and making a tmpfs read-only with `mount -o remount,ro`;
+- FUSE file systems (`mount -t fuse`), which a program of the container serves on `/dev/fuse`.
+
+A bind mount shares the files of its source: what is mounted below one place shows at the other too,
+and `/proc/PID/cwd` below it gives the path of the source. A bind mount cannot be made read-only alone
+(`-o bind,ro` fails), and flags of a single mount (`nosuid`, `nodev`, `noexec`) are not kept.
+
+`/dev/loop-control` and `/dev/loop0` to `loop7` are there for `losetup` and the like, but no file
+system can be mounted from them. Shared writable mappings of files on FUSE fail with `ENODEV`.
 
 ## Docker in containers
 
@@ -246,6 +284,32 @@ image by name, ID or digest, and images built from it), `before`, `since`, `volu
 also `id`, `type`, `description`, `inuse`, `shared` and `private`) work as in Docker. One that
 bacon does not know is an error, as in Docker.
 
+## Other commands
+
+`docker pause` stops all threads of a container where they are, as the cgroup freezer does. The
+container stays running for `docker ps` and `docker inspect`, and `docker stats` and `docker top`
+keep working. As in Docker, `docker exec` (and `docker cp` into it) is refused until
+`docker unpause`, other signals wait until then, and `docker stop`, `docker kill` (with `SIGKILL`
+or the stop signal) and `docker rm -f` resume it so that it ends.
+
+`docker diff`, `docker commit` and `docker export` work, also with stopped containers. `commit`
+takes `--change`, `--author` and `--message`, and pauses the container meanwhile unless
+`--pause=false`. As with the bind mounts of Docker, `/etc/hosts`, `/etc/hostname` and
+`/etc/resolv.conf` are not part of them. `docker diff` of a running container compares all its
+files with the image and may take a moment.
+
+`docker import` takes a tar (also compressed) from a file, standard input or an `http(s)` URL, with
+`--change`, `--message` and `--platform`. A path on the machine of `bacon serve` is refused.
+
+`docker update` changes the restart policy, the CPU limits (`--cpus`, `--cpu-quota`,
+`--cpu-period`, `--cpuset-cpus`) and `--pids-limit` of a running container at once. `--memory`
+takes effect at the next start, as a warning says. Other values, such as `--cpu-shares`, are kept
+and shown by `docker inspect`. What bacon does not keep, like limits of single block devices, is
+named in a warning. As in Docker, ulimits cannot be updated.
+
+`docker search` asks Docker Hub, or the registry that the term starts with, and takes `--limit`
+and `--filter` (`stars`, `is-official`, `is-automated`).
+
 ## Registries
 
 `docker login` checks the login at the registry through `bacon serve`, and the docker CLI keeps it.
@@ -293,9 +357,12 @@ processes of that container (`ptrace`). Only the 64-bit system calls of the cont
 architecture are there.
 
 File locks, `fallocate`, message queues (System V and POSIX), `splice`, `pidfd_open`, robust
-futexes, CPU timers, seccomp filters and `/sys/fs/cgroup` work. Not there: new namespaces
-(`unshare`), `io_uring`, BPF, kernel modules and `perf_event_open`. `mount` works only in a
-`--privileged` container, and only for a tmpfs and the virtual file systems.
+futexes, CPU timers, seccomp filters, Linux AIO (`io_setup`, `io_submit`: libaio, InnoDB, fio) and
+`/sys/fs/cgroup` work. Not there: new namespaces (`unshare`), `io_uring`, the new mount calls
+(`fsopen`, `open_tree`), BPF, kernel modules and `perf_event_open`. `/proc/config.gz` says which:
+programs and test suites that read the kernel configuration find what bacon has as built in, and the
+rest as not set. `mount` works only in a `--privileged` container; see
+[Mounting in a container](#mounting-in-a-container).
 
 ## Terminals and file watching
 

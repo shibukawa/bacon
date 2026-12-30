@@ -1,0 +1,177 @@
+---
+title: Commands
+description: The commands and flags of bacon that Docker does not have, with their arguments and defaults.
+---
+
+bacon takes the commands of docker ([Docker commands](../guide/docker.mdx)). These are its own.
+`bacon --help` lists them, and `bacon COMMAND --help` the flags of each. A long flag may also be
+written with one dash, as older versions of bacon took them: `-otlp` is `--otlp`. Started as
+`docker`, bacon has none of these commands.
+
+| Command | What it does |
+|---|---|
+| [`bacon fork`](#bacon-fork) | Copies a running container, with its processes and memory |
+| [`bacon ui`](#bacon-ui) | Opens the monitor in the browser |
+| [`bacon serve`](#bacon-serve) | Runs `bacon serve` in the foreground; `bacon serve stop` ends it |
+| [`bacon service`](#bacon-service) | Starts `bacon serve` at login |
+| [`bacon install`, `bacon uninstall`](#bacon-install-and-uninstall) | Add to this machine, and take back: `docker`, `docker-cli`, `events`, `names` |
+| [`bacon android`](#bacon-android) | Android in a container |
+| [`bacon report`](#bacon-report-and-version) | What a bug report needs |
+| [`bacon version`](#bacon-report-and-version) | The version |
+| [`bacon init`](#bacon-init) | A Dockerfile and `compose.yaml` for the project here |
+| [`bacon rootfs`](#bacon-rootfs) | Runs a command with a host directory as its root (for development) |
+
+## bacon run
+
+`bacon run` takes the flags of `docker run`, and these of bacon:
+
+| Flag | What it does |
+|---|---|
+| `--memfs` | Keeps the writable layer in memory and discards all changes when the container stops. See [In-memory writable layer](./memfs-and-fork.mdx#in-memory-writable-layer) |
+| `--strace` | Traces the system calls of the container to its standard error |
+| `--in-process` | Runs the container in the `bacon` process itself, without `bacon serve`. It is for debugging bacon: only some flags of `docker run` apply, and `bacon run --help` does not show it |
+
+`bacon build --strace` traces the system calls of the `RUN` steps.
+
+## bacon fork
+
+```
+bacon fork [OPTIONS] CONTAINER
+```
+
+Copies a running container into a new running container that continues from the same state, and
+prints its ID. See [Forking a running container](./memfs-and-fork.mdx#forking-a-running-container).
+
+| Flag | What it does |
+|---|---|
+| `--name NAME` | The name of the copy |
+| `--rm` | Removes the copy when it exits |
+| `-p`, `--publish [IP:]HOSTPORT:CONTAINERPORT` | Publishes a port of the copy; host port 0 picks a free one. The ports of the source are not taken over |
+| `-l`, `--label KEY=VALUE` | Sets a label on the copy |
+
+## bacon ui
+
+```
+bacon ui [--print | --remote]
+```
+
+Opens the [monitor](../guide/ui/index.mdx) in the browser, after starting `bacon serve` if none runs.
+
+| Flag | What it does |
+|---|---|
+| `--print` | Prints the address instead of opening it. The address has the token in it |
+| `--remote` | Prints the addresses of the page for other machines, with its token (`bacon serve --ui-remote`) |
+
+## bacon serve
+
+```
+bacon serve [OPTIONS]
+bacon serve stop
+```
+
+Runs `bacon serve` in the foreground. Other commands start one in the background when none runs, so
+this is rarely needed; see [bacon serve](../guide/installation.mdx#bacon-serve). `bacon serve stop`
+ends the one that runs, with its containers.
+
+| Flag | Default | What it does |
+|---|---|---|
+| `-H`, `--host ADDRESS` | the socket in `BACON_HOME`, on Windows a named pipe | Where the Engine API listens: `unix:///PATH`, `npipe:////./pipe/NAME` or `tcp://HOST:PORT`. May be given more than once. See [The Engine API](../guide/docker.mdx#the-engine-api) and [Security](./security.mdx) |
+| `--ui HOST:PORT` | `127.0.0.1:2370` | Where the monitor listens, only on addresses of this machine; `off` turns it off. See [Open it in the browser](../guide/ui/index.mdx#open-it-in-the-browser) |
+| `--ui-remote HOST:PORT` | none | Also serves the monitor for other machines there. See [Open it from another machine](../guide/ui/index.mdx#open-it-from-another-machine) |
+| `--otlp URL` | none | Also sends the traces of containers to this OTLP receiver, like `http://127.0.0.1:4318`. See [Forwarding to another tool](./opentelemetry.mdx#forwarding-to-another-tool) |
+| `--idle DURATION` | `0` | Ends when no container has run and no client has been connected for this long, like `10m`; `0` is never. A `bacon serve` that bacon starts in the background waits a minute |
+| `--trace` | off | Logs the requests to the Engine API |
+
+## bacon service
+
+```
+bacon service install|uninstall|status
+```
+
+`install` starts `bacon serve` at login and keeps it, and starts it now. `uninstall` takes that
+back; a `bacon serve` that runs stays until `bacon serve stop`. `status` says whether it starts at
+login and whether `bacon serve` runs, with its process ID and address. See
+[bacon serve](../guide/installation.mdx#bacon-serve).
+
+## bacon install and uninstall
+
+```
+bacon install docker|docker-cli|events|names
+bacon uninstall docker|docker-cli|events|names
+```
+
+| What | What it adds |
+|---|---|
+| `docker` | The name `docker` for bacon. See [The name docker](../guide/installation.mdx#the-name-docker) |
+| `docker-cli` | The docker CLI, for a bacon that you built yourself. See [The docker CLI](../guide/installation.mdx#the-docker-cli) |
+| `events` | The system's log of the programs that containers start (Event Viewer, the macOS log, the systemd journal). On Windows it needs an administrator, on macOS `sudo`. See [Event log](./security.mdx#event-log) |
+| `names` | `NAME.bacon.local` for containers. It needs an administrator (`sudo` on macOS and Linux). See [Names and HTTPS for containers](./local-names.mdx#turning-it-on) |
+
+`bacon uninstall` takes back what `bacon install` added.
+
+## bacon android
+
+```
+bacon android COMMAND [OPTIONS] ...
+```
+
+Android in a container, experimental. See [Android](../guide/android/index.mdx).
+
+| Command | What it does |
+|---|---|
+| `run [OPTIONS] [IMAGE]` | Starts `IMAGE` (default `android:17`) as the container `android`, or the one with `--name`, and opens the [viewer](../guide/android/viewer.mdx). `-d` opens no viewer. `--accept-license` agrees to the license of the SDK's system image without asking, if the image is made |
+| `pull [OPTIONS] [17\|14]` | Makes the image of Android 17 (the default) or 14 from Google's and AOSP's downloads. See [Images](../guide/android/index.mdx#images) |
+| `view CONTAINER` | Opens the screen of a running container that has one |
+| `key [--long] CONTAINER KEY...` | Presses buttons: `power`, `volume-up`, `volume-down`, `back`, `home`, `overview`. `--long` holds each for 1.5 seconds |
+| `rotate CONTAINER left\|right\|0\|90\|180\|270` | Turns the screen |
+| `location CONTAINER [host \| LATITUDE LONGITUDE [ALTITUDE]]` | Sets where the device is, or with `host` follows the computer again; without more arguments, says where it is |
+| `install [--launch] CONTAINER APK...` | Installs apps. `--launch` starts the app afterwards (with one APK) |
+| `launch CONTAINER PACKAGE` | Starts an installed app |
+| `logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]` | Shows Android's log; `-p` only the lines of that app's process. Other arguments go to `logcat` |
+
+The flags of `bacon android pull`:
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--accept-license` | off | Agrees to the license of the SDK's system image without showing it |
+| `--arch arm64\|amd64` | this computer's processor | The processor of the image |
+| `--name NAME` | `android:VERSION-ARCH`, like `android:17-arm64` | The image to make. For this computer's processor it is also `android:VERSION` |
+| `--keep` | off | Keeps the unpacked images (several GB) for the next pull |
+| `-v`, `--verbose` | off | Tells each APEX and patch |
+
+See [Apps](../guide/android/apps.mdx) for `install`, `launch` and `logcat`, and
+[The viewer](../guide/android/viewer.mdx) for `key`, `rotate` and `location`.
+
+## bacon report and version
+
+```
+bacon report [--json]
+bacon version
+```
+
+`bacon report` (also `bacon --report`) prints the system, its hypervisor and the backend that bacon
+uses, as Markdown to paste into a bug report, or with `--json` as JSON. See
+[Reporting a problem](./reference.mdx#reporting-a-problem).
+
+`bacon version` (also `--version` and `-v`) prints the version, its commit, and the system and
+processor that it was built for.
+
+## bacon init
+
+```
+bacon init
+```
+
+Asks a few questions and makes `Dockerfile`, `compose.yaml`, `.dockerignore` and `README.Docker.md`
+for the project in the current directory, as Docker Desktop's `docker init` does. It works as `docker init`
+too. See [Starting a project](../guide/building-images.mdx#starting-a-project-bacon-init).
+
+## bacon rootfs
+
+```
+bacon rootfs [--strace] HOSTDIR CMD [ARGS...]
+```
+
+Runs `CMD` with the host directory `HOSTDIR` as its root file system, in the `bacon` process itself,
+without `bacon serve` or an image. It is for the development of bacon. `--strace` traces the system
+calls to standard error.

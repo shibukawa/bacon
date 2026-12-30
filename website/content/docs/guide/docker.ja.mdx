@@ -24,7 +24,7 @@ bacon に `docker` という名前を与えていれば ([インストール](./
 bacon 自身が実行する。ほかのコマンド (`compose`、`build`、`network`、`volume`、`inspect`、`cp`、
 `login` など) と bacon の知らないフラグは、bacon の [docker CLI](./installation.mdx#docker-cli) である
 `bacon-docker` に、同じ `bacon serve` に対して任せる。`bacon --help` は、`fork` や `ui` など bacon が
-加えたものを示す。
+加えたものを示す。[コマンド](../advanced/cli.mdx)を参照。
 
 ## 互換性
 
@@ -44,14 +44,15 @@ bacon 自身が実行する。ほかのコマンド (`compose`、`build`、`netw
 | `--init`、`--read-only`、`--tmpfs`、`--ulimit`、`--group-add`、`--dns`、`--network none`、`-P`、`--volumes-from` | ✅ | `--tmpfs` と `--shm-size` の大きさを超えると `ENOSPC` |
 | `--network host` | ✅ | コンテナが待ち受けるポートがホストのポートになる。[ネットワーク](#ネットワーク)を参照 |
 | bind mount とボリュームのファイルのロック | ✅ | ほかのコンテナとホストのプログラムにも効く。[ボリュームと bind mount](#ボリュームと-bind-mount)を参照 |
-| `docker pause`、`commit`、`diff`、`export`、`import`、`search` | ✅ | |
+| `docker pause`、`commit`、`diff`、`export`、`import`、`search` | ✅ | [ほかのコマンド](#ほかのコマンド)を参照 |
 | `--cpu-shares`、`--memory-swap`、ディスク I/O の制限、`--pid host`、`--ipc host`、ほかのログドライバー | ❌ | コンテナを作るときに警告を出す |
 | `host.docker.internal`、`host-gateway` | ✅ | |
+| `ping`、`traceroute`、`tracepath` | ✅ | Linux では利用者のグループが `net.ipv4.ping_group_range` に要る。Windows は IPv4 だけ。[ネットワーク](#ネットワーク)を参照 |
 | 名前付きと匿名のボリューム | ✅ | 新しいものには、イメージがその場所に持つファイルが入る。モードは 755。コンテナが変えるまで root だけが書ける |
 | bind mount | ✅ | Docker Desktop と同じく、コンテナが変えるまで、ファイルは root のものでモードは 777 |
 | 利用者、`su`、`sudo`、ファイルケーパビリティ、`chown`、`kill` | ✅ | Linux の規則どおり。bind mount では set-user-ID ビットとファイルケーパビリティは効かない |
 | `--cap-add`、`--cap-drop`、`--security-opt no-new-privileges` | ✅ | |
-| `--privileged` | ⚠️ | ケーパビリティ、tmpfs のマウント、[Docker デーモン](#コンテナの中の-docker)。デバイスは使えない |
+| `--privileged` | ⚠️ | ケーパビリティ、[mount](#コンテナの中でのマウント) (bind mount、FUSE、`losetup` のためのループデバイス)、[Docker デーモン](#コンテナの中の-docker)。ホストのデバイスは使えない |
 | コンテナの中の Docker のソケット、Docker-in-Docker | ✅ | [コンテナの中の Docker](#コンテナの中の-docker)を参照 |
 | 再起動ポリシー | ✅ | `always`、`unless-stopped`、`on-failure[:N]` |
 | ヘルスチェック | ✅ | `HEALTHCHECK`、`--health-cmd`、compose。start period と start interval も |
@@ -62,7 +63,8 @@ bacon 自身が実行する。ほかのコマンド (`compose`、`build`、`netw
 | `ps`、`images`、`volume ls`、`network ls` のフィルタ | ✅ | Docker と同じ。bacon の知らないフィルタはエラー |
 | 安全でないレジストリ、ミラー、自前の認証局 | ✅ | `settings.json` で設定する。[レジストリ](#レジストリ)を参照 |
 | コンテナの中の `strace`、`gdb`、`dlv` | ✅ | [プロセス](#プロセス)を参照 |
-| 新しい名前空間 (`unshare`)、`io_uring`、BPF、カーネルモジュール、`perf_event_open` | ❌ | ない。`mount` は `--privileged` で tmpfs と仮想ファイルシステムだけ。[プロセス](#プロセス)を参照 |
+| Linux AIO (`io_setup`、`io_submit`)、`/proc/config.gz` | ✅ | [プロセス](#プロセス)を参照 |
+| 新しい名前空間 (`unshare`)、`io_uring`、新しいマウントのシステムコール (`fsopen`、`open_tree`)、BPF、カーネルモジュール、`perf_event_open` | ❌ | ない。`mount` は `--privileged` でだけ。[プロセス](#プロセス)を参照 |
 | `docker top`、`docker stats` | ✅ | |
 | 疑似端末、`tmux`、`openpty` | ✅ | |
 | bind mount での inotify | ✅ | ホストのプログラムによる変更も |
@@ -117,6 +119,17 @@ bacon run -d --name db --network backend --ip 10.10.0.5 postgres:alpine
 受けないものはホストのループバックに行く。Docker と同じく、`-p` と `-P` は `--network none` のときと同じく
 警告を出して捨てる。
 
+`ping` (raw の ICMP ソケットと Linux の ping ソケット、IPv4 と IPv6)、`traceroute`、`tracepath`、`ping -t` は動く。
+bacon はエコー要求をそれぞれホストから送り直し、返ってきたもの (応答か、ルーターの「time exceeded」) を Linux と
+同じ形でコンテナのソケットに渡す。traceroute の UDP のデータグラムの後には、同じ TTL のエコー要求を送る。
+コンテナの中では、コンテナ自身、ループバック、ゲートウェイが ping に応える。`ip`、`ss`、`/proc/net` は
+コンテナのネットワークを示す。ほかの ICMP のメッセージと、パケットをキャプチャするツールには何も見えない。
+
+<Callout type="warn">
+  macOS では ping に特権は要らない。Linux では、bacon を動かす利用者のグループが `net.ipv4.ping_group_range` に
+  入っている必要がある。Windows は IPv4 の ping だけを送る。
+</Callout>
+
 `127.0.0.11` の DNS サーバーは、知らない名前を `--dns` に、なければホストの DNS サーバーに、ホストのプログラムと
 同じように問い合わせる。ドメインに専用のサーバーがあれば (VPN、Tailscale の MagicDNS、macOS の `/etc/resolver/*`、
 Windows の NRPT) そこへ、なければ一般のサーバーへ回す。設定は 2 秒ごとに読み直し、ホストに何もないときだけ
@@ -149,14 +162,20 @@ bacon run -v data:/var/lib/postgresql/data postgres:alpine              # named 
   `-v .:/app` の下の `/app/node_modules` のように、bind mount の下のボリュームも同じである。
 - どちらでも、コンテナが設定した所有者、モード、時刻はファイルとともに残り、ほかのコンテナからも同じに見える。
   Windows では WSL と同じ形で、Linux と macOS では Podman と同じく属性 `user.containers.override_stat` に残す。
-- そのファイルのロック (`flock`、`fcntl`) は、ほかのコンテナとホストのプログラムにも効くので、2 つのコンテナで
-  1 つの SQLite のデータベースを使える。Windows ではコンテナどうしにだけ効く。
+- そのファイルのロック (`flock`、`fcntl` のレコードロックと OFD ロック) は、ほかのコンテナとホストのプログラムにも
+  効くので、2 つのコンテナで 1 つの SQLite のデータベースを使える。Windows ではコンテナどうしにだけ効く。
 
 Git は別の利用者のディレクトリでは動かない。bind mount では、root 以外の利用者は一度だけ次を実行する:
 
 ```
 git config --global --add safe.directory DIR
 ```
+
+コンテナの中では、ファイルのロックは Linux の意味のままである。コンテナの外のプロセスとのあいだには違いがある。
+`F_GETLK` はコンテナの外で持たれたロックを `l_pid` 0 で返し、ほかのプロセスとのデッドロックは検出しない (`EDEADLK`)。
+そうしたロックを待つときは、すぐには起きず、数ミリ秒ごとに確かめ直す。macOS では、macOS がいつもそうするように、
+ホストのプログラムの `flock` は `fcntl` のロックともぶつかる。`bacon fork` で作った写しは、元のコンテナがまだ持つ
+ロックを失う。
 
 `docker volume prune` は、`-a` を指定しない限り、名前のないマウントのためにコンテナが得た匿名のボリュームだけを消す。
 
@@ -167,6 +186,22 @@ git config --global --add safe.directory DIR
 `--privileged`、`--security-opt no-new-privileges` は Docker API を通して使える。
 `--privileged` はすべてのケーパビリティを与えるが、ホストのデバイスは与えない。
 bind mount では set-user-ID ビットとファイルケーパビリティは効かない。
+
+## コンテナの中でのマウント
+
+`--privileged` では、プログラムは次をマウントできる:
+
+- `tmpfs` (`size=` も)、`proc`、`cgroup2`。
+- `mount --bind` によるディレクトリとファイル。
+- `mount --move` によるマウントの移動と、`mount -o remount,ro` による tmpfs の読み取り専用化。
+- コンテナのプログラムが `/dev/fuse` で提供する FUSE のファイルシステム (`mount -t fuse`)。
+
+bind mount は元とファイルを共有する。一方の下にマウントしたものはもう一方にも見え、その下の `/proc/PID/cwd` は
+元のパスを返す。bind mount だけを読み取り専用にはできず (`-o bind,ro` は失敗する)、1 つのマウントのフラグ
+(`nosuid`、`nodev`、`noexec`) は保たれない。
+
+`/dev/loop-control` と `/dev/loop0` から `loop7` は `losetup` などのためにあるが、そこからファイルシステムは
+マウントできない。FUSE のファイルの書き込み可能な共有マッピングは `ENODEV` で失敗する。
 
 ## コンテナの中の Docker
 
@@ -232,6 +267,29 @@ docker run --privileged -v C:\src\app:/work docker:dind
 (`until`、`label`、`label!`。`docker builder prune` ではさらに `id`、`type`、`description`、`inuse`、`shared`、
 `private`) も Docker と同じく使える。bacon の知らないフィルタは、Docker と同じくエラーになる。
 
+## ほかのコマンド
+
+`docker pause` は、cgroup の freezer と同じく、コンテナのすべてのスレッドをその場で止める。コンテナは
+`docker ps` と `docker inspect` には動いているままに見え、`docker stats` と `docker top` も動き続ける。Docker と
+同じく、`docker unpause` までは `docker exec` (とそこへの `docker cp`) を断り、ほかのシグナルはそれまで待たせる。
+`docker stop`、`docker kill` (`SIGKILL` か停止シグナルで)、`docker rm -f` は、終わらせるために再開させる。
+
+`docker diff`、`docker commit`、`docker export` は、止まったコンテナでも動く。`commit` は `--change`、`--author`、
+`--message` を受け付け、`--pause=false` でなければそのあいだコンテナを一時停止する。Docker の bind mount と同じく、
+`/etc/hosts`、`/etc/hostname`、`/etc/resolv.conf` はそれらに含まれない。動いているコンテナの `docker diff` は、
+すべてのファイルをイメージと比べるので少し時間がかかる。
+
+`docker import` は、ファイル、標準入力、`http(s)` の URL から tar (圧縮したものも) を受け取り、`--change`、
+`--message`、`--platform` を受け付ける。`bacon serve` の機械のパスは断る。
+
+`docker update` は、動いているコンテナの再起動ポリシー、CPU の制限 (`--cpus`、`--cpu-quota`、`--cpu-period`、
+`--cpuset-cpus`)、`--pids-limit` をすぐに変える。`--memory` は、警告が言うとおり次の起動から効く。`--cpu-shares` など
+ほかの値は保って `docker inspect` に出す。1 つのブロックデバイスの制限のように bacon が保たないものは、警告で
+名前を挙げる。Docker と同じく、ulimit は更新できない。
+
+`docker search` は Docker Hub か、語の始めにあるレジストリに問い合わせ、`--limit` と `--filter` (`stars`、
+`is-official`、`is-automated`) を受け付ける。
+
 ## レジストリ
 
 `docker login` は `bacon serve` を通してレジストリでログインを確かめ、ログイン情報は docker CLI が保つ。
@@ -277,8 +335,11 @@ Windows では `Get-Process *@container` で一覧できる。このプロセス
 (`ptrace`)。あるのは、コンテナ自身のアーキテクチャの 64 ビットのシステムコールだけである。
 
 ファイルのロック、`fallocate`、メッセージキュー (System V と POSIX)、`splice`、`pidfd_open`、ロバスト futex、
-CPU タイマー、seccomp のフィルタ、`/sys/fs/cgroup` は動く。ないもの: 新しい名前空間 (`unshare`)、`io_uring`、BPF、
-カーネルモジュール、`perf_event_open`。`mount` は `--privileged` のコンテナでだけ、tmpfs と仮想ファイルシステムに使える。
+CPU タイマー、seccomp のフィルタ、Linux AIO (`io_setup`、`io_submit`: libaio、InnoDB、fio)、`/sys/fs/cgroup` は動く。
+ないもの: 新しい名前空間 (`unshare`)、`io_uring`、新しいマウントのシステムコール (`fsopen`、`open_tree`)、BPF、
+カーネルモジュール、`perf_event_open`。どれがあるかは `/proc/config.gz` が示す。カーネルの設定を読むプログラムや
+テストスイートには、bacon にあるものが組み込み、ほかは未設定に見える。`mount` は `--privileged` のコンテナでだけ使える。
+[コンテナの中でのマウント](#コンテナの中でのマウント)を参照。
 
 ## 端末とファイルの監視
 

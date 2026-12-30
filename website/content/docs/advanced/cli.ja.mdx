@@ -1,0 +1,172 @@
+---
+title: コマンド
+description: Docker にない bacon のコマンドとフラグ。引数と既定値も。
+---
+
+bacon は docker のコマンドを受け付ける ([Docker のコマンド](../guide/docker.mdx))。ここにあるのは bacon 自身のものである。
+`bacon --help` がそれらを一覧し、`bacon COMMAND --help` がそれぞれのフラグを示す。古い版の bacon と同じく、長いフラグは
+ダッシュ 1 つでも書ける。`-otlp` は `--otlp` である。`docker` として起動した bacon には、これらのコマンドはない。
+
+| コマンド | すること |
+|---|---|
+| [`bacon fork`](#bacon-fork) | 動いているコンテナを、プロセスとメモリごと写す |
+| [`bacon ui`](#bacon-ui) | モニターをブラウザで開く |
+| [`bacon serve`](#bacon-serve) | `bacon serve` をフォアグラウンドで動かす。`bacon serve stop` で終わらせる |
+| [`bacon service`](#bacon-service) | ログイン時に `bacon serve` を起動する |
+| [`bacon install`、`bacon uninstall`](#bacon-install-と-uninstall) | この機械に加え、また取り除く: `docker`、`docker-cli`、`events`、`names` |
+| [`bacon android`](#bacon-android) | コンテナの中の Android |
+| [`bacon report`](#bacon-report-と-version) | 不具合の報告に必要なもの |
+| [`bacon version`](#bacon-report-と-version) | バージョン |
+| [`bacon init`](#bacon-init) | ここにあるプロジェクトの Dockerfile と `compose.yaml` |
+| [`bacon rootfs`](#bacon-rootfs) | ホストのディレクトリをルートにしてコマンドを動かす (開発用) |
+
+## bacon run
+
+`bacon run` は `docker run` のフラグと、次の bacon のフラグを受け付ける:
+
+| フラグ | すること |
+|---|---|
+| `--memfs` | 書き込み可能な層をメモリに置き、コンテナが止まると変更をすべて捨てる。[メモリ上の書き込み可能な層](./memfs-and-fork.mdx#メモリ上の書き込み可能な層)を参照 |
+| `--strace` | コンテナのシステムコールを、その標準エラーにトレースする |
+| `--in-process` | `bacon serve` を使わず、`bacon` のプロセス自身の中でコンテナを動かす。bacon のデバッグ用で、効くのは `docker run` のフラグの一部だけである。`bacon run --help` には出ない |
+
+`bacon build --strace` は、`RUN` の段のシステムコールをトレースする。
+
+## bacon fork
+
+```
+bacon fork [OPTIONS] CONTAINER
+```
+
+動いているコンテナを、同じ状態から続く新しい動いているコンテナに写し、その ID を表示する。
+[動いているコンテナの fork](./memfs-and-fork.mdx#動いているコンテナの-fork)を参照。
+
+| フラグ | すること |
+|---|---|
+| `--name NAME` | 写しの名前 |
+| `--rm` | 写しが終わったら削除する |
+| `-p`、`--publish [IP:]HOSTPORT:CONTAINERPORT` | 写しのポートを公開する。ホストのポート 0 は空いているポートになる。元のコンテナのポートは引き継がない |
+| `-l`、`--label KEY=VALUE` | 写しにラベルを付ける |
+
+## bacon ui
+
+```
+bacon ui [--print | --remote]
+```
+
+[モニター](../guide/ui/index.mdx)をブラウザで開く。`bacon serve` が動いていなければ先に起動する。
+
+| フラグ | すること |
+|---|---|
+| `--print` | 開かずにアドレスを表示する。アドレスにはトークンが入っている |
+| `--remote` | ほかの機械向けのページのアドレスを、そのトークンとともに表示する (`bacon serve --ui-remote`) |
+
+## bacon serve
+
+```
+bacon serve [OPTIONS]
+bacon serve stop
+```
+
+`bacon serve` をフォアグラウンドで動かす。動いていなければほかのコマンドがバックグラウンドで起動するので、
+使うことはまずない。[bacon serve](../guide/installation.mdx#bacon-serve) を参照。`bacon serve stop` は、
+動いているものをコンテナごと終わらせる。
+
+| フラグ | 既定 | すること |
+|---|---|---|
+| `-H`、`--host ADDRESS` | `BACON_HOME` のソケット。Windows では名前付きパイプ | Engine API の待ち受け先。`unix:///PATH`、`npipe:////./pipe/NAME`、`tcp://HOST:PORT`。何度でも指定できる。[Engine API](../guide/docker.mdx#engine-api) と[セキュリティ](./security.mdx)を参照 |
+| `--ui HOST:PORT` | `127.0.0.1:2370` | モニターの待ち受け先。この機械のアドレスだけが使える。`off` で使わない。[ブラウザで開く](../guide/ui/index.mdx#ブラウザで開く)を参照 |
+| `--ui-remote HOST:PORT` | なし | ほかの機械向けのモニターもそこで出す。[ほかの機械から開く](../guide/ui/index.mdx#ほかの機械から開く)を参照 |
+| `--otlp URL` | なし | コンテナのトレースを、`http://127.0.0.1:4318` のような OTLP の受け手にも送る。[ほかのツールへの転送](./opentelemetry.mdx#ほかのツールへの転送)を参照 |
+| `--idle DURATION` | `0` | コンテナが動かず、クライアントもつながっていない状態が `10m` のようにこの長さ続くと終わる。`0` は終わらない。bacon がバックグラウンドで起動する `bacon serve` は 1 分待つ |
+| `--trace` | なし | Engine API へのリクエストをログに出す |
+
+## bacon service
+
+```
+bacon service install|uninstall|status
+```
+
+`install` はログイン時に `bacon serve` を起動して保つようにし、今も起動する。`uninstall` はそれを元に戻す。
+動いている `bacon serve` は `bacon serve stop` まで残る。`status` は、ログイン時に起動するかと、`bacon serve` が
+動いているか (プロセス ID とアドレス) を示す。[bacon serve](../guide/installation.mdx#bacon-serve) を参照。
+
+## bacon install と uninstall
+
+```
+bacon install docker|docker-cli|events|names
+bacon uninstall docker|docker-cli|events|names
+```
+
+| 対象 | 加えるもの |
+|---|---|
+| `docker` | bacon の名前 `docker`。[docker という名前](../guide/installation.mdx#docker-という名前)を参照 |
+| `docker-cli` | 自分でビルドした bacon のための docker CLI。[docker CLI](../guide/installation.mdx#docker-cli) を参照 |
+| `events` | コンテナが起動するプログラムを記録するシステムのログ (イベントビューアー、macOS のログ、systemd の journal)。Windows では管理者が、macOS では `sudo` が要る。[イベントログ](./security.mdx#イベントログ)を参照 |
+| `names` | コンテナの `NAME.bacon.local`。管理者が要る (macOS と Linux では `sudo`)。[コンテナの名前と HTTPS](./local-names.mdx#有効にする)を参照 |
+
+`bacon uninstall` は `bacon install` が加えたものを取り除く。
+
+## bacon android
+
+```
+bacon android COMMAND [OPTIONS] ...
+```
+
+コンテナの中の Android で、実験的なものである。[Android](../guide/android/index.mdx) を参照。
+
+| コマンド | すること |
+|---|---|
+| `run [OPTIONS] [IMAGE]` | `IMAGE` (既定は `android:17`) をコンテナ `android`、または `--name` の名前で起動し、[ビューアー](../guide/android/viewer.mdx)を開く。`-d` ではビューアーを開かない。`--accept-license` は、イメージを作るとき SDK のシステムイメージのライセンスに尋ねずに同意する |
+| `pull [OPTIONS] [17\|14]` | Google と AOSP からダウンロードして、Android 17 (既定) か 14 のイメージを作る。[イメージ](../guide/android/index.mdx#イメージ)を参照 |
+| `view CONTAINER` | 画面を持つ動いているコンテナの画面を開く |
+| `key [--long] CONTAINER KEY...` | ボタンを押す: `power`、`volume-up`、`volume-down`、`back`、`home`、`overview`。`--long` はそれぞれを 1.5 秒押し続ける |
+| `rotate CONTAINER left\|right\|0\|90\|180\|270` | 画面を回す |
+| `location CONTAINER [host \| LATITUDE LONGITUDE [ALTITUDE]]` | 端末の場所を決める。`host` でまたコンピューターに従う。ほかの引数がなければ、今の場所を示す |
+| `install [--launch] CONTAINER APK...` | アプリを入れる。`--launch` は後でアプリを起動する (APK が 1 つのとき) |
+| `launch CONTAINER PACKAGE` | 入れてあるアプリを起動する |
+| `logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]` | Android のログを示す。`-p` はそのアプリのプロセスの行だけ。ほかの引数は `logcat` に渡す |
+
+`bacon android pull` のフラグ:
+
+| フラグ | 既定 | すること |
+|---|---|---|
+| `--accept-license` | なし | SDK のシステムイメージのライセンスに、示さずに同意する |
+| `--arch arm64\|amd64` | このコンピューターのプロセッサー | イメージのプロセッサー |
+| `--name NAME` | `android:17-arm64` のような `android:VERSION-ARCH` | 作るイメージ。このコンピューターのプロセッサーのものは `android:VERSION` でもある |
+| `--keep` | なし | 展開したイメージ (数 GB) を次の pull のために残す |
+| `-v`、`--verbose` | なし | APEX とパッチを 1 つずつ知らせる |
+
+`install`、`launch`、`logcat` は [Android アプリのデバッグ](../guide/android/apps.mdx)を、`key`、`rotate`、`location` は
+[ビューアー](../guide/android/viewer.mdx)を参照。
+
+## bacon report と version
+
+```
+bacon report [--json]
+bacon version
+```
+
+`bacon report` (`bacon --report` も同じ) は、システム、そのハイパーバイザー、bacon が使うバックエンドを、不具合の報告に
+貼る Markdown で、`--json` では JSON で表示する。[不具合の報告](./reference.mdx#不具合の報告)を参照。
+
+`bacon version` (`--version`、`-v` も同じ) は、バージョン、そのコミット、ビルドした対象のシステムとプロセッサーを表示する。
+
+## bacon init
+
+```
+bacon init
+```
+
+いくつか質問して、今のディレクトリのプロジェクトのために `Dockerfile`、`compose.yaml`、`.dockerignore`、
+`README.Docker.md` を作る。Docker Desktop の `docker init` と同じで、`docker init` としても動く。
+[プロジェクトを始める](../guide/building-images.mdx#プロジェクトを始める-bacon-init)を参照。
+
+## bacon rootfs
+
+```
+bacon rootfs [--strace] HOSTDIR CMD [ARGS...]
+```
+
+ホストのディレクトリ `HOSTDIR` をルートファイルシステムにして、`bacon` のプロセス自身の中で `CMD` を動かす。
+`bacon serve` もイメージも使わない。bacon の開発用である。`--strace` はシステムコールを標準エラーにトレースする。
