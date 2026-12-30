@@ -18,7 +18,7 @@ const text: Record<Lang, Text> = {
     lead: (
       <>
         A Docker-compatible container runtime that runs unmodified Linux programs{' '}
-        <strong className="text-fd-foreground">without a Linux kernel</strong>, on ARM64 and x86-64.
+        <strong className="text-fd-foreground">without a Linux kernel</strong>, on ARM64 and x86-64. Android runs too.
       </>
     ),
     start: 'Get started',
@@ -69,7 +69,7 @@ const text: Record<Lang, Text> = {
     lead: (
       <>
         Linux のプログラムを、そのまま <strong className="text-fd-foreground">Linux カーネルなしで</strong>
-        動かす Docker 互換のコンテナランタイム。ARM64 と x86-64 に対応。
+        動かす Docker 互換のコンテナランタイム。ARM64 と x86-64 に対応し、Android も動く。
       </>
     ),
     start: 'はじめる',
