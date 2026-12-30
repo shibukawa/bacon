@@ -38,6 +38,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -464,11 +466,13 @@ func stSpawn(ram *os.File, shared seShared) (p *stProc, err error) {
 	if !stFSGSBase() {
 		binary.LittleEndian.PutUint32(p.ctl()[stFSBySyscall:], 1)
 	}
+	stuck := stWatchSpawn(unix.Gettid())
 	pid, err := syscall.ForkExec(fmt.Sprintf("/proc/self/fd/%d", seFDCode), []string{"bacon-stub"}, &syscall.ProcAttr{
 		Env:   []string{},
 		Files: shared.files(code, ram, uintptr(shmFD), uintptr(pp[1])),
 		Sys:   &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL},
 	})
+	close(stuck)
 	unix.Close(pp[1])
 	if err != nil {
 		return p, err
@@ -1196,4 +1200,45 @@ func (v *VCPU) stSetFP(r *Regs) error {
 	}
 	vp.fpDirty = true
 	return nil
+}
+
+// stSpawnStuck is how long a stub may take to start before bacon says what
+// keeps it: ForkExec waits for the child to exec (its error pipe to close),
+// which has been seen not to happen on CI's runners, for ever.
+const stSpawnStuck = 20 * time.Second
+
+// stWatchSpawn tells, on standard error, what the children of the thread tid
+// are doing if the channel it returns is not closed in stSpawnStuck: their
+// state, signals, the kernel's wait channel and system call, and their
+// descriptors.
+func stWatchSpawn(tid int) chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+			return
+		case <-time.After(stSpawnStuck):
+		}
+		b, _ := os.ReadFile(fmt.Sprintf("/proc/self/task/%d/children", tid))
+		fmt.Fprintf(os.Stderr, "vm: systrap: a stub has not started in %v; children of thread %d: %q\n", stSpawnStuck, tid, b)
+		var pids []int
+		for _, f := range strings.Fields(string(b)) {
+			if n, err := strconv.Atoi(f); err == nil {
+				pids = append(pids, n)
+			}
+		}
+		for _, pid := range pids {
+			dir := fmt.Sprintf("/proc/%d/", pid)
+			for _, name := range []string{"status", "wchan", "syscall", "stat", "stack"} {
+				b, err := os.ReadFile(dir + name)
+				fmt.Fprintf(os.Stderr, "vm: systrap: child %d %s: %q %v\n", pid, name, b, err)
+			}
+			ents, _ := os.ReadDir(dir + "fd")
+			for _, e := range ents {
+				t, _ := os.Readlink(dir + "fd/" + e.Name())
+				fmt.Fprintf(os.Stderr, "vm: systrap: child %d fd %s -> %s\n", pid, e.Name(), t)
+			}
+		}
+	}()
+	return done
 }
