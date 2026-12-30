@@ -20,7 +20,7 @@ only the cost of some operations changes. No privileges are needed.
 | Windows x64 | WHP | none: WHP is required | |
 | macOS (Apple Silicon) | Hypervisor.framework | `bacon-stub` processes, chosen when Hypervisor.framework cannot create VMs and `bacon-stub` is next to bacon | `stub`, `interp` |
 | Linux x86-64 | KVM | systrap; ptrace where seccomp cannot be used | `kvm`, `systrap`, `ptrace` |
-| Linux arm64 | (no KVM backend) | always traced processes | `ptrace`, `interp` |
+| Linux arm64 | KVM (tried only in QEMU) | traced processes | `kvm`, `ptrace`, `interp` |
 
 `BACON_BACKEND` empty (the default) chooses as above; a value forces one. `interp` interprets
 every instruction, slowly: it is there to tell bugs of the stub apart.
@@ -50,7 +50,7 @@ in gVisor's systrap. It needs no ptrace.
 and wakes bacon, which is slower. It does not work where `kernel.yama.ptrace_scope` is 3 or a
 container blocks ptrace.
 
-**arm64** hosts always run guest code in traced processes; there is no KVM backend for arm64. The
+**arm64** hosts without KVM run guest code in traced processes (with KVM they use it, as x86-64 does). The
 kernel must have 4 KB pages and 48-bit addresses. It was checked on WSL2 on Windows 11 on a
 Snapdragon X2 (Ubuntu 26.04, kernel 6.18, no `/dev/kvm`): all package tests, alpine, debian (apt,
 200 forks), node (JIT, workers), python (threads, multiprocessing) and redis-benchmark.

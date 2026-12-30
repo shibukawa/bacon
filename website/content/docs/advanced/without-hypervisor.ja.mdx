@@ -20,7 +20,7 @@ VM、CI のコンテナ、Windows on ARM の WSL2 などである。
 | Windows x64 | WHP | なし。WHP が必要 | |
 | macOS (Apple Silicon) | Hypervisor.framework | `bacon-stub` のプロセス。Hypervisor.framework が VM を作れず、`bacon-stub` が bacon の隣にあるときに選ぶ | `stub`、`interp` |
 | Linux x86-64 | KVM | systrap。seccomp を使えなければ ptrace | `kvm`、`systrap`、`ptrace` |
-| Linux arm64 | (KVM のバックエンドはない) | 常にトレースするプロセス | `ptrace`、`interp` |
+| Linux arm64 | KVM (QEMU でだけ試した) | トレースするプロセス | `kvm`、`ptrace`、`interp` |
 
 `BACON_BACKEND` が空 (既定) なら上のとおりに選び、値を与えるとそれに決まる。`interp` はすべての命令を
 解釈するので遅い。スタブの不具合を見分けるためにある。
@@ -48,8 +48,8 @@ RAM (memfd) で、ゲストのページテーブルのとおりに写す。secco
 bacon が起きるので遅い。`kernel.yama.ptrace_scope` が 3 の場所や、コンテナが ptrace を塞いでいる場所では
 動かない。
 
-**arm64** のホストでは、ゲストのコードを常にトレースするプロセスで動かす。arm64 の KVM のバックエンドは
-ない。カーネルは 4 KB のページと 48 ビットのアドレスでなければならない。Snapdragon X2 の Windows 11 の
+**arm64** のホストでは、KVM がなければゲストのコードをトレースするプロセスで動かす (KVM があれば x86-64 と
+同じく使う)。カーネルは 4 KB のページと 48 ビットのアドレスでなければならない。Snapdragon X2 の Windows 11 の
 WSL2 (Ubuntu 26.04、カーネル 6.18、`/dev/kvm` なし) で確かめた。パッケージのテストすべて、alpine、
 debian (apt、200 回の fork)、node (JIT、worker)、python (スレッド、multiprocessing)、redis-benchmark である。
 

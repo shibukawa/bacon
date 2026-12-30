@@ -68,7 +68,7 @@ See [GPU](../advanced/devices/gpu.mdx) and [Running without a hypervisor](../adv
 </Tab>
 <Tab value="Linux">
 
-x86-64 or arm64. Running containers with KVM (x86-64) only needs access to `/dev/kvm`; on most
+x86-64 or arm64. Running containers with KVM only needs access to `/dev/kvm`; on most
 distributions that takes membership of the `kvm` group (`sudo usermod -aG kvm $USER`, then log in
 again). Without it, bacon runs [without a hypervisor](../advanced/without-hypervisor.mdx).
 
@@ -173,7 +173,7 @@ More, per system:
 
 | Path | What it is |
 |---|---|
-| `cmd/bacon` | The CLI (run, build, pull, images, init, serve, fork, rootfs) |
+| `cmd/bacon` | The CLI (run, build, pull, images, init, serve, fork, ui, service, install, report, android, rootfs) |
 | `cmd/baconw` | Runs `bacon.exe` beside it without a console window (Windows) |
 | `cmd/bacon-alias` | The `docker.exe` that `bacon install docker` makes (Windows) |
 | `cmd/bacon-gpu` | The helper that loads virglrenderer for `--gpus all` (Linux) |
@@ -186,7 +186,7 @@ More, per system:
 | `internal/duplex` | Connections within the process, with buffers and half-close, for the Engine API |
 | `internal/shim` | Child processes that run the API server's containers |
 | `internal/container` | Container assembly (rootfs, mounts, `/etc`) |
-| `internal/lockdown` | Confines the process that runs a container (Linux: Landlock, seccomp; macOS: Seatbelt) |
+| `internal/lockdown` | Confines the process that runs a container (Linux: Landlock, seccomp; macOS: Seatbelt; Windows: a restricted token) |
 | `internal/image` | OCI registry client and image store |
 | `internal/build` | Image builds: executes BuildKit LLB on bacon containers |
 | `internal/scaffold` | The files of `bacon init`: Dockerfile and compose.yaml for each platform |
@@ -203,7 +203,7 @@ More, per system:
 | `internal/vm` | Partition, guest RAM, vCPUs, trap decoding: one `hv_OS_ARCH.go` per hypervisor, and the backends without one |
 | `internal/whp` | WinHvPlatform.dll bindings (Windows) |
 | `internal/hvf` | Hypervisor.framework bindings (macOS) |
-| `internal/kvm` | `/dev/kvm` bindings (Linux, x86-64) |
+| `internal/kvm` | `/dev/kvm` bindings (Linux, x86-64 and arm64) |
 | `internal/cfunc` | Calls to macOS libraries without cgo (purego) |
 | `internal/mach` | Mach calls without cgo: the stub process, its memory and exceptions (macOS) |
 | `internal/winstub` | NT calls for the stub process: placeholders, views, debug objects (ARM64 Windows) |
@@ -284,7 +284,7 @@ patches under Apache-2.0. Each package has the licenses and notices of what it c
 | [Docker CLI](https://github.com/docker/cli), as `bacon-docker` | the commands that bacon passes on: compose, build, network and others | Apache-2.0 |
 | [Docker Compose](https://github.com/docker/compose) | `compose` | Apache-2.0 |
 | [Buildx](https://github.com/docker/buildx) | `build` through the docker command | Apache-2.0 |
-| [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) (Venus only) | Vulkan for `--gpus all` on macOS, and on Windows once bacon uses it; with patches from [virtx](https://github.com/brekkylab/virtx) (Apache-2.0) | MIT |
+| [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) (Venus only) | Vulkan for `--gpus all` on macOS and Windows (Linux uses the distribution's); with patches from [virtx](https://github.com/brekkylab/virtx) (Apache-2.0) | MIT |
 | [MoltenVK](https://github.com/KhronosGroup/MoltenVK) | Vulkan on macOS, under virglrenderer | Apache-2.0 |
 
 The three programs of the docker command link <ModuleCount which="contrib" /> Go modules between them, many

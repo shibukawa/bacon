@@ -35,18 +35,18 @@ description: bacon をインストールし、必要なら docker という名�
   </Tab>
   <Tab value="macOS">
     Apple Silicon、macOS 13 以降。bacon は linux/arm64 のイメージを Hypervisor.framework で動かす。
-    [Homebrew](#homebrew) でも入れられるようになる。
+    [Homebrew](#homebrew) でも入れられる。
 
   </Tab>
   <Tab value="Linux">
-    x86-64 の Linux では、linux/amd64 のイメージを KVM で、普通の利用者として動かす。bacon に必要なのは
-    `/dev/kvm` を開けることだけである。多くのディストリビューションでは `kvm` グループに入る必要がある:
+    Linux では、イメージを KVM で、普通の利用者として動かす。bacon に必要なのは `/dev/kvm` を開けることだけで
+    ある (arm64 では QEMU でだけ試した)。多くのディストリビューションでは `kvm` グループに入る必要がある:
 
     ```
     sudo usermod -aG kvm $USER     # then log in again
     ```
 
-    KVM がないとき、また arm64 のホストでは、ゲストのコードをトレースするプロセスの中で動かす。
+    KVM がないときは、ゲストのコードをトレースするプロセスの中で動かす。
     [ハイパーバイザーなし](../advanced/without-hypervisor.mdx)を参照。
 
   </Tab>
@@ -61,16 +61,11 @@ description: bacon をインストールし、必要なら docker という名�
 ## Homebrew
 
 macOS (Apple Silicon) と Linux では、[Homebrew](https://brew.sh) でもインストーラーと同じものを
-入れられるようになる。そのときは macOS で先に許可するものはない:
+入れられる。そのときは macOS で先に許可するものはない:
 
 ```
 brew install shibukawa/tap/bacon-engine
 ```
-
-<Callout title="近日公開">
-  フォーミュラはまだ [shibukawa/tap](https://github.com/shibukawa/homebrew-tap) にない。それまでは上の
-  インストーラーを使う。
-</Callout>
 
 コマンドは `bacon` である。Homebrew 自身の `bacon` は、同じ名前のコマンドを持つ Rust のチェッカーという
 別のプログラムなので、両方は入れられない。Homebrew はアプリを「アプリケーション」に置かない (置き方は表示する)。

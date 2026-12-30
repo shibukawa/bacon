@@ -16,14 +16,14 @@ It chooses by itself; `BACON_BACKEND` forces one.
 | Windows 10/11 x64 | linux/amd64 | Windows Hypervisor Platform (tested on one AMD Zen 2 machine so far) | — |
 | macOS 13+ on Apple Silicon (experimental) | linux/arm64 | Hypervisor.framework | `bacon-stub`, where Hypervisor.framework cannot create VMs (a Mac that is itself a VM, such as a GitHub runner) |
 | Linux x86-64 (experimental) | linux/amd64 | KVM, as an ordinary user with access to `/dev/kvm` | `systrap` (seccomp), or `ptrace` where seccomp cannot be used: cloud VMs without nested virtualization, CI containers |
-| Linux arm64 (WSL2 on Windows on ARM, for one) | linux/arm64 | — (no KVM backend yet) | Traced processes; the kernel must have 4 KB pages |
+| Linux arm64 (experimental) | linux/arm64 | KVM (tried only in QEMU with emulated EL2, not on arm64 hardware) | Traced processes, such as on WSL2 on Windows on ARM; the kernel must have 4 KB pages |
 
 Installers exist for Windows ARM64 and x64, macOS on Apple Silicon and Linux x64 and ARM64; see
 [Installation](./installation.mdx). Other hosts need a [build from source](../build/index.mdx).
 
 ## Features
 
-With the hypervisor of each system (Linux arm64 has none: it always runs without one):
+With the hypervisor of each system (on Linux arm64, what was tried ran in traced processes, without KVM):
 
 | Feature | Windows x64 | Windows ARM64 | macOS | Linux x64 | Linux arm64 |
 |---|---|---|---|---|---|
@@ -76,7 +76,7 @@ What changes when bacon runs guest code in processes instead
 | Shared page cache | ✅ | ✅; the stubs of Windows and macOS share no code: they run rewritten copies |
 | Sound, video codecs | as above | the same (tried with `bacon-stub` on macOS) |
 | Windows x64 | WHP | — (none: WHP is needed) |
-| Linux arm64 | — (no KVM backend) | `ptrace`, or `interp`; the kernel needs 4 KB pages |
+| Linux arm64 | KVM | `ptrace`, or `interp`; the kernel needs 4 KB pages |
 | Low-address static programs on macOS | ✅ | translated (cached in `BACON_HOME`), or interpreted |
 
 ## Speed
@@ -92,8 +92,8 @@ Hypervisor.framework, and runs about as fast. See
 
 ```
 BACON_BACKEND=kvm        # Linux: only KVM
-BACON_BACKEND=systrap    # Linux: seccomp, without KVM
-BACON_BACKEND=ptrace     # Linux: ptrace (PTRACE_SYSEMU)
+BACON_BACKEND=systrap    # Linux x86-64: seccomp, without KVM
+BACON_BACKEND=ptrace     # Linux: ptrace (PTRACE_SYSEMU); the default without KVM on arm64
 BACON_BACKEND=stub       # macOS, Windows on ARM64: without the hypervisor
 BACON_BACKEND=interp     # macOS, Linux arm64: an interpreter, slowest
 ```

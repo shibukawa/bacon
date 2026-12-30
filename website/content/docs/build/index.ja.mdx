@@ -64,7 +64,7 @@ cp -R /tmp/bacon-macos/lib /tmp/bacon-virgl/lib /tmp/bacon-virgl/libexec .
 </Tab>
 <Tab value="Linux">
 
-x86-64 か arm64。KVM (x86-64) でコンテナを動かすには `/dev/kvm` に触れれば足りる。たいていの
+x86-64 か arm64。KVM でコンテナを動かすには `/dev/kvm` に触れれば足りる。たいていの
 ディストリビューションでは `kvm` グループに入る必要がある (`sudo usermod -aG kvm $USER` のあと、ログイン
 し直す)。なければ、bacon は [ハイパーバイザーなし](../advanced/without-hypervisor.mdx) で動く。
 
@@ -167,7 +167,7 @@ Homebrew のフォーミュラ (`shibukawa/tap/bacon-engine`) を更新する。
 
 | パス | 内容 |
 |---|---|
-| `cmd/bacon` | CLI (run、build、pull、images、init、serve、fork、rootfs) |
+| `cmd/bacon` | CLI (run、build、pull、images、init、serve、fork、ui、service、install、report、android、rootfs) |
 | `cmd/baconw` | 隣の `bacon.exe` をコンソールの窓なしで起動する (Windows) |
 | `cmd/bacon-alias` | `bacon install docker` が作る `docker.exe` (Windows) |
 | `cmd/bacon-gpu` | `--gpus all` のために virglrenderer を読み込む補助 (Linux) |
@@ -180,7 +180,7 @@ Homebrew のフォーミュラ (`shibukawa/tap/bacon-engine`) を更新する。
 | `internal/duplex` | プロセスの中の接続 (バッファと片側の close つき。Engine API のため) |
 | `internal/shim` | API サーバーのコンテナを動かす子プロセス |
 | `internal/container` | コンテナの組み立て (rootfs、マウント、`/etc`) |
-| `internal/lockdown` | コンテナを動かすプロセスを閉じ込める (Linux: Landlock、seccomp。macOS: Seatbelt) |
+| `internal/lockdown` | コンテナを動かすプロセスを閉じ込める (Linux: Landlock、seccomp。macOS: Seatbelt。Windows: 制限付きトークン) |
 | `internal/image` | OCI レジストリのクライアントとイメージのストア |
 | `internal/build` | イメージのビルド。BuildKit の LLB を bacon のコンテナで実行する |
 | `internal/scaffold` | `bacon init` のファイル。プラットフォームごとの Dockerfile と compose.yaml |
@@ -197,7 +197,7 @@ Homebrew のフォーミュラ (`shibukawa/tap/bacon-engine`) を更新する。
 | `internal/vm` | パーティション、ゲスト RAM、vCPU、トラップの解読。ハイパーバイザーごとに `hv_OS_ARCH.go` が 1 つと、ハイパーバイザーなしのバックエンド |
 | `internal/whp` | WinHvPlatform.dll のバインディング (Windows) |
 | `internal/hvf` | Hypervisor.framework のバインディング (macOS) |
-| `internal/kvm` | `/dev/kvm` のバインディング (Linux、x86-64) |
+| `internal/kvm` | `/dev/kvm` のバインディング (Linux、x86-64 と arm64) |
 | `internal/cfunc` | cgo なしで macOS のライブラリを呼ぶ (purego) |
 | `internal/mach` | cgo なしの Mach の呼び出し: スタブのプロセス、そのメモリと例外 (macOS) |
 | `internal/winstub` | スタブのプロセスのための NT の呼び出し: プレースホルダー、ビュー、デバッグオブジェクト (ARM64 の Windows) |
@@ -277,7 +277,7 @@ bacon は Go で書かれていて、次のものを含む。この一覧は [`t
 | [Docker CLI](https://github.com/docker/cli) (`bacon-docker` として) | bacon が渡すコマンド: compose、build、network など | Apache-2.0 |
 | [Docker Compose](https://github.com/docker/compose) | `compose` | Apache-2.0 |
 | [Buildx](https://github.com/docker/buildx) | docker コマンドからの `build` | Apache-2.0 |
-| [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) (Venus のみ) | macOS での `--gpus all` の Vulkan (Windows では bacon が使うようになってから)。[virtx](https://github.com/brekkylab/virtx) のパッチ (Apache-2.0) を含む | MIT |
+| [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) (Venus のみ) | macOS と Windows での `--gpus all` の Vulkan (Linux ではディストリビューションのものを使う)。[virtx](https://github.com/brekkylab/virtx) のパッチ (Apache-2.0) を含む | MIT |
 | [MoltenVK](https://github.com/KhronosGroup/MoltenVK) | macOS の Vulkan (virglrenderer の下) | Apache-2.0 |
 
 docker コマンドの 3 つのプログラムは、合わせて <ModuleCount which="contrib" /> 個の Go のモジュールをリンクしている。
