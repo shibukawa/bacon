@@ -36,18 +36,18 @@ menu, `/Applications/bacon.app`. On Linux the app is a package of its own, `baco
   </Tab>
   <Tab value="macOS">
     Apple Silicon, macOS 13 or later. bacon runs linux/arm64 images on Hypervisor.framework.
-    [Homebrew](#homebrew) will install it too.
+    [Homebrew](#homebrew) installs it too.
 
   </Tab>
   <Tab value="Linux">
-    x86-64 Linux runs linux/amd64 images on KVM as an ordinary user: bacon only needs to open
-    `/dev/kvm`. On most distributions that takes membership of the `kvm` group:
+    Linux runs images on KVM as an ordinary user: bacon only needs to open `/dev/kvm` (on arm64 this
+    was tried only in QEMU). On most distributions that takes membership of the `kvm` group:
 
     ```
     sudo usermod -aG kvm $USER     # then log in again
     ```
 
-    Without KVM, and on arm64 hosts, bacon runs guest code in traced processes instead; see
+    Without KVM, bacon runs guest code in processes that it traces instead; see
     [Running without a hypervisor](../advanced/without-hypervisor.mdx).
 
   </Tab>
@@ -62,17 +62,12 @@ menu, `/Applications/bacon.app`. On Linux the app is a package of its own, `baco
 
 ## Homebrew
 
-On macOS (Apple Silicon) and Linux, [Homebrew](https://brew.sh) will install the same as the
+On macOS (Apple Silicon) and Linux, [Homebrew](https://brew.sh) installs the same as the
 installers, and macOS then has nothing to allow first:
 
 ```
 brew install shibukawa/tap/bacon-engine
 ```
-
-<Callout title="Coming soon">
-  The formula is not in [shibukawa/tap](https://github.com/shibukawa/homebrew-tap) yet. Until it
-  is, use the installers above.
-</Callout>
 
 The command is `bacon`. Homebrew's own `bacon` is another program, a checker for Rust with a
 command of the same name, so the two cannot be installed together. Homebrew does not put the app

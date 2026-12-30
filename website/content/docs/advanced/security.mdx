@@ -13,7 +13,7 @@ The measures below narrow what it could reach; they do not change this.
 
 Whoever can use the Docker Engine API can mount any of your files into a container. bacon guards it:
 
-- **Only you can connect.** It listens on `docker.sock` in `BACON_HOME`, which only you can use, or on Windows
+- **Only you can connect.** It listens on `docker.sock` in `BACON_HOME` (on macOS in the cache directory), which only you can use, or on Windows
   on a named pipe `\\.\pipe\bacon-…` that only your account may open. `serve.json` in `BACON_HOME` says which.
 - **Containers cannot connect,** unless you give them the Docker socket (below). A container's network connections are made by the bacon process that runs
   it, and `host.docker.internal` reaches the host's loopback address. So bacon looks at the process behind
