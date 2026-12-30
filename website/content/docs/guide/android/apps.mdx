@@ -28,8 +28,8 @@ bacon android run
 
 If there is no `android:17` image, this fetches the SDK's system image from Google and makes one.
 It shows the image's license first; type `y` to agree. Once Android is up, its screen opens in a
-window. Closing the window puts Android to sleep, and the next `run` wakes it where it was.
-`bacon stop android` stops the container, and the next start is a new boot: `/data` starts empty at
+window. Closing the window ends the viewer, not Android, which runs on; the next `run` (or
+`bacon android view android`) shows it again. `bacon stop android` stops the container, and the next start is a new boot: `/data` starts empty at
 each boot, so the apps you installed and their data are gone. Install them again.
 
 With `-d` it starts without a window; `bacon android view android` opens one later.

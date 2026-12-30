@@ -5,7 +5,7 @@ import { Accordion, Accordions } from 'fumadocs-ui/components/accordion';
 import { ImageZoom } from 'fumadocs-ui/components/image-zoom';
 import type { MDXComponents } from 'mdx/types';
 import * as diagrams from './diagrams';
-import { Media } from './media';
+import { Media, Screens } from './media';
 
 export function getMDXComponents(components?: MDXComponents) {
   return {
@@ -18,6 +18,7 @@ export function getMDXComponents(components?: MDXComponents) {
     Accordions,
     ImageZoom,
     Media,
+    Screens,
     ...diagrams,
     ...components,
   } satisfies MDXComponents;

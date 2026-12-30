@@ -15,7 +15,7 @@ node scripts/check-links.mjs /bacon               # links and anchors of out/
 `content/docs` has three sections, each a folder with a `meta.json` that orders its pages:
 `guide` (User Guide), `advanced` and `build`. Pages are MDX. Besides the Markdown of Fumadocs
 (`Callout`, `Tabs`, `Steps`, `Accordions`), they can use the components of `components/mdx.tsx`:
-the diagrams of the introduction, `BenchTable` and `Media`. Headings inside `Tabs` are not in
+the diagrams of the introduction, `BenchTable`, `Media` and `Screens` (Android's screenshots, side by side). Headings inside `Tabs` are not in
 the page until the tab is chosen, so keep sections that others link to outside tabs.
 
 `node scripts/check-mdx.mjs FILE...` finds MDX syntax errors without a build.
@@ -45,6 +45,16 @@ go run ./tools/bench -cli docker -out website/content/bench/OS-ARCH-docker.json
 ```
 cd examples/share && bacon compose --profile traffic up -d --build
 cd website && node scripts/record-monitor.mjs
+```
+
+## Screenshots of Android
+
+`public/media/android` has screenshots of Android in bacon, for `Screens`: taken in the device with
+`screencap`, halved to 540×1200 and made WebP:
+
+```
+bacon exec android /system/bin/sh -c 'screencap -p' > home.png
+sips -Z 1200 home.png --out home.png && cwebp -q 88 home.png -o public/media/android/home.webp
 ```
 
 ## Open source software

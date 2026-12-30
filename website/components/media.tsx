@@ -37,3 +37,30 @@ export function Media({ name, alt, still = false }: { name: string; alt: string;
     </>
   );
 }
+
+/**
+ * Screenshots of Android in bacon (public/media/android/NAME.webp, taken
+ * with screencap), side by side, each with its caption.
+ */
+export function Screens({ items }: { items: { name: string; alt: string; caption?: string }[] }) {
+  return (
+    <div className="not-prose my-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
+      {items.map((it) => (
+        <figure key={it.name} className="m-0">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={`${basePath}/media/android/${it.name}.webp`}
+            alt={it.alt}
+            width={540}
+            height={1200}
+            loading="lazy"
+            className="w-full rounded-xl border bg-fd-card"
+          />
+          {it.caption && (
+            <figcaption className="mt-2 text-center text-sm text-fd-muted-foreground">{it.caption}</figcaption>
+          )}
+        </figure>
+      ))}
+    </div>
+  );
+}

@@ -1,0 +1,78 @@
+---
+title: Devices
+description: What Android gets of the computer in bacon (the GPU, sound, cameras, location, sensors, video codecs and the time zone), what each OS needs, and how to turn them off.
+---
+
+An Android container has what a phone has, without `--device` or `--gpus`: bacon gives it the
+computer's devices when it starts, and asks again at each start (a camera plugged in later is there
+next time).
+
+| | What Android sees | From the computer |
+|---|---|---|
+| Screen | a display (KMS) and its touch panel | the [viewer](./viewer.mdx) |
+| GPU | Vulkan (Mesa's Venus), and OpenGL ES through ANGLE | Vulkan: MoltenVK and Metal on macOS, the GPU's driver on Windows and Linux |
+| Sound | a speaker and a microphone | Core Audio, WASAPI, PulseAudio or PipeWire |
+| Cameras | a back and a front camera | the computer's camera |
+| Location | GPS | Core Location, Windows' location, GeoClue; or a place you set |
+| Sensors | accelerometer, gyroscope, compass and the rest | a device that stands still, turned as its screen |
+| Video codecs | H.264 and HEVC, hardware decoders and encoders | VideoToolbox, Media Foundation, VA-API |
+| Time zone | the computer's | `$TZ`, `/etc/localtime`, Windows' zone |
+
+The first time, macOS asks whether bacon may use the microphone, the camera and the location;
+Windows asks nothing, but its Settings > Privacy & security must let desktop apps use them.
+
+## GPU
+
+With the GPU, apps and the system draw on it: Android's GLES is ANGLE, on Venus, on
+[virglrenderer](../../advanced/devices/gpu.mdx), on the computer's Vulkan. Where bacon cannot,
+SwiftShader draws on the CPU: Android works, but slowly, and creating the container says why:
+
+```
+WARNING: no GPU for Android: SwiftShader draws its screen on the CPU, slowly: virgl: virglrenderer with Venus is not available: ...
+```
+
+| Host | What it takes |
+|---|---|
+| macOS | virglrenderer and MoltenVK: the installer and Homebrew bring them |
+| Windows | bacon-contrib's `virglrenderer.dll` (1.3.0-5 or later), which the installer brings |
+| Linux | `bacon-gpu`, `libvirglrenderer.so.1` and `virgl_render_server` (Ubuntu: `libvirglrenderer1` and `virgl-server`), a Vulkan driver, and a render node (`/dev/dri/renderD*`) you may open |
+
+<Callout type="warn">
+On macOS, a bacon built before December 24, 2026 has an older virglrenderer, with which Android 17's
+SurfaceFlinger cannot start (Venus has no `VK_KHR_swapchain`): the boot never ends. Update bacon,
+or for a build from source take the virglrenderer of `go run ./tools/package virglrenderer`.
+</Callout>
+
+## Cameras
+
+The computer's camera (on macOS the one chosen in Control Center) is both of the phone's: the back
+one and the front one. Its pictures are turned as a phone's sensor would see them in the device's
+rotation, so the Camera app shows them upright. Without a camera Android has none.
+
+## Location and sensors
+
+The GPS follows the computer, or a place set with `bacon android location` or the viewer's map
+([Location](./viewer.mdx#location)). Until the computer gives a place, Android is in Mountain View.
+The sensors are those of a device held still: gravity and the compass turn with
+`bacon android rotate`.
+
+## Turning devices off
+
+Labels of the container leave a device out. Give them with `bacon run`:
+
+```
+bacon run -d --name android -l bacon.gpu=off -l bacon.camera=off android:17
+bacon android view android
+```
+
+| Label | Leaves out |
+|---|---|
+| `bacon.gpu=off` | the GPU: SwiftShader draws, without the warning |
+| `bacon.sound=off` | the speaker and the microphone |
+| `bacon.camera=off` | the cameras |
+| `bacon.location=off` | the computer's location (Android is in Mountain View) |
+| `bacon.screen=off` | the screen and its input |
+| `bacon.timezone=Europe/Paris` | another time zone than the computer's |
+
+The labels are read when the container is created: to change them, `bacon rm` the container and
+create it again.

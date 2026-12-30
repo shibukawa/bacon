@@ -1,7 +1,32 @@
-# Android (plan)
+# Android
 
-Partly implemented (steps 1 to 4 below). This is the plan for running Android on bacon: without a
-Linux kernel, the same way as containers.
+Android runs on bacon without a Linux kernel, the same way as containers. Android 17 (the SDK's
+image with Google APIs) boots to the home screen on macOS (Apple Silicon), Windows on ARM64 and
+Linux x64, on the host's GPU or on SwiftShader (Windows x64 not tried yet). What follows began as the plan; the
+parts still to do are marked so, and [Found so far](#found-so-far) tells what it took.
+
+## Quick start
+
+```
+bacon android run
+```
+
+That is all: it makes the image `android:17` if it is not there (`bacon android pull`: it downloads
+the SDK's system image from Google, about 2 GB, after showing its license and asking for y), creates
+the container `android` and opens its screen. Again later, it starts (or wakes) the same container;
+its `/data` is a tmpfs, empty at each boot, so a stop loses the apps installed. The host's GPU, sound, cameras, location and video codecs
+come without options; on macOS the installer (or Homebrew) brings what the GPU takes.
+
+```
+bacon android run -d                    # no viewer; bacon android view android opens it later
+bacon android run --name pixel          # another container
+bacon android run android:14            # Android 14 (android:17-x86_64 etc. for a processor)
+bacon android run --accept-license      # without a terminal (CI): agree to the license unasked
+```
+
+Then `bacon android install --launch android app.apk`, `bacon android logcat -p PACKAGE android`, and
+`bacon exec -it android /system/bin/sh` for a shell. On an M1 MacBook Air (macOS 27) the home screen
+shows 72 s after the container starts, on the GPU (36 s when started again).
 
 Android is a Linux userland. On bacon it would be what Waydroid is on a Linux host (Android in a
 container on the host's kernel), with bacon as the kernel. The VM, the stubs and the system call
@@ -10,33 +35,47 @@ copy-on-write. Images: arm64 on Apple Silicon and Windows on ARM64, x86_64 on Li
 
 ## Commands
 
+Done (`bacon android` lists them):
+
 ```
-bacon android run [IMAGE] [--name N] [-d] [--browser] [--headless]
-                  [--size 1080x2400] [--dpi 420] [--gpu]
-bacon android view NAME [--browser]
-bacon android shell NAME [CMD...]
-bacon android install [--launch] NAME app.apk...
-bacon android launch NAME PACKAGE
-bacon android push|pull NAME SRC DST
-bacon android logcat [-p PACKAGE] NAME [LOGCAT ARGS...]
-bacon android ls | stop | rm
-bacon android adb NAME -- ARGS...
+bacon android run [-d] [--name NAME] [--accept-license] [IMAGE]
+bacon android view CONTAINER
+bacon android pull [--accept-license] [14]
+bacon android install [--launch] CONTAINER APK...
+bacon android launch CONTAINER PACKAGE
+bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]
+bacon android key CONTAINER KEY...          # power, volume-up, volume-down, back, home, overview; --long
+bacon android rotate CONTAINER left|right|0|90|180|270
+bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]
 ```
 
-- `run` starts the emulator as a container of `bacon serve` and opens the viewer, a process of its
-  own (`bacon android view`). Done for these: `bacon android run [-d] [--name N] [IMAGE]` makes
-  `android:17` first if it is not there (`bacon android pull`, which shows the SDK image's license
-  and asks for y), creates the container `android` or starts (unpauses) the one there is, waits
-  for its screen and opens it; `-d` opens none. `bacon run android:17` (or `android:14`) also makes the image if
-  it is missing (the older names, `android:34`, are taken for `android:14`), and `bacon run android` (Docker Hub has no `library/android`: it answered 401)
-  says what to do instead. Closing the window puts it to sleep (see Decisions); `run` of a
-  sleeping one wakes it. With `-d` it runs on, and `view` opens the screen later. `--headless`
-  opens none (CI).
+Planned:
+
+```
+bacon android run ... [--browser] [--headless] [--size 1080x2400] [--dpi 420]
+bacon android view CONTAINER --browser
+bacon android shell CONTAINER [CMD...]      # for now: bacon exec -it CONTAINER /system/bin/sh
+bacon android push|pull CONTAINER SRC DST
+bacon android ls | stop | rm                # for now: bacon ps, stop, rm
+bacon android adb CONTAINER -- ARGS...
+```
+
+- `run` starts the emulator as a container of `bacon serve` and opens the viewer
+  (`bacon android view`). Without IMAGE it is `android:17`, of the host's processor. It makes the
+  image first if it is not there (`bacon android pull`, which shows the SDK image's license and asks
+  for y; without a terminal it stops and says to use `--accept-license`), creates the container
+  (`android`, or `--name`) or starts (unpauses) the one there is, waits for its screen, prints what
+  the device has of the host's devices and opens the screen; `-d` opens none, and `view` opens it
+  later. `bacon run android:17` (or `android:14`) also makes the image if it is missing (the older
+  names, `android:34`, are taken for `android:14`), and `bacon run android` (Docker Hub has no
+  `library/android`: it answered 401) says what to do instead. `bacon run` is the way to give the
+  container labels (`bacon run -d --name android -l bacon.gpu=off android:17`). Planned: closing
+  the window puts it to sleep (see Decisions), and `--headless` (CI).
 - `--browser` shows the screen in the browser instead of the viewer (see below).
 - `shell`, `install`, `push`, `pull` and `logcat` need neither adb nor adbd: bacon is the kernel.
-  `shell` is `bacon exec NAME /system/bin/sh`, `install` runs `pm install -S SIZE` with the APK on
-  its standard input, `push` and `pull` copy through the file system as `bacon cp` does, `logcat` runs
-  `logcat`.
+  `install` runs `pm install -S SIZE` with the APK on its standard input, `logcat` runs `logcat`;
+  `shell` will be `bacon exec CONTAINER /system/bin/sh`, `push` and `pull` will copy through the
+  file system as `bacon cp` does.
 - adbd's port 5555 is published on localhost, so that the adb of the SDK works too (Android Studio,
   Gradle's `connectedCheck`, scrcpy). `bacon android adb` runs that adb with `-s 127.0.0.1:PORT`.
 - Images: see below. Without IMAGE, a default image for the host's architecture.
@@ -54,22 +93,24 @@ partitions (super) and EROFS; to be checked.
 bacon keeps them as images in its store (`internal/image`):
 
 ```
-bacon android images
-bacon android pull 35                        # 35-google_apis, the host's ABI
-bacon android pull 35-default
-bacon android rmi 35
-bacon android run 35 --name pixel            # pulls first if needed
+bacon android pull                           # android:17, the host's processor
+bacon android pull 14                        # android:14
+bacon android run android:14 --name old      # pulls first if needed
+bacon images                                 # they are listed with the others
+bacon rmi android:14
 ```
 
-- Names are references such as `android:35-google_apis-arm64`. They are ordinary images: `bacon
-  images` lists them, `rmi` and disk usage work as for others.
+- Names are `android:VERSION` and `android:VERSION-ARCH` (`android:17-arm64`, `android:17-x86_64`),
+  the Android version, Google APIs only. Planned: other variants, `bacon android images` and `rmi`.
+  They are ordinary images: `bacon images` lists them, `rmi` and disk usage work as for others.
 - Pulling happens on the user's machine: the XML, the zip, its sha1, then the partitions unpacked into
   layers (`internal/layerfile`). New: read-only ext4 and EROFS readers in Go, super partitions (as
   lpunpack), sparse images.
 - Not used: `kernel-ranchu` (bacon is the kernel) and the first-stage init of the ramdisk. bacon mounts
   the partitions and starts second-stage init, as Waydroid does.
 - User data (`userdata`) is the container's writable layer or a named volume: what an AVD is to the
-  SDK's emulator. It survives `stop` and `run`, `rm` resets it. Checkpoints would be snapshots.
+  SDK's emulator. It survives `stop` and `run`, `rm` resets it. For now `/data` is a tmpfs
+  (`fstab.bacon`), empty at each boot. Checkpoints would be snapshots.
 - License: the `google_apis` and `playstore` images come with the Android SDK's license, which
   presumably forbids passing them on. So bacon does not serve converted copies; each user pulls from
   Google after agreeing to the license once (as `sdkmanager --licenses`).
@@ -164,7 +205,8 @@ Input comes back over a data channel into the same evdev.
   android stop` ends it. A sleeping emulator does not survive bacon serve or the host: a container
   with a screen cannot be checkpointed.
 - The Docker API does not show Android containers: not in `docker ps`, not in compose. `bacon
-  android` and the monitor (with the app's "Open screen") do.
+  android` and the monitor (with the app's "Open screen") do. Not yet: for now they are containers
+  as others, in `bacon ps` too.
 - Android 14 (API 34) and newer only. That settles ashmem or memfd, eBPF and ART's userfaultfd for
   the versions that matter, without the compatibility of older ones.
 - macOS on Apple Silicon (arm64 images) first, with the macOS viewer. Windows x64 later: its images
@@ -189,11 +231,13 @@ Proposals in parentheses.
    (`testdata/kms`, with evdev).
 4. The viewer protocol and the macOS viewer (IOSurface, CALayer, input). Done (`internal/screen`,
    `bacon android view`).
-5. Boot with SwiftShader to `sys.boot_completed`; adbd, `bacon android` commands.
-6. `--browser`.
+5. Boot with SwiftShader to `sys.boot_completed`; adbd, `bacon android` commands. Done for the boot
+   (Android 14, then 17) and `run`, `pull`, `install`, `launch`, `logcat`, `key`, `rotate`,
+   `location`; adbd and the rest to do.
+6. `--browser`. To do.
 7. The Windows viewer, then Linux. Both done (`internal/screen/view_windows.go`, `view_linux.go`).
-8. GPU rendering, macOS first.
-9. Audio (tinyalsa, `/dev/snd`).
+8. GPU rendering, macOS first. Done (Venus on macOS, Windows and Linux).
+9. Audio (tinyalsa, `/dev/snd`). Done.
 
 ## Found so far
 
@@ -620,7 +664,7 @@ host's, as the screen says); `ui_linux.go`). The shaders are
 Run (the GPU, the sound, the cameras and the rest come without options; `--label bacon.gpu=off`
 for SwiftShader):
 
-    bacon run -d --name android android:34
+    bacon run -d --name android android:14      # android:34 then; bacon android run android:14 now
 
 `dumpsys SurfaceFlinger` then says `ANGLE (Apple, Vulkan ... (Virtio-GPU Venus (Apple M3)) ...)`,
 and Chrome plays H.264 through `c2.goldfish.h264.decoder`. The image made by `bacon android pull`
@@ -748,7 +792,16 @@ with it), the external camera provider of AOSP 17 (`camera-android-17`, which re
 emulator's two), and the input method (as Android 14's; bacon selects it once the shell runs,
 which is after apexd). On Windows on ARM64 (the Adreno X2-45) arm64 boots to the home screen in
 about 100 s, on the GPU (`ANGLE (Qualcomm, Vulkan 1.3.295 (Virtio-GPU Venus (Qualcomm(R)
-Adreno(TM) X2-45 GPU)))`) or on SwiftShader. Android 15 and 16
+Adreno(TM) X2-45 GPU)))`) or on SwiftShader. On macOS (an M1, macOS 27) `bacon android run`
+makes arm64's image and boots it to the home screen in about 72 s on the GPU (`ANGLE (Apple, Vulkan
+1.1.357 (Virtio-GPU Venus (Apple M1)), venus-26.3.3)`), with the time zone, cameras, sound and
+VideoToolbox's codecs; a stopped container boots again in about 36 s. With `-l bacon.gpu=off`
+it boots in about 82 s on SwiftShader (`ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM
+16.0.0)))`). That takes the
+virglrenderer pinned in `tools/package` (`virglrenderer-1.3.0-7`): with `1.3.0-2` (in packages
+made before `1.3.0-4`, December 24) Venus has no `VK_KHR_swapchain`, ANGLE fails and SurfaceFlinger aborts
+in a loop ("no suitable EGLConfig found"), with no warning from bacon, which finds the library
+there. Android 15 and 16
 would take the same kernel, but their SDK vendors' gralloc is still the emulator's (gfxstream,
 no minigbm): they would need Cuttlefish's vendor, as Android 14 has. What it took:
 
@@ -780,6 +833,34 @@ no minigbm): they would need Cuttlefish's vendor, as Android 14 has. What it too
 
 Left: devicelockcontroller fails to start; then adbd and the other
 `bacon android` commands.
+
+- The network: the emulator's is its Wi-Fi, and its eth0 a link to the emulator alone. So the SDK's
+  vendor declares no `android.hardware.ethernet` (without it EthernetService does not run), and its
+  overlay `goldfish_overlay_connectivity_google` makes eth0 a restricted network
+  (`config_ethernet_interfaces` `eth0;11,12,14;;`: no `NOT_RESTRICTED`), which no app's request
+  takes: Android had no default network, and apps said they were offline. The pull adds the
+  feature and drops the overlay (`addEthernet`), and eth0 is a validated network for all, as on
+  Cuttlefish's vendor. Images pulled before have to be pulled again.
+- `/proc/PID/maps`: Linux ends the inode with a space also where no name follows (`mapsLine`).
+  crashpad reads the inode up to that space, and without one read on into the next line ("format
+  error"), so Chrome's crash reports had no memory map.
+- Chrome died by SIGTRAP (a CHECK of `libmonochrome_64.so`) right after its first-run screen on
+  macOS (M1), on the GPU and on SwiftShader alike. Traced (its process's system calls alone), it
+  was two things that Linux refuses and bacon took:
+  - memfd seals: `F_ADD_SEALS` and `F_GET_SEALS` answered 0 and kept nothing. Chrome seals its
+    read-only shared memory with `F_SEAL_FUTURE_WRITE` and checks that `F_GET_SEALS` says so. The
+    seals are now the inode's (`seals.go`), as Linux's mm/memfd.c: a memfd without
+    `MFD_ALLOW_SEALING` has `F_SEAL_SEAL`, `MFD_NOEXEC_SEAL` `F_SEAL_EXEC`; write, truncate,
+    fallocate and shared writable mappings are refused (EPERM) as the seals say, and a shared
+    mapping made under a write seal may not be made writable (`mm.MapNoMayWrite`, Linux's
+    `VM_MAYWRITE` cleared: EACCES). Linux's EBUSY for `F_SEAL_WRITE` over writable mappings that
+    exist is not done.
+  - Flags that do not exist: mojo (`channel_linux.cc`) asks whether the kernel has memfd_create
+    and eventfd2 by calling them with flags of `~0`, and PCHECKs that they fail with EINVAL. bacon
+    gave a descriptor for both. Both check their flags now.
+
+  The SIGTRAP came to debuggerd as `SI_USER`: crashpad's handler raises it again
+  (`rt_tgsigqueueinfo`) after it has written its report. Chrome now opens pages, on the GPU.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

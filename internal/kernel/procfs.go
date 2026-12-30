@@ -639,13 +639,27 @@ func (p *Process) mapsText() string {
 		if name == "elf" {
 			name = p.Exe
 		}
-		fmt.Fprintf(&sb, "%08x-%08x %s %08x 00:00 0", v.Start, v.End, perm, v.Off)
-		if name != "" {
-			fmt.Fprintf(&sb, "                          %s", name)
-		}
-		sb.WriteByte('\n')
+		sb.WriteString(mapsLine(v.Start, v.End, string(perm), v.Off, name))
 	}
 	return sb.String()
+}
+
+// mapsLine is a line of /proc/PID/maps as Linux writes it (show_map_vma):
+// the inode is followed by a space also when no name follows, and a name
+// starts after the line is padded to 72 columns and one space more.
+// Parsers depend on both: crashpad reads the inode up to its space, and
+// without one read on into the next line ("format error", and Chrome's
+// CHECK).
+func mapsLine(start, end uint64, perm string, off uint64, name string) string {
+	line := fmt.Sprintf("%08x-%08x %s %08x 00:00 0 ", start, end, perm, off)
+	if name != "" {
+		const pad = 25 + 8*6 - 1 // seq_setwidth's of 64-bit kernels
+		if len(line) < pad {
+			line += strings.Repeat(" ", pad-len(line))
+		}
+		line += " " + name
+	}
+	return line + "\n"
 }
 
 // SetupMounts populates /proc, /dev, /sys and /dev/shm on the root.

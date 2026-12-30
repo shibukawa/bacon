@@ -840,6 +840,12 @@ func (e *eventFD) Write(t *Thread, f *File, p []byte) (int, error) {
 }
 
 func (t *Thread) sysEventfd(initval uint32, flags int) uint64 {
+	const EFD_SEMAPHORE = 1
+	// Other flags are EINVAL, as programs find out: Chrome's mojo checks
+	// for eventfd2 with flags of ~0, and stops if it gets a descriptor.
+	if flags&^(EFD_SEMAPHORE|O_NONBLOCK|O_CLOEXEC) != 0 {
+		return errno(EINVAL)
+	}
 	e := &eventFD{count: uint64(initval), semaphore: flags&1 != 0}
 	f := NewFile(e, nil, O_RDWR|flags&O_NONBLOCK, "anon_inode:[eventfd]")
 	return t.newFD(f, flags&O_CLOEXEC != 0)

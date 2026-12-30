@@ -807,6 +807,30 @@ they are not used.
 Not supported: other platforms than the host's, `--push`, `--ssh`, `--cache-to` with external caches,
 attestations, and git submodules.
 
+### Android
+
+```
+bacon android run
+```
+
+starts an Android emulator (experimental) as a bacon container and opens its screen: Android 17
+with Google APIs, of the host's processor (arm64 on Apple Silicon and Windows on ARM64, x86_64
+on x64). The first time it makes the image `android:17` from the SDK's system image, which it
+downloads from Google (about 2 GB) after showing its license and asking for y (`--accept-license`
+agrees unasked, for CI). It boots in a minute or two, on the host's GPU where bacon can serve
+it, else on the CPU with a warning that says why; the host's sound, cameras, location and video
+codecs come without options. Run again, it starts the same container, `android`; its `/data` starts
+empty at each boot, so after `bacon stop android` installed apps are gone.
+
+```
+bacon android run -d                       # no window; bacon android view android opens it
+bacon android install --launch android app.apk
+bacon android logcat -p com.example.app android
+bacon exec -it android /system/bin/sh
+```
+
+See [docs/android.md](docs/android.md).
+
 ## Users and capabilities
 
 Processes get Docker's default capabilities, and user changes, set-user-ID programs (`su`,

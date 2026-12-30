@@ -104,6 +104,9 @@ func (r *regFile) Pwrite(t *Thread, f *File, p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, EINVAL
 	}
+	if err := sealsAllowWrite(r.ino, off, int64(len(p))); err != nil {
+		return 0, err
+	}
 	_, w, err := r.data(true)
 	if err != nil {
 		return 0, err

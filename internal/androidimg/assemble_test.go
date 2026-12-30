@@ -272,3 +272,28 @@ func TestPatchMinigbmFiles(t *testing.T) {
 		}
 	}
 }
+
+// Android 17's vendor: Ethernet is a feature, and the emulator's overlay
+// that makes eth0 restricted goes.
+func TestAddEthernet(t *testing.T) {
+	tr := newTree()
+	label := map[string][]byte{"security.selinux": []byte("u:object_r:vendor_configs_file:s0\x00")}
+	tr.write("vendor/etc/permissions/android.hardware.wifi.xml", []byte("<permissions/>\n"))
+	tr.get("vendor/etc/permissions/android.hardware.wifi.xml").xattrs = label
+	tr.write("vendor/overlay/goldfish_overlay_connectivity_google.apk", []byte("PK"))
+	tr.write("vendor/overlay/goldfish_overlay_wifi.apk", []byte("PK"))
+	addEthernet(tr)
+	b, err := tr.read("vendor/etc/permissions/android.hardware.ethernet.xml")
+	if err != nil || !strings.Contains(string(b), `<feature name="android.hardware.ethernet" />`) {
+		t.Fatalf("the feature: %q, %v", b, err)
+	}
+	if got := tr.get("vendor/etc/permissions/android.hardware.ethernet.xml").xattrs["security.selinux"]; string(got) != string(label["security.selinux"]) {
+		t.Errorf("the feature's label: %q", got)
+	}
+	if tr.get("vendor/overlay/goldfish_overlay_connectivity_google.apk") != nil {
+		t.Error("the connectivity overlay stayed")
+	}
+	if tr.get("vendor/overlay/goldfish_overlay_wifi.apk") == nil {
+		t.Error("another overlay went")
+	}
+}

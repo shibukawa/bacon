@@ -32,6 +32,8 @@ func errno(err error) uint64 {
 			e = EINVAL
 		case mm.ErrExist:
 			e = EEXIST
+		case mm.ErrAcces:
+			e = EACCES
 		default:
 			// A host error with a meaning of its own (the disk full, the
 			// host's descriptors used up) is not an I/O error.
@@ -767,6 +769,12 @@ func (t *Thread) sysMmap(addr, length uint64, prot, flags, fd int, off uint64) u
 			}
 			if typ != mm.MAP_PRIVATE && prot&mm.PROT_WRITE != 0 && !f.Writable() {
 				return errno(EACCES)
+			}
+			if typ != mm.MAP_PRIVATE && f.Inode.Seals.Load()&(F_SEAL_WRITE|F_SEAL_FUTURE_WRITE) != 0 {
+				if prot&mm.PROT_WRITE != 0 {
+					return errno(EPERM)
+				}
+				flags |= mm.MapNoMayWrite
 			}
 			name = f.Path
 			f.Inode.SetMapped()

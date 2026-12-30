@@ -279,6 +279,7 @@ func assemble(s *Sources) (*tree, error) {
 		for _, p := range sdkDroppedAPEXes {
 			t.remove(p)
 		}
+		addEthernet(t)
 	}
 	addNoMic(t, s.logf)
 	addTimeZone(t)
@@ -716,6 +717,39 @@ func addTimeZone(t *tree) { addRC(t, "bacon-timezone.rc", timeZoneRC) }
 // system_server would make a TUN interface for, and crash at boot without.
 var sdkDroppedAPEXes = []string{
 	"vendor/apex/com.android.hardware.threadnetwork-simulation-rcp.apex",
+}
+
+// ethernetFeature is the feature that has system_server run EthernetService.
+const ethernetFeature = `<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <feature name="android.hardware.ethernet" />
+</permissions>
+`
+
+// addEthernet gives the SDK's vendor (Android 17's) its network on eth0,
+// as Cuttlefish's has: the emulator's network is its Wi-Fi, and its eth0 a
+// link to the emulator alone. So the vendor declares no Ethernet (without
+// the feature EthernetService does not run), and its overlay
+// goldfish_overlay_connectivity_google makes eth0 a restricted network
+// (config_ethernet_interfaces "eth0;11,12,14;;": no NOT_RESTRICTED), which
+// no app's request takes: Android had no default network, and apps said
+// they were offline. The overlay has nothing else; without it eth0 has
+// EthernetTracker's capabilities of a network for all.
+func addEthernet(t *tree) {
+	for p := range t.m {
+		if strings.HasPrefix(p, "vendor/overlay/goldfish_overlay_connectivity") && strings.HasSuffix(p, ".apk") {
+			t.remove(p)
+		}
+	}
+	p := "vendor/etc/permissions/android.hardware.ethernet.xml"
+	model := t.get("vendor/etc/permissions/android.hardware.wifi.xml")
+	t.write(p, []byte(ethernetFeature))
+	e := t.get(p)
+	if model != nil {
+		e.mode, e.uid, e.gid, e.xattrs = model.mode, model.uid, model.gid, model.xattrs
+	} else {
+		e.xattrs = map[string][]byte{"security.selinux": []byte("u:object_r:vendor_configs_file:s0\x00")}
+	}
 }
 
 // ranchuRC sets for the SDK's vendor (Android 17's) what the emulator's

@@ -1,0 +1,104 @@
+---
+title: The viewer
+description: The window that shows Android's screen, its toolbar and shortcuts, input, the clipboard and input methods, rotation and the location.
+---
+
+```
+bacon android view android
+```
+
+The viewer is a window of the bacon command, native on each OS (AppKit on macOS, Win32 and Vulkan
+on Windows, X11 and Vulkan on Linux). `bacon android run` opens it; `bacon android view` opens it
+for a container that runs. Several viewers may show the same device.
+
+No pixels are copied between processes: Android's frames are memory that the container and the
+viewer share (an IOSurface on macOS, a section on Windows, a memfd or the GPU's dma-buf on Linux),
+and the viewer puts them on the window as they are. Closing the window ends the viewer, not the
+device.
+
+## The toolbar and its shortcuts
+
+Beside the window, as the SDK's emulator has it, a toolbar has the hardware buttons and turns the
+device. On macOS and Windows the **Device** menu has the same.
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Power (hold for the power menu) | ⌘P | Ctrl+P | Ctrl+Shift+P |
+| Volume up / down | ⌘↑ / ⌘↓ | Ctrl+= / Ctrl+- | Ctrl+Shift+↑ / ↓ |
+| Back | ⌘⌫ | Ctrl+Backspace | Ctrl+Shift+Backspace |
+| Home | ⌘⇧H | Ctrl+H | Ctrl+Shift+H |
+| Overview | ⌘O | Ctrl+O | Ctrl+Shift+O |
+| Rotate left / right | ⌘← / ⌘→ | Ctrl+← / Ctrl+→ | Ctrl+Shift+← / → |
+| Location (a map) | ⌘L | — | Ctrl+Shift+L |
+| Devices (what the device has) | — | — | Ctrl+Shift+I |
+| Shut down | toolbar, menu | toolbar, menu | toolbar |
+
+The same from a terminal, for scripts:
+
+```
+bacon android key android home
+bacon android key --long android power      # the power menu
+bacon android rotate android left           # or right, 0, 90, 180, 270
+```
+
+## Input
+
+- **Mouse:** a finger. Its side buttons are Back and Forward.
+- **Trackpad:** scrolling with two fingers drags a finger, which lifts when they stop; a pinch is two
+  fingers on the screen; a swipe of three fingers is Back or Forward (macOS, where the trackpad is set so, and Linux).
+- **Wheel:** a notch is a short swipe. Ctrl with the wheel pinches (Windows, Linux).
+- **Touch screens:** each finger is a finger.
+- **Keys** go to Android as a keyboard's (Linux key codes); Android repeats them itself.
+
+## Text, input methods and the clipboard
+
+While an app has a text field, the keys go to your computer's input method first: Japanese and other
+languages, the emoji picker and dictation on macOS, IBus or Fcitx 5 on Linux, IMM32 on Windows.
+The composed text appears inline in Android, through bacon's own input method in the image ("bacon
+keyboard"), which bacon selects after the boot. There is no keyboard on the screen.
+
+The clipboards follow each other: your computer's goes to Android when the window comes to the front
+(and on macOS at ⌘V), Android's comes back when it changes. On macOS ⌘A, ⌘Z, ⌘X, ⌘C and ⌘V reach
+Android as Ctrl, which its editing keys use.
+
+<Callout>
+On macOS, start the viewer from Terminal.app or iTerm. Started from SSH, a daemon or an agent's
+shell, it is outside your login session: the clipboard and input methods cannot reach it, and only
+plain letters get through. It says so.
+</Callout>
+
+## Rotation
+
+Rotating turns the device as if you held it otherwise: the window takes the other aspect, Android
+hears of it as the user's rotation, and the sensors turn with it (gravity, the compass, the gyroscope
+for the turn), so apps that ask how the device is held agree with the screen. The cameras' pictures
+are turned too (not yet on Windows).
+
+## Location
+
+Android's GPS is where your computer is (Core Location, Windows' location, GeoClue). Or set a place:
+
+```
+bacon android location android 35.6812 139.7671     # latitude, longitude [, altitude]
+bacon android location android host                 # follow the computer again
+bacon android location android                      # where is it?
+```
+
+On macOS (⌘L) and Linux (Ctrl+Shift+L) the viewer also opens a map (OpenStreetMap) to pick the place
+on: on macOS in a window of its own, on Linux in your browser.
+
+## What the device has
+
+The viewer prints what Android got of your computer's devices when it connects, and why not, if it
+can tell:
+
+```
+android has:
+  GPU: the host's (Vulkan through Venus)
+  sound: speaker and microphone
+  cameras: FaceTime HD Camera (back), FaceTime HD Camera (front)
+  location: the host's, or a place set in the viewer (Location)
+  video codecs: H.264 decoder, HEVC decoder, H.264 encoder, HEVC encoder (the host's hardware)
+```
+
+On Linux the toolbar's Devices button shows the same in a dialog. See [Devices](./devices.mdx).
