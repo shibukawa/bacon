@@ -1,0 +1,72 @@
+---
+title: 困ったときは
+description: bacon がうまくインストールできない、起動しない、動かないときにすること。不具合の報告のしかた。
+---
+
+## インストーラーが拒まれる
+
+インストーラーにはまだ署名がない。Windows の SmartScreen は MSI に警告を出す。「詳細情報」、「実行」の順に選ぶ。
+macOS は、システム設定の「プライバシーとセキュリティ」で許可する (「このまま開く」) までパッケージを開かない。
+[インストール](./installation.mdx#インストーラー)を参照。
+
+## Linux で KVM が使われない
+
+bacon に必要なのは `/dev/kvm` を開けることだけである。開けないときは、代わりにゲストのコードをトレースする
+プロセスの中で動かす ([KVM なしの Linux](../advanced/without-hypervisor.mdx#kvm-なしの-linux))。`bacon report` は
+`/dev/kvm` のグループとモード、自分が開けるか、KVM を使わない理由を示す。多くのディストリビューションでは
+`kvm` グループに入る必要がある:
+
+```
+sudo usermod -aG kvm $USER     # then log in again
+```
+
+Windows x64 では、オプション機能の **Windows Hypervisor Platform** が要る。
+
+## 「is not confined fully」
+
+```
+bacon: container 0123456789ab is not confined fully (the kernel has no Landlock)
+```
+
+コンテナを動かすプロセスが自分を閉じ込められなかった。この例では Linux のカーネルに Landlock がないためである。
+コンテナはそのまま動く。そうしたコンテナを失敗させるには `BACON_LOCKDOWN=require` を、まったく閉じ込めないには
+`BACON_LOCKDOWN=off` を設定する。`bacon serve` を起動するところで設定し、`bacon serve stop` で起動し直す。
+[プロセスを閉じ込める](../advanced/security.mdx#プロセスを閉じ込める)を参照。
+
+## コンテナの名前で開けない
+
+`NAME.bacon.local` には、この機械に専用のポートが要る。Windows では `127.0.0.2` のポート 53、80、443、macOS では
+すべてのアドレスのポート 80 と 443、Linux では、普通のポートを許していなければ 18080 と 18443 である。ほかの
+プログラムがそのポートを使っていると、bacon は使えない。macOS では、設定のページがそのプログラムとプロセス ID を示す。
+[コンテナの名前と HTTPS](../advanced/local-names.mdx#有効にする)を参照。
+
+## ping が動かない
+
+Linux では、bacon を動かす利用者のグループが `net.ipv4.ping_group_range` に入っている必要がある。Windows では、
+ping は IPv4 だけで動く。[ネットワーク](./docker.mdx#ネットワーク)を参照。
+
+## コマンドに docker CLI が要ると言われる
+
+`compose` や `network` など、bacon が自分で実行しないコマンドは、bacon の docker CLI に任せる。インストーラーは
+それを bacon の隣に置く。自分でビルドした `bacon` では、`bacon install docker-cli` で入れる。
+[docker CLI](./installation.mdx#docker-cli) を参照。
+
+## bacon serve が起動しない
+
+bacon がバックグラウンドで起動した `bacon serve` は、出力を `BACON_HOME` の `serve.log` に書く
+([BACON_HOME のファイル](../advanced/reference.mdx#bacon_home-のファイル))。直接見るには、動いているものを止めて
+フォアグラウンドで起動する:
+
+```
+bacon serve stop
+bacon serve
+```
+
+## 不具合の報告
+
+```
+bacon report
+```
+
+`bacon report` は、バージョン、ホスト、bacon が使うバックエンドかどれも使えない理由を、[Issue](https://github.com/shibukawa/bacon/issues)
+に貼る Markdown で表示する。[不具合の報告](../advanced/reference.mdx#不具合の報告)を参照。

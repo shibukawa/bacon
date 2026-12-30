@@ -66,7 +66,8 @@ bacon:
               events (Event Viewer, macOS log, systemd journal), names (<container>.bacon.local)
   uninstall   Take back what install added
   version     Show the version
-  android     view CONTAINER: show the screen of a container with --device /dev/dri/card0
+  android     Android in a container: run, pull (make the image), view (its screen),
+              key, rotate, location, install (APKs), launch, logcat
   report      Show the system, its hypervisor and which backend bacon uses
               (also bacon --report), to paste into a bug report
 

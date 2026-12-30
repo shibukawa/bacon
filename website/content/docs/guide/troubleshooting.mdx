@@ -1,0 +1,74 @@
+---
+title: Troubleshooting
+description: What to do when bacon does not install, start or run as it should, and how to report a problem.
+---
+
+## The installer is refused
+
+The installers are not signed yet. Windows SmartScreen warns about the MSI: choose "More info", then
+"Run anyway". macOS refuses to open the package until you allow it in System Settings > Privacy &
+Security ("Open Anyway"). See [Installation](./installation.mdx#installers).
+
+## Linux does not use KVM
+
+bacon only needs to open `/dev/kvm`. Where it cannot, it runs guest code in traced processes
+instead ([Linux without KVM](../advanced/without-hypervisor.mdx#linux-without-kvm)).
+`bacon report` shows the group and mode of `/dev/kvm`, whether you may open it, and why KVM is not
+used. On most distributions the user must be in the `kvm` group:
+
+```
+sudo usermod -aG kvm $USER     # then log in again
+```
+
+On Windows x64, bacon needs the optional feature **Windows Hypervisor Platform**.
+
+## "is not confined fully"
+
+```
+bacon: container 0123456789ab is not confined fully (the kernel has no Landlock)
+```
+
+The process that runs a container could not confine itself, here because the Linux kernel has no
+Landlock. The container runs anyway. Set `BACON_LOCKDOWN=require` to make such containers fail
+instead, or `BACON_LOCKDOWN=off` to not confine at all. Set it where `bacon serve` starts, and
+restart it with `bacon serve stop`. See [Confining the processes](../advanced/security.mdx#confining-the-processes).
+
+## Names of containers do not open
+
+`NAME.bacon.local` needs ports of its own on this machine: on Windows ports 53, 80 and 443 of
+`127.0.0.2`, on macOS ports 80 and 443 on all addresses, on Linux 18080 and 18443 unless the usual
+ports are allowed. Another program on those ports keeps bacon from them; on macOS the settings page
+names the program and its process ID. See
+[Names and HTTPS for containers](../advanced/local-names.mdx#turning-it-on).
+
+## ping does not work
+
+On Linux the group of the user who runs bacon must be in `net.ipv4.ping_group_range`. On Windows,
+ping works for IPv4 only. See [Networks](./docker.mdx#networks).
+
+## A command needs the docker CLI
+
+Commands that bacon does not run itself, such as `compose` and `network`, go to its docker CLI. The
+installers put it beside bacon. With a `bacon` that you built yourself, get it with
+`bacon install docker-cli`. See [The docker CLI](./installation.mdx#the-docker-cli).
+
+## bacon serve does not start
+
+A `bacon serve` that bacon started in the background writes its output to `serve.log` in
+`BACON_HOME` ([Files in BACON_HOME](../advanced/reference.mdx#files-in-bacon_home)). To see it
+directly, stop the one that runs and start it in the foreground:
+
+```
+bacon serve stop
+bacon serve
+```
+
+## Reporting a problem
+
+```
+bacon report
+```
+
+`bacon report` prints the version, the host, and which backend bacon would use or why none works,
+as Markdown to paste into an [issue](https://github.com/shibukawa/bacon/issues). See
+[Reporting a problem](../advanced/reference.mdx#reporting-a-problem).
