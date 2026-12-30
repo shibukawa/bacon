@@ -57,7 +57,7 @@ bacon android view CONTAINER --browser
 bacon android shell CONTAINER [CMD...]      # for now: bacon exec -it CONTAINER /system/bin/sh
 bacon android push|pull CONTAINER SRC DST
 bacon android ls | stop | rm                # for now: bacon ps, stop, rm
-bacon android adb CONTAINER -- ARGS...
+bacon android adb CONTAINER [ARGS...]      # the SDK's adb -s emulator-N ARGS (shell without)
 ```
 
 - `run` starts the emulator as a container of `bacon serve` and opens the viewer
@@ -69,15 +69,16 @@ bacon android adb CONTAINER -- ARGS...
   later. `bacon run android:17` (or `android:14`) also makes the image if it is missing (the older
   names, `android:34`, are taken for `android:14`), and `bacon run android` (Docker Hub has no
   `library/android`: it answered 401) says what to do instead. `bacon run` is the way to give the
-  container labels (`bacon run -d --name android -l bacon.gpu=off android:17`). Planned: closing
-  the window puts it to sleep (see Decisions), and `--headless` (CI).
+  container labels (`bacon run -d --name android -l bacon.gpu=off android:17`). Closing the
+  window puts it to sleep (see Decisions). Planned: `--headless` (CI).
 - `--browser` shows the screen in the browser instead of the viewer (see below).
 - `shell`, `install`, `push`, `pull` and `logcat` need neither adb nor adbd: bacon is the kernel.
   `install` runs `pm install -S SIZE` with the APK on its standard input, `logcat` runs `logcat`;
   `shell` will be `bacon exec CONTAINER /system/bin/sh`, `push` and `pull` will copy through the
   file system as `bacon cp` does.
-- adbd's port 5555 is published on localhost, so that the adb of the SDK works too (Android Studio,
-  Gradle's `connectedCheck`, scrcpy). `bacon android adb` runs that adb with `-s 127.0.0.1:PORT`.
+- adbd's port 5555 is published on localhost, on the ports of the SDK's emulators, so that the adb
+  of the SDK finds it by itself (Android Studio, Gradle's `connectedCheck`, scrcpy): see adb below.
+  `bacon android adb` runs that adb with `-s emulator-N`.
 - Images: see below. Without IMAGE, a default image for the host's architecture.
 - The app (`gui/`, Wails) only launches: Android containers appear in the monitor, and "Open screen"
   starts `bacon android view`. It shows no screen itself.
@@ -195,15 +196,14 @@ Input comes back over a data channel into the same evdev.
 
 ## Decisions
 
-- No Google Play at first. `google_apis_playstore` images are user builds, where SELinux presumably
-  cannot be permissive: they would need SELinux in bacon (selinuxfs, labels in xattrs, enforcing).
-  `default` and `google_apis` first.
+- Google Play after `google_apis`. `google_apis_playstore` images are user builds, enforcing: they
+  boot on bacon's selinuxfs, which takes `enforce` and loads no policy (see Google Play below).
 - The app only launches.
 - Closing the window puts the emulator to sleep rather than stopping it, as Android takes long to
   boot: the screen goes off (the power key, through evdev), then the container is paused
   (`Kernel.Pause`: no CPU, memory kept). `run` or `view` wakes it (unpause, power key); `bacon
   android stop` ends it. A sleeping emulator does not survive bacon serve or the host: a container
-  with a screen cannot be checkpointed.
+  with a screen cannot be checkpointed. Done (`cmd/bacon/android_sleep.go`): see Sleep below.
 - The Docker API does not show Android containers: not in `docker ps`, not in compose. `bacon
   android` and the monitor (with the app's "Open screen") do. Not yet: for now they are containers
   as others, in `bacon ps` too.
@@ -231,9 +231,9 @@ Proposals in parentheses.
    (`testdata/kms`, with evdev).
 4. The viewer protocol and the macOS viewer (IOSurface, CALayer, input). Done (`internal/screen`,
    `bacon android view`).
-5. Boot with SwiftShader to `sys.boot_completed`; adbd, `bacon android` commands. Done for the boot
-   (Android 14, then 17) and `run`, `pull`, `install`, `launch`, `logcat`, `key`, `rotate`,
-   `location`; adbd and the rest to do.
+5. Boot with SwiftShader to `sys.boot_completed`; adbd, `bacon android` commands. Done: the boot
+   (Android 14, then 17, 16), `run`, `pull`, `install`, `launch`, `logcat`, `key`, `rotate`,
+   `location`, adbd and `adb`.
 6. `--browser`. To do.
 7. The Windows viewer, then Linux. Both done (`internal/screen/view_windows.go`, `view_linux.go`).
 8. GPU rendering, macOS first. Done (Venus on macOS, Windows and Linux).
@@ -801,9 +801,7 @@ it boots in about 82 s on SwiftShader (`ANGLE (Google, Vulkan 1.3.0 (SwiftShader
 virglrenderer pinned in `tools/package` (`virglrenderer-1.3.0-7`): with `1.3.0-2` (in packages
 made before `1.3.0-4`, December 24) Venus has no `VK_KHR_swapchain`, ANGLE fails and SurfaceFlinger aborts
 in a loop ("no suitable EGLConfig found"), with no warning from bacon, which finds the library
-there. Android 15 and 16
-would take the same kernel, but their SDK vendors' gralloc is still the emulator's (gfxstream,
-no minigbm): they would need Cuttlefish's vendor, as Android 14 has. What it took:
+there. What it took:
 
 - APEXes: Android 15 and later's apexd takes no flattened APEXes. The image keeps the APEX files,
   and apexd activates them as on a device: loop devices (made on demand, with nodes in
@@ -830,9 +828,6 @@ no minigbm): they would need Cuttlefish's vendor, as Android 14 has. What it too
   density from the boot parameters; the display calls itself `virtio_gpu` for the emulator's
   composer (`androidboot.bacon.drm`); no Thread radio (its simulated HAL made system_server crash
   without a TUN device).
-
-Left: devicelockcontroller fails to start; then adbd and the other
-`bacon android` commands.
 
 - The network: the emulator's is its Wi-Fi, and its eth0 a link to the emulator alone. So the SDK's
   vendor declares no `android.hardware.ethernet` (without it EthernetService does not run), and its
@@ -861,6 +856,63 @@ Left: devicelockcontroller fails to start; then adbd and the other
 
   The SIGTRAP came to debuggerd as `SI_USER`: crashpad's handler raises it again
   (`rt_tgsigqueueinfo`) after it has written its report. Chrome now opens pages, on the GPU.
+
+### Android 16
+
+`bacon android pull 16` makes `android:16` of the SDK's Android 16 image with Google APIs
+(`arm64-v8a-36.1_r04.zip`, `x86_64-36.1_r04.zip`): 36.1's vendor has minigbm and the ranchu
+composer on DRM, as 37's (36_r07's and 35_r09's do not: their gralloc is gfxstream's alone).
+bacon-contrib's Venus, SwiftShader and input method go in; its Codec2 service and camera provider
+are built for Android 17 (`libcodec2_aidl` V2, libc++ symbols 16 lacks) and do not link, so 16
+has neither (they need builds for 16). On macOS (M1) arm64 boots to the home screen in about 60 s
+on SwiftShader. x86_64 is not tried. What it took:
+
+- Compressed APEXes: Google's APEXes in 16's system are `.capex` (and `.apex` files holding an
+  `original_apex`). apexd decompresses them into `/data` and activates them with dm-verity, which
+  bacon has not: odsign then found no `libstatspull`. The pull puts the `original_apex` in their
+  place (`decompressAPEXes`, read from the zip when the image is), as `.apex`.
+- netd's BPF lock: netd locks its maps with OFD locks at the map's id, on the descriptor of each
+  map, and checks (`bpfLockTest`) that a second descriptor of the same map conflicts: on Linux all
+  BPF descriptors share one anonymous inode. bacon's BPF descriptors had none, the locks took
+  and netd aborted in `BpfHandler::initMaps`. They lock on one inode now (`bpfState.anon`).
+
+Android 15 is not there: the SDK's 35 images have gfxstream's gralloc alone. It needs Cuttlefish's
+vendor for 15, as 14 has, or the HALs of 36.1's vendor put in.
+
+### Google Play
+
+`bacon android pull --play` makes `android:17-play` of `google_apis_playstore`
+(`arm64-v8a-37.0_r08.zip` of that directory, `x86_64-37.0_r08.zip`; the downloads are kept as
+`playstore-*.zip`, and the license is the one of that directory's `sys-img2-4.xml`). It is a user
+build (`ro.adb.secure=1`, `ro.debuggable=0`): SELinux is enforcing as bacon's selinuxfs says, adbd
+takes only keys it knows, and there is no `adb root`. bacon writes the host's adb public key
+(`$ANDROID_USER_HOME` or `~/.android/adbkey.pub`; else derived from `adbkey`, as `adb keygen` does)
+to `/adb_keys` at each start (`container.HostADBKeys`), so adb is allowed without the dialog. On
+macOS (M1) it boots to the home screen in about 50 s on SwiftShader, the Play Store opens to its
+sign-in, and Google's sign-in page comes. `/data` is in memory: a sign-in lasts until the stop.
+
+### adb
+
+adbd's 5555/tcp is published on `127.0.0.1`, at the first odd port of 5555-5585 free with the one
+below it (the console's), as the SDK's emulators: adb's server looks at those by itself and calls
+them `emulator-(port-1)` (`api.withADB`, the host port `emulator` claimed by `claimPorts`). Not for
+nested containers, not with `-p 5555:...` (the user's), not with the label `bacon.adb=off`. Tried
+on 17 and 16: `install` (incremental fails, then streamed), `shell`, `push` and `pull` (50 MB at
+about 170 MB/s), `forward` and `reverse`, `root`, and jdb on `jdwp:PID` of a debuggable app.
+
+The radio: the SDK's RIL (`android.hardware.radio-service.ranchu`) talks to the emulator's modem,
+which there is not; com.android.phone hung (ANR every 15 s or so). The pull drops it with the
+other radio HALs and the telephony features (`android.hardware.telephony*`, telecom stays).
+
+### Sleep
+
+`bacon android view` (and `run`, which views) holds a lock file `BACON_HOME/viewers/ID/PID` while
+its window is open. When the window closes (`screen.Options.OnClose`: on macOS before AppKit's
+terminate, elsewhere after `View` returns) and no other viewer holds one, it presses
+`KEYCODE_SLEEP`, waits (3 s at most) for `dumpsys power` to say the device is not awake, and
+pauses the container. `view`, `run` and `adb` unpause it and press `KEYCODE_WAKEUP`; the monotonic
+clock went on meanwhile, and no watchdog fired after minutes. Not with the label
+`bacon.sleep=off`, and not after the viewer's Shut Down.
 
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

@@ -404,15 +404,16 @@ func (h *HostConfig) sharesNetwork() (ref string, ok bool) {
 func (h *HostConfig) isolated() bool { return h.NetworkMode == "none" }
 
 // portBindings are the ports to publish: with PublishAllPorts (-P) also the
-// exposed ones, each on a free port of the host.
+// exposed ones, each on a free port of the host, and an Android container's
+// adbd (withADB).
 func (c *Ctr) portBindings() map[string][]PortBinding {
 	if c.Host.isolated() || c.Host.NetworkMode == "host" {
 		return nil // as in Docker; --network host publishes them all
 	}
 	if !c.Host.PublishAllPorts {
-		return c.Host.PortBindings
+		return c.withADB(c.Host.PortBindings)
 	}
-	out := maps.Clone(c.Host.PortBindings)
+	out := c.withADB(maps.Clone(c.Host.PortBindings))
 	if out == nil {
 		out = map[string][]PortBinding{}
 	}

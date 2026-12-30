@@ -209,23 +209,32 @@ func (lt *lockTable) remove(n *vfs.Inode, drop func(*fileLock) bool) {
 // closed is called when descriptor table t closes a descriptor of f: the
 // table's POSIX locks on the file go.
 func (lt *lockTable) closed(t *FDTable, f *File) {
-	if lt == nil || f.Inode == nil || lt.posix.Load() == 0 {
+	if lt == nil || f.lockInode() == nil || lt.posix.Load() == 0 {
 		return
 	}
 	lt.mu.Lock()
-	lt.remove(f.Inode, func(l *fileLock) bool { return l.kind == lkPOSIX && l.owner == t })
+	lt.remove(f.lockInode(), func(l *fileLock) bool { return l.kind == lkPOSIX && l.owner == t })
 	lt.mu.Unlock()
 }
 
 // fileReleased is called when the last descriptor of f is gone: its OFD and
 // flock locks go.
 func (lt *lockTable) fileReleased(f *File) {
-	if f.Inode == nil {
+	if f.lockInode() == nil {
 		return
 	}
 	lt.mu.Lock()
-	lt.remove(f.Inode, func(l *fileLock) bool { return l.kind != lkPOSIX && l.owner == f })
+	lt.remove(f.lockInode(), func(l *fileLock) bool { return l.kind != lkPOSIX && l.owner == f })
 	lt.mu.Unlock()
+}
+
+// lockInode is the inode that locks of f are on: its own, or the one that
+// the anonymous files of its kind share (File.anon); nil for none.
+func (f *File) lockInode() *vfs.Inode {
+	if f.Inode != nil {
+		return f.Inode
+	}
+	return f.anon
 }
 
 // deadlock reports whether owner waiting for blocker would wait forever.
@@ -246,7 +255,7 @@ func (t *Thread) lock(f *File, n fileLock, unlock, wait bool) error {
 	if n.kind != lkPOSIX {
 		f.locks.Store(lt)
 	}
-	ino := f.Inode
+	ino := f.lockInode()
 	first := true
 	var poll time.Duration // waiting for a lock of the host
 	for {
@@ -362,7 +371,9 @@ func (t *Thread) lockRange(f *File, b []byte) (start, end int64, err error) {
 		base = f.Off
 		f.mu.Unlock()
 	case seekEnd:
-		base = f.Inode.Size()
+		if f.Inode != nil {
+			base = f.Inode.Size()
+		}
 	default:
 		return 0, 0, EINVAL
 	}
@@ -404,7 +415,7 @@ func (t *Thread) sysFcntlLock(fd, cmd int, arg uint64) uint64 {
 	if typ > F_UNLCK || typ == F_UNLCK && (cmd == F_GETLK || cmd == F_OFD_GETLK) {
 		return errno(EINVAL)
 	}
-	if f.Inode == nil {
+	if f.lockInode() == nil {
 		// Nothing to lock (an anonymous file): nobody else can.
 		if cmd == F_GETLK || cmd == F_OFD_GETLK {
 			le.PutUint16(b[0:], F_UNLCK)
@@ -426,14 +437,14 @@ func (t *Thread) sysFcntlLock(fd, cmd int, arg uint64) uint64 {
 		lt.mu.Lock()
 		var c fileLock
 		found := false
-		if il := lt.inodes[f.Inode]; il != nil {
+		if il := lt.inodes[f.lockInode()]; il != nil {
 			if p := il.conflict(&n); p != nil {
 				c, found = *p, true
 			}
 		}
 		lt.mu.Unlock()
 		if !found {
-			c, found = hostTest(f.Inode, &n) // l_pid 0: not one of the container
+			c, found = hostTest(f.lockInode(), &n) // l_pid 0: not one of the container
 		}
 		if !found {
 			le.PutUint16(b[0:], F_UNLCK)
@@ -485,7 +496,7 @@ func (t *Thread) sysFlock(fd int, op int) uint64 {
 	default:
 		return errno(EINVAL)
 	}
-	if f.Inode == nil {
+	if f.lockInode() == nil {
 		return 0
 	}
 	n := fileLock{kind: lkFlock, owner: f, write: write, start: 0, end: lockEOF, pid: t.P.PID}

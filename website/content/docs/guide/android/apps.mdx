@@ -4,8 +4,9 @@ description: Put an Ebitengine game or an app made with the Android SDK on bacon
 ---
 
 bacon's Android is not an emulator: it is a container that runs Android's userland on bacon's kernel.
-APKs install and run as usual, but adb does not work yet (see [Limits](#limits)). Installing,
-starting and reading the log go through `bacon android`:
+APKs install and run as usual. adbd runs too, so the SDK's `adb`, and Android Studio and Gradle
+that use it, connect as they are ([adb](#adb)). Without adb, `bacon android` installs, starts and
+reads the log:
 
 ```
 bacon android run -d                              # start Android (makes the image the first time)
@@ -28,8 +29,8 @@ bacon android run
 
 If there is no `android:17` image, this fetches the SDK's system image from Google and makes one.
 It shows the image's license first; type `y` to agree. Once Android is up, its screen opens in a
-window. Closing the window ends the viewer, not Android, which runs on; the next `run` (or
-`bacon android view android`) shows it again. `bacon stop android` stops the container, and the next start is a new boot: `/data` starts empty at
+window. Closing the window puts Android to sleep, with the apps you installed kept; the next `run` (or
+`bacon android view android`) wakes it and shows it again. `bacon stop android` stops the container, and the next start is a new boot: `/data` starts empty at
 each boot, so the apps you installed and their data are gone. Install them again.
 
 With `-d` it starts without a window; `bacon android view android` opens one later.
@@ -177,9 +178,44 @@ bacon android launch android com.example.mygame
 exec bacon android logcat -p com.example.mygame android
 ```
 
+## adb
+
+The container's adbd is on `127.0.0.1:5555`, as the SDK's emulator's is. The SDK's adb looks at
+that port by itself, so it sees `emulator-5554` without `adb connect`. A second device is
+`emulator-5556` (`127.0.0.1:5557`), and so on. `bacon android run` and `bacon android view` say
+where it is.
+
+```
+$ adb devices
+List of devices attached
+emulator-5554	device
+
+adb install app-debug.apk
+adb shell
+adb logcat
+adb push data.bin /sdcard/
+adb forward tcp:8700 jdwp:1234      # Java's debugger (jdb, for example)
+./gradlew installDebug              # Gradle's install goes through adb too
+```
+
+`bacon android adb android ARGS...` runs the SDK's adb on that container (`adb -s emulator-5554
+ARGS...`), `shell` without arguments. It looks for adb in `ANDROID_HOME`, on `PATH`, then in
+Android Studio's SDK, and wakes the device first if it sleeps.
+
+- adb's connection sleeps with Android, as the rest does. Asleep, `adb devices` lists
+  `emulator-5554`, which does not answer: use `bacon android adb`, or wake it with
+  `bacon android view`.
+- The debugger (JDWP) connects to the apps that are `android:debuggable` (debug builds).
+- `adb install` tries an incremental install first and prints the exception of its failure, then
+  installs as usual. The exception does no harm.
+- `android:17` and `android:16` are userdebug builds, where `adb root` works. `android:17-play` is a
+  user build, where it does not ([Google Play](./index.mdx#google-play)).
+- For a container without adb, create it with the label `bacon.adb=off`. If you publish the port
+  yourself (`-p 5555:...`), bacon keeps to yours.
+
 ## Tools for debugging
 
-bacon is the kernel, so `bacon exec` runs commands in the container directly, in place of adb shell:
+bacon is the kernel, so `bacon exec` runs commands in the container directly, with or without adb:
 
 ```
 bacon exec -it android /system/bin/sh                     # a shell
@@ -213,8 +249,4 @@ The standard output of `bacon exec` reaches the host as it is, which takes files
 
 ## Limits
 
-- **No adb.** adbd does not run yet. So Android Studio's Run and Debug buttons, `./gradlew
-  installDebug` and the tools that use adb (scrcpy, for example) do not find bacon's Android. Build
-  with Gradle, install with `bacon android install`.
-- **No debugger.** Java's debugger (JDWP) goes through adb, so it does not connect. Use the log.
 - It is a tool for development, not a place to keep untrusted apps apart.

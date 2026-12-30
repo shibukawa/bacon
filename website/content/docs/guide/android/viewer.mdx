@@ -14,7 +14,8 @@ for a container that runs. Several viewers may show the same device.
 No pixels are copied between processes: Android's frames are memory that the container and the
 viewer share (an IOSurface on macOS, a section on Windows, a memfd or the GPU's dma-buf on Linux),
 and the viewer puts them on the window as they are. Closing the window ends the viewer, not the
-device.
+device; when the last viewer closes, the device sleeps ([Closing the
+window](./index.mdx#closing-the-window)).
 
 ## The toolbar and its shortcuts
 

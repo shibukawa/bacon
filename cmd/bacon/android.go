@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shibukawa/bacon/internal/api"
@@ -18,11 +19,12 @@ import (
 // has one (--device /dev/dri/card0); key presses its hardware buttons and
 // rotate turns it, as the viewer's Device menu does; location says where it
 // is, as the viewer's map does; install, launch and
-// logcat do what adb's install, shell monkey and logcat do; pull makes the
-// image from Google's and AOSP's downloads.
+// logcat do what adb's install, shell monkey and logcat do; adb runs the
+// SDK's adb on the container's adbd; pull makes the image from Google's and
+// AOSP's downloads.
 func cmdAndroid(args []string) int {
 	usage := func() int {
-		fmt.Fprintln(os.Stderr, "Usage:  bacon android run [-d] [--name NAME] [IMAGE]   (pulls, starts and shows android:17)\n        bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]\n        bacon android pull [--accept-license] [14]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]")
+		fmt.Fprintln(os.Stderr, "Usage:  bacon android run [-d] [--name NAME] [IMAGE]   (pulls, starts and shows android:17)\n        bacon android view CONTAINER\n        bacon android key CONTAINER KEY... (power, volume-up, volume-down, back, home, overview; --long)\n        bacon android rotate CONTAINER left|right|0|90|180|270\n        bacon android location CONTAINER [host | LATITUDE LONGITUDE [ALTITUDE]]\n        bacon android pull [--accept-license] [--play] [17|16|14]\n        bacon android install [--launch] CONTAINER APK...\n        bacon android launch CONTAINER PACKAGE\n        bacon android logcat [-p PACKAGE] CONTAINER [LOGCAT ARGS...]\n        bacon android adb CONTAINER [ADB ARGS...]   (the SDK's adb on the container's adbd)")
 		return 2
 	}
 	if len(args) == 0 {
@@ -47,6 +49,8 @@ func cmdAndroid(args []string) int {
 		return androidLaunch(args[1:])
 	case "logcat":
 		return androidLogcat(args[1:])
+	case "adb":
+		return androidADB(args[1:])
 	}
 	return usage()
 }
@@ -80,18 +84,35 @@ func androidView(args []string) int {
 		return 1
 	}
 	name := fs.Arg(0)
-	_, svc, err := androidScreen(name)
+	id, svc, err := androidScreen(name)
 	if err != nil {
 		return fail(err)
 	}
+	if _, err := androidWake(name); err != nil {
+		return fail(err)
+	}
+	release := holdViewer(id)
+	defer release()
 	logFile := openViewerLog()
 	if logFile != nil {
 		defer logFile.Close()
 	}
+	shutdown := false
+	var closed sync.Once
+	onClose := func() {
+		closed.Do(func() {
+			if !shutdown {
+				release()
+				androidSleep(name)
+			}
+		})
+	}
 	o := screen.Options{
+		OnClose:  onClose,
 		Log:      logFile,
 		OnRotate: func(r int) { setAndroidRotation(name, r) },
 		OnShutdown: func() {
+			shutdown = true
 			if err := mustEngine().do("POST", "/containers/"+url.PathEscape(name)+"/kill", nil, nil); err != nil {
 				fmt.Fprintf(os.Stderr, "%s: %v\n", prog(), err)
 			}
@@ -101,6 +122,7 @@ func androidView(args []string) int {
 	if err := screen.View(svc, "bacon: "+name, o); err != nil {
 		return screenErr(name, err)
 	}
+	onClose()
 	return 0
 }
 
@@ -303,4 +325,5 @@ func printDevices(name, svc string) {
 	for _, d := range c.Devices {
 		fmt.Fprintln(os.Stderr, "  "+d)
 	}
+	printADB(name)
 }

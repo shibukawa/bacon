@@ -41,6 +41,7 @@ android has:
   cameras: FaceTime HD Camera (back), FaceTime HD Camera (front)
   location: the host's, or a place set in the viewer (Location)
   video codecs: H.264 decoder, HEVC decoder, H.264 encoder, HEVC encoder (the host's hardware)
+  adb: emulator-5554 (127.0.0.1:5555)
 ```
 
 <Steps>
@@ -53,7 +54,8 @@ your computer. Google's license comes with that image, so bacon shows it and ask
 <Step>
 **The container.** It creates the container `android` and starts it. Android's `init` is its
 command, and bacon gives it the host's GPU, sound, cameras, location and video codecs without any
-option. It prints what the device got.
+option. It prints what the device got. adbd is on the ports of the SDK's emulator, so `adb devices`
+lists it as `emulator-5554` ([adb](./apps.mdx#adb)).
 </Step>
 <Step>
 **The screen.** It waits for the screen and opens the [viewer](./viewer.mdx), a window of its own.
@@ -61,15 +63,17 @@ The home screen comes about a minute later.
 </Step>
 </Steps>
 
-Run again, `bacon android run` opens the screen of the same container, and starts it (or unpauses
-it) if it was stopped. `/data` is in memory and starts empty at each boot: after `bacon stop
+Run again, `bacon android run` opens the screen of the same container, and starts it (or wakes
+it) if it was stopped or asleep. `/data` is in memory and starts empty at each boot: after `bacon stop
 android` the apps you installed and their data are gone (see [Apps](./apps.mdx)).
 
 ```
 bacon android run -d                      # start it, open no window
 bacon android view android                # open the window later
 bacon android run --name pixel            # a second device
+bacon android run android:16              # Android 16
 bacon android run android:14              # Android 14
+bacon android run android:17-play         # with Google Play
 bacon android run --accept-license        # without a terminal (CI): agree unasked
 ```
 
@@ -90,6 +94,9 @@ Each host runs Android of its own processor; there is no emulation of the other 
 | Windows x64 | `android:17-x86_64` | not tried yet |
 | Linux arm64 | — | no |
 
+The table is of `android:17`. `android:16` and `android:17-play` were tried on macOS (Apple
+Silicon) up to the home screen, with SwiftShader (about a minute each); the x86_64 ones not yet.
+
 On a host where bacon cannot give Android the GPU, Android draws with SwiftShader on the CPU, which
 works but is slow; creating the container warns why ([GPU](./devices.mdx#gpu)).
 
@@ -99,11 +106,15 @@ works but is slow; creating the container warns why ([GPU](./devices.mdx#gpu)).
 |---|---|
 | `android:17` | Android 17 (API 37) with Google APIs, for this computer's processor: the default |
 | `android:17-arm64`, `android:17-x86_64` | the same, for one processor |
+| `android:17-play` | Android 17 with Google Play (the Play Store and Google Play services) |
+| `android:16` | Android 16 (API 36) with Google APIs; no cameras or video codecs |
 | `android:14` | Android 14 with Google APIs, on the vendor of Cuttlefish's build |
 
 ```
 bacon android pull                 # android:17
+bacon android pull 16              # android:16
 bacon android pull 14              # android:14
+bacon android pull --play          # android:17-play
 bacon images                       # they are listed with the others
 bacon rmi android:14
 ```
@@ -113,14 +124,46 @@ makes them on your computer and never passes them on, as Google's license asks; 
 from Google. The downloads are kept in `BACON_HOME/android`, so a pull again (after an update of
 bacon) does not download them again. Older names (`android:34`) are taken for `android:14`.
 
+### Google Play
+
+`android:17-play` is made from the SDK's system image with Google Play. The Play Store opens, and
+you can sign in with a Google account. It is a user build, as phones are, so it differs from
+`android:17`:
+
+- adb takes only the keys it allows. bacon puts the host's adb key in at each boot
+  (`~/.android/adbkey.pub`, or made from `adbkey`), so adb connects without asking on the screen.
+  `adb root` does not work.
+- SELinux is enforcing.
+- `/data` is in memory, so the sign-in and the apps from the store are gone after `bacon stop`.
+  Asleep (below), the device keeps them.
+
+## Closing the window
+
+When the last viewer's window closes, Android goes to sleep: it turns the screen off (as the power
+button does) and the container is paused. It takes no CPU, and the apps keep their state.
+`bacon android view`, `bacon android run` and `bacon android adb` wake it. It does not sleep while
+another viewer is open.
+
+```
+$ bacon android view android
+(close the window)
+android sleeps: bacon android view android wakes it, bacon stop android ends it
+```
+
+Asleep, adb's connection stops too (`adb devices` lists the device, which does not answer): use
+`bacon android adb`, or wake it with `bacon android view` first. For a container that should not
+sleep, create it with the label `bacon.sleep=off` (`bacon run --label bacon.sleep=off android:17`).
+The viewer's **Shut Down** does not sleep: it stops the container.
+
 ## Not yet
 
-- **adb.** There is no adbd yet: the [commands of bacon](./apps.mdx) install and start apps,
-  and `bacon exec` gives a shell.
-- Closing the window does not put the device to sleep yet: it keeps running. `bacon stop android`
-  stops it.
-- No Google Play: the images with Play Store are user builds.
-- Android 15 and 16: their SDK images' graphics need the emulator's devices.
+- **Android 15.** The vendor of the SDK's Android 15 image has only the gralloc of the emulator's
+  graphics (gfxstream), not the minigbm bacon uses. It needs another way, such as the vendor of
+  Cuttlefish's Android 15.
+- **Cameras and video codecs on Android 16.** bacon's camera and codec HALs are built for Android
+  17 and do not link on 16.
+- **Phone.** There is no modem: the phone and SMS features (`android.hardware.telephony`) are taken
+  out of the images.
 
 An image pulled with an older bacon may lack fixes of later ones (such as the network of apps in
 Android 17): `bacon android pull` makes it again, from the downloads it kept.

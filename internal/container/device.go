@@ -70,7 +70,8 @@ func LabelOff(v string) bool {
 
 // AndroidDevices gives an Android container (--device /dev/binder) what a
 // phone has without more --device: the screen with its input, sound and the
-// microphone, the host's cameras and its location. The labels above, set to
+// microphone, the host's cameras and its location, and adbd the host adb's
+// key. The labels above, set to
 // off, leave one out; a --device of it brings it all the same.
 func (s *Spec) AndroidDevices(labels map[string]string) {
 	if !s.Android {
@@ -85,6 +86,7 @@ func (s *Spec) AndroidDevices(labels map[string]string) {
 	}
 	s.Cameras = s.Cameras || !LabelOff(labels[LabelCamera])
 	s.Location = s.Location || !LabelOff(labels[LabelLocation])
+	s.ADBKeys = HostADBKeys()
 	s.TimeZone = labels[LabelTimeZone]
 	if s.TimeZone == "" {
 		s.TimeZone = HostTimeZone()

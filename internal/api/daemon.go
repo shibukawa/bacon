@@ -883,7 +883,14 @@ func (d *Daemon) claimPorts(c *Ctr, tcp, udp map[uint16]string) error {
 		proto   string
 	}{{tcp, "tcp"}, {udp, "udp"}} {
 		for port, addr := range m.publish {
-			if host, ok := strings.CutSuffix(addr, ":0"); ok {
+			if host, ok := strings.CutSuffix(addr, ":"+emulatorHostPort); ok {
+				free, err := d.freeEmulatorPortLocked(host)
+				if err != nil {
+					return &apiError{500, fmt.Sprintf("Bind for adbd failed: %v (the label %s=off publishes none)", err, LabelADB)}
+				}
+				addr = free
+				m.publish[port] = addr
+			} else if host, ok := strings.CutSuffix(addr, ":0"); ok {
 				free, err := d.freePortLocked(host, m.proto)
 				if err != nil {
 					return &apiError{500, fmt.Sprintf("Bind for %s failed: %v", addr, err)}

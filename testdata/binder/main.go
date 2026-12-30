@@ -817,6 +817,19 @@ func checkBpf() {
 	if string(got) != "12345678" {
 		fail("lookup through the pinned map %q", got)
 	}
+	// netd's bpfLock: an OFD lock on a map's descriptor, with the map's ID
+	// as its offset in the inode that bpf files share, excludes one on
+	// another descriptor of the map, and not one on another map.
+	ofd := func(fd int, typ int16, id int64) error {
+		return unix.FcntlFlock(uintptr(fd), unix.F_OFD_SETLK, &unix.Flock_t{Type: typ, Whence: 0, Start: id, Len: 1})
+	}
+	must(ofd(hash, unix.F_WRLCK, 1))
+	if err := ofd(again, unix.F_RDLCK, 1); err != unix.EAGAIN {
+		fail("a second lock of the map: %v", err)
+	}
+	must(ofd(array, unix.F_WRLCK, 2))
+	must(ofd(hash, unix.F_UNLCK, 1))
+	must(ofd(again, unix.F_RDLCK, 1))
 
 	insns := make([]byte, 16) // r0 = 0; exit
 	insns[0], insns[8] = 0xb7, 0x95

@@ -197,20 +197,23 @@ func TestAddCodec2(t *testing.T) {
 	}
 }
 
-// TestDropBluetoothFeatures: the features go from the vendor's lists, those
-// of flattened APEXes too (x86_64's), and nothing else does.
-func TestDropBluetoothFeatures(t *testing.T) {
+// TestDropFeatures: Bluetooth's and telephony's features go from the
+// vendor's lists, those of flattened APEXes too (x86_64's), and nothing else
+// does (telecom, which tablets have too, stays).
+func TestDropFeatures(t *testing.T) {
 	tr := newTree()
 	apex := "vendor/apex/com.android.hardware.core_permissions/etc/permissions/handheld_core_hardware.prebuilt.xml"
-	list := "<permissions>\n    <feature name=\"android.hardware.bluetooth\" />\n    <feature name=\"android.hardware.bluetooth_le\"/>\n    <feature name=\"android.hardware.camera\" />\n</permissions>\n"
+	list := "<permissions>\n    <feature name=\"android.hardware.bluetooth\" />\n    <feature name=\"android.hardware.bluetooth_le\"/>\n    <feature name=\"android.hardware.camera\" />\n" +
+		"    <feature name=\"android.hardware.telephony\" />\n    <feature name=\"android.hardware.telephony.radio.access\" />\n    <feature name=\"android.software.telecom\" />\n</permissions>\n"
 	tr.write(apex, []byte(list))
 	tr.write("vendor/etc/permissions/handheld_core_hardware.xml", []byte(list))
 	tr.write("system/etc/permissions/platform.xml", []byte(list))
-	if err := dropBluetoothFeatures(tr); err != nil {
+	if err := dropFeatures(tr); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{apex, "vendor/etc/permissions/handheld_core_hardware.xml"} {
-		if b, _ := tr.read(p); strings.Contains(string(b), "bluetooth") || !strings.Contains(string(b), "camera") {
+		if b, _ := tr.read(p); strings.Contains(string(b), "bluetooth") || strings.Contains(string(b), "hardware.telephony") ||
+			!strings.Contains(string(b), "camera") || !strings.Contains(string(b), "telecom") {
 			t.Errorf("%s: %q", p, b)
 		}
 	}

@@ -124,6 +124,43 @@ func TestView(t *testing.T) {
 	}
 }
 
+// TestViewClose closes the viewer's window: macOS ends the process there, so
+// OnClose is called before (Android sleeps then); when the screen goes, it
+// is not. It opens windows, so it only runs with BACON_TEST_VIEWER=1.
+func TestViewClose(t *testing.T) {
+	if os.Getenv("BACON_TEST_VIEWER") == "" {
+		t.Skip("opens a window: set BACON_TEST_VIEWER=1")
+	}
+	for _, how := range []string{"window", "screen"} {
+		t.Run(how, func(t *testing.T) {
+			name := fmt.Sprintf("com.github.shibukawa.bacon.screen.closetest.%d.%s", os.Getpid(), how)
+			s := NewServer(Mode{Width: 100, Height: 100, DPI: 160, Refresh: 60})
+			if err := s.Listen(name); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			cmd := exec.Command(os.Args[0], "-test.run=^$")
+			cmd.Env = append(os.Environ(), "BACON_VIEW_CHILD="+name, "BACON_VIEW_CLOSE="+how)
+			cmd.Stderr = os.Stderr
+			out := make(chan []byte, 1)
+			go func() { b, _ := cmd.Output(); out <- b }()
+			if how == "screen" {
+				time.Sleep(2 * time.Second)
+				s.Close()
+			}
+			select {
+			case b := <-out:
+				if got, want := string(b), map[string]string{"window": "closed\n", "screen": ""}[how]; got != want {
+					t.Fatalf("viewer said %q, want %q", got, want)
+				}
+			case <-time.After(20 * time.Second):
+				cmd.Process.Kill()
+				t.Fatal("viewer still open")
+			}
+		})
+	}
+}
+
 func init() {
 	if os.Getenv("BACON_VIEW_CHILD") != "" {
 		runtime.LockOSThread() // View is on the main thread
@@ -133,7 +170,18 @@ func init() {
 func TestMain(m *testing.M) {
 	if name := os.Getenv("BACON_VIEW_CHILD"); name != "" {
 		testHook = checkView
-		if err := View(name, "bacon test", Options{}); err != nil {
+		o := Options{}
+		if how := os.Getenv("BACON_VIEW_CLOSE"); how != "" {
+			testHook = nil
+			if how == "window" {
+				testHook = func(v *view) {
+					time.Sleep(time.Second)
+					v.onMain(func() { v.win.Send(objc.RegisterName("performClose:"), objc.ID(0)) })
+				}
+			}
+			o.OnClose = func() { fmt.Println("closed") }
+		}
+		if err := View(name, "bacon test", o); err != nil {
 			fmt.Println("view:", err)
 			os.Exit(1)
 		}
