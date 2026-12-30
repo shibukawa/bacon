@@ -90,6 +90,11 @@ type bpfState struct {
 	btfs     map[uint32]*bpfBtf
 	attached map[bpfAttach][]uint32 // prog ids
 	fss      map[*vfs.FS]bool       // bpffs mounts
+	// anon is the inode of every bpf fd, as Linux's anon_inode, which they
+	// share: what locks are on. netd locks maps by their IDs as ranges of
+	// it (bpfLock), and checks at start that two descriptors of a map
+	// exclude each other.
+	anon *vfs.Inode
 }
 
 type bpfAttach struct {
@@ -100,7 +105,7 @@ type bpfAttach struct {
 func (k *Kernel) bpf() *bpfState {
 	k.bpfOnce.Do(func() {
 		k.bpfs = &bpfState{maps: map[uint32]*bpfMap{}, progs: map[uint32]*bpfProg{}, btfs: map[uint32]*bpfBtf{},
-			attached: map[bpfAttach][]uint32{}, fss: map[*vfs.FS]bool{}}
+			attached: map[bpfAttach][]uint32{}, fss: map[*vfs.FS]bool{}, anon: vfs.NewInode(vfs.NewFS(""), S_IFREG|0o600)}
 	})
 	return k.bpfs
 }
@@ -188,7 +193,9 @@ func (f *bpfFile) Mmap(off, length uint64) (*mm.SharedObject, uint64, error) {
 }
 
 func (t *Thread) bpfFD(o bpfObj, kind string) uint64 {
-	return t.newFD(NewFile(&bpfFile{obj: o}, nil, O_RDWR, "anon_inode:bpf-"+kind), true)
+	f := NewFile(&bpfFile{obj: o}, nil, O_RDWR, "anon_inode:bpf-"+kind)
+	f.anon = t.P.k.bpf().anon
+	return t.newFD(f, true)
 }
 
 func (t *Thread) bpfObjOf(fd uint32) (bpfObj, error) {

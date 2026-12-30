@@ -41,6 +41,7 @@ android has:
   cameras: FaceTime HD Camera (back), FaceTime HD Camera (front)
   location: the host's, or a place set in the viewer (Location)
   video codecs: H.264 decoder, HEVC decoder, H.264 encoder, HEVC encoder (the host's hardware)
+  adb: emulator-5554 (127.0.0.1:5555)
 ```
 
 <Steps>
@@ -52,7 +53,8 @@ android has:
 </Step>
 <Step>
 **コンテナ。** コンテナ `android` を作って起動する。コマンドは Android の `init` で、ホストの GPU、音、カメラ、
-位置、動画のコーデックをオプションなしで受け取る。何を受け取ったかが表示される。
+位置、動画のコーデックをオプションなしで受け取る。何を受け取ったかが表示される。adbd は SDK のエミュレーターと
+同じポートに出るので、`adb devices` に `emulator-5554` として現れる ([adb](./apps.mdx#adb))。
 </Step>
 <Step>
 **画面。** 画面ができるのを待ち、[ビューアー](./viewer.mdx)を開く。独立したウィンドウである。
@@ -60,7 +62,7 @@ android has:
 </Step>
 </Steps>
 
-もう一度 `bacon android run` すると、同じコンテナの画面を開く。止まっていれば起動 (または一時停止を解除) する。
+もう一度 `bacon android run` すると、同じコンテナの画面を開く。止まっていれば起動 (またはスリープから起こす) する。
 `/data` はメモリーにあり起動のたびに空から始まるので、`bacon stop android` のあとは、入れたアプリとそのデータは消えている
 ([アプリ](./apps.mdx)を参照)。
 
@@ -68,7 +70,9 @@ android has:
 bacon android run -d                      # 起動だけして、ウィンドウは開かない
 bacon android view android                # あとからウィンドウを開く
 bacon android run --name pixel            # 2 台目
+bacon android run android:16              # Android 16
 bacon android run android:14              # Android 14
+bacon android run android:17-play         # Google Play 付き
 bacon android run --accept-license        # 端末なし (CI): 尋ねずに同意する
 ```
 
@@ -88,6 +92,9 @@ bacon android run --accept-license        # 端末なし (CI): 尋ねずに同�
 | Windows x64 | `android:17-x86_64` | まだ試していない |
 | Linux arm64 | — | なし |
 
+表は `android:17` のものである。`android:16` と `android:17-play` は macOS (Apple Silicon) で、SwiftShader で
+ホーム画面まで確かめた (どちらも 1 分ほど)。x86_64 の `android:16` と `android:17-play` はまだ試していない。
+
 bacon が Android に GPU を渡せないホストでは、SwiftShader が CPU で描く。動くが遅い。コンテナを作るときに
 理由が警告される ([GPU](./devices.mdx#gpu))。
 
@@ -97,11 +104,15 @@ bacon が Android に GPU を渡せないホストでは、SwiftShader が CPU �
 |---|---|
 | `android:17` | Android 17 (API 37)、Google APIs 付き、この機械のプロセッサー向け: 既定 |
 | `android:17-arm64`、`android:17-x86_64` | 同じものの、プロセッサーを指定した名前 |
+| `android:17-play` | Android 17、Google Play 付き (Play ストアと Google Play 開発者サービス) |
+| `android:16` | Android 16 (API 36)、Google APIs 付き。カメラと動画のコーデックはない |
 | `android:14` | Android 14、Google APIs 付き。vendor は Cuttlefish のビルドのもの |
 
 ```
 bacon android pull                 # android:17
+bacon android pull 16              # android:16
 bacon android pull 14              # android:14
+bacon android pull --play          # android:17-play
 bacon images                       # ほかのイメージと並んで出る
 bacon rmi android:14
 ```
@@ -111,12 +122,40 @@ Google のライセンスに従ってほかへ渡すことはない。利用者�
 ダウンロードしたものは `BACON_HOME/android` に残るので、(bacon の更新のあとなどに) 作り直してもダウンロードし直さない。
 古い名前 (`android:34`) は `android:14` として扱う。
 
+### Google Play
+
+`android:17-play` は SDK の Google Play 付きのシステムイメージから作る。Play ストアが開き、Google アカウントで
+サインインできる。実機と同じくユーザービルドなので、次のことが `android:17` と違う:
+
+- adb は許可された鍵だけを受け付ける。bacon はホストの adb の鍵 (`~/.android/adbkey.pub`、なければ
+  `adbkey` から作る) を起動のたびに入れるので、確認のダイアログは出ずにつながる。`adb root` はできない。
+- SELinux は enforcing である。
+- `/data` はメモリーにあるので、サインインもストアから入れたアプリも `bacon stop` で消える。止めずに
+  スリープ (下) させておけば残る。
+
+## ウィンドウを閉じると
+
+最後のビューアーのウィンドウを閉じると、Android はスリープする: 画面を消し (電源ボタンと同じ)、コンテナを
+一時停止する。CPU を使わず、アプリもその状態も残る。`bacon android view`、`bacon android run`、
+`bacon android adb` が起こす。ほかのビューアーが開いているあいだはスリープしない。
+
+```
+$ bacon android view android
+(ウィンドウを閉じる)
+android sleeps: bacon android view android wakes it, bacon stop android ends it
+```
+
+スリープ中は adb の接続も止まる (`adb devices` には出るが、応えない)。`bacon android adb` を使うか、先に
+`bacon android view` で起こす。スリープさせたくないコンテナはラベル `bacon.sleep=off` を付けて作る
+(`bacon run --label bacon.sleep=off android:17`)。ビューアーの **Shut Down** はスリープではなく、コンテナを止める。
+
 ## まだないもの
 
-- **adb。** adbd はまだない。アプリのインストールと起動は [bacon のコマンド](./apps.mdx)で、シェルは `bacon exec` で行う。
-- ウィンドウを閉じてもまだスリープしない。動き続けるので、`bacon stop android` で止める。
-- Google Play はない。Play ストア付きのイメージはユーザービルドである。
-- Android 15 と 16: SDK のイメージのグラフィックスがエミュレーターのデバイスを必要とする。
+- **Android 15。** SDK の Android 15 のイメージの vendor には、エミュレーターのグラフィックス (gfxstream) の
+  gralloc しかなく、bacon が使う minigbm がない。Cuttlefish の Android 15 の vendor を使うなどの別の作りが要る。
+- **Android 16 のカメラと動画のコーデック。** bacon のカメラとコーデックの HAL は Android 17 向けのビルドで、
+  16 ではリンクできない。
+- **電話。** モデムはないので、電話と SMS の機能 (`android.hardware.telephony`) はイメージから外してある。
 
 古い bacon で作ったイメージには、あとの修正 (Android 17 のアプリのネットワークなど) が入っていないことがある。
 `bacon android pull` で作り直せる。残してあるダウンロードから作る。

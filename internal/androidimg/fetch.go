@@ -20,8 +20,16 @@ type Download struct {
 	URL, SHA256 string
 }
 
-// File is its name in the download directory.
-func (d Download) File() string { return filepath.Base(strings.SplitN(d.URL, "?", 2)[0]) }
+// File is its name in the download directory. The SDK's images with Google
+// Play have the names of those without (another directory of the
+// repository): theirs start with playstore-.
+func (d Download) File() string {
+	u := strings.SplitN(d.URL, "?", 2)[0]
+	if strings.Contains(u, "/sys-img/google_apis_playstore/") {
+		return "playstore-" + filepath.Base(u)
+	}
+	return filepath.Base(u)
+}
 
 // What android:14-arm64 is made of.
 var (
@@ -81,6 +89,7 @@ type Release struct {
 	Camera     *Download
 	Vulkan     *Download // SwiftShader, for containers without the GPU (the SDK's vendor has none)
 	IME        *Download // bacon's input method
+	Play       bool      // the SDK's image with Google Play (a user build), not Google APIs
 }
 
 // Tag is how the images of the release are named: android:VERSION-TAG.
@@ -91,18 +100,26 @@ func (r Release) Tag() string {
 	return "arm64"
 }
 
-// Name is the image's: android:17-x86_64.
-func (r Release) Name() string { return fmt.Sprintf("android:%d-%s", r.Version, r.Tag()) }
+// Name is the image's: android:17-x86_64, android:17-play-x86_64.
+func (r Release) Name() string { return r.Short() + "-" + r.Tag() }
 
-// Short is the image's other name, on the host's processor: android:17.
-func (r Release) Short() string { return fmt.Sprintf("android:%d", r.Version) }
+// Short is the image's other name, on the host's processor: android:17,
+// android:17-play.
+func (r Release) Short() string {
+	if r.Play {
+		return fmt.Sprintf("android:%d-play", r.Version)
+	}
+	return fmt.Sprintf("android:%d", r.Version)
+}
 
 // Versions are the releases there are, by Android's version, the default
 // first.
-var Versions = []int{17, 14}
+var Versions = []int{17, 16, 14}
 
-// apis are the SDK's levels of the versions.
-var apis = map[int]int{14: 34, 17: 37}
+// apis are the SDK's levels of the versions. Android 16's image is of its
+// second release (the SDK's 36.1): the first's vendor (36) has the
+// emulator's graphics, which need its host (gfxstream).
+var apis = map[int]int{14: 34, 16: 36, 17: 37}
 
 // VersionOf is the version of Android that n names: a version (14, 17) or
 // the SDK's level of one (34, 37); 0 for none.
@@ -120,7 +137,7 @@ func VersionOf(n int) int {
 func ReleaseOf(version int, goarch string) (Release, error) {
 	v := VersionOf(version)
 	if v == 0 {
-		return Release{}, fmt.Errorf("no image of Android %d (there are 14 and 17)", version)
+		return Release{}, fmt.Errorf("no image of Android %d (there are 17, 16 and 14)", version)
 	}
 	r, err := releaseOf(apis[v], goarch)
 	r.Version = v
@@ -140,9 +157,62 @@ func releaseOf(api int, goarch string) (Release, error) {
 		return Release{API: 37, ABI: "x86_64", Arch: "amd64", SDK: SDK37x86, Venus: &VenusX86, Codec2: &Codec2v17x86, Camera: &Camera17x86, Vulkan: &SwiftShaderX86, IME: &IME}, nil
 	case api == 37 && goarch == "arm64":
 		return Release{API: 37, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK37, Venus: &Venus, Codec2: &Codec2v17, Camera: &Camera17, Vulkan: &SwiftShader, IME: &IME}, nil
+	case api == 36 && goarch == "arm64":
+		// As Android 17's: the vendor of the SDK's 36.1 has minigbm and the
+		// composer on DRM too. bacon-contrib's Codec2 and camera HALs are
+		// Android 17's, which Android 16's libraries do not take
+		// (libcodec2_aidl_V2, libc++'s): its video codecs and cameras are
+		// the emulator's.
+		return Release{API: 36, ABI: "arm64-v8a", Arch: "arm64", SDK: SDK36, Venus: &Venus, Vulkan: &SwiftShader, IME: &IME}, nil
+	case api == 36 && goarch == "amd64":
+		return Release{API: 36, ABI: "x86_64", Arch: "amd64", SDK: SDK36x86, Venus: &VenusX86, Vulkan: &SwiftShaderX86, IME: &IME}, nil
 	}
-	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d", api)
+	return Release{}, fmt.Errorf("no image of Android for the SDK's level %d on %s", api, goarch)
 }
+
+// PlayVersions are the versions that have an image with Google Play.
+var PlayVersions = []int{17}
+
+// PlayReleaseOf is the release of Android version with Google Play, in
+// place of Google APIs: the same vendor, the system of a user build.
+func PlayReleaseOf(version int, goarch string) (Release, error) {
+	r, err := ReleaseOf(version, goarch)
+	if err != nil {
+		return r, err
+	}
+	d, ok := playSDK[r.API][r.ABI]
+	if !ok {
+		return Release{}, fmt.Errorf("no image of Android %d with Google Play on %s (there is one of %v)", r.Version, goarch, PlayVersions)
+	}
+	r.SDK, r.Play = d, true
+	return r, nil
+}
+
+// playSDK are the SDK's images with Google Play, by level and ABI.
+var playSDK = map[int]map[string]Download{
+	37: {
+		"arm64-v8a": {
+			URL:    "https://dl.google.com/android/repository/sys-img/google_apis_playstore/arm64-v8a-37.0_r08.zip",
+			SHA256: "6c671df4611aef040600cf929fee56dc6306ce44a6b94183f845d66437faf859",
+		},
+		"x86_64": {
+			URL:    "https://dl.google.com/android/repository/sys-img/google_apis_playstore/x86_64-37.0_r08.zip",
+			SHA256: "3886378ca65f04cf2b05bd0e53fb83b74ae0aa674e7da612c21461136051e926",
+		},
+	},
+}
+
+// The SDK's Android 16 images (its second release, 36.1) with Google APIs.
+var (
+	SDK36 = Download{
+		URL:    "https://dl.google.com/android/repository/sys-img/google_apis/arm64-v8a-36.1_r04.zip",
+		SHA256: "e6b81fc768b71779e0707d6548450dae16dde640c3ac88dd0d304548f856bb75",
+	}
+	SDK36x86 = Download{
+		URL:    "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-36.1_r04.zip",
+		SHA256: "d4e62da6f1ef0bf217657e51f42e48638a15355e6f4112762a6ceabfba6cef21",
+	}
+)
 
 // Android14 is the release of Android 14 for goarch.
 func Android14(goarch string) (Release, error) { return ReleaseOf(14, goarch) }
@@ -402,14 +472,16 @@ func StaleDownloads(dir string) []string {
 	keep := map[string]bool{}
 	for _, v := range Versions {
 		for _, arch := range []string{"arm64", "amd64"} {
-			rel, err := ReleaseOf(v, arch)
-			if err != nil {
-				continue
-			}
-			for _, d := range []*Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.Vulkan, rel.IME} {
-				if d != nil {
-					keep[d.File()] = true
-					keep[d.File()+".sha256"] = true
+			for _, of := range []func(int, string) (Release, error){ReleaseOf, PlayReleaseOf} {
+				rel, err := of(v, arch)
+				if err != nil {
+					continue
+				}
+				for _, d := range []*Download{&rel.SDK, rel.Cuttlefish, rel.Venus, rel.Codec2, rel.Camera, rel.Vulkan, rel.IME} {
+					if d != nil {
+						keep[d.File()] = true
+						keep[d.File()+".sha256"] = true
+					}
 				}
 			}
 		}

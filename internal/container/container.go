@@ -76,6 +76,7 @@ type Spec struct {
 	Cameras     bool              // the host's cameras; set by AddDevice
 	Location    bool              // the host's location, for Android; set by AddDevice
 	TimeZone    string            // Android's time zone (IANA's name), the host's; set by AndroidDevices
+	ADBKeys     string            // the host adb's public key, for Android's adbd (/adb_keys); set by AndroidDevices
 	Android     bool              // what Android expects of the kernel (binder, selinuxfs); set by AddDevice
 	// Screen is the display, /dev/dri/card0 with /dev/input (set by
 	// AddDevice); nil: none. Viewers find it by the container's ID
@@ -377,6 +378,7 @@ func (c *Container) boot() error {
 		}
 	}
 	c.writeEtc()
+	c.writeADBKeys()
 	k.NetConfig().Isolated = spec.NoNetwork
 	k.NetConfig().HostNetwork = spec.HostNetwork
 	if spec.Prepare != nil {

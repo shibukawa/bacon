@@ -79,6 +79,7 @@ type view struct {
 	loc    Location   // where the device is
 	maps   *mapServer // the map's page, once it was opened
 	mapWin objc.ID
+	gone   bool // the screen went: the viewer ends without OnClose
 
 	mu       sync.Mutex
 	surfaces map[uint32]Added
@@ -155,6 +156,16 @@ func View(name, title string, o Options) error {
 	return nil
 }
 
+// closing tells Options.OnClose the user closed the viewer (its window, or
+// Quit), the window hidden first, as it may take a while.
+func (v *view) closing() {
+	if v.gone || v.o.OnClose == nil {
+		return
+	}
+	v.win.Send(objc.RegisterName("orderOut:"), objc.ID(0))
+	v.o.OnClose()
+}
+
 // receive takes what the screen sends to the main thread.
 func (v *view) receive() {
 	runtime.LockOSThread()
@@ -203,6 +214,7 @@ func (v *view) runTodo() {
 				v.maps.located(m.Location)
 			}
 		case Closed:
+			v.gone = true
 			v.app.Send(selTerminate, objc.ID(0))
 			return
 		}
@@ -416,6 +428,8 @@ func registerClasses() {
 		}
 		defs := []objc.MethodDef{
 			{Cmd: objc.RegisterName("applicationShouldTerminateAfterLastWindowClosed:"), Fn: func(objc.ID, objc.SEL, objc.ID) bool { return true }},
+			// terminate: exits and View does not return: OnClose runs here.
+			{Cmd: objc.RegisterName("applicationShouldTerminate:"), Fn: func(objc.ID, objc.SEL, objc.ID) uint { theView.closing(); return 1 }}, // NSTerminateNow
 			{Cmd: objc.RegisterName("windowDidResize:"), Fn: func(objc.ID, objc.SEL, objc.ID) { theView.layout(); theView.placeToolbar() }},
 			{Cmd: objc.RegisterName("windowDidBecomeKey:"), Fn: func(objc.ID, objc.SEL, objc.ID) { theView.syncClipboard() }},
 		}

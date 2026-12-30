@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,8 +16,8 @@ import (
 
 // androidRun is bacon android run: the emulator in one command. It makes the
 // image if there is none (bacon android pull, which asks about the SDK's
-// license), starts the container (named android) or wakes the one there is,
-// and opens its screen; with -d it opens none.
+// license), starts the container (named android) or wakes the one there is
+// (androidWake), and opens its screen; with -d it opens none.
 func androidRun(args []string) int {
 	fs := newFlags("android run")
 	name := fs.String("name", "android", "the container's name")
@@ -41,7 +42,8 @@ func androidRun(args []string) int {
 	err := e.do("GET", ctr+"/json", nil, &c)
 	switch he := (*httpError)(nil); {
 	case err == nil && c.State.Paused:
-		if err := e.do("POST", ctr+"/unpause", nil, nil); err != nil {
+		// Asleep (its window was closed), or paused by the user.
+		if _, err := androidWake(*name); err != nil {
 			return fail(err)
 		}
 	case err == nil && !c.State.Running:
@@ -81,7 +83,7 @@ func ensureAndroidImage(e *engine, ref string, accept bool) int {
 	} else if he := (*httpError)(nil); !errors.As(err, &he) || he.code != 404 {
 		return fail(err)
 	}
-	version, arch, ok := pulledAndroid(ref)
+	a, ok := pulledAndroid(ref)
 	if !ok {
 		return 0 // bacon run pulls it from its registry
 	}
@@ -91,36 +93,55 @@ func ensureAndroidImage(e *engine, ref string, accept bool) int {
 	if accept {
 		args = append(args, "--accept-license")
 	}
-	switch arch {
+	if a.play {
+		args = append(args, "--play")
+	}
+	switch a.arch {
 	case "":
 	case "x86_64":
 		args = append(args, "--arch", "amd64")
 	default:
-		args = append(args, "--arch", arch)
+		args = append(args, "--arch", a.arch)
 	}
-	return androidPull(append(args, strconv.Itoa(version)))
+	return androidPull(append(args, strconv.Itoa(a.version)))
 }
 
 // isPulledAndroid reports whether ref names an image that bacon android
 // pull makes, which no registry has: android:17 and android:17-ARCH (and
-// those of the other versions; their SDK's levels, android:34, as the
-// images were named before).
-func isPulledAndroid(ref string) bool { _, _, ok := pulledAndroid(ref); return ok }
+// those of the other versions, and with Google Play: android:17-play,
+// android:17-play-ARCH; their SDK's levels, android:34, as the images were
+// named before).
+func isPulledAndroid(ref string) bool { _, ok := pulledAndroid(ref); return ok }
 
-// pulledAndroid is the version and processor (arm64, x86_64; "" for the
-// host's) of an image that bacon android pull makes.
-func pulledAndroid(ref string) (version int, arch string, ok bool) {
+// androidRef is what the name of an image that bacon android pull makes
+// says.
+type androidRef struct {
+	version int    // as named: Android's (17) or the SDK's level (37)
+	play    bool   // with Google Play
+	arch    string // arm64, x86_64; "" for the host's
+}
+
+// pulledAndroid reads the name of an image that bacon android pull makes.
+func pulledAndroid(ref string) (androidRef, bool) {
 	tag, found := strings.CutPrefix(strings.TrimPrefix(ref, "docker.io/library/"), "android:")
 	if !found {
-		return 0, "", false
+		return androidRef{}, false
 	}
-	num, arch, _ := strings.Cut(tag, "-")
-	arch = strings.TrimPrefix(arch, "hybrid-")
+	num, rest, _ := strings.Cut(tag, "-")
+	var a androidRef
+	if r, ok := strings.CutPrefix(rest, "play"); ok && (r == "" || r[0] == '-') {
+		a.play, rest = true, strings.TrimPrefix(r, "-")
+	}
+	a.arch = strings.TrimPrefix(rest, "hybrid-")
 	n, err := strconv.Atoi(num)
-	if err != nil || androidimg.VersionOf(n) == 0 || arch != "" && arch != "arm64" && arch != "x86_64" {
-		return 0, "", false
+	if err != nil || androidimg.VersionOf(n) == 0 || a.arch != "" && a.arch != "arm64" && a.arch != "x86_64" {
+		return androidRef{}, false
 	}
-	return n, arch, true
+	if a.play && !slices.Contains(androidimg.PlayVersions, androidimg.VersionOf(n)) {
+		return androidRef{}, false
+	}
+	a.version = n
+	return a, true
 }
 
 // isAndroidName reports whether ref is android, of any tag, without a
@@ -158,13 +179,16 @@ func waitScreen(name string, limit time.Duration) error {
 // names, if it names one by an older name (android:34-hybrid-x86_64,
 // android:34): android:14-x86_64, android:14. Other refs stay.
 func canonicalAndroid(ref string) string {
-	n, arch, ok := pulledAndroid(ref)
+	a, ok := pulledAndroid(ref)
 	if !ok {
 		return ref
 	}
-	name := "android:" + strconv.Itoa(androidimg.VersionOf(n))
-	if arch != "" {
-		name += "-" + arch
+	name := "android:" + strconv.Itoa(androidimg.VersionOf(a.version))
+	if a.play {
+		name += "-play"
+	}
+	if a.arch != "" {
+		name += "-" + a.arch
 	}
 	return name
 }

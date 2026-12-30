@@ -15,8 +15,19 @@ import (
 // SDKRepository lists the SDK's system images with Google APIs, and the
 // licenses that come with them: what sdkmanager shows before it downloads
 // one. The license of an image depends on its ABI (arm64-v8a's is
-// android-sdk-arm-dbt-license, x86_64's android-sdk-license).
+// android-sdk-arm-dbt-license, x86_64's android-sdk-license). The images
+// with Google Play have a list of their own beside it (repositoryOf).
 const SDKRepository = "https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-4.xml"
+
+// repositoryOf is the list of the SDK's repository that has the image d:
+// the one in its directory.
+func repositoryOf(d Download) string {
+	u := strings.SplitN(d.URL, "?", 2)[0]
+	if i := strings.LastIndex(u, "/"); i >= 0 && strings.Contains(u, "/sys-img/") {
+		return u[:i+1] + path.Base(SDKRepository)
+	}
+	return SDKRepository
+}
 
 // License is a license of the SDK: its ID and its text.
 type License struct {
@@ -33,7 +44,8 @@ func (l License) Sum() string {
 // LicenseOf returns the license of the system image d, as the SDK's
 // repository says.
 func LicenseOf(ctx context.Context, d Download) (License, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", SDKRepository, nil)
+	repo := repositoryOf(d)
+	req, err := http.NewRequestWithContext(ctx, "GET", repo, nil)
 	if err != nil {
 		return License{}, err
 	}
@@ -43,9 +55,9 @@ func LicenseOf(ctx context.Context, d Download) (License, error) {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return License{}, fmt.Errorf("the SDK's licenses: %s: %s", SDKRepository, res.Status)
+		return License{}, fmt.Errorf("the SDK's licenses: %s: %s", repo, res.Status)
 	}
-	return licenseIn(io.LimitReader(res.Body, 16<<20), d.File())
+	return licenseIn(io.LimitReader(res.Body, 16<<20), path.Base(strings.SplitN(d.URL, "?", 2)[0]))
 }
 
 // sdkRepository is the part of the repository's XML that names licenses.

@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,15 +42,21 @@ func androidPull(args []string) int {
 			version = n
 		}
 	}
-	rel, relErr := androidimg.ReleaseOf(version, arch)
+	play := slices.Contains(args, "--play")
+	of := androidimg.ReleaseOf
+	if play {
+		of = androidimg.PlayReleaseOf
+	}
+	rel, relErr := of(version, arch)
 	defaultName := rel.Name()
 	name := fs.String("name", defaultName, "the image to make (the default is also android:VERSION, for this computer's processor)")
 	fs.String("arch", runtime.GOARCH, "the processor of the image: arm64 or amd64 (x86_64)")
+	fs.Bool("play", false, "the image with Google Play (android:17-play), not Google APIs")
 	keep := fs.Bool("keep", false, "keep the unpacked images (several GB) for the next pull")
 	verbose := fs.BoolP("verbose", "v", false, "tell each APEX and patch")
-	parseFlags(fs, "android pull", args, "[OPTIONS] [17|14]")
+	parseFlags(fs, "android pull", args, "[OPTIONS] [17|16|14]")
 	if _, err := strconv.Atoi(fs.Arg(0)); fs.NArg() > 1 || fs.NArg() == 1 && err != nil {
-		fmt.Fprintf(os.Stderr, "%s android pull takes at most 1 argument: Android's version, 17 (the default) or 14\n", prog())
+		fmt.Fprintf(os.Stderr, "%s android pull takes at most 1 argument: Android's version, 17 (the default), 16 or 14\n", prog())
 		return 1
 	}
 	store := openStore()

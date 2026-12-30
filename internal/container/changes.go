@@ -60,6 +60,8 @@ func (c *Container) notOwn(p string) bool {
 	switch p {
 	case "/proc", "/dev", "/sys", "/etc/hosts", "/etc/hostname", "/etc/resolv.conf":
 		return true
+	case adbKeysPath:
+		return c.Spec.Android
 	}
 	for _, b := range c.Spec.Binds {
 		if path.Clean("/"+b.Guest) == p {

@@ -168,6 +168,10 @@ type File struct {
 	// locks is set once the file has had an OFD or flock lock, which go
 	// with the last descriptor.
 	locks atomic.Pointer[lockTable]
+	// anon is the inode that an anonymous file (Inode nil) is locked on,
+	// as Linux's anon_inode that files of a kind share; nil: it cannot be
+	// locked (every lock succeeds).
+	anon *vfs.Inode
 	// Signal-driven I/O (async.go).
 	asyncMu   sync.Mutex
 	own       fileOwner

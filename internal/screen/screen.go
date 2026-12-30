@@ -161,6 +161,11 @@ type Options struct {
 	// OnShutdown ends the device at once, after the user said so (the
 	// viewer's Shut Down): the screen then goes, and the viewer with it.
 	OnShutdown func()
+	// OnClose is called when the user closes the viewer (its window, or
+	// Quit), before View ends: not when the screen goes. Where View does
+	// not return (macOS exits), it is the last thing the viewer does; the
+	// caller may call it again after View returns, so it must run once.
+	OnClose func()
 	// Log gets what the viewer does with the input methods and the
 	// clipboards, a line each: what happens, not what is typed or copied
 	// (BACON_TRACE_IME adds that, and prints it). Optional.

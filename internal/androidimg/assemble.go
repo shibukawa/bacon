@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -123,6 +124,12 @@ var radioHALs = []string{
 	"bin/hw/libcuttlefish-rild", "etc/init/rild_cuttlefish.rc", "etc/vintf/manifest/android.hardware.radio@2.1.xml",
 	"etc/permissions/android.hardware.telephony.gsm.xml", "etc/permissions/android.hardware.telephony.ims.xml",
 	"etc/permissions/android.hardware.telephony.satellite.xml",
+	// The SDK's RIL talks AT to the emulator's modem over its pipe: without
+	// one it dies at start, over and over, and com.android.phone waits for
+	// it as above. Its telephony features are in handheld_core_hardware.xml
+	// (dropFeatures).
+	"bin/hw/android.hardware.radio-service.ranchu", "etc/init/android.hardware.radio.ranchu.rc",
+	"etc/vintf/manifest/android.hardware.radio.ranchu.xml",
 }
 
 // No device lock: its service (DeviceLockService) is an APEX system service,
@@ -293,10 +300,12 @@ func assemble(s *Sources) (*tree, error) {
 		if err := flattenAPEXes(t, s); err != nil {
 			return nil, err
 		}
+	} else if err := decompressAPEXes(t, s); err != nil {
+		return nil, err
 	}
 	// After the APEXes are flattened: x86_64's says the features in one
 	// (com.android.hardware.core_permissions).
-	if err := dropBluetoothFeatures(t); err != nil {
+	if err := dropFeatures(t); err != nil {
 		return nil, err
 	}
 	for _, p := range droppedAPEXParts {
@@ -536,6 +545,47 @@ func openAPEX(r io.ReaderAt, size int64) (name string, ver uint64, payload io.Re
 	return name, ver, p, nil
 }
 
+// decompressAPEXes puts the APEX of each compressed APEX (Android 16's of
+// Google's modules: an original_apex in a zip) in its place. apexd would
+// decompress them into /data and mount them from there through
+// device-mapper with verity, which bacon has not; a pre-installed APEX it
+// mounts from its loop device alone.
+func decompressAPEXes(t *tree, s *Sources) error {
+	var compressed []string
+	for p, e := range t.m {
+		if (strings.HasSuffix(p, ".apex") || strings.HasSuffix(p, ".capex")) && e.mode.IsRegular() && e.open != nil &&
+			slices.Contains([]string{"system/apex", "system_ext/apex", "product/apex", "vendor/apex"}, path.Dir(p)) {
+			compressed = append(compressed, p)
+		}
+	}
+	sort.Strings(compressed)
+	for _, p := range compressed {
+		e := t.get(p)
+		raw, err := e.open()
+		if err != nil {
+			return err
+		}
+		z, err := zip.NewReader(raw, e.size)
+		if err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+		f := zipFile(z, "original_apex")
+		if f == nil {
+			continue
+		}
+		inner := *e
+		inner.size = int64(f.UncompressedSize64)
+		inner.open = func() (io.ReaderAt, error) {
+			r, _, err := zipEntry(raw, f)
+			return r, err
+		}
+		t.remove(p)
+		t.m[strings.TrimSuffix(strings.TrimSuffix(p, ".capex"), ".apex")+".apex"] = &inner
+		s.logf("decompressed %s", p)
+	}
+	return nil
+}
+
 func zipFile(z *zip.Reader, name string) *zip.File {
 	for _, f := range z.File {
 		if f.Name == name {
@@ -678,13 +728,15 @@ func addCodec2(t *tree, files map[string][]byte) error {
 	})
 }
 
-// dropBluetoothFeatures takes Bluetooth's features out of vendor's
+// dropFeatures takes Bluetooth's and telephony's features out of vendor's
 // permissions, wherever the vendor says them (handheld_core_hardware.xml,
 // or an APEX of permissions once it is flattened): there is no Bluetooth
-// service. With them, com.android.bluetooth aborts for ever, and GMS's
-// Nearby crashes.
-func dropBluetoothFeatures(t *tree) error {
-	bluetooth := regexp.MustCompile(`<feature name="android\.hardware\.bluetooth(_le)?" */>`)
+// service and no modem (radioHALs). With Bluetooth's, com.android.bluetooth
+// aborts for ever, and GMS's Nearby crashes; with telephony's,
+// com.android.phone waits for the radio HALs at each start until it is
+// killed for not answering, every 15 s.
+func dropFeatures(t *tree) error {
+	bluetooth := regexp.MustCompile(`<feature name="android\.hardware\.(bluetooth(_le)?|telephony(\.[a-z_.]+)?)" */>`)
 	for p := range t.m {
 		if !strings.HasPrefix(p, "vendor/") || !strings.HasSuffix(p, ".xml") {
 			continue
