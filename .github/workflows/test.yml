@@ -1,9 +1,27 @@
 name: test
 
+# Linux and Windows. macOS is in test-macos.yml, so that a Mac runner that is
+# not given out does not hold up or fail these.
+#
+# Not for changes to the website and the documents only: docs.yml builds the
+# site. The negated patterns and those after them are in the same order as
+# GitHub matches them: the last one that matches decides.
 on:
   push:
     branches: [main]
+    paths: &paths
+      - '**'
+      - '!website/**'
+      - '!docs/**'
+      - '!**.md'
+      # Markdown that the code embeds or reads.
+      - internal/scaffold/templates/**
+      - examples/share/samples/**
+      - '!.github/**'
+      - .github/workflows/test.yml
   pull_request:
+    paths: *paths
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -98,9 +116,9 @@ jobs:
           - os: ubuntu-24.04
             containers: true
             backend: systrap
-          # On arm64, guest code runs in traced processes (there is no KVM
-          # backend). No images are pulled: the tests that need one are
-          # skipped, the rest has to pass.
+          # On arm64 this job does not let the runner's user open KVM, so guest
+          # code runs in traced processes. No images are pulled: the tests
+          # that need one are skipped, the rest has to pass.
           - os: ubuntu-24.04-arm
             containers: false
     runs-on: ${{ matrix.os }}
@@ -163,68 +181,6 @@ jobs:
         if: failure()
         with:
           name: test-log-${{ matrix.os }}${{ matrix.backend && format('-{0}', matrix.backend) || '' }}
-          path: test.log
-          retention-days: 7
-          if-no-files-found: ignore
-
-  macos:
-    # Apple Silicon. The runners are virtual machines themselves and do not
-    # let processes create VMs: then guest code runs in the stub process
-    # (BACON_STUB; internal/vm/stub_darwin_arm64.go), more slowly. bacon is
-    # built without cgo, as the installer builds it; the stub and the Core
-    # Audio library come from bacon-contrib. The sound card is not used
-    # without BACON_TEST_AUDIO.
-    runs-on: macos-26
-    # About 11 minutes of building (go-treeshake) and 7 of tests on macos-26.
-    timeout-minutes: 30
-    env:
-      BACON_HOME: ${{ github.workspace }}/.bacon-home
-      # Built, vetted and tested as the README builds bacon: without two encoders of bdf.
-      GOFLAGS: -tags=bdf_nowebpenc,bdf_nowoff2enc
-      CGO_ENABLED: 0
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      # Whether this runner is a virtual machine (kern.hv_vmm_present: 1).
-      - run: sw_vers; sysctl machdep.cpu.brand_string kern.hv_vmm_present || true
-
-      # Built as the packages build it (packaging/*/build.*): with go-treeshake.
-      - run: |
-          go tool go-treeshake build -o bacon ./cmd/bacon
-          codesign -f -s - --entitlements tools/darwin/hypervisor.entitlements bacon
-          go run ./tools/package macos -out "$RUNNER_TEMP/bacon-macos"
-          cp "$RUNNER_TEMP/bacon-macos/bin/bacon-stub" .
-          echo "BACON_AUDIO_LIB=$RUNNER_TEMP/bacon-macos/lib/libbacon-audio.dylib" >>"$GITHUB_ENV"
-      - run: go vet ./...
-
-      # bacon-stub is next to bacon: it runs the containers.
-      - name: Run a container
-        run: |
-          for i in alpine redis:alpine python:3-alpine; do ./bacon pull $i; done
-          ./bacon run --rm alpine uname -a
-          ./bacon serve stop
-
-      - name: Test
-        env:
-          BACON_STUB: ${{ github.workspace }}/bacon-stub
-        run: |
-          set -o pipefail
-          go test -v -exec "$PWD/tools/darwin/hvexec" ./... 2>&1 | tee test.log | grep -E '^(ok|FAIL|panic)|^\s*--- (FAIL|SKIP)|_test\.go:'
-
-      # bacontest is a module of its own.
-      - name: Test bacontest
-        working-directory: bacontest
-        run: go vet ./... && go test ./...
-
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: test-log-macos
           path: test.log
           retention-days: 7
           if-no-files-found: ignore

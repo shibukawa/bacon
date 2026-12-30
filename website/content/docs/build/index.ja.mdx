@@ -123,7 +123,12 @@ pull するプリセットも加える。[コンテナを使うテスト](../adv
 ### 継続的インテグレーション
 
 [`.github/workflows/test.yml`](https://github.com/shibukawa/bacon/blob/main/.github/workflows/test.yml) が、
-main への push とプルリクエストのたびに bacon をビルドし、vet し、テストする:
+main への push とプルリクエストのたびに Linux と Windows で bacon をビルドし、vet し、テストする。macOS では
+[`test-macos.yml`](https://github.com/shibukawa/bacon/blob/main/.github/workflows/test-macos.yml) が、
+レビューできる状態のプルリクエストでだけ同じことをする (Mac のランナーは少ない)。どちらも、ウェブサイト、
+`docs/`、Markdown だけの変更では動かない。それは
+[`docs.yml`](https://github.com/shibukawa/bacon/blob/main/.github/workflows/docs.yml) がビルドする。macOS の
+ほうは Linux や Windows だけのコードの変更でも動かない。どれも手で動かせる。
 
 | ランナー | バックエンド | コンテナを動かすか |
 |---|---|---|
@@ -131,8 +136,8 @@ main への push とプルリクエストのたびに bacon をビルドし、ve
 | `windows-11-arm` | スタブ (ランナーに WHP がない) | 動かす |
 | `ubuntu-24.04` | KVM | 動かす |
 | `ubuntu-24.04` | systrap | 動かす |
-| `ubuntu-24.04-arm` | トレースするプロセス | 動かさない |
-| `macos-15` | スタブ (ランナーは VM を作れない) | 動かす |
+| `ubuntu-24.04-arm` | トレースするプロセス (ジョブに KVM を開かせない) | 動かさない |
+| `macos-26` | スタブ (ランナーは VM を作れない) | 動かす |
 
 どれも上のビルドタグ (`GOFLAGS=-tags=bdf_nowebpenc,bdf_nowoff2enc`) を使う。コンテナを動かす Linux の
 ジョブは、bacontest のテストも `bacon serve` に対して動かす。

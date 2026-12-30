@@ -129,7 +129,12 @@ adds the presets that pull larger images. See [Testing with containers](../advan
 ### Continuous integration
 
 [`.github/workflows/test.yml`](https://github.com/shibukawa/bacon/blob/main/.github/workflows/test.yml)
-builds, vets and tests bacon on every push to main and every pull request:
+builds, vets and tests bacon on Linux and Windows on every push to main and every pull request, and
+[`test-macos.yml`](https://github.com/shibukawa/bacon/blob/main/.github/workflows/test-macos.yml) on
+macOS on pull requests that are ready for review (Mac runners are few). Neither runs for changes to
+the website, `docs/` or Markdown only, which
+[`docs.yml`](https://github.com/shibukawa/bacon/blob/main/.github/workflows/docs.yml) builds; nor
+does the macOS one for Linux or Windows code only. Each can be started by hand.
 
 | Runner | Backend | Runs containers |
 |---|---|---|
@@ -137,8 +142,8 @@ builds, vets and tests bacon on every push to main and every pull request:
 | `windows-11-arm` | stub (no WHP on the runner) | yes |
 | `ubuntu-24.04` | KVM | yes |
 | `ubuntu-24.04` | systrap | yes |
-| `ubuntu-24.04-arm` | traced processes | no |
-| `macos-15` | stub (the runner cannot create VMs) | yes |
+| `ubuntu-24.04-arm` | traced processes (KVM is not opened to the job) | no |
+| `macos-26` | stub (the runner cannot create VMs) | yes |
 
 All of them use the build tags above (`GOFLAGS=-tags=bdf_nowebpenc,bdf_nowoff2enc`). The Linux jobs
 that run containers also run the bacontest tests against `bacon serve`.
