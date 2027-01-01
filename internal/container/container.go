@@ -447,7 +447,7 @@ func (c *Container) Stop() {
 }
 
 // Release lets go of the kernel of a stopped container, so that its memory
-// goes: what its tmpfs mounts hold (Android's /data), its processes, their
+// goes: what its tmpfs mounts hold, its processes, their
 // mount namespaces. The root file system stays; Start boots a new kernel.
 // Nothing may use K, Init or TTY of the run any more.
 func (c *Container) Release() {

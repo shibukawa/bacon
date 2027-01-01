@@ -64,8 +64,8 @@ The home screen comes about a minute later.
 </Steps>
 
 Run again, `bacon android run` opens the screen of the same container, and starts it (or wakes
-it) if it was stopped or asleep. `/data` is in memory and starts empty at each boot: after `bacon stop
-android` the apps you installed and their data are gone (see [Apps](./apps.mdx)).
+it) if it was stopped or asleep. `/data` stays in the container: the apps you installed and their data are there after `bacon stop
+android` too, until `bacon rm android` (see [Apps](./apps.mdx)). The boots after the first are faster.
 
 ```
 bacon android run -d                      # start it, open no window
@@ -134,8 +134,7 @@ you can sign in with a Google account. It is a user build, as phones are, so it 
   (`~/.android/adbkey.pub`, or made from `adbkey`), so adb connects without asking on the screen.
   `adb root` does not work.
 - SELinux is enforcing.
-- `/data` is in memory, so the sign-in and the apps from the store are gone after `bacon stop`.
-  Asleep (below), the device keeps them.
+- The sign-in and the apps from the store stay in `/data`, after `bacon stop` too, until `bacon rm`.
 
 ## Closing the window
 

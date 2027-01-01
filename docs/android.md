@@ -14,7 +14,8 @@ bacon android run
 That is all: it makes the image `android:17` if it is not there (`bacon android pull`: it downloads
 the SDK's system image from Google, about 2 GB, after showing its license and asking for y), creates
 the container `android` and opens its screen. Again later, it starts (or wakes) the same container;
-its `/data` is a tmpfs, empty at each boot, so a stop loses the apps installed. The host's GPU, sound, cameras, location and video codecs
+its `/data` (apps installed, accounts, settings) stays in the container until `bacon rm`, and the
+boots after the first take about half as long. The host's GPU, sound, cameras, location and video codecs
 come without options; on macOS the installer (or Homebrew) brings what the GPU takes.
 
 ```
@@ -109,9 +110,18 @@ bacon rmi android:14
   lpunpack), sparse images.
 - Not used: `kernel-ranchu` (bacon is the kernel) and the first-stage init of the ramdisk. bacon mounts
   the partitions and starts second-stage init, as Waydroid does.
-- User data (`userdata`) is the container's writable layer or a named volume: what an AVD is to the
-  SDK's emulator. It survives `stop` and `run`, `rm` resets it. For now `/data` is a tmpfs
-  (`fstab.bacon`), empty at each boot. Checkpoints would be snapshots.
+- User data (`userdata`) is the container's writable layer, or a named volume
+  (`bacon run -v NAME:/data android:17`): what an AVD is to the SDK's emulator. It survives `stop`
+  and `start`, `rm` resets it (a volume outlives the container). The image's fstab (`fstab.bacon`)
+  still mounts `/data` as a tmpfs, as there are no block devices; bacon's kernel makes that mount
+  the directory that is there (`androidData` in `kernel/mounts.go`), with the tmpfs's mode and
+  owner, so images made before need no new pull. Its files are the host's, not bacon's memory. On
+  an M1 Air the first boot takes 53 s, the next 22 s. Checkpoints would be snapshots.
+- Compressed system apps: Chrome, WebView and Trichrome are stubs (`X-Stub/X-Stub.apk`) with the
+  app as `X/X.apk.gz`, which PackageManager decompresses into `/data/app` on the first boot: 560 MB
+  for Android 17, which were in bacon's memory while `/data` was a tmpfs. The pull puts the APKs in
+  their place and drops the stubs (`decompressStubApps`): the image is 220 MB larger, the apps are
+  system apps, and their native libraries, stored page-aligned in the APKs, load from there.
 - License: the `google_apis` and `playstore` images come with the Android SDK's license, which
   presumably forbids passing them on. So bacon does not serve converted copies; each user pulls from
   Google after agreeing to the license once (as `sdkmanager --licenses`).
@@ -344,8 +354,8 @@ APIs) run on the vendor and odm of Cuttlefish's Android 14 build (`aosp-android1
 SwiftShader, minigbm, composer3 on DRM. `bacon android pull` (`internal/androidimg`) takes
 Cuttlefish's partitions out of its sparse `super.img` (EROFS), makes them 64-bit only, adds
 `/bootconfig` (`androidboot.*`: graphics, `fstab_suffix=bacon`) and an fstab that mounts `/data` as
-tmpfs. It downloads both zips (pinned by SHA-256; the SDK's once its license is agreed to) and
-makes the image in about 50 s:
+tmpfs (which the kernel makes the directory that is there: see Images). It downloads both zips
+(pinned by SHA-256; the SDK's once its license is agreed to) and makes the image in about 50 s:
 
     bacon android run       # makes android:17 (asks about the license), starts and shows it
 
@@ -619,7 +629,8 @@ host's, as the screen says); `ui_linux.go`). The shaders are
 
 - Text and the clipboard: bacon's input method (bacon-contrib's `ime-android`, `BaconIme.apk` in
   `vendor/app/BaconIme`), which bacon makes the input method in use once Android has booted
-  (`container/android_ime.go`: `ime enable` and `ime set`; each boot, `/data` being a tmpfs). It
+  (`container/android_ime.go`: `ime enable` and `ime set`; on the first boot, then
+  `persist.bacon.ime` says it was done, and the user's choice holds). It
   connects to `/dev/bacon_ime`, which the kernel serves (`kernel/ime.go`) and joins to the screen's
   viewers (`screen.IMEMessage`, msgIME): messages of a type byte and a payload, passed as they are.
   The macOS viewer's view is an NSTextInputClient (`screen/ime_darwin.go`): while Android has an
@@ -889,7 +900,7 @@ takes only keys it knows, and there is no `adb root`. bacon writes the host's ad
 (`$ANDROID_USER_HOME` or `~/.android/adbkey.pub`; else derived from `adbkey`, as `adb keygen` does)
 to `/adb_keys` at each start (`container.HostADBKeys`), so adb is allowed without the dialog. On
 macOS (M1) it boots to the home screen in about 50 s on SwiftShader, the Play Store opens to its
-sign-in, and Google's sign-in page comes. `/data` is in memory: a sign-in lasts until the stop.
+sign-in, and Google's sign-in page comes. A sign-in stays, as `/data` does.
 
 ### adb
 

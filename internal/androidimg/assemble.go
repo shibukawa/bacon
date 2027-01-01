@@ -8,6 +8,8 @@ package androidimg
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"io/fs"
@@ -311,6 +313,9 @@ func assemble(s *Sources) (*tree, error) {
 	for _, p := range droppedAPEXParts {
 		t.remove(p)
 	}
+	if err := decompressStubApps(t, s); err != nil {
+		return nil, err
+	}
 	if err := editProps(t, s.abi(), flat); err != nil {
 		return nil, err
 	}
@@ -584,6 +589,82 @@ func decompressAPEXes(t *tree, s *Sources) error {
 		s.logf("decompressed %s", p)
 	}
 	return nil
+}
+
+// decompressStubApps puts each compressed system app (Google's Chrome,
+// WebView and Trichrome: a stub in X-Stub and the APK as X/X.apk.gz) in its
+// place as the app itself, and drops the stub. PackageManager would
+// decompress them at each boot into /data/app, a tmpfs: 560 MB of memory for
+// Android 17's. Their native libraries are stored in the APK, page-aligned,
+// and load from there.
+func decompressStubApps(t *tree, s *Sources) error {
+	var stubs []string
+	for p, e := range t.m {
+		if e.mode.IsDir() && strings.HasSuffix(p, "-Stub") && slices.Contains([]string{"app", "priv-app"}, path.Base(path.Dir(p))) {
+			stubs = append(stubs, p)
+		}
+	}
+	sort.Strings(stubs)
+	for _, stub := range stubs {
+		dir := strings.TrimSuffix(stub, "-Stub")
+		var gz []string
+		for p, e := range t.m {
+			if path.Dir(p) == dir && strings.HasSuffix(p, ".gz") && e.mode.IsRegular() {
+				gz = append(gz, p)
+			}
+		}
+		if len(gz) == 0 {
+			continue // not a stub of a compressed app
+		}
+		sort.Strings(gz)
+		for _, p := range gz {
+			e, err := gunzipped(t.get(p))
+			if err != nil {
+				return fmt.Errorf("%s: %w", p, err)
+			}
+			t.remove(p)
+			t.m[strings.TrimSuffix(p, ".gz")] = e
+			s.logf("decompressed %s", p)
+		}
+		t.remove(stub)
+	}
+	return nil
+}
+
+// gunzipped is e, a gzip file of one member, uncompressed: its size is the
+// trailer's, and its contents are uncompressed into memory when opened.
+func gunzipped(e *entry) (*entry, error) {
+	if e.open == nil || e.size < 18 {
+		return nil, fmt.Errorf("not a gzip file")
+	}
+	raw, err := e.open()
+	if err != nil {
+		return nil, err
+	}
+	var trailer [4]byte
+	if _, err := raw.ReadAt(trailer[:], e.size-4); err != nil {
+		return nil, err
+	}
+	out := *e
+	out.size = int64(binary.LittleEndian.Uint32(trailer[:])) // ISIZE: the size mod 2^32
+	size := e.size
+	out.open = func() (io.ReaderAt, error) {
+		raw, err := e.open()
+		if err != nil {
+			return nil, err
+		}
+		z, err := gzip.NewReader(io.NewSectionReader(raw, 0, size))
+		if err != nil {
+			return nil, err
+		}
+		z.Multistream(false)
+		b, err := io.ReadAll(z)
+		if err != nil {
+			return nil, err
+		}
+		return bytes.NewReader(b), nil
+	}
+	return &out, nil
 }
 
 func zipFile(z *zip.Reader, name string) *zip.File {
