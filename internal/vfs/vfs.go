@@ -119,6 +119,10 @@ type Inode struct {
 	// GenChild makes the entry of a name that a directory does not list,
 	// or returns nil: for directories of which any name may be asked.
 	GenChild func(name string) *Inode
+	// GenLookup, of a directory with GenDir, makes the entry of one name
+	// without making the others (/proc: each lookup made the directories of
+	// all processes); ok false leaves it to GenDir.
+	GenLookup func(name string) (c *Inode, ok bool)
 
 	// SelfLink makes a symlink point at the calling process (/proc/self), or
 	// with Target "task" at the calling thread (/proc/thread-self).
@@ -390,6 +394,14 @@ func (n *Inode) Child(name string) *Inode {
 	if r := n.remote(); r != nil && n.IsDir() {
 		c, _ := r.Lookup(nil, n, name)
 		return c
+	}
+	if look := n.GenLookup; look != nil {
+		if c, ok := look(name); ok {
+			if c != nil && c.Parent == nil {
+				c.Parent = n
+			}
+			return c
+		}
 	}
 	n.mu.Lock()
 	n.load()

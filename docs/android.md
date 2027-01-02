@@ -972,5 +972,29 @@ android:17 with `-m 3g` has 640 MB trimmed after its boot, of 1.15 GB free. On m
 become inactive (reclaimable) rather than free: only unmapping a whole chunk from the VM frees
 them. `BACON_TRIM_RAM=0` turns it off.
 
+### bacon's own memory
+
+What the container's bacon process holds besides guest RAM, from heap profiles of an idle
+android:17 (`-m 3g`, on an M1 Air, 2 minutes after the boot), went from a footprint of 1287 MB to
+531 MB:
+
+- bpf map descriptors were always readable (the default of a file). system_server waits on two
+  ring buffers with epoll, and its loops ran without a stop: 2.7 million epoll_waits in 10 s, two
+  CPUs' worth, and a channel made by each. A ring buffer is readable when a program wrote to it,
+  which never happens here, and other maps have no poll (POLLERR), as on Linux (`bpf_map_poll`).
+  The process went from 216% of a CPU to about 20%, and its garbage from 160 MB/s to 25 MB/s.
+- EROFS files that apexd mounts (APEX payloads) were decompressed whole at the first read and
+  kept as long as they could be read: 206 MB. They are decompressed an extent at a time now, as
+  they are read, with 4 MB of decompressed extents kept per file system (`erofsCompressed`).
+- `/proc` made the directories of all processes at each lookup in it, and system_server reads
+  `/proc/PID/...` of each process every few seconds (`vfs.Inode.GenLookup`: one name, one
+  directory). The buffers of reference counts (memory use in `status` and `smaps`) and of
+  regular file I/O come from pools rather than each call or each thread (hundreds of threads kept
+  64 KiB each).
+
+Go's heap goal is twice what is live (GOGC 100): live 144 MB, goal 325 MB. `GOGC=50` (in the
+environment of bacon serve) makes that 240 MB, the footprint about 60 MB smaller, at about a
+third more CPU at idle.
+
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

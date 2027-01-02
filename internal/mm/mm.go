@@ -86,17 +86,32 @@ type refCounter interface {
 // refCounts calls fn with the reference count of each page of pas.
 func refCounts(phys Phys, pas []uint64, fn func(i int, refs uint32)) {
 	if rc, ok := phys.(refCounter); ok {
-		counts := make([]uint32, len(pas))
+		bp := countBufs.Get().(*[]uint32)
+		counts := *bp
+		if cap(counts) < len(pas) {
+			counts = make([]uint32, len(pas))
+		}
+		counts = counts[:len(pas)]
 		rc.RefCounts(pas, counts)
 		for i, n := range counts {
 			fn(i, n)
 		}
+		*bp = counts[:0]
+		countBufs.Put(bp)
 		return
 	}
 	for i, pa := range pas {
 		fn(i, phys.RefCount(pa))
 	}
 }
+
+// countBufs keep the buffers of refCounts: /proc/PID/status and smaps of
+// all processes, which system_server reads every few seconds, made one of
+// each process's size every time.
+var countBufs = sync.Pool{New: func() any { return new([]uint32) }}
+
+// pageBufs are likewise for the pages' addresses.
+var pageBufs = sync.Pool{New: func() any { return new([]uint64) }}
 
 // sharedBlockGetter is implemented by a Phys whose shared page cache has
 // blocks, for memory mapped in blocks (vm.PhysMem.SharedGetBlock).
@@ -2053,7 +2068,9 @@ func (as *AddressSpace) pageKinds() (file, shmem int) {
 	if c.valid && c.rss == as.rss && c.gen == gen && c.nvmas == len(as.vmas) && time.Since(c.at) < usageMaxAge {
 		return c.file, c.shmem
 	}
-	var filePages []uint64
+	bp := pageBufs.Get().(*[]uint64)
+	filePages := (*bp)[:0]
+	defer func() { *bp = filePages[:0]; pageBufs.Put(bp) }()
 	for _, v := range as.vmas {
 		as.tables.Range(v.Start, v.End, func(_, d uint64) {
 			switch {
@@ -2108,7 +2125,9 @@ func (as *AddressSpace) PageStats(start, end uint64) (rss, shared int) {
 	if as.released.Load() {
 		return 0, 0
 	}
-	var pas []uint64
+	bp := pageBufs.Get().(*[]uint64)
+	pas := (*bp)[:0]
+	defer func() { *bp = pas[:0]; pageBufs.Put(bp) }()
 	as.tables.Range(start, end, func(va, d uint64) {
 		pas = append(pas, pt.OA(d))
 	})
