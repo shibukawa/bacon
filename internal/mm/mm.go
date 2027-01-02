@@ -98,6 +98,35 @@ func refCounts(phys Phys, pas []uint64, fn func(i int, refs uint32)) {
 	}
 }
 
+// zeroPager is implemented by a Phys with a page of zeros that read faults
+// of anonymous memory map (vm.PhysMem.ZeroPage).
+type zeroPager interface {
+	ZeroPage() (uint64, bool)
+}
+
+// zeroPage returns the zero page for a fault of v, if v is private
+// anonymous memory, the fault a read, and the memory not mapped in blocks.
+func (as *AddressSpace) zeroPage(v *VMA, write bool) (uint64, bool) {
+	if write || v.File != nil || v.Shared != nil || as.inBlocks() {
+		return 0, false
+	}
+	z, ok := as.basePhys().(zeroPager)
+	if !ok {
+		return 0, false
+	}
+	return z.ZeroPage()
+}
+
+// isZeroPage reports whether pa is the zero page.
+func (as *AddressSpace) isZeroPage(pa uint64) bool {
+	z, ok := as.basePhys().(zeroPager)
+	if !ok {
+		return false
+	}
+	zpa, ok := z.ZeroPage()
+	return ok && pa == zpa
+}
+
 // sharedBlockGetter is implemented by a Phys whose shared page cache has
 // blocks, for memory mapped in blocks (vm.PhysMem.SharedGetBlock).
 type sharedBlockGetter interface {
@@ -1437,6 +1466,12 @@ func (as *AddressSpace) faultPage(va uint64, write bool) FaultResult {
 				return FaultOOM
 			}
 			prot &^= pt.ProtWrite
+		} else if zpa, ok := as.zeroPage(v, write); ok {
+			// Anonymous memory read before it is written: the zero page,
+			// read-only; the write copies it (RefCount > 1).
+			pa = zpa
+			as.phys.Ref(pa)
+			prot &^= pt.ProtWrite
 		} else {
 			pa, err = as.allocAt(page)
 			if err != nil {
@@ -1460,7 +1495,9 @@ func (as *AddressSpace) faultPage(va uint64, write bool) FaultResult {
 			if err != nil {
 				return FaultOOM
 			}
-			copy(as.phys.Page(pa), as.phys.Page(old))
+			if !as.isZeroPage(old) { // a new page is zero already
+				copy(as.phys.Page(pa), as.phys.Page(old))
+			}
 			if d&pt.SwCOW != 0 && as.forkedFrom != nil {
 				as.cowCopied = append(as.cowCopied, page, old)
 			}

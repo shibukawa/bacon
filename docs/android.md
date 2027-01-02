@@ -972,5 +972,27 @@ android:17 with `-m 3g` has 640 MB trimmed after its boot, of 1.15 GB free. On m
 become inactive (reclaimable) rather than free: only unmapping a whole chunk from the VM frees
 them. `BACON_TRIM_RAM=0` turns it off.
 
+Memory that holds only zeros gets one shared page (`vm/zeropage.go`, `mm/zerosweep.go`,
+`kernel/zerosweep.go`). An idle android:17 had some 290 MB of guest pages that were zero, 200 MB
+of them backed by the host. Most were never written: a write fault also allocates the 7 pages
+after it (anonAhead) and small new mappings are filled in whole (Prefault), so as not to leave
+the VM for each. Turning those off gave back about 70 MB (Prefault) and 145 MB (anonAhead) for a
+boot 3 s longer. So they stay, and instead:
+
+- A read fault on anonymous memory maps the zero page, read-only, as Linux's `ZERO_PAGE`; a write
+  copies it. This saves only some 30 MB, since programs write before they read.
+- Every 30 s a sweep (as KSM with `use_zero_pages`) swaps the zero-filled pages of private
+  anonymous memory for the zero page and frees them. It reads only pages the host backs already
+  (`mincore`), since reading one it does not would make the host back it. A page that may be
+  written is made read-only first, and checked again once every vCPU of its process has left the
+  guest; pages still copy on write after a fork (zygote's heap, that the apps share) are read-only
+  already. A sweep of an idle android:17 (about 100 processes) takes some 180 ms; while sweeps
+  free less than 4 MB they come less often, down to every 4 min. `BACON_ZERO_SWEEP=0` turns it
+  off, and Windows has none (no `mincore`).
+
+An idle android:17 with `-m 3g` used 1.90 GB of guest memory with the zero-filled pages host-backed
+at 240 MB. After the sweeps it used 1.72 GB, with 330 MB of mappings on the zero page and 50 MB
+of zero-filled pages backed.
+
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

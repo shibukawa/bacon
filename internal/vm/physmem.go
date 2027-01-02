@@ -29,7 +29,9 @@ type PhysMem struct {
 	imgCache map[uint64]*imageFile // file id -> shared read-only pages
 	imgPages int                   // pages in imgCache
 	imgHits  uint64                // reuses of a cached page (pages saved)
-	pressure pressureCounts        // reclaim and refaults, for the kernel's PSI (pressure.go); imgMu
+	zeroMu   sync.Mutex
+	zeroPA   atomic.Uint64  // the zero page (zeropage.go); 0: none yet
+	pressure pressureCounts // reclaim and refaults, for the kernel's PSI (pressure.go); imgMu
 
 	mapFn, unmapFn func(off, size uint64) error // see setRAMHooks
 

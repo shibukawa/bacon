@@ -109,6 +109,7 @@ type Kernel struct {
 	done        chan struct{}
 	mpOnce      sync.Once
 	mp          *memPressure // Android's memory pressure (mempressure.go)
+	zsOnce      sync.Once    // starts the zero sweep (zerosweep.go)
 	exit        int
 
 	futex       futexTable
@@ -620,6 +621,7 @@ func (k *Kernel) Spawn(o SpawnOptions) (*Process, error) {
 	}
 	t.regsSet = false
 	k.startThread(t)
+	k.zsOnce.Do(func() { go k.zeroSweeper() })
 	return p, nil
 }
 
