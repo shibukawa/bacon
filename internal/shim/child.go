@@ -742,7 +742,7 @@ func (p *mainProcess) wait() int {
 		p.g.c = nil
 	} else {
 		// The files stay for the next start; the kernel and what only it
-		// holds (tmpfs, as Android's /data) go, as on Linux at a stop.
+		// holds (its tmpfs mounts) go, as on Linux at a stop.
 		p.g.c.Release()
 		p.g.stopped = true
 	}

@@ -27,8 +27,8 @@ bacon android run
 
 `android:17` のイメージがなければ、Google から SDK のシステムイメージを取ってきて作る。そのときにイメージのライセンスが
 表示されるので、`y` で同意する。起動すると画面のウィンドウが開く。ウィンドウを閉じると Android はスリープし、入れたアプリはそのまま残る。
-もう一度 `run` (か `bacon android view android`) すると起きて、画面がまた開く。`bacon stop android` でコンテナを止めると、次の起動は新しいブートになる。`/data` は
-起動のたびに空から始まるので、入れたアプリとそのデータも消える。入れ直すこと。
+もう一度 `run` (か `bacon android view android`) すると起きて、画面がまた開く。`bacon stop android` でコンテナを止めると、次の起動は新しいブートになる。入れたアプリとそのデータは `/data` に
+残り、`bacon rm android` でコンテナを消すまで消えない。
 
 `-d` を付けるとウィンドウを開かずに起動し、`bacon android view android` で後から開ける。
 

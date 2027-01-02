@@ -5,6 +5,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/vfs"
@@ -95,6 +96,9 @@ func (t *Thread) sysMount(source, target, fstype, flags, data uint64) uint64 {
 	var fc *fuseConn
 	switch typ {
 	case "tmpfs", "ramfs":
+		if k.Android && path.Clean(p) == "/data" && entry != nil {
+			return t.androidData(n, entry, opt(source), opt(data))
+		}
 		root = tmpfsRoot(opt(data), k.M.Mem.Size)
 		root.FS.ReadOnly = flags&msRdonly != 0
 	case "proc":
@@ -360,13 +364,21 @@ func tmpfsRoot(opts string, mem uint64) *vfs.Inode {
 			if n, ok := tmpfsSize(v, mem); ok {
 				root.FS.Limit = n
 			}
-			continue
 		case "nr_blocks":
 			if n, ok := tmpfsSize(v, mem); ok {
 				root.FS.Limit = n * 4096
 			}
-			continue
 		}
+	}
+	tmpfsOwner(opts, root)
+	return root
+}
+
+// tmpfsOwner gives root the mode, uid and gid that the options of a tmpfs
+// mount say; what they do not say stays.
+func tmpfsOwner(opts string, root *vfs.Inode) {
+	for _, o := range strings.Split(opts, ",") {
+		name, v, _ := strings.Cut(o, "=")
 		base := 10
 		if name == "mode" {
 			base = 8
@@ -384,7 +396,40 @@ func tmpfsRoot(opts string, mem uint64) *vfs.Inode {
 			root.GID = uint32(n)
 		}
 	}
-	return root
+}
+
+// androidData mounts Android's /data, which its fstab says is a tmpfs
+// (fstab.bacon: there are no block devices), as the directory that is there:
+// in the container's writable layer, or a volume mounted at /data. What
+// Android keeps in /data (the apps installed, accounts, settings, compiled
+// code) so survives a stop as on a device, rm starts afresh, and the files
+// are the host's instead of bacon's memory. The directory takes the mode
+// and owner of the mount's options, as a tmpfs would have them; the mount
+// changes nothing else in the tree (noop, as mount --bind /data /data).
+func (t *Thread) androidData(n, entry *vfs.Inode, source, opts string) uint64 {
+	k := t.P.k
+	if !n.IsDir() {
+		return errno(ENOTDIR)
+	}
+	if n.ReadOnly() {
+		return errno(EROFS)
+	}
+	if source == "" {
+		source = "none"
+	}
+	t.changeMeta(n, func() {
+		tmpfsOwner(opts, n)
+		n.Ctime = time.Now()
+	})
+	k.mountMu.Lock()
+	defer k.mountMu.Unlock()
+	for _, m := range k.mounts {
+		if m.noop && m.on == entry {
+			return errno(EBUSY)
+		}
+	}
+	k.mounts = append(k.mounts, dynMount{source: source, target: "/data", typ: "tmpfs", opts: "rw,relatime", on: entry, root: n, noop: true})
+	return 0
 }
 
 func (t *Thread) sysUmount(target uint64) uint64 {
@@ -441,7 +486,7 @@ func (t *Thread) sysUmount(target uint64) uint64 {
 // UnmountAll takes away what programs mounted, at the end of the container:
 // its files may be used again. /proc, /dev and /sys of SetupMounts go too, or
 // the root file system, which outlives the kernel, would keep it and all it
-// holds (tmpfs: Android's /data) after a stop.
+// holds (its tmpfs mounts) after a stop.
 func (k *Kernel) UnmountAll() {
 	k.mountMu.Lock()
 	defer k.mountMu.Unlock()

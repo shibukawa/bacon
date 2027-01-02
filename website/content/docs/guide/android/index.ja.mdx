@@ -63,8 +63,8 @@ android has:
 </Steps>
 
 もう一度 `bacon android run` すると、同じコンテナの画面を開く。止まっていれば起動 (またはスリープから起こす) する。
-`/data` はメモリーにあり起動のたびに空から始まるので、`bacon stop android` のあとは、入れたアプリとそのデータは消えている
-([アプリ](./apps.mdx)を参照)。
+`/data` はコンテナに残るので、`bacon stop android` のあとも、入れたアプリとそのデータはある。消えるのは `bacon rm android`
+のとき ([アプリ](./apps.mdx)を参照)。2 回目からの起動は速い。
 
 ```
 bacon android run -d                      # 起動だけして、ウィンドウは開かない
@@ -130,8 +130,7 @@ Google のライセンスに従ってほかへ渡すことはない。利用者�
 - adb は許可された鍵だけを受け付ける。bacon はホストの adb の鍵 (`~/.android/adbkey.pub`、なければ
   `adbkey` から作る) を起動のたびに入れるので、確認のダイアログは出ずにつながる。`adb root` はできない。
 - SELinux は enforcing である。
-- `/data` はメモリーにあるので、サインインもストアから入れたアプリも `bacon stop` で消える。止めずに
-  スリープ (下) させておけば残る。
+- サインインもストアから入れたアプリも `/data` に残り、`bacon stop` のあとも `bacon rm` まで消えない。
 
 ## ウィンドウを閉じると
 
