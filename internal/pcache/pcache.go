@@ -109,8 +109,10 @@ var (
 )
 
 // DefaultMB is the size of the cache in MB unless SetDefaultSize or
-// BACON_PAGECACHE_MB says otherwise.
-const DefaultMB = 1024
+// BACON_PAGECACHE_MB says otherwise: 1 GiB where it is memory, 4 GiB on
+// macOS, where it is a file whose pages the system takes back (an Android
+// alone filled 1 GiB, and what did not fit went into its own memory).
+const DefaultMB = osDefaultMB
 
 // SetDefaultSize sets the size in MB of the cache that Default creates, if
 // BACON_PAGECACHE_MB does not; 0 disables it. It must come before Default.

@@ -23,6 +23,8 @@ import (
 // written with the lock held.
 
 // sharedPersists is false: the memory goes with the last process using it.
+const osDefaultMB = 1024 // see DefaultMB
+
 const sharedPersists = false
 
 // holder is an entry of the list: a process and its descriptor of the memfd.

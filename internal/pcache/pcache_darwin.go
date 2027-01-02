@@ -28,6 +28,8 @@ var (
 //
 // Both outlive the processes that use them, until unlinked; Open starts
 // afresh when all of them have ended.
+const osDefaultMB = 4096 // see DefaultMB
+
 const sharedPersists = true
 
 func filePath(name string) string { return filepath.Join(os.TempDir(), name) }

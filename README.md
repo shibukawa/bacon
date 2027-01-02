@@ -288,7 +288,7 @@ bacon run --gpus all ...                 # CUDA (Windows) or Vulkan, see docs/gp
 
 Containers share the memory of unmodified image file pages (executables, libraries) through
 a page cache in a shared memory section that every container's VM maps read-only. It holds
-up to 1 GiB by default (`BACON_PAGECACHE_MB`, 0 disables it) and lasts while some bacon process
+up to 1 GiB by default, 4 GiB on macOS (`BACON_PAGECACHE_MB`, 0 disables it) and lasts while some bacon process
 has it open; `bacon serve` keeps it open. On macOS it is a file in the temporary directory
 instead, whose pages the system can take back when memory runs low and read again later.
 

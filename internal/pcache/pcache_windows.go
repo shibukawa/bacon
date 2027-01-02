@@ -79,6 +79,8 @@ func (l osLock) close() { syscall.CloseHandle(syscall.Handle(l)) }
 
 // sharedPersists is false: a section goes with the last process that has it
 // open, so a new one is always zero.
+const osDefaultMB = 1024 // see DefaultMB
+
 const sharedPersists = false
 
 func recreateShared(name, root string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {

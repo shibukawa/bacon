@@ -978,8 +978,11 @@ device, and what it maps from there (its libraries, ART's boot image) was read i
 container's own memory: 330 MB of an idle android:17. A file of such an image now has a key for
 the cache, made from the image's place in its layer (or in the image it is in) and the file's
 inode, so the cache holds it once for all containers, outside their memory. An idle android:17
-with `-m 3g` uses 1.65 GB of guest memory instead of 1.92 GB, and keeps 64 MB of its own copies
-(the cache is full: 1 GiB by default, `BACON_PAGECACHE_MB`).
+with `-m 3g` uses 1.65 GB of guest memory instead of 1.92 GB, and keeps 63 MB of its own copies
+(files that are not the images', as those written to `/data`). It fills 1.1 GB of the cache by
+itself, and 1.6 GB with the 18 launcher apps started: of a cache of 1 GiB, as it was, 363 MB went
+into its own memory instead. So the cache is 4 GiB by default on macOS, where its pages are the
+system's to take back (below); 1 GiB elsewhere, where they are memory.
 
 On macOS the cache is a file in the temporary directory instead of shared memory
 (`pcache/pcache_darwin.go`), which Hypervisor.framework maps as well: its pages are the system's
