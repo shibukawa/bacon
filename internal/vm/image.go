@@ -27,6 +27,7 @@ type MemImage struct {
 	ImgPages int
 	ImgHits  uint64
 	Shared   []SharedPageImage // pages of the shared page cache in use
+	Zero     uint64            // the zero page (PhysMem.ZeroPage); 0: none
 }
 
 // ImageFileImage is one file of the in-container page cache.
@@ -90,7 +91,7 @@ func (m *PhysMem) saveImage() (img *MemImage, parts [][]byte, unlock func(), err
 		m.imgMu.Unlock()
 	}
 	img = &MemImage{
-		Size: m.Size, ImgPages: m.imgPages, ImgHits: m.imgHits,
+		Size: m.Size, ImgPages: m.imgPages, ImgHits: m.imgHits, Zero: m.zeroPA.Load(),
 	}
 	var off int64
 	for i := range m.chunks.c {
@@ -162,6 +163,7 @@ func (m *PhysMem) Load(r io.Reader, img *MemImage) (map[uint64]uint64, error) {
 		m.imgCache[f.ID] = &imageFile{pages: pages, gen: f.Gen, private: f.Private}
 	}
 	m.imgPages, m.imgHits = img.ImgPages, img.ImgHits
+	m.zeroPA.Store(img.Zero)
 	m.mu.Unlock()
 	m.imgMu.Unlock()
 

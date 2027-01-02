@@ -105,6 +105,22 @@ func refCounts(phys Phys, pas []uint64, fn func(i int, refs uint32)) {
 	}
 }
 
+// zeroPager is implemented by a Phys with a page of zeros that the zero
+// sweep maps (vm.PhysMem.ZeroPage).
+type zeroPager interface {
+	ZeroPage() (uint64, bool)
+}
+
+// isZeroPage reports whether pa is the zero page.
+func (as *AddressSpace) isZeroPage(pa uint64) bool {
+	z, ok := as.basePhys().(zeroPager)
+	if !ok {
+		return false
+	}
+	zpa, ok := z.ZeroPage()
+	return ok && pa == zpa
+}
+
 // countBufs keep the buffers of refCounts: /proc/PID/status and smaps of
 // all processes, which system_server reads every few seconds, made one of
 // each process's size every time.
@@ -1475,7 +1491,9 @@ func (as *AddressSpace) faultPage(va uint64, write bool) FaultResult {
 			if err != nil {
 				return FaultOOM
 			}
-			copy(as.phys.Page(pa), as.phys.Page(old))
+			if !as.isZeroPage(old) { // a new page is zero already
+				copy(as.phys.Page(pa), as.phys.Page(old))
+			}
 			if d&pt.SwCOW != 0 && as.forkedFrom != nil {
 				as.cowCopied = append(as.cowCopied, page, old)
 			}
