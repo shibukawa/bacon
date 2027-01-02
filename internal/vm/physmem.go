@@ -29,7 +29,9 @@ type PhysMem struct {
 	imgCache map[uint64]*imageFile // file id -> shared read-only pages
 	imgPages int                   // pages in imgCache
 	imgHits  uint64                // reuses of a cached page (pages saved)
-	pressure pressureCounts        // reclaim and refaults, for the kernel's PSI (pressure.go); imgMu
+	zeroMu   sync.Mutex
+	zeroPA   atomic.Uint64  // the zero page (zeropage.go); 0: none yet
+	pressure pressureCounts // reclaim and refaults, for the kernel's PSI (pressure.go); imgMu
 
 	mapFn, unmapFn func(off, size uint64) error // see setRAMHooks
 
@@ -236,12 +238,23 @@ func (m *PhysMem) RefCount(pa uint64) uint32 {
 	return m.ref[(pa-m.Base)>>arm64.PageShift]
 }
 
+// refBufs keep the buffers of RefCounts, which is called for every page of a
+// process each time its memory use is read.
+var refBufs = sync.Pool{New: func() any { return new(refBuf) }}
+
+type refBuf struct {
+	shared []uint32
+	at     []int
+}
+
 // RefCounts is RefCount of each page of pas, into counts, taking m.mu once:
 // /proc/<pid>/status counts the shared pages of a whole address space, and
 // taking the lock for each would hold up every page fault meanwhile.
 func (m *PhysMem) RefCounts(pas []uint64, counts []uint32) {
-	var shared []uint32 // indexes in the shared page cache
-	var at []int        // where in pas they are
+	b := refBufs.Get().(*refBuf)
+	defer refBufs.Put(b)
+	shared, at := b.shared[:0], b.at[:0] // indexes in the shared page cache, and where in pas they are
+	defer func() { b.shared, b.at = shared[:0], at[:0] }()
 	locked := false
 	for i, pa := range pas {
 		if j, ok := m.sharedIndex(pa); ok {

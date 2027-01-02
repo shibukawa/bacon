@@ -993,5 +993,52 @@ takes its disk space at once (space for pages is taken as they are written, and 
 finds the disk full is not cached). As the shared memory did, it stays when bacon ends (on the
 disk now, up to its size), and the next bacon that finds all that used it gone starts a new one.
 
+Memory that holds only zeros gets one shared page, read-only (`vm/zeropage.go`, `mm/zerosweep.go`,
+`kernel/zerosweep.go`). An idle android:17 had some 290 MB of guest pages that were zero, 200 MB
+of them backed by the host. Most were never written: a write fault also allocates the 7 pages
+after it (anonAhead) and small new mappings are filled in whole (Prefault), so as not to leave
+the VM for each. Turning those off gave back about 70 MB (Prefault) and 145 MB (anonAhead) for a
+boot 3 s longer. So they stay, and instead:
+
+- Read faults do not map it, as Linux's map its `ZERO_PAGE`: that saved only some 30 MB (programs
+  write before they read), and memory read and then written faulted twice and flushed the TLBs
+  each time, which without a hypervisor (the stub) made a test of munmap run past its 3 minutes.
+- Every 30 s a sweep (as KSM with `use_zero_pages`) swaps the zero-filled pages of private
+  anonymous memory for the zero page and frees them. It reads only pages the host backs already
+  (`mincore`), since reading one it does not would make the host back it. A page that may be
+  written is made read-only first, and checked again once every vCPU of its process has left the
+  guest; pages still copy on write after a fork (zygote's heap, that the apps share) are read-only
+  already. A sweep of an idle android:17 (about 100 processes) takes some 180 ms; while sweeps
+  free less than 4 MB they come less often, down to every 4 min. `BACON_ZERO_SWEEP=0` turns it
+  off, and Windows has none (no `mincore`).
+
+An idle android:17 with `-m 3g` used 1.90 GB of guest memory with the zero-filled pages host-backed
+at 240 MB. After the sweeps it used 1.74 GB, with 265 MB of mappings on the zero page and 35 MB
+of zero-filled pages backed.
+
+### bacon's own memory
+
+What the container's bacon process holds besides guest RAM, from heap profiles of an idle
+android:17 (`-m 3g`, on an M1 Air, 2 minutes after the boot), went from a footprint of 1287 MB to
+531 MB:
+
+- bpf map descriptors were always readable (the default of a file). system_server waits on two
+  ring buffers with epoll, and its loops ran without a stop: 2.7 million epoll_waits in 10 s, two
+  CPUs' worth, and a channel made by each. A ring buffer is readable when a program wrote to it,
+  which never happens here, and other maps have no poll (POLLERR), as on Linux (`bpf_map_poll`).
+  The process went from 216% of a CPU to about 20%, and its garbage from 160 MB/s to 25 MB/s.
+- EROFS files that apexd mounts (APEX payloads) were decompressed whole at the first read and
+  kept as long as they could be read: 206 MB. They are decompressed an extent at a time now, as
+  they are read, with 4 MB of decompressed extents kept per file system (`erofsCompressed`).
+- `/proc` made the directories of all processes at each lookup in it, and system_server reads
+  `/proc/PID/...` of each process every few seconds (`vfs.Inode.GenLookup`: one name, one
+  directory). The buffers of reference counts (memory use in `status` and `smaps`) and of
+  regular file I/O come from pools rather than each call or each thread (hundreds of threads kept
+  64 KiB each).
+
+Go's heap goal is twice what is live (GOGC 100): live 144 MB, goal 325 MB. `GOGC=50` (in the
+environment of bacon serve) makes that 240 MB, the footprint about 60 MB smaller, at about a
+third more CPU at idle.
+
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

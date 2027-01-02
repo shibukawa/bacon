@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
+	"sync"
 	"time"
 )
 
@@ -41,6 +43,7 @@ type EROFS struct {
 	incompat  uint32
 	buildTime time.Time
 	lz4Algs   uint16 // available_compr_algs with COMPR_CFGS
+	extents   extentCache
 }
 
 // OpenEROFS reads the superblock of an EROFS image.
@@ -250,11 +253,11 @@ func (f *EROFS) Open(n *Node) (io.ReaderAt, error) {
 	case erofsChunkBased:
 		return f.chunked(n, in, tail)
 	case erofsCompressedFull, erofsCompressedComp:
-		b, err := f.decompress(n, in, tail)
+		z, err := f.decompress(n, in, tail)
 		if err != nil {
 			return nil, fmt.Errorf("erofs: inode %d: %w", n.Ino, err)
 		}
-		return bytes.NewReader(b), nil
+		return z, nil
 	}
 	return nil, fmt.Errorf("erofs: inode %d: data layout %d", n.Ino, in.layout)
 }
@@ -319,9 +322,9 @@ const (
 	adviseFragment    = 0x20
 )
 
-// decompress reads all of a compressed file: its lclusters' indexes give
-// the extents, each a physical cluster decompressed (or stored).
-func (f *EROFS) decompress(n *Node, in *erofsInode, tail int64) ([]byte, error) {
+// decompress opens a compressed file: its lclusters' indexes give the
+// extents, each a physical cluster decompressed (or stored) when read.
+func (f *EROFS) decompress(n *Node, in *erofsInode, tail int64) (*erofsCompressed, error) {
 	hpos := (tail + 7) &^ 7
 	h, err := f.read(hpos, 8)
 	if err != nil {
@@ -382,7 +385,7 @@ func (f *EROFS) decompress(n *Node, in *erofsInode, tail int64) ([]byte, error) 
 			exts = append(exts, ext{start: lcn<<lbits + l.clusterof, pblk: l.pblk, cblks: 1, typ: l.typ})
 		}
 	}
-	out := make([]byte, n.Size)
+	z := &erofsCompressed{f: f, size: n.Size, algs: algs}
 	for i, e := range exts {
 		end := n.Size
 		if i+1 < len(exts) {
@@ -394,34 +397,139 @@ func (f *EROFS) decompress(n *Node, in *erofsInode, tail int64) ([]byte, error) 
 		if e.start >= end {
 			continue
 		}
-		src, err := f.read(e.pblk*f.bs, e.cblks*f.bs)
-		if err != nil {
-			return nil, err
-		}
-		dst := out[e.start:end]
-		if e.typ == lcPlain {
-			copy(dst, src)
+		z.exts = append(z.exts, zext{start: e.start, end: end, pblk: e.pblk, cblks: e.cblks, typ: e.typ})
+	}
+	return z, nil
+}
+
+// erofsCompressed reads a compressed file an extent at a time, decompressed
+// when read. Whole files decompressed at the open stayed in memory as long
+// as the file could be read: for the APEXes that apexd mounts, 200 MB of
+// bacon's heap, beside the guest's page cache of the same pages.
+type erofsCompressed struct {
+	f    *EROFS
+	size int64
+	algs uint8
+	exts []zext // by start
+}
+
+// zext is an extent: [start, end) of the file from the physical cluster at
+// block pblk, of cblks blocks.
+type zext struct {
+	start, end, pblk, cblks int64
+	typ                     int
+}
+
+func (z *erofsCompressed) ReadAt(p []byte, off int64) (int, error) {
+	if off >= z.size {
+		return 0, io.EOF
+	}
+	n := 0
+	i := sort.Search(len(z.exts), func(i int) bool { return z.exts[i].end > off })
+	for n < len(p) && off < z.size {
+		if i >= len(z.exts) || z.exts[i].start > off {
+			// No extent: a hole, zeros up to the next.
+			next := z.size
+			if i < len(z.exts) {
+				next = z.exts[i].start
+			}
+			k := min(int64(len(p)-n), next-off)
+			clear(p[n : n+int(k)])
+			n, off = n+int(k), off+k
 			continue
 		}
-		alg := algs & 15
-		if e.typ == lcHead2 {
-			alg = algs >> 4
-		}
-		if alg != 0 {
-			return nil, fmt.Errorf("compression algorithm %d is not supported (only LZ4)", alg)
-		}
-		if f.incompat&erofsZeroPadding != 0 {
-			src = bytes.TrimLeft(src, "\x00") // the data ends the cluster
-		}
-		got, err := lz4Decode(dst, src)
+		e := &z.exts[i]
+		b, err := z.f.extent(z, e)
 		if err != nil {
-			return nil, fmt.Errorf("extent at %d: %w", e.start, err)
+			return n, err
 		}
-		if got != len(dst) {
-			return nil, fmt.Errorf("extent at %d: %d bytes of %d", e.start, got, len(dst))
+		k := copy(p[n:], b[off-e.start:])
+		n, off = n+k, off+int64(k)
+		i++
+	}
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// extentCacheSize is how many bytes of decompressed extents an EROFS keeps,
+// for reads of parts of one (the guest reads pages, extents are larger).
+const extentCacheSize = 4 << 20
+
+type extentKey struct {
+	z *erofsCompressed
+	i int64 // start
+}
+
+type extentCache struct {
+	mu    sync.Mutex
+	m     map[extentKey][]byte
+	order []extentKey // oldest first
+	bytes int
+}
+
+// extent returns e of z decompressed, from the cache if it is there.
+func (f *EROFS) extent(z *erofsCompressed, e *zext) ([]byte, error) {
+	c := &f.extents
+	k := extentKey{z, e.start}
+	c.mu.Lock()
+	b, ok := c.m[k]
+	c.mu.Unlock()
+	if ok {
+		return b, nil
+	}
+	b, err := f.decodeExtent(z, e)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[extentKey][]byte{}
+	}
+	if _, ok := c.m[k]; !ok {
+		c.m[k] = b
+		c.order = append(c.order, k)
+		c.bytes += len(b)
+		for c.bytes > extentCacheSize && len(c.order) > 1 {
+			old := c.order[0]
+			c.order = c.order[1:]
+			c.bytes -= len(c.m[old])
+			delete(c.m, old)
 		}
 	}
-	return out, nil
+	return b, nil
+}
+
+func (f *EROFS) decodeExtent(z *erofsCompressed, e *zext) ([]byte, error) {
+	src, err := f.read(e.pblk*f.bs, e.cblks*f.bs)
+	if err != nil {
+		return nil, err
+	}
+	dst := make([]byte, e.end-e.start)
+	if e.typ == lcPlain {
+		copy(dst, src)
+		return dst, nil
+	}
+	alg := z.algs & 15
+	if e.typ == lcHead2 {
+		alg = z.algs >> 4
+	}
+	if alg != 0 {
+		return nil, fmt.Errorf("compression algorithm %d is not supported (only LZ4)", alg)
+	}
+	if f.incompat&erofsZeroPadding != 0 {
+		src = bytes.TrimLeft(src, "\x00") // the data ends the cluster
+	}
+	got, err := lz4Decode(dst, src)
+	if err != nil {
+		return nil, fmt.Errorf("extent at %d: %w", e.start, err)
+	}
+	if got != len(dst) {
+		return nil, fmt.Errorf("extent at %d: %d bytes of %d", e.start, got, len(dst))
+	}
+	return dst, nil
 }
 
 // compactLcluster decodes lcluster lcn of compacted indexes: packs of 2

@@ -162,3 +162,64 @@ func TestSparse(t *testing.T) {
 		t.Fatalf("%q %v", part, err)
 	}
 }
+
+// Reads of parts of compressed files, as the guest reads pages, give what
+// the compressed and the plain images have there.
+func TestEROFSPartialReads(t *testing.T) {
+	plain := openFixture(t, "erofs-plain")
+	for _, name := range []string{"erofs", "erofs-full"} {
+		f := openFixture(t, name)
+		err := Walk(f, func(p string, n *Node) error {
+			if !n.Mode.IsRegular() || n.Size == 0 {
+				return nil
+			}
+			pn, err := lookup(plain, p)
+			if err != nil {
+				return err
+			}
+			want := make([]byte, n.Size)
+			pr, _ := plain.Open(pn)
+			if _, err := pr.ReadAt(want, 0); err != nil && err != io.EOF {
+				return err
+			}
+			r, err := f.Open(n)
+			if err != nil {
+				return err
+			}
+			for _, c := range [][2]int64{{0, 1}, {1, 4096}, {4095, 2}, {n.Size / 3, 10000}, {n.Size - 1, 1}, {n.Size - 5000, 8192}} {
+				off, l := max(c[0], 0), c[1]
+				if off >= n.Size {
+					continue
+				}
+				got := make([]byte, l)
+				k, err := r.ReadAt(got, off)
+				if err != nil && err != io.EOF {
+					return fmt.Errorf("%s at %d: %w", p, off, err)
+				}
+				end := min(off+l, n.Size)
+				if int64(k) != end-off || !bytes.Equal(got[:k], want[off:end]) {
+					t.Errorf("%s %s: %d bytes at %d differ (got %d)", name, p, l, off, k)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// lookup finds the node at path p of f.
+func lookup(f FS, p string) (*Node, error) {
+	var found *Node
+	err := Walk(f, func(q string, n *Node) error {
+		if q == p {
+			found = n
+		}
+		return nil
+	})
+	if err == nil && found == nil {
+		err = fmt.Errorf("%s: not found", p)
+	}
+	return found, err
+}
