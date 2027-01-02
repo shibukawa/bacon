@@ -59,15 +59,8 @@ func magicFor(f *File) *vfs.Inode {
 }
 
 func (k *Kernel) procDir() *vfs.Inode {
-	return dirNode(func() map[string]*vfs.Inode {
-		m := map[string]*vfs.Inode{}
-		self := vfs.NewInode(procFS, S_IFLNK|0o777)
-		self.SelfLink = true
-		m["self"] = self
-		thread := vfs.NewInode(procFS, S_IFLNK|0o777)
-		thread.SelfLink, thread.Target = true, "task"
-		m["thread-self"] = thread
-		m["net"] = symNode(func() string { return "self/net" })
+	n := dirNode(func() map[string]*vfs.Inode {
+		m := k.procFiles()
 		k.mu.Lock()
 		pids := make([]*Process, 0, len(k.procs))
 		for _, p := range k.procs {
@@ -77,60 +70,84 @@ func (k *Kernel) procDir() *vfs.Inode {
 		for _, p := range pids {
 			m[itoa(p.PID)] = k.pidDir(p)
 		}
-		m["meminfo"] = genText(k.meminfo)
-		m["cpuinfo"] = genText(func() string { return cpuinfo(k.M) })
-		m["vmstat"] = genText(k.vmstat)
-		m["stat"] = genText(k.procStat)
-		m["uptime"] = genText(func() string {
-			_, idle := k.cpuStat()
-			return fmt.Sprintf("%.2f %.2f\n", k.monoNow().Seconds(), idle.Seconds())
-		})
-		m["loadavg"] = genText(func() string {
-			l := k.loadAvg()
-			run, all := k.taskCounts()
-			return fmt.Sprintf("%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], run, all, k.lastID())
-		})
-		m["version"] = genText(func() string {
-			return "Linux version " + k.release() + " (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
-		})
-		m["config.gz"] = genFileNode(kconfigGz) // Android's is below
-		m["cmdline"] = genText(func() string { return "console=hvc0 rw\n" })
-		m["filesystems"] = genText(func() string {
-			fs := "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\nnodev\tcgroup2\nnodev\tmqueue\n"
-			if k.Android {
-				fs += "nodev\tselinuxfs\nnodev\tbinder\n"
-			}
-			if k.hasFuse() {
-				fs += "nodev\tfuse\n"
-			}
-			return fs
-		})
-		m["mounts"] = symNode(func() string { return "self/mounts" })
-		m["sys"] = k.withSysctls(k.procSys(), "")
-		if k.Android {
-			m["pressure"] = k.pressureDir()
-			m["zoneinfo"] = genText(k.zoneinfo)
-			// The boot parameters of Android (androidboot.*), from the
-			// image as vendor_boot would bring them.
-			m["bootconfig"] = genFileNode(func() []byte {
-				b, _ := k.readFile("/bootconfig")
-				b = k.micBootconfig(mediaBootconfig(k.gpuBootconfig(b), hostCodecs()))
-				if k.TimeZone != "" {
-					b = withBootParam(b, "androidboot.bacon.timezone", k.TimeZone)
-				}
-				return b
-			})
-			m["config.gz"] = genFileNode(k.kernelConfig)
-		}
-		if k.snd != nil {
-			m["asound"] = dirNode(func() map[string]*vfs.Inode {
-				return map[string]*vfs.Inode{"cards": genText(func() string { return sndCards })}
-			})
-		}
-		m["cgroups"] = genText(k.procCgroups)
-		m["locks"] = genText(k.procLocks)
 		return m
 	})
+	n.GenLookup = func(name string) (*vfs.Inode, bool) {
+		if pid, err := strconv.Atoi(name); err == nil && name == itoa(pid) {
+			p := k.Process(pid)
+			if p == nil {
+				return nil, true
+			}
+			return k.pidDir(p), true
+		}
+		return k.procFiles()[name], true
+	}
+	return n
+}
+
+// procFiles are the entries of /proc other than the processes'.
+func (k *Kernel) procFiles() map[string]*vfs.Inode {
+	m := map[string]*vfs.Inode{}
+	self := vfs.NewInode(procFS, S_IFLNK|0o777)
+	self.SelfLink = true
+	m["self"] = self
+	thread := vfs.NewInode(procFS, S_IFLNK|0o777)
+	thread.SelfLink, thread.Target = true, "task"
+	m["thread-self"] = thread
+	m["net"] = symNode(func() string { return "self/net" })
+	m["meminfo"] = genText(k.meminfo)
+	m["cpuinfo"] = genText(func() string { return cpuinfo(k.M) })
+	m["vmstat"] = genText(k.vmstat)
+	m["stat"] = genText(k.procStat)
+	m["uptime"] = genText(func() string {
+		_, idle := k.cpuStat()
+		return fmt.Sprintf("%.2f %.2f\n", k.monoNow().Seconds(), idle.Seconds())
+	})
+	m["loadavg"] = genText(func() string {
+		l := k.loadAvg()
+		run, all := k.taskCounts()
+		return fmt.Sprintf("%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], run, all, k.lastID())
+	})
+	m["version"] = genText(func() string {
+		return "Linux version " + k.release() + " (bacon@bacon) (gcc) #1 SMP PREEMPT_DYNAMIC\n"
+	})
+	m["config.gz"] = genFileNode(kconfigGz) // Android's is below
+	m["cmdline"] = genText(func() string { return "console=hvc0 rw\n" })
+	m["filesystems"] = genText(func() string {
+		fs := "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\toverlay\nnodev\tdevpts\nnodev\tcgroup2\nnodev\tmqueue\n"
+		if k.Android {
+			fs += "nodev\tselinuxfs\nnodev\tbinder\n"
+		}
+		if k.hasFuse() {
+			fs += "nodev\tfuse\n"
+		}
+		return fs
+	})
+	m["mounts"] = symNode(func() string { return "self/mounts" })
+	m["sys"] = k.withSysctls(k.procSys(), "")
+	if k.Android {
+		m["pressure"] = k.pressureDir()
+		m["zoneinfo"] = genText(k.zoneinfo)
+		// The boot parameters of Android (androidboot.*), from the
+		// image as vendor_boot would bring them.
+		m["bootconfig"] = genFileNode(func() []byte {
+			b, _ := k.readFile("/bootconfig")
+			b = k.micBootconfig(mediaBootconfig(k.gpuBootconfig(b), hostCodecs()))
+			if k.TimeZone != "" {
+				b = withBootParam(b, "androidboot.bacon.timezone", k.TimeZone)
+			}
+			return b
+		})
+		m["config.gz"] = genFileNode(k.kernelConfig)
+	}
+	if k.snd != nil {
+		m["asound"] = dirNode(func() map[string]*vfs.Inode {
+			return map[string]*vfs.Inode{"cards": genText(func() string { return sndCards })}
+		})
+	}
+	m["cgroups"] = genText(k.procCgroups)
+	m["locks"] = genText(k.procLocks)
+	return m
 }
 
 func (k *Kernel) procSys() *vfs.Inode {

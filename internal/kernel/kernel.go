@@ -360,8 +360,6 @@ type Thread struct {
 
 	at dirEntry // where lookupAt or fileInode last found its result
 
-	scratch []byte // see ioBuf
-
 	sem osSem // osSelect's; 0 until it is used
 
 	// fds, if set, is the thread's own descriptor table: of a thread made
