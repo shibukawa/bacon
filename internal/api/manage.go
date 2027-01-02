@@ -5,6 +5,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/shibukawa/bacon/internal/container"
 	"github.com/shibukawa/bacon/internal/image"
 )
 
@@ -12,10 +13,18 @@ import (
 // starting and stopping containers. The handlers of the Engine API use the
 // same functions, so both do the same.
 
-// StopTimeout is how long the container gets to end after the stop signal.
+// StopTimeout is how long the container gets to end after the stop signal:
+// 10 s as in Docker, and 30 s for Android, whose init shuts it down at the
+// signal (a "shutdown,container": services stopped, vold's volumes
+// unmounted). That takes it a second or two, but up to its own timeouts
+// (6 s for services to stop, and more for vold) when some are slow; killed,
+// it loses what it has not written yet.
 func (c *Ctr) StopTimeout() time.Duration {
 	if c.Config.StopTimeout != nil {
 		return time.Duration(*c.Config.StopTimeout) * time.Second
+	}
+	if c.Image != nil && container.IsAndroid(c.Image.Config.Config.Labels, c.Image.Config.Config.Env) {
+		return 30 * time.Second
 	}
 	return 10 * time.Second
 }

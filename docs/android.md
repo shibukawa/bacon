@@ -925,5 +925,52 @@ pauses the container. `view`, `run` and `adb` unpause it and press `KEYCODE_WAKE
 clock went on meanwhile, and no watchdog fired after minutes. Not with the label
 `bacon.sleep=off`, and not after the viewer's Shut Down.
 
+### Stop
+
+Android's init runs without `CAP_SYS_BOOT` (`CapSet.WithoutReboot`, process 1 only), so that it
+knows it is in a container (`IsRebootCapable`): the stop signal (SIGTERM from outside) then shuts
+Android down as `shutdown,container`: services get SIGTERM, then SIGKILL, vold unmounts, and init
+exits 0 instead of calling reboot(2). With the capability it ignored the signal, and every stop
+waited 10 s and killed it. The shutdown waited too: libprocessgroup polls `cgroup.events` for
+POLLPRI to see a killed service's cgroup empty before it removes it, and bacon's never fired, so
+each SIGKILL waited for its 2.2 s timeout (4 of them: about 9 s). Now `cgroup.events` is ready
+for POLLPRI after processes left or moved, until it is read, as kernfs files are. A stop takes
+about 1.5 s. The stop timeout of Android images is 30 s (`Ctr.StopTimeout`), for when services
+are slow (init's own timeout for them is 6 s).
+
+### Memory
+
+lmkd kills cached apps when memory runs low, and learns of it from the kernel: triggers on
+`/proc/pressure/memory` (PSI: "some 70 ms in 1 s", "full 700 ms in 1 s"), then `/proc/meminfo`,
+`/proc/vmstat` (reclaim counters) and `/proc/zoneinfo` (watermarks). bacon had PSI at 0 and no
+zoneinfo, so lmkd never killed, and when `-m` ran out bacon killed the process that faulted, which
+could be servicemanager (adj -1000) and then the whole container. Now (`kernel/mempressure.go`,
+`kernel/oom.go`, `vm/pressure.go`):
+
+- Watermarks as Linux computes them from the memory size (min from `min_free_kbytes`, low and
+  high 0.1% of memory above). A ticker (100 ms, Android only) is kswapd: below low, it reclaims
+  image file pages from the page cache up to high. Reclaim and refaults (an evicted page read
+  again, from a window of 64K evicted pages) are counted in vmstat; the cache is `Cached` and
+  `Inactive(file)` in meminfo.
+- Stall: each tick below low is "some", below min "full", plus the time allocations waited for
+  reclaim. Averages every 2 s as Linux (avg10/60/300), triggers fire POLLPRI at most once a window.
+- A fault of the program does not take the last of memory, below min: it waits there for memory
+  (a full stall, which lmkd sees), leaving the rest for what the kernel allocates in system calls
+  (a read's pages, a signal's frame), which cannot wait: without it, system_server died of SIGSEGV
+  as lmkd killed. After 2 s of waiting, bacon's OOM killer kills as Linux's does (most memory,
+  oom_score_adj counted, never -1000), and the thread waits 2 s more for the victim's memory.
+
+With `-m 2g` and 18 apps started in turn (Chrome, Maps, YouTube, ...), lmkd killed cached apps
+(adj 975 to 995: "min watermark is breached", "device is not responding"), bacon killed none, and
+system_server stayed up. Before, bacon killed apps, then servicemanager, and the container ended.
+
+Free memory goes back to the host in 16 KiB groups too, not only as whole 2 MiB chunks
+(`vm/trim.go`): a group of guest pages free on two looks, 2 s apart, is discarded (`MADV_FREE`
+on macOS, `MADV_DONTNEED` on Linux; nothing on Windows), and cleared when it is allocated again.
+Chunks rarely empty (a page table or two stay in each), so before, little came back: an
+android:17 with `-m 3g` has 640 MB trimmed after its boot, of 1.15 GB free. On macOS the pages
+become inactive (reclaimable) rather than free: only unmapping a whole chunk from the VM frees
+them. `BACON_TRIM_RAM=0` turns it off.
+
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).

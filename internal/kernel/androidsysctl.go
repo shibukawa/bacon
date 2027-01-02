@@ -170,24 +170,16 @@ func (s *sysctlStore) node(name string) *vfs.Inode {
 }
 
 // pressureDir is /proc/pressure (PSI), which Android's lmkd watches for
-// memory pressure: there is none. A trigger written to a file is taken; the
-// file never reports that it fired.
-func pressureDir() *vfs.Inode {
-	const none = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+// memory pressure (mempressure.go). Only memory's is measured; a trigger
+// written to another file is taken, and never fires.
+func (k *Kernel) pressureDir() *vfs.Inode {
 	return dirNode(func() map[string]*vfs.Inode {
 		m := map[string]*vfs.Inode{}
 		for _, name := range []string{"memory", "cpu", "io", "irq"} {
 			n := vfs.NewInode(procFS, S_IFREG|0o666)
-			n.Dev = selinuxOpener(func() FileOps {
-				return &psiFile{textFile{get: func() string { return none }, set: func(string) error { return nil }}}
-			})
+			n.Dev = selinuxOpener(func() FileOps { return k.newPSIFile(name == "memory") })
 			m[name] = n
 		}
 		return m
 	})
 }
-
-// psiFile is a pressure file: readable, and never ready for POLLPRI.
-type psiFile struct{ textFile }
-
-func (p *psiFile) Readiness(mask uint32) uint32 { return mask & (POLLIN | POLLOUT) }

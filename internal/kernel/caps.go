@@ -67,6 +67,9 @@ const (
 
 func (s CapSet) has(c int) bool { return s&(1<<c) != 0 }
 
+// WithoutReboot is s without CAP_SYS_BOOT.
+func (s CapSet) WithoutReboot() CapSet { return s &^ (1 << capSysBoot) }
+
 // capNames are in the order of the numbers.
 var capNames = strings.Fields(`CHOWN DAC_OVERRIDE DAC_READ_SEARCH FOWNER FSETID KILL SETGID SETUID
 	SETPCAP LINUX_IMMUTABLE NET_BIND_SERVICE NET_BROADCAST NET_ADMIN NET_RAW IPC_LOCK IPC_OWNER
