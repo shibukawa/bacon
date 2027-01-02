@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/shibukawa/bacon/internal/arm64"
@@ -28,6 +29,7 @@ type PhysMem struct {
 	imgCache map[uint64]*imageFile // file id -> shared read-only pages
 	imgPages int                   // pages in imgCache
 	imgHits  uint64                // reuses of a cached page (pages saved)
+	pressure pressureCounts        // reclaim and refaults, for the kernel's PSI (pressure.go); imgMu
 
 	mapFn, unmapFn func(off, size uint64) error // see setRAMHooks
 
@@ -164,9 +166,21 @@ func (m *PhysMem) AllocPage() (uint64, error) {
 
 // alloc calls owner with m.mu held.
 func (m *PhysMem) alloc(owner func() *pageOwner) (uint64, error) {
+	var stalled time.Time // since the first reclaim: the caller waits for memory
+	defer func() {
+		if !stalled.IsZero() {
+			m.addStall(time.Since(stalled))
+		}
+	}()
 	for {
 		pa, err := m.allocPage(owner)
-		if err == nil || !m.reclaim() {
+		if err == nil {
+			return pa, err
+		}
+		if stalled.IsZero() {
+			stalled = time.Now()
+		}
+		if m.reclaimN(reclaimBatch, true) == 0 {
 			return pa, err
 		}
 	}
@@ -506,6 +520,7 @@ func (m *PhysMem) ImageGet(id, off uint64, load func([]byte)) (uint64, error) {
 	} else {
 		f.pages[off] = pa
 		m.imgPages++
+		m.pressure.loaded(id, off)
 	}
 	m.Ref(pa)
 	return pa, nil
@@ -593,6 +608,7 @@ func (m *PhysMem) ImageGetAt(id, off uint64, load func(off uint64, b []byte)) (u
 			m.FreePage(old)
 		} else {
 			m.imgPages++
+			m.pressure.loaded(id, o)
 		}
 		f.pages[o] = pa0 + k*arm64.PageSize
 	}
@@ -668,7 +684,11 @@ const reclaimBatch = 1024
 // whole. FreePage would keep a page of a whole block whose other pages are
 // in use, as an orphan; here memory is short, so the block is given up
 // (breakBlock) and the page freed for anything.
-func (m *PhysMem) reclaim() bool {
+func (m *PhysMem) reclaim() bool { return m.reclaimN(reclaimBatch, true) > 0 }
+
+// reclaimN is reclaim of up to n pages, which returns how many it freed; direct
+// tells an allocation that waits for them from the kernel's kswapd.
+func (m *PhysMem) reclaimN(n int, direct bool) int {
 	m.imgMu.Lock()
 	defer m.imgMu.Unlock()
 	type orphaned struct {
@@ -693,12 +713,13 @@ func (m *PhysMem) reclaim() bool {
 			}
 			delete(f.pages, o)
 			m.imgPages--
-			if freed++; freed == reclaimBatch {
+			m.pressure.evicted(id, o)
+			if freed++; freed == n {
 				break
 			}
 		}
 		m.imgDropEmpty(id, f)
-		if freed == reclaimBatch {
+		if freed == n {
 			break
 		}
 	}
@@ -706,7 +727,8 @@ func (m *PhysMem) reclaim() bool {
 	for _, l := range later {
 		m.freeOrphans(l.pfn, l.orphans)
 	}
-	return freed > 0
+	m.pressure.reclaimed(n, freed, direct)
+	return freed
 }
 
 // ImageStats returns the number of unique shared image pages and how many

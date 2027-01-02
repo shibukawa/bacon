@@ -1158,6 +1158,14 @@ func (c *Container) spawn(e ExecSpec) (*kernel.Process, *kernel.TTY, error) {
 			return nil, nil, err
 		}
 	}
+	if c.Spec.Android && e.first {
+		// Android's init without CAP_SYS_BOOT knows that it is in a
+		// container (IsRebootCapable): a SIGTERM from outside (bacon stop)
+		// shuts Android down ("shutdown,container"), and init exits when
+		// done instead of calling reboot. With it, init ignored the
+		// signal, and a stop waited for its timeout and killed Android.
+		o.Caps = o.Caps.WithoutReboot()
+	}
 	o.Rlimits, o.Init = c.Spec.Rlimits, e.init
 	o.UnderInit = c.Spec.Android && !e.first
 	if o.Groups, err = c.groups(e.User, gid); err != nil {

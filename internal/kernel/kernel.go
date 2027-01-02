@@ -107,6 +107,8 @@ type Kernel struct {
 	mmBorrowers atomic.Int64
 	init        *Process
 	done        chan struct{}
+	mpOnce      sync.Once
+	mp          *memPressure // Android's memory pressure (mempressure.go)
 	exit        int
 
 	futex       futexTable
@@ -130,6 +132,8 @@ type Kernel struct {
 	cgroups     map[*vfs.Inode]map[string]*vfs.Inode // the groups in each; under cgroupMu
 	cgParent    map[*vfs.Inode]*vfs.Inode            // the group each is in; under cgroupMu
 	cgMember    map[*Process]*vfs.Inode              // where processes are, if not in the root; likewise
+	cgroupGen   atomic.Uint64                        // changes of who is in which cgroup (cgroup.events)
+	cgroupQ     WaitQueue                            // woken on them
 	dockerds    atomic.Int32                         // see dockerd.go
 	unsupported sync.Map
 	Net         *NetConfig
@@ -327,7 +331,7 @@ type Process struct {
 	subreaper   bool                       // PR_SET_CHILD_SUBREAPER, under mu
 	undumpable  atomic.Bool                // PR_SET_DUMPABLE 0
 	mounts      atomic.Pointer[vfs.Mounts] // of a mount namespace of its own; nil: all share one
-	oomScoreAdj atomic.Int32               // /proc/PID/oom_score_adj, only kept: bacon has no OOM killer of its own
+	oomScoreAdj atomic.Int32               // /proc/PID/oom_score_adj; Android's OOM killer looks at it (oom.go)
 	auxv        []byte
 	args        [2]uint64       // where argv's strings are in memory (cmdline); 0s: not known
 	tracees     map[int]*tracee // threads that threads of this one trace; under k.traceMu
@@ -802,11 +806,13 @@ func (t *Thread) run() {
 // memory ran out, as Linux's OOM killer does in the kernel's log (Android's
 // logcat -b kernel), and on bacon's standard error: else the program just
 // vanishes.
-func (t *Thread) oomKill() {
-	k := t.P.k
+func (t *Thread) oomKill() { t.P.k.reportOOM(t.P, t.comm(), uint64(t.P.MM.RSS())) }
+
+// reportOOM counts and reports process p (comm), of rss pages, killed for
+// memory.
+func (k *Kernel) reportOOM(p *Process, comm string, rss uint64) {
 	k.oomKills.Add(1)
-	rss := uint64(t.P.MM.RSS()) * mm.PageSize / 1024
-	msg := fmt.Sprintf("Out of memory: Killed process %d (%s) anon-rss:%dkB; the container has %d MiB (-m)", t.P.PID, t.comm(), rss, k.M.Mem.Size>>20)
+	msg := fmt.Sprintf("Out of memory: Killed process %d (%s) anon-rss:%dkB; the container has %d MiB (-m)", p.PID, comm, rss*mm.PageSize/1024, k.M.Mem.Size>>20)
 	if k.kmsg != nil {
 		k.kmsg.add([]byte("<3>" + msg + "\n"))
 	}
@@ -862,6 +868,7 @@ func (t *Thread) handleException() bool {
 	case vm.TrapPageFault, vm.TrapSegv:
 		r := mm.FaultSegv
 		if e.Kind == vm.TrapPageFault {
+			t.reserveMemory()
 			r = t.P.MM.HandleFault(e.Addr, e.Write, e.Exec)
 		}
 		if k := t.P.k; k.Trace != nil && k.TraceFaults {
@@ -873,6 +880,9 @@ func (t *Thread) handleException() bool {
 		case mm.FaultAccess:
 			t.forceSignal(SigInfo{Signo: SIGSEGV, Code: 2, Addr: e.Addr, Sync: true})
 		case mm.FaultOOM:
+			if t.waitForMemory() {
+				break // the fault again
+			}
 			t.oomKill()
 			t.forceSignal(SigInfo{Signo: SIGKILL})
 		default:
@@ -1024,6 +1034,7 @@ func (p *Process) exit() {
 	}
 	close(p.Done)
 	p.exitQ.Notify()
+	k.cgroupChanged()
 	k.mu.Lock()
 	initp := k.init
 	k.mu.Unlock()

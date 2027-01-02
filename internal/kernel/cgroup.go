@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	. "github.com/shibukawa/bacon/internal/linux"
 	"github.com/shibukawa/bacon/internal/mm"
@@ -140,18 +141,17 @@ func (k *Kernel) cgroupFiles(fs *vfs.FS, root bool, d *vfs.Inode) map[string]*vf
 	if !root {
 		files["cgroup.procs"] = func() string { return k.cgroupList(d, false) }
 		files["cgroup.threads"] = func() string { return k.cgroupList(d, true) }
-		files["cgroup.events"] = func() string {
-			if k.cgroupPopulated(d) {
-				return "populated 1\nfrozen 0\n"
-			}
-			return "populated 0\nfrozen 0\n"
-		}
 	}
 	out := make(map[string]*vfs.Inode, len(files))
 	for name, f := range files {
 		n := vfs.NewInode(fs, S_IFREG|0o444)
 		n.Gen = func() []byte { return []byte(f()) }
 		out[name] = n
+	}
+	if !root {
+		n := vfs.NewInode(fs, S_IFREG|0o444)
+		n.Dev = selinuxOpener(func() FileOps { return k.newCgroupEvents(d) })
+		out["cgroup.events"] = n
 	}
 	// Processes move by writing their pids; cgroup.kill ends all of them.
 	for _, name := range []string{"cgroup.procs", "cgroup.threads", "cgroup.kill"} {
@@ -422,6 +422,7 @@ func (k *Kernel) cgroupWrite(d *vfs.Inode, root bool, name, v string) error {
 	} else {
 		k.cgMember[p] = d
 	}
+	k.cgroupChanged()
 	return nil
 }
 
@@ -441,4 +442,44 @@ func (k *Kernel) cgroupPath(p *Process) string {
 	}
 	slices.Reverse(parts)
 	return "/" + strings.Join(parts, "/")
+}
+
+// cgroupEvents is cgroup.events of a cgroup below the root. As on Linux, a
+// poll for POLLPRI returns when it changed since it was last read: Android's
+// libprocessgroup waits so for the processes it killed to be gone, before it
+// removes their cgroup, and else waited for its timeout (2.2 s), for each
+// service at shutdown.
+type cgroupEvents struct {
+	textFile
+	k    *Kernel
+	seen atomic.Uint64 // k.cgroupGen when last read
+}
+
+func (k *Kernel) newCgroupEvents(d *vfs.Inode) *cgroupEvents {
+	f := &cgroupEvents{k: k}
+	f.seen.Store(k.cgroupGen.Load())
+	f.get = func() string {
+		f.seen.Store(k.cgroupGen.Load()) // before looking: a change after it is seen again
+		if k.cgroupPopulated(d) {
+			return "populated 1\nfrozen 0\n"
+		}
+		return "populated 0\nfrozen 0\n"
+	}
+	return f
+}
+
+func (f *cgroupEvents) Readiness(mask uint32) uint32 {
+	r := mask & (POLLIN | POLLOUT)
+	if f.k.cgroupGen.Load() != f.seen.Load() {
+		r |= mask & POLLPRI
+	}
+	return r
+}
+
+func (f *cgroupEvents) Queue() *WaitQueue { return &f.k.cgroupQ }
+
+// cgroupChanged tells cgroup.events that processes left or moved.
+func (k *Kernel) cgroupChanged() {
+	k.cgroupGen.Add(1)
+	k.cgroupQ.NotifyMask(POLLPRI)
 }

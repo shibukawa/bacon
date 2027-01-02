@@ -44,6 +44,9 @@ type ramChunk struct {
 	owner *pageOwner              // of its pages, if any are in use
 	file  bool                    // its memory maps a file (commitFile)
 	kept  bool                    // a decommit failed: the memory may still hold what it had
+	// seen and trimmed are free pages that a pass of trimSome found free,
+	// and those whose memory it gave back to the host (trim.go).
+	seen, trimmed [chunkPages / 64]uint64
 }
 
 // bitset is a set of small numbers with a fast way to find the first one.
@@ -102,10 +105,12 @@ type chunkTable struct {
 
 	anon, file *pageOwner
 
-	used    int               // allocated pages
-	low     [releaseAfter]int // fewest empty chunks in the last periods, the current one first
-	ticking bool              // releaseSome is scheduled
-	closed  bool
+	used     int               // allocated pages
+	usedNow  atomic.Int64      // used, for reading without mu (UsedNow)
+	low      [releaseAfter]int // fewest empty chunks in the last periods, the current one first
+	ticking  bool              // releaseSome is scheduled
+	trimming bool              // trimSome is scheduled
+	closed   bool
 }
 
 func (m *PhysMem) initChunks() {
@@ -356,8 +361,10 @@ func (m *PhysMem) takeFree(pfn uint32) {
 	}
 	c.free[p/64] &^= 1 << (p % 64)
 	c.zero[p/64] &^= 1 << (p % 64)
+	c.untrim(int(p))
 	c.used++
 	t.used++
+	t.usedNow.Store(int64(t.used))
 	if c.used == m.pagesIn(i) {
 		t.clearPartly(i)
 	}
@@ -544,6 +551,7 @@ func (m *PhysMem) commit(i int) error {
 	}
 	c := &m.chunks.c[i]
 	c.file = false
+	c.seen, c.trimmed = [chunkPages / 64]uint64{}, [chunkPages / 64]uint64{}
 	// The system zeroes what it commits, but where a decommit failed the
 	// commit can find the old memory still there: its pages are cleared
 	// when they are allocated.
@@ -652,8 +660,10 @@ func (m *PhysMem) takePage(o *pageOwner) (uint32, bool, error) {
 			c.free[w] &^= 1 << (p % 64)
 			zero := c.zero[w]&(1<<(p%64)) != 0
 			c.zero[w] &^= 1 << (p % 64)
+			c.untrim(p)
 			c.used++
 			t.used++
+			t.usedNow.Store(int64(t.used))
 			if c.used == m.pagesIn(i) {
 				t.clearPartly(i)
 			}
@@ -722,6 +732,7 @@ func (m *PhysMem) takeBlock(o *pageOwner) (uint32, uint8, error) {
 	for k := 0; k < blockPages; k++ {
 		q := p + k
 		c.free[q/64] &^= 1 << (q % 64)
+		c.untrim(q)
 		if c.zero[q/64]&(1<<(q%64)) != 0 {
 			zero |= 1 << k
 		}
@@ -729,6 +740,7 @@ func (m *PhysMem) takeBlock(o *pageOwner) (uint32, uint8, error) {
 	}
 	c.used += blockPages
 	t.used += blockPages
+	t.usedNow.Store(int64(t.used))
 	if c.used == m.pagesIn(i) {
 		t.clearPartly(i)
 	}
@@ -817,6 +829,8 @@ func (m *PhysMem) putPage(pfn uint32) {
 	c.free[p/64] |= 1 << (p % 64)
 	c.used--
 	t.used--
+	t.usedNow.Store(int64(t.used))
+	m.scheduleTrim()
 	if c.used > 0 {
 		t.setPartly(i)
 		return

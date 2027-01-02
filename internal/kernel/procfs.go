@@ -79,10 +79,7 @@ func (k *Kernel) procDir() *vfs.Inode {
 		}
 		m["meminfo"] = genText(k.meminfo)
 		m["cpuinfo"] = genText(func() string { return cpuinfo(k.M) })
-		m["vmstat"] = genText(func() string {
-			free := k.M.Mem.Size/mm.PageSize - uint64(k.M.Mem.Used())
-			return fmt.Sprintf("nr_free_pages %d\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\n", free) // no disk, no swap
-		})
+		m["vmstat"] = genText(k.vmstat)
 		m["stat"] = genText(k.procStat)
 		m["uptime"] = genText(func() string {
 			_, idle := k.cpuStat()
@@ -111,7 +108,8 @@ func (k *Kernel) procDir() *vfs.Inode {
 		m["mounts"] = symNode(func() string { return "self/mounts" })
 		m["sys"] = k.withSysctls(k.procSys(), "")
 		if k.Android {
-			m["pressure"] = pressureDir()
+			m["pressure"] = k.pressureDir()
+			m["zoneinfo"] = genText(k.zoneinfo)
 			// The boot parameters of Android (androidboot.*), from the
 			// image as vendor_boot would bring them.
 			m["bootconfig"] = genFileNode(func() []byte {
@@ -214,11 +212,61 @@ func randomUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
+// meminfo is /proc/meminfo. Cached is the page cache of image files, which
+// can be reclaimed (vm.PhysMem.ReclaimCache): it counts as available.
 func (k *Kernel) meminfo() string {
 	mem := k.M.Mem
-	total := mem.Size / 1024
-	free := (mem.Size - uint64(mem.Used())*4096) / 1024
-	return fmt.Sprintf("MemTotal:       %8d kB\nMemFree:        %8d kB\nMemAvailable:   %8d kB\nBuffers:               0 kB\nCached:                0 kB\nSwapCached:            0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\nShmem:                 0 kB\n", total, free, free)
+	const kb = mm.PageSize / 1024
+	pages := mem.Size / mm.PageSize
+	free := freePages(mem.Size, mem.Used())
+	cached := min(uint64(mem.Pressure().CachePages), pages-free)
+	anon := pages - free - cached
+	return fmt.Sprintf(`MemTotal:       %8d kB
+MemFree:        %8d kB
+MemAvailable:   %8d kB
+Buffers:               0 kB
+Cached:         %8d kB
+SwapCached:            0 kB
+Active:         %8d kB
+Inactive:       %8d kB
+Active(anon):   %8d kB
+Inactive(anon):        0 kB
+Active(file):          0 kB
+Inactive(file): %8d kB
+Unevictable:           0 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+Shmem:                 0 kB
+`, pages*kb, free*kb, (free+cached)*kb, cached*kb, anon*kb, cached*kb, anon*kb, cached*kb)
+}
+
+// vmstat is /proc/vmstat: free and file pages, and the counters of reclaim
+// that lmkd looks at. There is no disk and no swap.
+func (k *Kernel) vmstat() string {
+	mem := k.M.Mem
+	pages := mem.Size / mm.PageSize
+	free := freePages(mem.Size, mem.Used())
+	p := mem.Pressure()
+	file := min(uint64(p.CachePages), pages-free)
+	return fmt.Sprintf(`nr_free_pages %d
+nr_inactive_anon 0
+nr_active_anon %d
+nr_inactive_file %d
+nr_active_file 0
+workingset_refault %d
+workingset_refault_anon 0
+workingset_refault_file %d
+pgpgin 0
+pgpgout 0
+pswpin 0
+pswpout 0
+pgsteal_kswapd %d
+pgsteal_direct %d
+pgscan_kswapd %d
+pgscan_direct %d
+pgscan_direct_throttle 0
+pgrefill 0
+`, free, pages-free-file, file, p.Refaults, p.Refaults, p.StealKswapd, p.StealDirect, p.ScanKswapd, p.ScanDirect)
 }
 
 // procStat is /proc/stat. Which host processor ran what is not known, so each

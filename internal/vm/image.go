@@ -316,6 +316,7 @@ func (m *PhysMem) loadChunks(r io.Reader, img *MemImage) error {
 		pos += int64(len(b))
 		ch, n := &t.c[i], m.pagesIn(i)
 		ch.zero = [chunkPages / 64]uint64{} // holds what was saved
+		ch.seen, ch.trimmed = [chunkPages / 64]uint64{}, [chunkPages / 64]uint64{}
 		copy(m.ref[i*chunkPages:], ref[:n])
 		ref = ref[n:]
 		if ch.owner = t.anon; img.File[k] {
@@ -328,6 +329,7 @@ func (m *PhysMem) loadChunks(r io.Reader, img *MemImage) error {
 			}
 		}
 		t.used += ch.used
+		t.usedNow.Store(int64(t.used))
 		t.empty.clear(i)
 		if ch.used < n {
 			t.setPartly(i)
