@@ -11,8 +11,13 @@ import (
 // use_zero_pages. Most of them were never written: faults fill in the pages
 // after the one written (anonAhead) and small new mappings (Prefault) so as
 // not to leave the VM for each, and an idle Android keeps some 200 MB of
-// them. A read finds zeros still; a write copies the zero page, as after a
-// read fault.
+// them. A read finds zeros still; a write copies the zero page (and
+// flushes the other vCPUs' TLBs).
+//
+// Read faults do not map the zero page, as Linux's do: memory that is read
+// and then written (a calloc'd array, a region mapped again) would fault
+// twice and flush each time, which backends without a hypervisor pay
+// dearly for. What stays zero is swept later anyway.
 //
 // It takes two steps, since a vCPU may write a page while it is checked:
 // ProtectZero makes the pages that look zero read-only, the caller waits

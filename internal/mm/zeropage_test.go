@@ -7,9 +7,9 @@ import (
 	"github.com/shibukawa/bacon/internal/mm"
 )
 
-// Anonymous memory that is read takes no memory of its own (the zero page),
-// reads zeros, and a write gives the page its own copy, in this process and
-// after a fork, without touching the zero page.
+// Memory on the zero page (after a sweep) takes no memory of its own, reads
+// zeros, and a write gives the page its own copy, in this process and after
+// a fork, without touching the zero page.
 func TestZeroPage(t *testing.T) {
 	pm, as := newAS(t)
 	const n = 64
@@ -17,7 +17,12 @@ func TestZeroPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	as.CopyIn(addr, make([]byte, 1)) // the first fault may allocate the zero page
+	if err := as.CopyOut(addr, make([]byte, n*4096)); err != nil {
+		t.Fatal(err)
+	}
+	zero := func(pa uint64) bool { return bytes.Equal(pm.Page(pa), make([]byte, 4096)) }
+	as.DropZero(as.ProtectZero(zero), zero)
+	as.ReleasePending()
 	used := pm.Used()
 	b := make([]byte, 4096)
 	for i := 1; i < n; i++ {
