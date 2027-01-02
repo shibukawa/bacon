@@ -1,12 +1,15 @@
 package kernel
 
 import (
+	"encoding/binary"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"sync"
 
 	"github.com/shibukawa/bacon/internal/androidfs"
 	. "github.com/shibukawa/bacon/internal/linux"
+	"github.com/shibukawa/bacon/internal/pcache"
 	"github.com/shibukawa/bacon/internal/vfs"
 )
 
@@ -49,12 +52,19 @@ func (t *Thread) blockFS(src string) (*vfs.Inode, error) {
 		k.Unsupported("mount of a loop device on " + f.Path)
 		return nil, EINVAL
 	}
-	afs, err := androidfs.Open(io.NewSectionReader(f.Inode.Data, off, size))
+	data := f.Inode.Contents()
+	afs, err := androidfs.Open(io.NewSectionReader(data, off, size))
 	if err != nil {
 		f.DecRef()
 		return nil, EINVAL // no ext4 nor EROFS there
 	}
-	root, err := blockTree(afs)
+	var id uint64
+	if f.Inode.Host == "" && f.Inode.Remote == nil {
+		if base := dataID(data); base != 0 {
+			id = mixID(base, uint64(off))
+		}
+	}
+	root, err := blockTree(afs, id)
 	if err != nil {
 		f.DecRef()
 		return nil, EIO
@@ -62,8 +72,9 @@ func (t *Thread) blockFS(src string) (*vfs.Inode, error) {
 	return root, nil
 }
 
-// blockTree is the tree of afs, read-only.
-func blockTree(afs androidfs.FS) (*vfs.Inode, error) {
+// blockTree is the tree of afs, read-only. id is the image's (dataID), 0 if
+// it has none.
+func blockTree(afs androidfs.FS, id uint64) (*vfs.Inode, error) {
 	an, err := afs.Root()
 	if err != nil {
 		return nil, err
@@ -102,7 +113,7 @@ func blockTree(afs androidfs.FS) (*vfs.Inode, error) {
 			case c.Mode&fs.ModeDevice != 0:
 				n.Rdev = c.Rdev
 			case c.Mode.IsRegular():
-				n.Data = &blockData{fs: afs, n: c}
+				n.Data = &blockData{fs: afs, n: c, image: id}
 			}
 			if c.Ino != 0 {
 				links[c.Ino] = n
@@ -162,11 +173,51 @@ func unixMode(m fs.FileMode) uint32 {
 
 // blockData is a file's contents, read from the image when they are.
 type blockData struct {
-	fs   androidfs.FS
-	n    *androidfs.Node
-	once sync.Once
-	r    io.ReaderAt
-	err  error
+	fs    androidfs.FS
+	n     *androidfs.Node
+	image uint64 // the image's dataID; 0: none
+	once  sync.Once
+	r     io.ReaderAt
+	err   error
+}
+
+// PageKey offers the file's pages to the cross-container page cache, as
+// inodeReader does those of image files, if the image is one (or a file of
+// such an image's, an APEX's payload in system.img): the cache holds them
+// then, outside the container's memory, once for all containers, and the
+// host may take them back. Else each container kept its own copy of what
+// the APEXes map (libraries, ART's boot image), some 330 MB for Android.
+func (d *blockData) PageKey(off, size int64) (pcache.Key, func([]byte), bool) {
+	if d.image == 0 || off < 0 || off >= d.n.Size {
+		return pcache.Key{}, nil, false
+	}
+	n := min(d.n.Size-off, size)
+	k := pcache.Key{Layer: dataID(d), Off: uint64(off), N: uint32(n)}
+	return k, func(p []byte) { d.ReadAt(p[:n], off) }, true
+}
+
+// dataID identifies the bytes of data, a file of an image layer or of a
+// file system image in one, among all of bacon's (as pcache.Key.Layer
+// does a layer): 0 if they may change. It is a hash, whose collisions
+// with others are as unlikely as those of the layers' own IDs.
+func dataID(data vfs.Data) uint64 {
+	switch d := data.(type) {
+	case *vfs.BlobData:
+		if d.Layer != 0 {
+			return mixID(d.Layer, uint64(d.Off))
+		}
+	case *blockData:
+		if d.image != 0 {
+			return mixID(d.image, d.n.Ino)
+		}
+	}
+	return 0
+}
+
+func mixID(a, b uint64) uint64 {
+	h := fnv.New64a()
+	binary.Write(h, binary.LittleEndian, [2]uint64{a, b})
+	return h.Sum64() | 1 // not 0
 }
 
 func (d *blockData) ReadAt(p []byte, off int64) (int, error) {

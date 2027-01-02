@@ -972,5 +972,23 @@ android:17 with `-m 3g` has 640 MB trimmed after its boot, of 1.15 GB free. On m
 become inactive (reclaimable) rather than free: only unmapping a whole chunk from the VM frees
 them. `BACON_TRIM_RAM=0` turns it off.
 
+The APEXes' files come from the shared page cache (`pcache`), as the image's own files do
+(`kernel/blockfs.go`). Android mounts each APEX's payload, an EROFS or ext4 image, from a loop
+device, and what it maps from there (its libraries, ART's boot image) was read into each
+container's own memory: 330 MB of an idle android:17. A file of such an image now has a key for
+the cache, made from the image's place in its layer (or in the image it is in) and the file's
+inode, so the cache holds it once for all containers, outside their memory. An idle android:17
+with `-m 3g` uses 1.65 GB of guest memory instead of 1.92 GB, and keeps 64 MB of its own copies
+(the cache is full: 1 GiB by default, `BACON_PAGECACHE_MB`).
+
+On macOS the cache is a file in the temporary directory instead of shared memory
+(`pcache/pcache_darwin.go`), which Hypervisor.framework maps as well: its pages are the system's
+file cache, written to the file in the background and then clean (after the boot above, 6 MB of
+1 GB were not), so the system can drop them when memory runs low and read them again when they
+are used, where shared memory could only be compressed or swapped out. Only the cache's index
+takes its disk space at once (space for pages is taken as they are written, and a page that
+finds the disk full is not cached). As the shared memory did, it stays when bacon ends (on the
+disk now, up to its size), and the next bacon that finds all that used it gone starts a new one.
+
 Base image candidates: Waydroid's LineageOS (made for a container, but its composer draws on
 Wayland) or Cuttlefish (drm_hwcomposer on virtio-gpu, closer to the above).
