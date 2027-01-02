@@ -23,6 +23,8 @@ func (l osLock) close() {}
 
 func mapShared(name, root string, total uint64) (unsafe.Pointer, error) { return nil, errUnsupported }
 
+const osDefaultMB = 1024 // see DefaultMB
+
 const sharedPersists = false
 
 func recreateShared(name, root string, total uint64, old unsafe.Pointer) (unsafe.Pointer, error) {

@@ -109,8 +109,10 @@ var (
 )
 
 // DefaultMB is the size of the cache in MB unless SetDefaultSize or
-// BACON_PAGECACHE_MB says otherwise.
-const DefaultMB = 1024
+// BACON_PAGECACHE_MB says otherwise: 1 GiB where it is memory, 4 GiB on
+// macOS, where it is a file whose pages the system takes back (an Android
+// alone filled 1 GiB, and what did not fit went into its own memory).
+const DefaultMB = osDefaultMB
 
 // SetDefaultSize sets the size in MB of the cache that Default creates, if
 // BACON_PAGECACHE_MB does not; 0 disables it. It must come before Default.
@@ -369,10 +371,21 @@ func (c *Cache) get(k Key, load func([]byte), attempt int) (uint32, bool) {
 	c.mu.Unlock()
 
 	// Others (also our other threads) skip the page until it is valid.
-	c.fill(i, func(p []byte) {
+	if !c.fill(i, func(p []byte) {
 		clear(p)
 		load(p[:k.N])
-	})
+	}) {
+		// No room on the disk for it (a cache in a file): give it up.
+		c.lock()
+		c.unlinkEnt(i)
+		*c.p32(e + eState) = stFree
+		*c.p64(e + ePins) = 0
+		*c.p32(e + eNext) = c.u32(hFree)
+		*c.p32(hFree) = i + 1
+		c.unlock()
+		c.Stats.Full.Add(1)
+		return 0, false
+	}
 	atomic.StoreUint32(c.p32(e+eState), stValid)
 	c.Stats.Loads.Add(1)
 	c.mu.Lock()
@@ -457,22 +470,25 @@ func (c *Cache) evict() (uint32, bool) {
 			*c.p32(e + eRef) = 0
 			continue
 		}
-		// Unlink from its bucket.
-		k := c.keyOf(i)
-		p := c.bucket(k)
-		for j := c.u32(p); j != 0; j = c.u32(p) {
-			if j-1 == i {
-				*c.p32(p) = c.u32(e + eNext)
-				break
-			}
-			p = c.ent(j-1) + eNext
-		}
+		c.unlinkEnt(i)
 		*c.p32(e + eState) = stFree
 		*c.p32(hHand) = hand
 		return i, true
 	}
 	*c.p32(hHand) = hand
 	return 0, false
+}
+
+// unlinkEnt takes entry i out of its bucket. Called with the lock held.
+func (c *Cache) unlinkEnt(i uint32) {
+	p := c.bucket(c.keyOf(i))
+	for j := c.u32(p); j != 0; j = c.u32(p) {
+		if j-1 == i {
+			*c.p32(p) = c.u32(c.ent(i) + eNext)
+			return
+		}
+		p = c.ent(j-1) + eNext
+	}
 }
 
 // Release drops every reference of this process and gives up its slot.
