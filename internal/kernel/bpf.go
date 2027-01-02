@@ -192,6 +192,22 @@ func (f *bpfFile) Mmap(off, length uint64) (*mm.SharedObject, uint64, error) {
 	return m.ring, off, nil
 }
 
+// Readiness is that of a map as on Linux (bpf_map_poll): a ring buffer is
+// readable when its producer wrote records, which never happens here (no
+// program runs), and other maps have no poll: POLLERR. It was the default,
+// readable: system_server's loops that wait on ring buffers for events
+// (epoll) ran without a stop, two CPUs' worth.
+func (f *bpfFile) Readiness(mask uint32) uint32 {
+	m, ok := f.obj.(*bpfMap)
+	if !ok {
+		return f.fileBase.Readiness(mask)
+	}
+	if m.ring != nil {
+		return 0
+	}
+	return POLLERR
+}
+
 func (t *Thread) bpfFD(o bpfObj, kind string) uint64 {
 	f := NewFile(&bpfFile{obj: o}, nil, O_RDWR, "anon_inode:bpf-"+kind)
 	f.anon = t.P.k.bpf().anon

@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -664,18 +665,29 @@ const maxIO = 1 << 30
 const scratchSize = 64 << 10
 
 // ioBuf returns a buffer of n bytes for a read or write of f. For a regular
-// file it is the thread's own, used again by the next call: what reads and
-// writes it is done when the call returns. Other files (sockets, pipes,
-// devices) may still use the buffer after an interrupted call, and get
-// their own.
-func (t *Thread) ioBuf(f *File, n uint64) []byte {
+// file it comes from a pool, to go back with putIOBuf(bp) when the call
+// returns: what reads and writes it is done then. (Each thread kept one of
+// its own: Android's hundreds of threads held 40 MB of them.) Other files
+// (sockets, pipes, devices) may still use the buffer after an interrupted
+// call, and get their own (bp nil).
+func (t *Thread) ioBuf(f *File, n uint64) (b []byte, bp *[]byte) {
 	if n > scratchSize || !isRegular(f) {
-		return make([]byte, n)
+		return make([]byte, n), nil
 	}
-	if t.scratch == nil {
-		t.scratch = make([]byte, scratchSize)
+	bp = ioBufs.Get().(*[]byte)
+	return (*bp)[:n], bp
+}
+
+// errCopyIn is a write's failed copy of what to write (EFAULT).
+var errCopyIn = errors.New("copy in")
+
+var ioBufs = sync.Pool{New: func() any { b := make([]byte, scratchSize); return &b }}
+
+// putIOBuf gives back a buffer of ioBuf.
+func putIOBuf(bp *[]byte) {
+	if bp != nil {
+		ioBufs.Put(bp)
 	}
-	return t.scratch[:n]
 }
 
 func (t *Thread) sysRead(fd int, buf, count uint64) uint64 {
@@ -704,7 +716,8 @@ func (t *Thread) sysRead(fd int, buf, count uint64) uint64 {
 		}
 		return uint64(n)
 	}
-	b := t.ioBuf(f, min(count, 1<<20))
+	b, bp := t.ioBuf(f, min(count, 1<<20))
+	defer putIOBuf(bp)
 	total := uint64(0)
 	for {
 		n, err := f.Ops.Read(t, f, b[:min(uint64(len(b)), count-total)])
@@ -747,14 +760,21 @@ func (t *Thread) sysWrite(fd int, buf, count uint64) uint64 {
 	total := uint64(0)
 	for total < count {
 		chunk := min(count-total, 1<<20)
-		b := t.ioBuf(f, chunk)
-		if err := t.P.MM.CopyIn(buf+total, b); err != nil {
+		b, bp := t.ioBuf(f, chunk)
+		err := t.P.MM.CopyIn(buf+total, b)
+		var n int
+		if err == nil {
+			n, err = f.Ops.Write(t, f, b)
+		} else {
+			err = errCopyIn
+		}
+		putIOBuf(bp)
+		if err == errCopyIn {
 			if total > 0 {
 				return total
 			}
 			return errno(EFAULT)
 		}
-		n, err := f.Ops.Write(t, f, b)
 		total += uint64(n)
 		if err != nil {
 			if total > 0 {
@@ -921,7 +941,8 @@ func (t *Thread) sysPread(fd int, buf, count uint64, off int64) uint64 {
 	if !f.Readable() {
 		return errno(EBADF)
 	}
-	b := t.ioBuf(f, min(count, maxIO))
+	b, bp := t.ioBuf(f, min(count, maxIO))
+	defer putIOBuf(bp)
 	n, err := f.Ops.Pread(t, f, b, off)
 	if err != nil {
 		return errno(err)
@@ -941,7 +962,8 @@ func (t *Thread) sysPwrite(fd int, buf, count uint64, off int64) uint64 {
 	if !f.Writable() {
 		return errno(EBADF)
 	}
-	b := t.ioBuf(f, min(count, maxIO))
+	b, bp := t.ioBuf(f, min(count, maxIO))
+	defer putIOBuf(bp)
 	if err := t.P.MM.CopyIn(buf, b); err != nil {
 		return errno(EFAULT)
 	}
